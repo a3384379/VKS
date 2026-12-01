@@ -16,7 +16,7 @@ from packages.analyzers.vks_ingest import BundleError, safe_path
 from .exports import allow_artifact, read_original
 from .knowledge import SourceSnapshot
 from .models import Artifact, Entity, Revision
-from .reading import artifact_policy, chunks
+from .reading import artifact_policy
 
 
 def _id(namespace, *parts):
@@ -216,6 +216,7 @@ def _categories(namespace, documents, plan):
 def build_navigation(service, s, actor, pid, choices, revision_ids, *, capabilities=None, dependencies=None):
     """Return selected visible leaves, ordered by exact imported package sources."""
     from .materials import ROOT, roots
+    from .native_documents import package_documents
 
     visible = {}
     for rid in revision_ids:
@@ -240,10 +241,12 @@ def build_navigation(service, s, actor, pid, choices, revision_ids, *, capabilit
     packages = [package for package in roots(s, pid, choices) if package.metadata_json[ROOT]["kind"] == "documents"]
     packages.sort(key=lambda package: (s.get(Entity, package.entity_id).created_at, package.entity_id))
     membership = {}
-    for package in packages:
-        for batch in chunks(package.metadata_json[ROOT].get("members", [])):
-            for member in s.scalars(select(Revision).where(Revision.id.in_(batch), Revision.entity_id.in_(visible))):
-                membership[member.entity_id] = package.entity_id
+    unassigned = {eid for eid, (_, row, _) in visible.items() if not row.metadata_json.get("material_package_id")}
+    if unassigned:
+        for package in packages:
+            membership.update(
+                (eid, package.entity_id) for eid in package_documents(s, pid, package) if eid in unassigned
+            )
     roots_by_id = {package.entity_id: package for package in packages}
     groups = OrderedDict()
     for entity, row, art in visible.values():

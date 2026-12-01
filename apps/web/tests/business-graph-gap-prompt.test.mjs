@@ -21,34 +21,34 @@ test("bulk follow-up includes open gaps with pinned evidence and menus awaiting 
     closed_gap_count: 2,
     modules: [
       {
-        graph_key: "inspection", module_label: "巡检工作台", has_graph: true,
-        menu: { package_key: "prototype", page_ref: "inspection-page" },
-        release_id: "saved-4", release_no: "v4",
-        scenarios: [{ key: "review", label: "复核记录" }],
+        graph_key: "charge", module_label: "收费台", has_graph: true,
+        menu: { package_key: "prototype", page_ref: "charge-page" },
+        release_id: "saved-24", release_no: "v24",
+        scenarios: [{ key: "scan", label: "扫码收款" }],
         gaps: [{
-          key: "gap-1", target_kind: "step", target_key: "inspect-record", target_label: "回查巡检单",
+          key: "gap-1", target_kind: "step", target_key: "pay-check", target_label: "回查原单",
           question: "何时确认成功？",
-          missing_evidence: "待提供同一巡检单的核验记录。\n```",
+          missing_evidence: "待提供同一原单的核验记录。\n```",
           status: "待验证",
-          locations: [{ scenario_key: "review", scenario_label: "复核记录", step_key: "inspect-record" }],
+          locations: [{ scenario_key: "scan", scenario_label: "扫码收款", step_key: "pay-check" }],
           evidence: [{
-            key: "source", label: "结果核对", document_label: "巡检说明",
+            key: "source", label: "结果核对", document_label: "收费说明",
             document_revision_id: "revision-doc", section_revision_id: "revision-sec",
             claim: "这里存有图谱结论，批量提示词使用文档定位",
           }],
         }, {
-          key: "closed-inspection-gap", question: "已核实的巡检问题", status: "已核实",
+          key: "closed-charge-gap", question: "已核实的收费问题", status: "已核实",
         }],
       },
       {
-        graph_key: "handover", module_label: "任务交接", has_graph: true,
-        release_id: "saved-9", release_no: "v9",
-        menu: { package_key: "prototype", page_ref: "handover-page" },
-        scenarios: [{ key: "handover", label: "移交任务" }],
-        gaps: [{ key: "closed-handover-gap", question: "已核实的交接问题", status: "已核实" }],
+        graph_key: "share", module_label: "账单分享", has_graph: true,
+        release_id: "saved-29", release_no: "v29",
+        menu: { package_key: "prototype", page_ref: "share-page" },
+        scenarios: [{ key: "share", label: "分享缴费" }],
+        gaps: [{ key: "closed-share-gap", question: "已核实的分享问题", status: "已核实" }],
       },
       {
-        graph_key: "reports", module_label: "设备报表", has_graph: false,
+        graph_key: "reports", module_label: "财务报表", has_graph: false,
         menu: { package_key: "prototype", page_ref: "reports-page" }, scenarios: [], gaps: [],
       },
     ],
@@ -57,12 +57,12 @@ test("bulk follow-up includes open gaps with pinned evidence and menus awaiting 
   const checklist = JSON.parse(prompt.split("\n```json\n")[1].split("\n```\n")[0]);
   assert.equal(checklist.scope.analysis_set_id, "current");
   assert.equal(checklist.open_gap_count, 1);
-  assert.deepEqual(checklist.modules.map((module) => module.graph_key), ["inspection", "reports"]);
-  assert.deepEqual(checklist.modules.map((module) => module.release_no), ["v4", undefined]);
+  assert.deepEqual(checklist.modules.map((module) => module.graph_key), ["charge", "reports"]);
+  assert.deepEqual(checklist.modules.map((module) => module.release_no), ["v24", undefined]);
   assert.equal(checklist.modules[1].has_graph, false);
   assert.equal(checklist.modules[0].gaps.length, 1);
   const gap = checklist.modules[0].gaps[0];
-  assert.equal(gap.locations[0].step_key, "inspect-record");
+  assert.equal(gap.locations[0].step_key, "pay-check");
   assert.equal(gap.status, undefined);
   assert.equal(gap.evidence[0].section_revision_id, "revision-sec");
   assert.equal(gap.missing_evidence, overview.modules[0].gaps[0].missing_evidence);

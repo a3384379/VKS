@@ -8,7 +8,6 @@ import {
   type ReactNode,
 } from "react";
 import {
-  ArrowLeft,
   ArrowRight,
   BookOpen,
   ChevronRight,
@@ -37,6 +36,7 @@ import {
   type HandbookNavigation,
   type HandbookNode,
 } from "../../../packages/handbook-template/src";
+import { DocumentBackToTop, DocumentReadingFooter } from "./DocumentReadingFooter";
 import "../../../packages/handbook-template/src/skin.css";
 import "../../../packages/handbook-template/src/framework.css";
 
@@ -55,6 +55,7 @@ export type HandbookTemplateProps = {
   currentDocument: HandbookArticle | null;
   scopeKey: string;
   selectionVersion?: number;
+  loadOverview?: (signal: AbortSignal) => Promise<{ selection_version: number; diagram_count: number }>;
   loadDocument: (
     revision: string,
     signal: AbortSignal,
@@ -65,6 +66,7 @@ export type HandbookTemplateProps = {
   ) => Promise<HandbookSearchResult[]>;
   onOpen: (document: string, section?: string) => void;
   onOverview?: () => void;
+  showOverviewAction?: boolean;
   onAskAI: () => void;
   onUpdate: () => void;
   onPrint?: () => void;
@@ -83,10 +85,12 @@ export function HandbookTemplate({
   currentDocument,
   scopeKey,
   selectionVersion,
+  loadOverview,
   loadDocument,
   searchDocuments,
   onOpen,
   onOverview,
+  showOverviewAction = true,
   onAskAI,
   onUpdate,
   onPrint,
@@ -127,9 +131,11 @@ export function HandbookTemplate({
   const [scanned, setScanned] = useState(0);
   const [searchError, setSearchError] = useState("");
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [overviewStats, setOverviewStats] = useState<{ generation: string; count: number }>();
   const dialog = useRef<HTMLDialogElement>(null),
     searchInput = useRef<HTMLInputElement>(null);
   const root = useRef<HTMLElement>(null);
+  const main = useRef<HTMLElement>(null);
   const cache = useRef(new Map<string, HandbookArticle>());
   const loads = useRef(new Map<string, AbortController>());
   const loader = useRef(loadDocument);
@@ -138,6 +144,16 @@ export function HandbookTemplate({
   searcher.current = searchDocuments;
   const generation = scopeKey + ":" + selectionVersion;
   const generationRef = useRef(generation);
+  useEffect(() => {
+    if (hidden || selectedDocument || !documents.length || !loadOverview ||
+        selectionVersion === undefined || overviewStats?.generation === generation) return;
+    const controller = new AbortController();
+    void loadOverview(controller.signal).then((result) => {
+      if (!controller.signal.aborted && result.selection_version === selectionVersion)
+        setOverviewStats({ generation, count: result.diagram_count });
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [hidden, selectedDocument, documents.length, loadOverview, selectionVersion, generation, overviewStats]);
   const inputId = useId();
   const visibleIds = useMemo(
     () => new Set(documents.map((doc) => doc.revision_id)),
@@ -550,7 +566,7 @@ export function HandbookTemplate({
       (count, item) => count + item.categories.length,
       0,
     ),
-    packages: tree.packages.length,
+    diagrams: !uniqueDocuments.length ? 0 : overviewStats?.generation === generation ? overviewStats.count : "—",
   };
   return (
     <section
@@ -654,7 +670,7 @@ export function HandbookTemplate({
             >
               <Sparkles size={16} />
             </button>
-            <button onClick={overview}>总览</button>
+            {showOverviewAction && <button onClick={overview}>总览</button>}
             {!readOnly && (
               <button onClick={onUpdate}>
                 <Upload size={13} />
@@ -694,33 +710,13 @@ export function HandbookTemplate({
             </button>
           ))}
         </nav>
-        <main className="hb-main" aria-label="手册正文">
+        <main ref={main} className="hb-main" aria-label="手册正文" tabIndex={-1}>
           {selectedDocument && visibleIds.has(selectedDocument) ? (
             <>
               <div className="hb-article-path">{selected?.document.path}</div>
               <div className="hb-article">{renderReader}</div>
-              <nav className="hb-pagination" aria-label="文章翻页">
-                {neighbors.previous ? (
-                  <button onClick={() => open(neighbors.previous!.document.id)}>
-                    <small>
-                      <ArrowLeft size={12} />
-                      上一篇
-                    </small>
-                    <strong>{neighbors.previous.document.name}</strong>
-                  </button>
-                ) : (
-                  <span />
-                )}
-                {neighbors.next && (
-                  <button onClick={() => open(neighbors.next!.document.id)}>
-                    <small>
-                      下一篇
-                      <ArrowRight size={12} />
-                    </small>
-                    <strong>{neighbors.next.document.name}</strong>
-                  </button>
-                )}
-              </nav>
+              <DocumentReadingFooter {...neighbors} onOpen={open} />
+              <DocumentBackToTop scrollRoot={() => main.current} />
             </>
           ) : (
             <section className="hb-cover" aria-label="手册阅读总览">
@@ -743,8 +739,8 @@ export function HandbookTemplate({
                   <span>个阅读分类</span>
                 </div>
                 <div>
-                  <strong>{counts.packages}</strong>
-                  <span>个资料包</span>
+                  <strong>{counts.diagrams}</strong>
+                  <span>幅图表</span>
                 </div>
               </div>
               {counts.documents ? (

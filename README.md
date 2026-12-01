@@ -12,6 +12,8 @@ VKS 从业务操作连接到文档章节、接口、源码与证据。Studio 在
 
 1.0 和 2.0 的功能与历史验收见 [1.0 实施与验收跟踪](docs/ROADMAP_V1.md)、[2.0 实施记录](docs/upgrades/v2/IMPLEMENTATION.md)及[2.0 验证记录](docs/upgrades/v2/VERIFICATION.md)。
 
+动作与图谱读取、Studio 首屏和跨设备原型访问的实测瓶颈、实施顺序及验收指标见[项目性能优化方案](docs/PERFORMANCE_OPTIMIZATION_PLAN.md)。
+
 React/TypeScript 工作台按项目空间、业务探索、知识构建、变更与版本、项目设置五组导航组织；1.0 的八种旧 hash 地址仍可恢复。所有页面使用持久化 API；模型默认关闭，普通导入、检索、编辑和阅读不依赖模型。
 
 2026-10-31 起采用[自用知识工作流](docs/PERSONAL_WORKFLOW.md)：审批与内容脱敏完整移除，知识直接使用，历史快照仍不可变。

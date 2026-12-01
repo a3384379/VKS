@@ -196,8 +196,8 @@ export function handbookEntries(tree: HandbookNavigation): HandbookEntry[] {
 }
 
 /** Previous/next never crosses a logical source package. */
-export function handbookNeighbors(
-  entries: HandbookEntry[],
+export function handbookNeighbors<Entry extends { package: { id: string }; document: { id: string } }>(
+  entries: Entry[],
   documentId: string,
 ) {
   const current = entries.find((entry) => entry.document.id === documentId);

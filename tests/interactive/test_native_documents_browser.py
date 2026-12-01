@@ -26,14 +26,16 @@ materials = test_materials.materials
 DOCUMENT_KEY = "DOCUMENT_LOCAL_MARKER_KEY"
 PLATFORM_KEY = "PLATFORM_CREDENTIAL_MUST_STAY_SERVER"
 NATIVE_HTML = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Original handbook UI</title>
-<style>body{margin:0;font:16px system-ui}#cover{padding:32px;background:rgb(17,34,51);color:white;min-height:400px}label{display:block;margin:12px 0}button{margin:4px}article{padding:32px}#first{margin-top:750px}.gap{height:800px}#tail{height:1000px}</style>
+<style>body{margin:0;font:16px system-ui}#cover{padding:32px;background:rgb(17,34,51);color:white;min-height:400px}label{display:block;margin:12px 0}button{margin:4px}article{padding:32px}#first{margin-top:750px}.gap{height:800px}#tail{height:1000px}#back-to-top{position:fixed;right:22px;bottom:25px;width:38px;height:38px;margin:0}</style>
 </head><body><div id="cover"><b>Original entry home</b><nav aria-label="Original directory"><a href="#first">First article</a> <a href="#exact-rule">Exact rule</a></nav>
 <label>Original search<input aria-label="Original search"></label><button id="search">Search original</button><output id="search-output"></output>
 <label>Original note<input aria-label="Original note"></label><button id="action">Native action</button><output id="action-output">0</output><output id="native-context"></output>
 <label>Original API Key<input aria-label="Original API Key"></label><button id="save-key">Save original settings</button><output id="storage-status"></output><output id="idb-output"></output>
 <form id="ai-form"><button id="ask" type="submit">Ask original AI</button></form><output id="answer"></output><output id="submit-count">0</output></div>
 <article><h1 id="first">Native handbook</h1><p>Original introduction.</p><div class="gap"></div><h2 id="exact-rule">Exact rule</h2><p>Exact original rule text.</p><div class="gap"></div><h2>No ID rule</h2><p>Accurate structural location without an ID.</p><div id="tail"></div></article>
+<button id="back-to-top" aria-label="返回顶部">↑</button>
 <script>
+document.querySelector('#back-to-top').onclick=()=>window.scrollTo({top:0,behavior:'instant'});
 const keyField=document.querySelector('[aria-label="Original API Key"]');keyField.value=localStorage.getItem('native-marker-key')||'';
 const opened=indexedDB.open('original-handbook',1);let db;opened.onupgradeneeded=()=>opened.result.createObjectStore('settings');
 opened.onsuccess=()=>{db=opened.result;const read=db.transaction('settings').objectStore('settings').get('marker');read.onsuccess=()=>document.querySelector('#idb-output').textContent=read.result||'empty'};
@@ -176,6 +178,13 @@ def test_native_handbook_home_controls_fake_ai_storage_reader_switch_and_exact_l
             expect(source.get_by_role("heading", name="Exact rule", exact=True)).to_be_in_viewport()
             expect(page.locator(".document-reader")).to_have_count(0)
             expect(page.locator(".document-library .markdown")).to_have_count(0)
+            expect(page.locator(".navigation-feedback")).to_contain_text("已定位到原文章节")
+            page.evaluate("window.scrollTo(0, 0)")
+            back_to_top = source.get_by_role("button", name="返回顶部", exact=True)
+            expect(back_to_top).to_be_in_viewport(ratio=1)
+            assert page.evaluate("document.documentElement.scrollHeight === innerHeight")
+            back_to_top.click()
+            expect(source.get_by_text("Original entry home", exact=True)).to_be_in_viewport()
             source.get_by_label("Original search", exact=True).fill("Own directory search")
             source.get_by_role("button", name="Search original", exact=True).click()
             expect(source.locator("#search-output")).to_have_text("Original result: Own directory search")

@@ -9,6 +9,7 @@ from markdown_it import MarkdownIt
 # monthly-card billing rules express the same calculation as fixed price
 # multiplied by renewal months. Match the complete expressions only.
 _PARKING_MONTHLY_FIXED = ("月固定金额×月数", "月固定数×月数")
+DETAIL_LOSS_PREFIX = "预览遗漏了原关联的关键细节"
 
 
 def preserve_formulas(instruction: str) -> bool:
@@ -65,6 +66,45 @@ def contains_formula(text: str, key: str) -> bool:
         # since that would accept an added multiplier or another operand.
         return bool(re.search(re.escape(key) + r"(?![×÷=])", text))
     return key in text
+
+
+def reassociation_detail_loss(baseline: str, candidate: str, instruction: str) -> str | None:
+    """Identify substantial loss locally without sending the old text to the model."""
+    clauses = re.split(r"[，。；,;\n]", instruction)
+    for clause in clauses:
+        if re.search(r"不要|不得|不应|别|避免", clause):
+            continue
+        if re.match(
+            r"^\s*(?:请|帮我|把|本次|这次|需要|适当|尽量|仅|直接)*\s*"
+            r"(?:精简|缩短|压缩(?:正文|篇幅|到|至|成)|只保留|删减|删(?:除|掉)(?:旧稿|原稿|正文|原关联))",
+            clause,
+        ):
+            return None
+    old_size = len(baseline.strip())
+    new_size = len(candidate.strip())
+    if old_size < 800 or 10 * new_size > 7 * old_size:
+        return None
+
+    old_codes = [code for code in formula_anchors(baseline) if code.isascii() and code.isdigit()]
+    normalized = formula_key(candidate)
+    dropped_codes = [code for code in old_codes if not contains_formula(normalized, code)]
+    old_rows = len(re.findall(r"(?m)^\s*\|[^\n]+", baseline))
+    new_rows = len(re.findall(r"(?m)^\s*\|[^\n]+", candidate))
+    old_sections = len(re.findall(r"(?m)^#{1,6}\s", baseline))
+    new_sections = len(re.findall(r"(?m)^#{1,6}\s", candidate))
+    missing_formulas = len(dropped_codes) >= 2 and 2 * len(dropped_codes) >= len(old_codes)
+    missing_tables = old_rows >= 6 and 5 * new_rows <= 3 * old_rows
+    missing_sections = old_sections >= 5 and 5 * new_sections <= 3 * old_sections
+    if not (missing_formulas or missing_tables or missing_sections):
+        return None
+    details = (
+        f"，遗漏 {len(dropped_codes)} 个公式编码（例如 {'、'.join(dropped_codes[:4])}）"
+        if missing_formulas else "，业务小节或表格有明显减少"
+    )
+    return (
+        f"{DETAIL_LOSS_PREFIX}。正文从 {old_size} 字符缩到 {new_size} 字符{details}。"
+        "请重新生成并补齐当前资料支持的细节。"
+    )
 
 
 def has_unmapped_citations(body: str, count: int) -> bool:

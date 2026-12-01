@@ -1,0 +1,313 @@
+"""Measure conditional package response bytes on the real API and Mac gateway."""
+
+import os
+import random
+import shutil
+import socket
+import subprocess
+import time
+from base64 import b64encode
+from contextlib import contextmanager
+from gzip import compress, decompress
+from hashlib import sha256
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+import pytest
+from playwright.sync_api import expect, sync_playwright
+from sqlalchemy import select
+from vks_api import identity
+from vks_api.models import Artifact, Audit
+
+from tests.interactive import test_knowledge, test_materials
+from tests.interactive.test_native_documents_browser import login, native_studio
+from tests.ui.test_frontend_browser import chromium_path, live_api
+
+ROOT = Path(__file__).resolve().parents[2]
+ORIGIN = "https://studio.example"
+GATEWAY_TOKEN = "synthetic-vks-gateway-token-32-bytes"
+MIB = 1024 * 1024
+materials = test_materials.materials
+workspace = test_knowledge.workspace
+interactive = test_knowledge.interactive
+
+
+@contextmanager
+def live_gateway(api, tmp_path):
+    if not shutil.which("node"):
+        pytest.skip("Mac gateway requires Node.js")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = {
+        **os.environ,
+        "VKS_SITES_GATEWAY_TOKEN": GATEWAY_TOKEN,
+        "VKS_SITES_ORIGINS": ORIGIN,
+        "VKS_STUDIO_PORT": str(urlsplit(api).port),
+        "VKS_SITES_GATEWAY_PORT": str(port),
+    }
+    with (tmp_path / "gateway.log").open("w+") as log:
+        process = subprocess.Popen(
+            ["node", str(ROOT / "deploy/sites/mac-gateway.mjs")], stdout=log, stderr=subprocess.STDOUT, env=env
+        )
+        try:
+            with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=12, trust_env=False) as client:
+                deadline = time.monotonic() + 8
+                while time.monotonic() < deadline and process.poll() is None:
+                    try:
+                        if client.get("/", timeout=0.3).status_code == 403:
+                            break
+                    except httpx.TransportError:
+                        pass
+                    time.sleep(0.05)
+                else:
+                    log.seek(0)
+                    pytest.fail(f"Mac gateway did not start: {log.read()}")
+                yield client
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
+
+
+def material_bytes(size):
+    prefix = b"<title>Original prototype</title><button>synthetic action</button><!--"
+    return prefix + b"a" * (size - len(prefix) - 3) + b"-->"
+
+
+@pytest.mark.parametrize("stale_catalog", [False, True])
+def test_hosted_prototype_reuses_both_authorized_packages_across_reloads(materials, tmp_path, monkeypatch, stale_catalog):
+    web, service, owner, manager, projects = materials
+    for index, (pid, aid) in enumerate(projects):
+        raw = f"<title>Example {index}</title><button>Example {index}</button>".encode()
+        if index == 0:
+            raw += b"<!--" + b64encode(random.Random(8040).randbytes(8 * MIB)) + b"-->"
+        package = test_materials.stage(service, owner, manager, pid, aid, "prototype", raw)
+        test_materials.activate(service, owner, manager, pid, aid, [package])
+
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
+        opens, downloads, catalogs = [], [], []
+        try:
+            page = browser.new_page()
+            page.add_init_script("if (window.top === window) localStorage.setItem('vks.studio.auto-associate','off')")
+
+            def hosted_index(route):
+                response = route.fetch()
+                html = response.text().replace("</head>", '<meta name="vks-hosted-studio" content="1"></head>')
+                route.fulfill(response=response, body=html)
+
+            def catalog(route):
+                response = route.fetch()
+                catalogs.append(response.status)
+                if stale_catalog and len(catalogs) == 1:
+                    body = response.json()
+                    body["data"]["selection_version"] -= 1
+                    route.fulfill(response=response, json=body)
+                else:
+                    route.fulfill(response=response)
+
+            def package_content(route):
+                response = route.fetch()
+                downloads.append((response.status, bool(route.request.headers.get("if-none-match"))))
+                if response.status != 200:
+                    route.fulfill(response=response)
+                    return
+                headers = {**response.headers, "x-vks-prototype-cache": "revalidate", "x-vks-prototype-encoding": "gzip"}
+                headers.pop("content-length", None)
+                route.fulfill(response=response, headers=headers, body=compress(response.body()))
+
+            page.route(url + "/", hosted_index)
+            page.route("**/materials/open", lambda route: opens.append(route))
+            page.route("**/interactive/catalog?*", catalog)
+            page.route("**/interactive/packages/*/content?*", package_content)
+            pid, aid = projects[0]
+            # An authorized catalog can arrive while opening the draft, but
+            # package bytes must wait for the confirmed selection.
+            with page.expect_response("**/interactive/catalog?*", timeout=8000) as received:
+                login(page, url, pid, aid, "&reader=standard")
+            assert received.value.ok and len(opens) == 1 and not downloads
+            opening = opens.pop()
+            opening.fulfill(response=opening.fetch())
+            page.unroute("**/materials/open")
+            page.get_by_role("button", name="原型", exact=True).click()
+            source = page.frame_locator('iframe[title="原 HTML 原型"]').frame_locator("#material")
+            expect(source.get_by_role("button", name="Example 0")).to_be_visible()
+            assert len(catalogs) == (2 if stale_catalog else 1)
+            page.wait_for_function("async () => (await (await caches.open('vks-private-prototype-v1')).keys()).length === 1")
+
+            for index in (1, 0):
+                pid, aid = projects[index]
+                page.goto("about:blank")
+                page.goto(url + f"/#project={pid}&analysis={aid}&view=prototype")
+                expect(source.get_by_role("button", name=f"Example {index}")).to_be_visible()
+                page.wait_for_function("async () => (await (await caches.open('vks-private-prototype-v1')).keys()).length === 2")
+            assert downloads == [(200, False), (200, False), (304, True)]
+            page.get_by_role("button", name="退出登录", exact=True).click()
+            expect(page.get_by_label("密码", exact=True)).to_be_visible()
+            page.wait_for_function("async () => (await (await caches.open('vks-private-prototype-v1')).keys()).length === 0")
+        finally:
+            for route in opens:
+                route.abort()
+            browser.close()
+
+
+def test_real_gateway_revalidates_on_api_without_transferring_bytes(materials, tmp_path):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    owner_cookie, owner_session = service.login(service.bootstrap_token)
+    password = "synthetic reader password"
+    user = identity.create_user(
+        service, owner, {"username": "conditional-reader", "display_name": "Reader", "password": password}
+    )
+    reader_cookie, _ = identity.password_login(service, user["username"], password)
+    small, large = material_bytes(12 * MIB), material_bytes(24 * MIB + 1)
+
+    def install(raw, package_id=None):
+        package = test_materials.stage(service, owner, manager, pid, aid, "prototype", raw, package_id=package_id)
+        test_materials.activate(service, owner, manager, pid, aid, [package])
+        return package
+
+    small_package = install(small)
+    frozen = manager.checkpoint(owner, pid, aid, "Old prototype", "old-prototype")
+    frozen_query = {"release_id": frozen["id"]}
+    package_path = f"/api/v3/projects/{pid}/interactive/packages/"
+    small_path = package_path + small_package["artifact_id"] + "/content"
+    upstream = []
+
+    async def measured(scope, receive, send):
+        if scope.get("path", "").startswith(package_path):
+            row = [None, 0]
+            upstream.append(row)
+
+            async def count(message):
+                if message["type"] == "http.response.start":
+                    row[0] = message["status"]
+                if message["type"] == "http.response.body":
+                    row[1] += len(message.get("body", b""))
+                await send(message)
+
+            await web.app(scope, receive, count)
+        else:
+            await web.app(scope, receive, send)
+
+    access = {
+        "Cookie": "vks_session=" + owner_cookie,
+        "X-VKS-Sites-Gateway": GATEWAY_TOKEN,
+        "X-VKS-Sites-Origin": ORIGIN,
+    }
+    cached = {**access, "X-VKS-Prototype-Cache": "revalidate", "X-VKS-Prototype-Encoding": "gzip"}
+    small_tag = f'W/"{sha256(small).hexdigest()}"'
+    with live_api(measured) as api, live_gateway(api, tmp_path) as gateway:
+        query = {"analysis_set_id": aid}
+        initial = gateway.get(small_path, params=query, headers=cached)
+        assert initial.status_code == 200, initial.text[:500]
+        assert upstream[-1] == [200, len(small)]
+        assert initial.headers["etag"] == small_tag
+        assert initial.headers["x-vks-prototype-cache"] == "revalidate"
+        assert initial.headers["x-vks-prototype-encoding"] == "gzip"
+        assert initial.headers["content-type"] == "application/gzip"
+        assert "content-encoding" not in initial.headers
+        assert decompress(initial.content) == small
+        conditional = {**cached, "If-None-Match": small_tag}
+        for _ in range(3):
+            unchanged = gateway.get(small_path, params=query, headers=conditional)
+            assert unchanged.status_code == 304
+            assert upstream[-1] == [304, 0] and unchanged.content == b""
+            assert unchanged.headers["etag"] == small_tag
+            assert unchanged.headers["cache-control"] == "no-store"
+            assert unchanged.headers["vary"] == "X-VKS-Prototype-Encoding"
+            assert unchanged.headers["content-security-policy"] == "default-src 'none'; sandbox"
+            assert unchanged.headers["x-content-type-options"] == "nosniff"
+            assert {"content-length", "content-range", "set-cookie"}.isdisjoint(unchanged.headers.keys())
+
+        blocked = gateway.get(small_path, params=query, headers={**conditional, "X-VKS-Sites-Origin": "wrong"})
+        assert blocked.status_code == 403 and "etag" not in blocked.headers
+        assert len(upstream) == 4
+        reader_headers = {**conditional, "Cookie": "vks_session=" + reader_cookie}
+        switched = gateway.get(small_path, params=frozen_query, headers=reader_headers)
+        assert switched.status_code == 404 and "etag" not in switched.headers
+        for membership, expected in [("active", 304), ("disabled", 401)]:
+            service.set_member(
+                owner,
+                pid,
+                {"user_id": user["id"], "role": "viewer", "status": membership},
+                service.get_project(owner, pid)["row_version"],
+            )
+            permission = gateway.get(small_path, params=frozen_query, headers=reader_headers)
+            assert permission.status_code == expected
+            assert permission.headers.get("etag") == (small_tag if expected == 304 else None)
+
+        ranged = gateway.get(small_path, params=query, headers={**cached, "Range": "bytes=0-1"})
+        assert ranged.status_code == 200 and ranged.content == small
+        assert {"content-range", "x-vks-prototype-cache", "x-vks-prototype-encoding"}.isdisjoint(ranged.headers.keys())
+        ranged_same = gateway.get(small_path, params=query, headers={**conditional, "Range": "bytes=0-1"})
+        assert ranged_same.status_code == 304 and not ranged_same.content
+        assert upstream[-1] == [304, 0]
+
+        large_package = install(large, package_id=small_package["package_id"])
+        large_path = package_path + large_package["artifact_id"] + "/content"
+        assert gateway.get(small_path, params=query, headers=conditional).status_code == 404
+        old = gateway.get(small_path, params=frozen_query, headers=conditional)
+        assert old.status_code == 304 and upstream[-1] == [304, 0]
+        changed = gateway.get(large_path, params=query, headers=conditional)
+        assert changed.status_code == 200 and decompress(changed.content) == large
+        assert upstream[-1] == [200, len(large)]
+        assert "x-vks-prototype-cache" not in changed.headers
+        large_tag = f'W/"{sha256(large).hexdigest()}"'
+        assert changed.headers["etag"] == large_tag
+        matching_large = gateway.get(large_path, params=query, headers={**cached, "If-None-Match": large_tag})
+        assert matching_large.status_code == 304 and upstream[-1] == [304, 0] and not matching_large.content
+
+        service.logout(owner_session)
+        logout = gateway.get(large_path, params=query, headers={**cached, "If-None-Match": large_tag})
+        assert logout.status_code == 401 and "etag" not in logout.headers
+
+
+def test_only_authorized_intact_package_gets_a_validator_and_read_audit(interactive):
+    web, service, owner, pid, aid, grant, package, _section, raw = interactive
+    url = f"/api/v3/projects/{pid}/interactive/packages/{package}/content"
+    query = {"analysis_set_id": aid}
+    auth = {"Authorization": "Bearer " + grant["token"]}
+    direct = web.get(url, params=query, headers=auth)
+    strong = f'"{sha256(raw).hexdigest()}"'
+    weak = "W/" + strong
+    assert direct.status_code == 200 and direct.content == raw and direct.headers["etag"] == weak
+    for value in [weak, strong, f'W/"other,one", , {strong}', "*"]:
+        result = web.get(url, params=query, headers={**auth, "If-None-Match": value})
+        assert result.status_code == 304 and result.content == b"" and result.headers["etag"] == weak
+        assert "content-length" not in result.headers
+    for value in ['W/"different"', f'"prefix,{strong[1:-1]},suffix"', f"garbage, {weak}"]:
+        result = web.get(url, params=query, headers={**auth, "If-None-Match": value})
+        assert result.status_code == 200 and result.content == raw
+
+    with service.db() as db:
+        artifact = db.get(Artifact, package)
+        original = service.data_dir / "objects" / artifact.object_key
+    conditional = {**auth, "If-None-Match": weak}
+    for corrupted in [raw[:-1], b"x" + raw[1:], None]:
+        if corrupted is None:
+            original.unlink()
+        else:
+            original.write_bytes(corrupted)
+        result = web.get(url, params=query, headers=conditional)
+        assert result.status_code == 409 and result.json()["error"]["code"] == "VKS_INTEGRITY_ERROR"
+        assert "etag" not in result.headers
+
+    original.write_bytes(raw)
+    with service.db() as db:
+        private = db.scalar(
+            select(Artifact).where(Artifact.project_id == pid, Artifact.relative_path == "offline/prototype.json")
+        )
+        private.sensitivity = "confidential"
+    hidden = web.get(url, params=query, headers=conditional)
+    assert hidden.status_code == 404 and "etag" not in hidden.headers
+    service.revoke_token(owner, pid, grant["id"])
+    denied = web.get(url, params=query, headers=conditional)
+    assert denied.status_code == 401 and "etag" not in denied.headers
+
+    with service.db() as db:
+        audits = list(
+            db.scalars(select(Audit).where(Audit.action == "interactive.package.read", Audit.resource_id == package))
+        )
+    assert len(audits) == 8 and all(audit.outcome == "succeeded" for audit in audits)

@@ -69,6 +69,7 @@ async def smoke_library(command, cwd, env, settings):
             {"title": "收费标准公式", "sections": [{"id": "section-7", "title": "收费标准", "content": "核对计费基数与单价"}]}
         ],
         "bindings": [{"id": "binding-1", "title": "缴费关联", "summary": "原关联", "section_ids": ["section-7"]}],
+        "chatgpt_plan": {"section_ids": ["section-7"]},
     }
     bundle = command.parent.parent
     build_info = bundle / "build-info.json"
@@ -100,6 +101,7 @@ async def smoke_library(command, cwd, env, settings):
         assert tools["analyze_vks_library"].meta["ui"]["visibility"] == ["app"]
         assert tools["vks_library_chatgpt_plan"].meta["ui"]["visibility"] == ["app"]
         assert tools["search_vks_library"].meta["ui"]["visibility"] == ["app", "model"]
+        assert tools["search_vks_library_local"].meta["ui"]["visibility"] == ["app"]
         assert "search_knowledge" not in tools and "open_vks_studio" not in tools
         uri = panel.meta["ui"]["resourceUri"]
         resource = (await client.read_resource(uri)).contents[0]

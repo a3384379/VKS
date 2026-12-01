@@ -168,3 +168,11 @@ VKS_CHROMIUM_EXECUTABLE="/Applications/Google Chrome.app/Contents/MacOS/Google C
 ```
 
 其余三组使用 `interactive-a`、`interactive-b` 和 `ui`。四组 Python 回归、`npm test` 的 88 项及 `npm run build` 共同覆盖 `make check` 的测试与生产构建。`make contracts` 已通过。原生 Codex 宿主专项另行启用并通过 1 项。冻结包与 wheel 的 SHA-256 清单校验通过。
+
+## 3.1.0-rc.14 · 左栏交给 Codex 分析
+
+2026-12-01，连接器、左栏、ChatGPT 订阅、MCP SDK 和契约专项共 37 项通过。隔离 Chromium 覆盖了宿主接收提问、未声明发送能力、宿主拒绝请求、复制回退、面板内订阅问答以及本地检索和预览。合成 SDK 夹具验证章节发送范围、旧成品库本地检索和切换成品库后的指纹校验。
+
+macOS arm64 插件完成冻结、解包及 SDK 冒烟，并已安装到本机 `vks-local`。隔离 Codex App Server 加载已安装的连接器，在无 VKS 订阅的情况下读取合成原文、返回章节链接并拒绝读取范围外章节。桌面真实模型回答和 Windows 实机待验。
+
+MCP 和契约测试整组 72 项通过、2 项跳过。前端 98 项通过，生产构建成功。全仓 `make check` 在三项 Studio 浏览器测试失败后结束，记录为 612 项通过、11 项跳过。失败涉及资料引用迁移提示、独立助手中的关联编辑以及原型功能讲解。

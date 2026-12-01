@@ -214,7 +214,7 @@ export function RAGSettings({
           </div>
           {release && (
             <p className="rag-hint">
-              当前为只读快照，可查看该版本索引状态；请回到项目当前草稿更新索引。
+              当前为只读快照，可查看该版本索引状态。回到当前资料即可更新索引。
             </p>
           )}
           <details className="rag-parameters">

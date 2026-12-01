@@ -303,7 +303,8 @@ async def test_document_image_uses_saved_attachment_route(status, media, succeed
             await bridge.document_image(*args)
 
 
-def test_library_sidebar_shows_analysis_and_loads_chapters_only_for_preview():
+@pytest.mark.parametrize("bridge", ("supported", "unavailable", "rejected"))
+def test_library_sidebar_hands_off_to_codex_and_preserves_panel_analysis(bridge):
     library_ref = "a" * 64
     file = "file:///tmp/charge-library.html"
     section = {
@@ -320,17 +321,23 @@ def test_library_sidebar_shows_analysis_and_loads_chapters_only_for_preview():
             ))
             page.goto("http://127.0.0.1:49152/")
             page.evaluate(
-                """({html, library, section}) => {
+                """({html, library, section, bridge}) => {
                   const iframe = document.querySelector("iframe");
                   window.calls = [];
+                  window.messages = [];
                   const send = (payload) => iframe.contentWindow.postMessage({jsonrpc:"2.0",...payload}, "*");
                   window.addEventListener("message", ({source, data}) => {
                     if (source !== iframe.contentWindow) return;
                     const {id, method, params} = data;
                     if (method === "ui/initialize") {
-                      send({id, result:{hostContext:{theme:"dark"}}});
+                      send({id, result:{hostContext:{theme:"dark"}, hostCapabilities:{
+                        experimental:bridge === "unavailable" ? {} : {"openai/message": {}},
+                      }}});
                     } else if (method === "ui/notifications/initialized") {
                       send({method:"ui/notifications/tool-result",params:{_meta:{"vks/library":{library}}}});
+                    } else if (method === "ui/message") {
+                      window.messages.push(params);
+                      send({id,result:bridge === "rejected" ? {isError:true} : {}});
                     } else if (method === "tools/call") {
                       window.calls.push(params);
                       let result;
@@ -342,10 +349,10 @@ def test_library_sidebar_shows_analysis_and_loads_chapters_only_for_preview():
                         case "analyze_vks_library":
                           result = {answer:"**计费依据**见章节 [1]。", sources:[{...section,number:1}]};
                           break;
-                        case "search_vks_library":
+                        case "search_vks_library_local":
                           result = [{...section,excerpt:"搜索返回的原文片段"}];
                           break;
-                        case "read_vks_library_section":
+                        case "read_vks_library_section_local":
                           result = {...section, offset:0, next_offset:null, content:"原文段落只在小窗读取。"};
                           break;
                         case "open_vks_library":
@@ -360,24 +367,40 @@ def test_library_sidebar_shows_analysis_and_loads_chapters_only_for_preview():
                 {
                     "html": sidebar_page(),
                     "library": {"library_ref": library_ref, "file_url": file, "project_name": "云收费",
-                                "version": "v24", "file_name": "v24.html"},
+                                "version": "v24", "file_name": "v24.html", "can_analyze": True},
                     "section": section,
+                    "bridge": bridge,
                 },
             )
             app = page.frame_locator('iframe[title="VKS"]')
             query = app.get_by_label("向成品库提问")
             query.fill("收费标准如何计算？")
-            analyze = app.get_by_role("button", name="AI 分析", exact=True)
-            analyze.click()
+            query.press("Enter")
+            if bridge == "supported":
+                expect(app.locator("#status")).to_have_text("已发送到 Codex 对话。")
+            else:
+                app.get_by_role("button", name="复制提问").click()
+                prompt = app.get_by_role("textbox", name="在 Codex 对话中粘贴这段提问")
+                expect(prompt).to_be_visible()
+                assert library_ref in prompt.input_value() and "收费标准如何计算？" in prompt.input_value()
+            messages = page.evaluate("window.messages")
+            assert not page.evaluate("window.calls")
+            assert len(messages) == (0 if bridge == "unavailable" else 1)
+            if messages:
+                assert messages[0]["_meta"]["openai/message"] == {"target": "new", "send": True}
+                assert library_ref in messages[0]["content"][0]["text"]
+                assert file not in messages[0]["content"][0]["text"]
+            app.get_by_text("在面板内分析 · ChatGPT 订阅", exact=True).click()
+            analyze = app.get_by_role("button", name="在面板内分析", exact=True)
             expect(app.get_by_label("订阅模型")).to_have_value("test-model")
             assert page.evaluate("!window.calls.some(c => c.name === 'analyze_vks_library')")
             app.get_by_role("checkbox", name="允许发送问题", exact=False).check()
-            query.press("Enter")
+            analyze.click()
             expect(app.locator("#status")).to_have_text("分析完成 · 使用 ChatGPT 额度")
             expect(app.locator("#results strong")).to_have_text("计费依据")
             expect(app.locator(".references")).not_to_have_attribute("open", "")
             expect(app.get_by_text("原文段落只在小窗读取。")).to_have_count(0)
-            assert page.evaluate("!window.calls.some(c => c.name === 'read_vks_library_section')")
+            assert page.evaluate("!window.calls.some(c => c.name === 'read_vks_library_section_local')")
             assert page.evaluate("window.calls.find(c => c.name === 'analyze_vks_library').arguments") == {
                 "library_ref": library_ref, "question": "收费标准如何计算？", "model": "test-model", "allow_external": True,
             }

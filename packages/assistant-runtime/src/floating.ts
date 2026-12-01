@@ -62,7 +62,8 @@ export function startFloatingGesture(
 ): () => void {
   if (event.button !== 0 || !event.isPrimary) return () => {};
   const start = node.getBoundingClientRect(),
-    pointer = event.pointerId;
+    pointer = event.pointerId,
+    originalTranslate = node.style.translate;
   let next: FloatingBox = {
       left: start.left,
       top: start.top,
@@ -71,18 +72,28 @@ export function startFloatingGesture(
     },
     moved = false,
     frame = 0,
-    ended = false,
-    shield: HTMLDivElement | undefined;
-  const paint = () => {
-    frame = 0;
+    ended = false;
+  const shield = node.ownerDocument.createElement("div");
+  shield.className = shieldClass;
+  shield.setAttribute("aria-hidden", "true");
+  node.ownerDocument.body.append(shield);
+  const applyBox = () => {
     Object.assign(node.style, {
       left: next.left + "px",
       top: next.top + "px",
-      width: next.width + "px",
-      height: next.height + "px",
       right: "auto",
       bottom: "auto",
     });
+    if (direction !== "move") {
+      node.style.width = next.width + "px";
+      node.style.height = next.height + "px";
+    }
+  };
+  const paint = () => {
+    frame = 0;
+    if (direction === "move")
+      node.style.translate = `${next.left - start.left}px ${next.top - start.top}px`;
+    else applyBox();
   };
   const move = (e: PointerEvent) => {
     if (e.pointerId !== pointer || ended) return;
@@ -92,10 +103,6 @@ export function startFloatingGesture(
     e.preventDefault();
     if (!moved) {
       moved = true;
-      shield = document.createElement("div");
-      shield.className = shieldClass;
-      shield.setAttribute("aria-hidden", "true");
-      document.body.append(shield);
       node.classList.add(activeClass);
     }
     if (direction === "move")
@@ -143,7 +150,8 @@ export function startFloatingGesture(
     window.removeEventListener("blur", finish);
     handle.removeEventListener("lostpointercapture", finish);
     if (frame) cancelAnimationFrame(frame);
-    shield?.remove();
+    shield.remove();
+    if (direction === "move" && moved) node.style.translate = originalTranslate;
     node.classList.remove(activeClass);
   };
   const release = () => {
@@ -159,7 +167,7 @@ export function startFloatingGesture(
     ended = true;
     clean();
     if (moved) {
-      paint();
+      applyBox();
       onCommit(next);
     }
     onEnd?.(moved);

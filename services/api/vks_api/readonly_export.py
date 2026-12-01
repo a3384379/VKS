@@ -22,6 +22,7 @@ from markdown_it import MarkdownIt
 from sqlalchemy import select
 
 from .connector_source import ROOT
+from .diagram_statistics import count_diagrams
 from .documents import DocumentService
 from .exports import allow_artifact, canonical, digest, document_export_choices, read_original
 from .interactive import InteractiveKnowledgeService
@@ -189,6 +190,7 @@ def projection(
                 "path": row.metadata_json.get("material_path") or s.get(Artifact, row.artifact_id).relative_path,
                 "images": images,
                 "markdown": projected["content"],
+                "diagram_count": count_diagrams(projected["content"]),
                 "partial": projected["partial"],
                 "sections": sections,
             }
@@ -353,6 +355,19 @@ def html_library(payload, *, encoded=None):
 
     template = (assets / "template.html").read_text()
     if encoded is None:
+        if any("diagram_count" not in doc for doc in payload.get("documents", ())):
+            payload = {
+                **payload,
+                "documents": [
+                    doc if "diagram_count" in doc else {
+                        **doc,
+                        "diagram_count": count_diagrams(doc.get("markdown") or "\n\n".join(
+                            section.get("content", "") for section in doc.get("sections", ())
+                        )),
+                    }
+                    for doc in payload["documents"]
+                ],
+            }
         data = canonical(payload)
         if "local_rag" in payload and len(data) > MAX_DATA_BYTES:
             raise DomainError("VKS_BUDGET_EXCEEDED", "成品库正文与向量超出插件读取限制，请缩小导出范围", 422)

@@ -87,7 +87,7 @@ def test_template_persistence_indexed_search_document_only_ai_and_update(materia
             expect(book.locator(".document-reader").get_by_role("heading", name="Overview", level=1, exact=True)).to_be_visible()
             expect(book.locator(".hb-article strong").get_by_text("Source emphasis.", exact=True)).to_be_visible()
             assert any("/document-presentation/search" in request.url for request in requests)
-            book.get_by_role("button", name="总览", exact=True).click()
+            page.locator(".contextbar").get_by_role("button", name="总览", exact=True).click()
             expect(book.locator(".hb-cover")).to_be_visible()
             book.get_by_role("button", name="向手册 AI 提问", exact=True).click()
             panel = page.frame_locator('iframe[title="知识手册 AI 助手"]')

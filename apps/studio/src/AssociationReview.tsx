@@ -324,8 +324,20 @@ export function AssociationReview({
     setReading(true);
     void request<AssociationPreview>(`${base}/previews/${currentPreview}`)
       .then((value) => {
-        if (!cancelled && active.current)
+        if (!cancelled && active.current) {
           setPreview({ id: currentPreview, value });
+          if (!value.can_confirm && current?.preview_id === currentPreview) {
+            const blocked: ReviewRow = {
+              ...current,
+              status: "insufficient",
+              can_confirm: false,
+              preview_id: undefined,
+              display_id: currentPreview,
+            };
+            localPreviews.current.set(currentPreview, value);
+            setOverrides((previous) => ({ ...previous, [blocked.item_id]: blocked }));
+          }
+        }
       })
       .catch((cause) => {
         if (!cancelled && active.current) setError(cause.message);

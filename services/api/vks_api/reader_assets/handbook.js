@@ -232,10 +232,11 @@
         (total, pack) => total + pack.categories.length,
         0,
       );
+      const diagramCount = documents.reduce((total, doc) => total + (doc.diagram_count ?? 0), 0);
       for (const [value, label] of [
         [documents.length, "篇完整文档"],
         [categoriesCount, "个专题分类"],
-        [packList.length, "个资料包"],
+        [diagramCount, "幅图表"],
       ]) {
         const stat = element("div");
         stat.append(element("strong", "", value), element("span", "", label));

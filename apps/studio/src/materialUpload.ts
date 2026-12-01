@@ -1,5 +1,5 @@
 import { ApiError, api, mutation, sha256 } from "../../web/src/api";
-import { hostedStudio } from "./runtime";
+import { hostedStudio } from "./prototypeCache";
 
 const uploadRetryDelays = [2000, 5000, 10000, 15000];
 const uploadConnectionFailures = new Set([408, 502, 503, 504, 520, 521, 522, 523, 524]);

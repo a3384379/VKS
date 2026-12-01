@@ -548,13 +548,15 @@ class Service:
         trace_allowed = self._can(s, actor, pid, "trace:read")
         visible = []
         for source in sources:
-            rows = list(
-                s.scalars(
-                    select(Artifact).where(
-                        Artifact.project_id == pid, Artifact.snapshot_id == source.get("source_snapshot_id")
-                    )
-                )
+            scope = (
+                Artifact.project_id == pid,
+                Artifact.snapshot_id == source.get("source_snapshot_id"),
             )
+            if source_allowed and trace_allowed:
+                if s.scalar(select(Artifact.id).where(*scope).limit(1)) is not None:
+                    visible.append(source)
+                continue
+            rows = list(s.scalars(select(Artifact).where(*scope)))
             if not rows:
                 continue
             if not source_allowed and any(
@@ -1541,7 +1543,9 @@ class Service:
         )
 
     def find_entity_project(self, actor, eid):
-        with self.db() as s:
+        from .reading import ReadingService
+
+        with ReadingService(self).db() as s:
             e = s.get(Entity, eid)
             if not e:
                 r = s.get(Revision, eid)

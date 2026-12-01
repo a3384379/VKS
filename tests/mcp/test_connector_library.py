@@ -139,7 +139,7 @@ async def test_default_library_search_never_uses_cloud(tmp_path, monkeypatch):
     server = library_mcp.create_library_server(store, "test", remote)
     async with create_connected_server_and_client_session(server, raise_exceptions=True) as client:
         args = {"library_ref": store.select(path).ref, "query": "如何平均分配公共用电"}
-        result = (await client.call_tool("search_vks_library", args)).structuredContent
+        result = (await client.call_tool(library_mcp.LOCAL_SEARCH, args)).structuredContent
         assert result["retrieval"] == {"requested": "auto", "used": "hybrid", "fallback": None, "vector_source": "local"}
         assert result["data"][0]["section_id"] == "monthly-card"
         assert not remote.calls
@@ -149,15 +149,15 @@ async def test_default_library_search_never_uses_cloud(tmp_path, monkeypatch):
 
         monkeypatch.setattr(library_mcp, "local_query", broken_model)
         args["query"] = "收费标准公式 单价"
-        result = (await client.call_tool("search_vks_library", args)).structuredContent
+        result = (await client.call_tool(library_mcp.LOCAL_SEARCH, args)).structuredContent
         assert result["retrieval"]["fallback"] == "local_model_unavailable"
         assert result["data"][0]["section_id"] == "charge-formula" and not remote.calls
 
         write_library(path, "v19", vectors=True)
         args["library_ref"] = store.select(path).ref
-        result = (await client.call_tool("search_vks_library", args)).structuredContent
+        result = (await client.call_tool(library_mcp.LOCAL_SEARCH, args)).structuredContent
         assert result["retrieval"]["fallback"] == "no_local_index" and not remote.calls
-        result = (await client.call_tool("search_vks_library", {**args, "retrieval_mode": "hybrid"})).structuredContent
+        result = (await client.call_tool(library_mcp.LOCAL_SEARCH, {**args, "retrieval_mode": "hybrid"})).structuredContent
         assert result["retrieval"]["vector_source"] == "cloud" and len(remote.calls) == 1
 
 

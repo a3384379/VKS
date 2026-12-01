@@ -60,6 +60,8 @@
     #results { display: grid; gap: 10px; }
     article h2 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
     #offline-search { background: var(--surface); color: var(--accent); }
+    #codex-fallback { margin-top: .7rem; }
+    #codex-prompt { display: block; width: 100%; min-height: 5rem; margin-top: .4rem; }
     #plan-settings { margin-top: .7rem; }
     #plan-settings summary, .references summary { cursor: pointer; }
     #plan-settings .search { align-items: center; }
@@ -149,8 +151,13 @@
       <button id="submit" type="button" disabled>搜索</button>
       <button id="offline-search" type="button" hidden disabled>本地检索</button>
     </div>
+    <div id="codex-fallback" hidden>
+      <button id="copy-question" type="button">复制提问</button>
+      <label id="codex-prompt-label" for="codex-prompt" hidden>在 Codex 对话中粘贴这段提问</label>
+      <textarea id="codex-prompt" rows="4" readonly hidden></textarea>
+    </div>
     <details id="plan-settings" hidden>
-      <summary>ChatGPT 订阅设置</summary>
+      <summary>在面板内分析 · ChatGPT 订阅</summary>
       <p id="plan-status" role="status"></p>
       <div class="search">
         <button id="plan-connect" type="button" hidden>使用 ChatGPT 登录</button>
@@ -159,6 +166,7 @@
       </div>
       <label id="plan-model-label" hidden>订阅模型 <select id="plan-model"></select></label>
       <label id="plan-consent-label" hidden><input type="checkbox" id="plan-consent"> 允许发送问题和必要的原文章节片段给 OpenAI</label>
+      <button id="plan-analyze" type="button" disabled>在面板内分析</button>
     </details>
     <details id="embedding-settings" hidden>
       <summary>云端向量检索（可选）</summary>
@@ -204,7 +212,10 @@
   const chapterPreview = byId("chapter-preview");
   const chapterBody = byId("chapter-body");
   const offlineSearch = byId("offline-search");
+  const codexFallback = byId("codex-fallback");
+  const codexPrompt = byId("codex-prompt");
   const planSettings = byId("plan-settings");
+  const planAnalyze = byId("plan-analyze");
   const planModel = byId("plan-model");
   const planConsent = byId("plan-consent");
   const rasterTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
@@ -217,6 +228,7 @@
   let navigationRequest = 0;
   let planState;
   let planRevision = 0;
+  let canOpenCodexChat = false;
 
   function post(message) {
     window.parent.postMessage({jsonrpc: "2.0", ...message}, "*");
@@ -324,6 +336,7 @@
     chapterPreview.close();
     results.replaceChildren();
     status.textContent = "";
+    hideCodexFallback();
     navigation.hidden = true;
     scope = data.library;
     const index = scope?.vector_index;
@@ -342,13 +355,15 @@
     scopeLabel.textContent = scope
       ? `${scope.project_name} · ${scope.version} · ${scope.file_name}${localIndex ? " · 本地向量" : ""}`
       : data.message || "请选择本机 VKS 只读成品库 HTML。";
-    query.disabled = submit.disabled = !scope;
-    submit.textContent = "AI 分析";
+    query.disabled = !scope;
+    submit.textContent = "交给 Codex 分析";
     offlineSearch.hidden = false;
-    offlineSearch.disabled = !scope;
     offlineSearch.textContent = "本地检索";
+    setBusy(false);
+    if (scope && !scope.can_analyze) {
+      status.textContent = "此成品库没有获准分析的章节。可本地检索，或在 Studio 重新导出。";
+    }
     resetPlan();
-    if (scope) void updatePlan();
     studio.textContent = "打开成品库";
     studio.hidden = !scope || !navigationLink(studio, scope.file_url, {library_ref: scope.library_ref});
   }
@@ -408,7 +423,9 @@
   }
 
   planSettings.addEventListener("toggle", () => {
-    if (planSettings.open && planState?.connected && planState.can_ask && !planModel.options.length) void updatePlan("models");
+    if (!planSettings.open) return;
+    if (!planState) void updatePlan();
+    else if (planState.connected && planState.can_ask && !planModel.options.length) void updatePlan("models");
   });
   byId("plan-connect").addEventListener("click", (event) => {
     if (event.isTrusted) void updatePlan("connect");
@@ -467,6 +484,7 @@
     libraryMode = false;
     ++planRevision;
     planSettings.hidden = offlineSearch.hidden = true;
+    hideCodexFallback();
     byId("embedding-settings").hidden = true;
     byId("project-label").hidden = project.hidden = false;
     submit.textContent = "搜索";
@@ -525,7 +543,7 @@
       const chunks = [];
       let offset = 0;
       for (let index = 0; index < 8 && ticket === request; index++) {
-        const page = await callTool("read_vks_library_section", {...locator, offset, max_chars: 8000});
+        const page = await callTool("read_vks_library_section_local", {...locator, offset, max_chars: 8000});
         if (page.section_id !== locator.section_id || page.offset !== offset || typeof page.content !== "string") throw new Error();
         chunks.push(page.content);
         if (page.next_offset === null) return chunks.join("");
@@ -700,12 +718,78 @@
   }
 
   function setBusy(busy) {
-    submit.disabled = offlineSearch.disabled = busy || !scope;
+    offlineSearch.disabled = busy || !scope;
+    submit.disabled = busy || !scope || libraryMode && !scope.can_analyze;
+    planAnalyze.disabled = busy || !scope?.can_analyze;
   }
+
+  function hideCodexFallback() {
+    codexFallback.hidden = true;
+    codexPrompt.hidden = byId("codex-prompt-label").hidden = true;
+    codexPrompt.value = "";
+  }
+
+  function codexQuestion(libraryRef, question) {
+    return [
+      `请用 VKS 成品库（library_ref: ${libraryRef}）分析下列问题。`,
+      "使用该指纹检索和回读允许分析的原文章节，给出结论与工具返回的原文章节引用。成品库切换时请提示我重新提问。",
+      "",
+      question,
+    ].join("\n");
+  }
+
+  async function sendToCodex() {
+    const question = query.value.trim();
+    if (!question || submit.disabled) return;
+    hideCodexFallback();
+    const prompt = codexQuestion(scope.library_ref, question);
+    const currentScope = scope;
+    if (canOpenCodexChat) {
+      setBusy(true);
+      status.textContent = "正在打开 Codex 对话…";
+      try {
+        const result = await rpc("ui/message", {
+          role: "user",
+          content: [{type: "text", text: prompt}],
+          _meta: {"openai/message": {target: "new", send: true}},
+        });
+        if (result?.isError) throw new Error();
+        if (scope === currentScope) status.textContent = "已发送到 Codex 对话。";
+        return;
+      } catch {
+        if (scope !== currentScope) return;
+      } finally {
+        if (scope === currentScope) setBusy(false);
+      }
+    }
+    if (query.value.trim() !== question) {
+      status.textContent = "未能确认发送，请重新提交当前问题。";
+      return;
+    }
+    codexPrompt.value = prompt;
+    codexFallback.hidden = false;
+    status.textContent = "可复制提问并粘贴到 Codex 对话。";
+  }
+
+  byId("copy-question").addEventListener("click", async (event) => {
+    if (!event.isTrusted || !codexPrompt.value) return;
+    const prompt = codexPrompt.value;
+    try {
+      await navigator.clipboard.writeText(prompt);
+      if (codexPrompt.value === prompt) status.textContent = "提问已复制，请粘贴到 Codex 对话。";
+    } catch {
+      if (codexPrompt.value !== prompt) return;
+      codexPrompt.hidden = byId("codex-prompt-label").hidden = false;
+      codexPrompt.focus();
+      codexPrompt.select();
+      status.textContent = "已选中提问，请复制后粘贴到 Codex 对话。";
+    }
+  });
 
   async function analyze() {
     const question = query.value.trim();
-    if (!scope || !question || submit.disabled) return;
+    if (!scope || !question || planAnalyze.disabled) return;
+    hideCodexFallback();
     if (!planState?.can_ask || !planState.connected || !planModel.value || !planConsent.checked) {
       planSettings.open = true;
       status.textContent = planState?.can_ask === false ? "当前成品库可使用本地检索。"
@@ -734,14 +818,15 @@
   project.addEventListener("change", selectProject);
   async function search() {
     const term = query.value.trim();
-    if (!scope || !term || submit.disabled) return;
+    if (!scope || !term || (libraryMode ? offlineSearch.disabled : submit.disabled)) return;
+    hideCodexFallback();
     const ticket = ++request;
     setBusy(true);
     status.textContent = "正在检索…";
     results.replaceChildren();
     try {
       const libraryRef = scope.library_ref;
-      const libraryResult = libraryMode ? await callToolResult("search_vks_library", {
+      const libraryResult = libraryMode ? await callToolResult("search_vks_library_local", {
         library_ref: libraryRef, query: term, limit: 8,
         retrieval_mode: byId("cloud-search").checked ? "hybrid" : "auto",
       }) : null;
@@ -794,10 +879,12 @@
     }
   }
   function submitQuery(event) {
-    if (event.isTrusted) void (libraryMode ? analyze() : search());
+    if (event.isTrusted) void (libraryMode && scope?.can_analyze ? sendToCodex() : search());
   }
   submit.addEventListener("click", submitQuery);
   offlineSearch.addEventListener("click", (event) => { if (event.isTrusted) void search(); });
+  planAnalyze.addEventListener("click", (event) => { if (event.isTrusted) void analyze(); });
+  query.addEventListener("input", hideCodexFallback);
   query.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.isComposing) submitQuery(event);
   });
@@ -807,6 +894,7 @@
     appInfo: {name: "VKS", version: "3.1"},
     appCapabilities: {},
   }).then((response) => {
+    canOpenCodexChat = Object.hasOwn(response.hostCapabilities?.experimental ?? {}, "openai/message");
     if (response.hostContext?.theme) document.documentElement.dataset.theme = response.hostContext.theme;
     post({method: "ui/notifications/initialized", params: {}});
   }).catch((error) => {

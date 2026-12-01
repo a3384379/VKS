@@ -12,6 +12,7 @@ from sqlalchemy import or_, select
 
 from .ai_gateway import ModelPolicy, ModelUsage
 from .association_limits import request_concurrency
+from .association_text import DETAIL_LOSS_PREFIX
 from .bulk_association import BulkAssociationService, target_id
 from .chatgpt_plan import require_api_key_batch
 from .interactive_ai import InteractiveAssistant, ReassociationEdit, ReassociationInput
@@ -419,6 +420,8 @@ class ReassociationBatchService:
                     if restricted
                     else "本项预览未完成，可修改方向后重试。",
                 }
+            elif status == "insufficient" and outcome.get("detail_loss"):
+                row["error"] = {"code": "VKS_INVALID_EVIDENCE", "message": outcome["detail_loss"]}
             rows.append(row)
         # The total only covers currently authorized target metadata; generated
         # full-text permissions are checked again when its card is opened.
@@ -480,9 +483,11 @@ def run_reassociation_batch(service, jid):
         form = ReassociationInput.model_validate({**item["form"], "batch_id": jid, "item_id": item["item_id"]})
         try:
             answer = engine.reassociate(actor, pid, form, preview=True, validate_scope=fence)
+            detail_loss = next((note for note in answer.get("unknowns", []) if note.startswith(DETAIL_LOSS_PREFIX)), None)
             return {
                 "status": "generated" if answer.get("can_confirm") else "insufficient",
                 "preview_id": answer.get("preview_id"),
+                **({"detail_loss": detail_loss} if not answer.get("can_confirm") and detail_loss else {}),
             }
         except DomainError as error:
             if error.code in {"VKS_CANCELLED", "VKS_UNAUTHENTICATED", "VKS_FORBIDDEN", "VKS_VERSION_CONFLICT"}:

@@ -7,6 +7,7 @@ export class DetachedAssistantWindow {
   private watch = 0;
   private abandoned = false;
   private opening: Promise<boolean> | null = null;
+  private stopStyleSync: (() => void) | undefined;
   private epoch = 0;
   private disposed = false;
   private ownerLeaving = () => this.disconnect();
@@ -109,9 +110,10 @@ export class DetachedAssistantWindow {
     doc.documentElement.dataset.vksWindowMode = compact
       ? "compact"
       : "standard";
-    for (const sheet of document.querySelectorAll(
-      'style,link[rel="stylesheet"]',
-    )) {
+    const copiedSheets = new WeakSet<Element>();
+    const copySheet = (sheet: Element) => {
+      if (copiedSheets.has(sheet)) return;
+      copiedSheets.add(sheet);
       // A new about:blank window can fail to fetch crossOrigin stylesheets.
       // Reuse the already loaded, trusted app CSS instead of racing a refetch.
       if (sheet instanceof HTMLLinkElement && sheet.sheet) {
@@ -131,7 +133,7 @@ export class DetachedAssistantWindow {
               },
             );
           doc.head.append(copy);
-          continue;
+          return;
         } catch {
           // External sheets without readable CSS rules retain their normal link.
         }
@@ -140,7 +142,31 @@ export class DetachedAssistantWindow {
       if (sheet instanceof HTMLLinkElement)
         (clone as HTMLLinkElement).href = sheet.href;
       doc.head.append(clone);
-    }
+    };
+    const selector = 'style,link[rel="stylesheet"]';
+    document.head.querySelectorAll(selector).forEach(copySheet);
+    // A renderer such as KaTeX can first load after the assistant is detached.
+    const listener = new AbortController();
+    const styles = new MutationObserver((records) => {
+      for (const record of records)
+        for (const node of record.addedNodes) {
+          if (!(node instanceof Element) || !node.matches(selector)) continue;
+          if (node instanceof HTMLLinkElement && !node.sheet) {
+            node.addEventListener("load", () => copySheet(node), {
+              once: true,
+              signal: listener.signal,
+            });
+          } else {
+            copySheet(node);
+          }
+        }
+    });
+    styles.observe(document.head, { childList: true });
+    const stopStyleSync = () => {
+      styles.disconnect();
+      listener.abort();
+    };
+    this.stopStyleSync = stopStyleSync;
     const style = doc.createElement("style");
     style.textContent = `html,body{margin:0;width:100%;height:100%;overflow:hidden}body{font-family:system-ui;background:white;color:#233d32}.vks-detached-bar{height:40px;box-sizing:border-box;display:flex;align-items:center;gap:12px;padding:5px 12px;border-bottom:1px solid #dce6df;background:#f5f9f6;font-size:12px}.vks-detached-bar button{margin-left:auto;padding:4px 10px;border:1px solid #ccdcd2;border-radius:6px;background:white;color:#285641;cursor:pointer}.vks-detached-status{padding:10px;background:#fff4df;color:#715326;font-size:13px}.vks-detached-mount{position:absolute;inset:40px 0 0;min-width:0;overflow:hidden}.vks-detached-mount[hidden]{display:none}.vks-detached-mount>.knowledge-window,.vks-detached-mount>.assistant{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;max-width:none!important;max-height:none!important;border:0!important;border-radius:0!important;box-shadow:none!important;margin:0!important}.vks-detached-mount>iframe{display:block;border:0;width:100%;height:100%}.knowledge-resize,.assistant-resize,.document-ai-resize,.document-ai-drag,.assistant-detach-open{display:none!important}.vks-detached-mount .knowledge-header,.vks-detached-mount .assistant-head{cursor:default}.vks-detached-disconnected .vks-detached-mount{top:110px}`;
     doc.head.append(style);
@@ -179,7 +205,9 @@ export class DetachedAssistantWindow {
     popup.addEventListener("resize", remember);
     remember();
     const closed = () => {
+      stopStyleSync();
       if (this.window !== popup || this.abandoned) return;
+      this.stopStyleSync = undefined;
       clearInterval(this.watch);
       remember();
       this.returning.forEach((callback) => callback());
@@ -203,6 +231,8 @@ export class DetachedAssistantWindow {
   }
   attach() {
     this.epoch++;
+    this.stopStyleSync?.();
+    this.stopStyleSync = undefined;
     const popup = this.window;
     if (!popup) return;
     clearInterval(this.watch);
@@ -228,6 +258,8 @@ export class DetachedAssistantWindow {
   }
   disconnect() {
     if (this.abandoned) return;
+    this.stopStyleSync?.();
+    this.stopStyleSync = undefined;
     this.epoch++;
     this.abandoned = true;
     const popup = this.window;

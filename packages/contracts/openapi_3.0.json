@@ -5621,6 +5621,77 @@
         }
       }
     },
+    "/api/v3/projects/{pid}/document-presentation/overview": {
+      "get": {
+        "summary": "Overview",
+        "operationId": "overview_api_v3_projects__pid__document_presentation_overview_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Analysis Set Id"
+            }
+          },
+          {
+            "name": "release_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Release Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_PresentationOverview_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v3/projects/{pid}/document-presentation/search": {
       "post": {
         "summary": "Search",
@@ -11654,6 +11725,26 @@
         ],
         "title": "PresentationOutput"
       },
+      "PresentationOverview": {
+        "properties": {
+          "selection_version": {
+            "type": "integer",
+            "title": "Selection Version"
+          },
+          "diagram_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Diagram Count"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "selection_version",
+          "diagram_count"
+        ],
+        "title": "PresentationOverview"
+      },
       "PresentationSearchInput": {
         "properties": {
           "analysis_set_id": {
@@ -12909,6 +13000,24 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[PresentationOutput]"
+      },
+      "PrototypeEnvelope_PresentationOverview_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PresentationOverview"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[PresentationOverview]"
       },
       "PrototypeEnvelope_PreviewPageList_": {
         "properties": {

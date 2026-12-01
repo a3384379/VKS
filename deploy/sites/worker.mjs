@@ -1,6 +1,5 @@
 const WRITE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 const ASSET = /^\/assets\/[A-Za-z0-9_.-]+$/;
-const VERSIONED_RUNTIME = /^\/assets\/vks-(?:document-assistant-(?:shell-[a-f0-9]{16}\.html\.gz|mermaid-[a-f0-9]{16}\.js)|diagram-(?:mermaid|plantuml)-[a-f0-9]{16}\.js)$/;
 const API = /^\/api\/v(?:1|3)\/[A-Za-z0-9_./-]+$/;
 const PROTOTYPE_CONTENT = /^\/api\/v3\/projects\/[a-z0-9_-]+\/interactive\/packages\/[a-z0-9_-]+\/content$/i;
 const UPLOAD_SESSION = /^\/api\/v1\/projects\/([a-z0-9_-]+)\/upload-sessions$/i;
@@ -42,7 +41,7 @@ function localPreview(url, env) {
   return env.VKS_LOCAL_PREVIEW === "1" && url.origin === "http://127.0.0.1:5293";
 }
 
-function withSiteHeaders(response, path, api) {
+function withSiteHeaders(response, path, api, knownAsset = false) {
   const headers = new Headers(response.headers);
   // Preserve only the VKS session, and bind it to the Site's HTTPS origin.
   const cookie = headers.get("Set-Cookie");
@@ -51,7 +50,7 @@ function withSiteHeaders(response, path, api) {
     const session = cookie.replace(/;\s*Domain=[^;]+/gi, "");
     headers.set("Set-Cookie", /;\s*Secure(?:;|$)/i.test(session) ? session : session + "; Secure");
   }
-  headers.set("Cache-Control", response.ok && VERSIONED_RUNTIME.test(path)
+  headers.set("Cache-Control", (response.ok || response.status === 304) && knownAsset
     ? "private, max-age=31536000, immutable"
     : "no-store");
   if (ASSET.test(path)) headers.set("Access-Control-Allow-Origin", "*");
@@ -141,36 +140,41 @@ async function upstream(request, env, url, api, mcp) {
   }
 }
 
-export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-    const method = request.method;
-    const reading = method === "GET" || method === "HEAD";
-    const api = isStudioApi(url.pathname, method);
-    if (url.pathname === siteMcpPath || url.pathname === directMcpPath) {
-      if (method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST", "Cache-Control": "no-store" } });
-      const origin = request.headers.get("Origin");
-      if (origin && origin !== url.origin) {
-        return problem(403, "VKS_SITE_ORIGIN_DENIED", "跨来源写请求被拒绝");
-      }
-      return upstream(request, env, url, false, url.pathname === siteMcpPath ? "site" : "direct");
+async function serveStudio(request, env, versionedAssets) {
+  const url = new URL(request.url);
+  const method = request.method;
+  const reading = method === "GET" || method === "HEAD";
+  const api = isStudioApi(url.pathname, method);
+  if (url.pathname === siteMcpPath || url.pathname === directMcpPath) {
+    if (method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST", "Cache-Control": "no-store" } });
+    const origin = request.headers.get("Origin");
+    if (origin && origin !== url.origin) {
+      return problem(403, "VKS_SITE_ORIGIN_DENIED", "跨来源写请求被拒绝");
     }
-    if (!request.headers.get("oai-authenticated-user-id") && !localPreview(url, env)) {
-      return problem(401, "VKS_SITE_SIGN_IN_REQUIRED", "请用站点所有者的 ChatGPT 账号登录");
+    return upstream(request, env, url, false, url.pathname === siteMcpPath ? "site" : "direct");
+  }
+  if (!request.headers.get("oai-authenticated-user-id") && !localPreview(url, env)) {
+    return problem(401, "VKS_SITE_SIGN_IN_REQUIRED", "请用站点所有者的 ChatGPT 账号登录");
+  }
+  if (api && (reading || WRITE_METHODS.has(method))) {
+    if (!reading && request.headers.get("Origin") !== url.origin) {
+      return problem(403, "VKS_SITE_ORIGIN_DENIED", "跨来源写请求被拒绝");
     }
-    if (api && (reading || WRITE_METHODS.has(method))) {
-      if (!reading && request.headers.get("Origin") !== url.origin) {
-        return problem(403, "VKS_SITE_ORIGIN_DENIED", "跨来源写请求被拒绝");
-      }
-      return upstream(request, env, url, true);
+    return upstream(request, env, url, true);
+  }
+  if (reading && isStudioAsset(url.pathname)) {
+    if (env.ASSETS) {
+      const response = await env.ASSETS.fetch(request);
+      return withSiteHeaders(response, url.pathname, false, versionedAssets.has(url.pathname));
     }
-    if (reading && isStudioAsset(url.pathname)) {
-      if (env.ASSETS) {
-        const response = await env.ASSETS.fetch(request);
-        return withSiteHeaders(response, url.pathname, false);
-      }
-      return upstream(request, env, url, false);
-    }
-    return problem(404, "VKS_SITE_NOT_FOUND", "未找到此页面或接口");
-  },
-};
+    return upstream(request, env, url, false);
+  }
+  return problem(404, "VKS_SITE_NOT_FOUND", "未找到此页面或接口");
+}
+
+export function createStudioWorker(versionedAssets = []) {
+  const assets = new Set(versionedAssets.filter((path) => ASSET.test(path)));
+  return { fetch: (request, env) => serveStudio(request, env, assets) };
+}
+
+export default createStudioWorker();

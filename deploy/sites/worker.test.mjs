@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import worker from "./worker.mjs";
+import worker, { createStudioWorker } from "./worker.mjs";
 
 const site = "https://studio.chatgpt.site";
 const user = { "oai-authenticated-user-id": "site-owner" };
@@ -67,25 +67,42 @@ test("serves client assets with diagram CORS and without gateway credentials", a
   assert.equal(await result.text(), "frame");
 });
 
-test("allows private browser caching only for a successful versioned assistant asset", async () => {
-  const path = "/assets/vks-document-assistant-shell-0123456789abcdef.html.gz";
-  const request = new Request(site + path, { headers: user });
-  const ok = await worker.fetch(request, {
-    ASSETS: { fetch: async () => new Response("shell") },
-  });
-  assert.equal(ok.headers.get("cache-control"), "private, max-age=31536000, immutable");
-  const missing = await worker.fetch(request, {
+test("caches only listed build assets and retains no-store on HTML and errors", async () => {
+  const assistant = "/assets/vks-document-assistant-shell-0123456789abcdef.html.gz";
+  const app = "/assets/workspace-abcde_f1.js";
+  const staged = createStudioWorker([assistant, app, "/index.html"]);
+  const env = { ASSETS: { fetch: async () => new Response("asset") } };
+  for (const path of [assistant, app]) {
+    const result = await staged.fetch(new Request(site + path, { headers: user }), env);
+    assert.equal(result.headers.get("cache-control"), "private, max-age=31536000, immutable");
+    assert.equal(result.headers.get("access-control-allow-origin"), "*");
+  }
+  for (const path of ["/assets/unknown-abcde_f1.js", "/", "/index.html", "/diagram-frame.html"]) {
+    const result = await staged.fetch(new Request(site + path, { headers: user }), env);
+    assert.equal(result.headers.get("cache-control"), "no-store");
+  }
+  const request = new Request(site + assistant, { headers: user });
+  const missing = await staged.fetch(request, {
     ASSETS: { fetch: async () => new Response(null, { status: 404 }) },
   });
   assert.equal(missing.headers.get("cache-control"), "no-store");
+  const unchanged = await staged.fetch(request, {
+    ASSETS: { fetch: async () => new Response(null, { status: 304, headers: { ETag: '"test"' } }) },
+  });
+  assert.equal(unchanged.body, null);
+  assert.equal(unchanged.headers.get("etag"), '"test"');
+  assert.equal(unchanged.headers.get("cache-control"), "private, max-age=31536000, immutable");
 });
 
 test("requires Site identity for the bundled diagram engine", async () => {
-  const url = site + "/assets/vks-diagram-mermaid-0123456789abcdef.js";
+  const path = "/assets/vks-diagram-mermaid-0123456789abcdef.js";
+  const url = site + path;
+  const staged = createStudioWorker([path]);
   const env = { ASSETS: { fetch: async () => new Response("engine") } };
-  const blocked = await worker.fetch(new Request(url, { headers: { Origin: "null" } }), env);
+  const blocked = await staged.fetch(new Request(url, { headers: { Origin: "null" } }), env);
   assert.equal(blocked.status, 401);
-  const ok = await worker.fetch(new Request(url, { headers: user }), env);
+  assert.equal(blocked.headers.get("cache-control"), "no-store");
+  const ok = await staged.fetch(new Request(url, { headers: user }), env);
   assert.equal(ok.status, 200);
   assert.equal(ok.headers.get("cache-control"), "private, max-age=31536000, immutable");
 });

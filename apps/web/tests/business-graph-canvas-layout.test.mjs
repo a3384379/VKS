@@ -146,8 +146,8 @@ test("only draws reachable visible steps and evidence-filtered downstream nodes"
 });
 
 test("keeps long node labels in aligned rows and stacks downstream reports alongside data", () => {
-  const longTitle = "复核原始巡检记录、重新计算异常数量并记录本次处理明细和相关统计指标";
-  const longModule = "设备巡检异常记录汇总报表以及任务处理进度查询";
+  const longTitle = "核销原账单、重新计算未收费用并记录本次实收明细和相关统计指标";
+  const longModule = "应收实收未收统计报表以及物业收费日结查询";
   const scene = {
     key: "scan",
     start_step: "start",
@@ -195,7 +195,7 @@ test("keeps long node labels in aligned rows and stacks downstream reports along
 });
 
 test("wraps CJK descriptions and long ASCII tokens without discarding characters", () => {
-  const text = "提交后断网、关窗或页面无法判断结果时，沿同一条记录回查";
+  const text = "扫码后断网、关窗或页面无法判断结果时，沿同一笔原单回查";
   const lines = canvasWrappedLines(text, 118, 12);
   assert.ok(lines.length >= 3);
   assert.equal(lines.join(""), text);

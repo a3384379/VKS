@@ -172,7 +172,7 @@ def root(s, pid, rid):
 
 
 def readable(service, s, actor, pid, row):
-    from .reading import chunks
+    from .reading import ReadingService, chunks
 
     members = row.metadata_json[ROOT].get("members", [])
     complete = service._can(s, actor, pid, "source:read") and service._can(s, actor, pid, "trace:read")
@@ -194,6 +194,28 @@ def readable(service, s, actor, pid, row):
                 if owner == pid
             )
         result = found == set(members)
+    elif s.info.get("vks_read_only"):
+        revisions = s.info.setdefault("vks_prefetched", {})
+        missing = [rid for rid in dict.fromkeys(members) if (Revision, rid) not in revisions]
+        reader = ReadingService(service)
+        for batch in chunks(missing):
+            rows = s.scalars(
+                select(Revision)
+                .where(Revision.id.in_(batch))
+                .options(
+                    load_only(
+                        Revision.id,
+                        Revision.project_id,
+                        Revision.entity_id,
+                        Revision.artifact_id,
+                        Revision.metadata_json,
+                        Revision.content_sha256,
+                    )
+                )
+            )
+            # These facts also serve complete_selection and later navigation checks.
+            reader.preload(s, rows)
+        result = all(service._visible_revision(s, actor, pid, revisions.get((Revision, rid))) for rid in members)
     else:
         result = all(
             (r := s.get(Revision, rid)) and r.project_id == pid and service._visible_revision(s, actor, pid, r)

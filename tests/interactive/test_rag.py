@@ -4,9 +4,11 @@ import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+from sqlalchemy import select
 from vks_api import ai_gateway
 from vks_api.interactive_ai import AssistanceInput, InteractiveAssistant
-from vks_api.vector_rag import RagSettings
+from vks_api.vector_rag import RagSettings, VectorRag
 
 from tests.interactive import test_assistant, test_knowledge
 from tests.interactive.test_knowledge import root
@@ -37,6 +39,30 @@ def test_local_retrieval_works_without_model_and_never_calls_provider(interactiv
     assert not web.get(
         root(pid) + "/bindings", params={"analysis_set_id": aid}, headers=_headers(grant, 0, "r")
     ).json()["data"]
+
+
+@pytest.mark.parametrize("ready", [True, False])
+def test_selected_codex_plan_uses_local_lookup_even_when_disconnected(assistant, monkeypatch, ready):
+    (web, service, _, pid, _, grant, _, _, _), body, calls = assistant
+    with service.db() as db:
+        policy = db.scalar(select(ai_gateway.ModelPolicy).where(ai_gateway.ModelPolicy.project_id == pid))
+        policy.settings = {**policy.settings, "enabled": not ready}
+
+    monkeypatch.setattr("vks_api.chatgpt_plan.studio_plan_readiness", lambda *args: (True, ready))
+
+    def unexpected_embeddings(*args):
+        raise AssertionError("the selected Codex plan looked up API Key embeddings")
+
+    monkeypatch.setattr(VectorRag, "available", unexpected_embeddings)
+    monkeypatch.setattr(VectorRag, "hybrid", unexpected_embeddings)
+    for route in ("related", "semantic"):
+        response = web.post(root(pid) + f"/{route}", json=body, headers=_headers(grant, 0, route))
+        assert response.status_code == 200, response.text
+        value = response.json()["data"]
+        assert value["sections"] and value["retrieval"] == "keyword"
+        assert value["model_available"] is ready
+        assert value["vector_available"] is False
+    assert not calls
 
 
 def test_dense_vectors_recall_without_keyword_match_and_persist(assistant, monkeypatch):

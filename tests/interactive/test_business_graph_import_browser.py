@@ -26,8 +26,8 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
         "menus": [{"graph_key": "example", "source_release_id": release, "menu": source["menu"]}],
     })
     graph, pending = test_business_graph_supplements.current_gap(pilot, "Visible question")
-    answer = "同步成功后按原任务记录回写对应批次的完成数量。"
-    missing = "仍缺同步结果回写的触发时点和目标字段。"
+    answer = "收费成功后按原缴费记录回写对应账单的实收金额。"
+    missing = "仍缺收费结果回写的触发时点和目标字段。"
     assessment_started = Event()
     finish_assessment = Event()
     with pilot["service"].db() as session:
@@ -161,7 +161,7 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
             overview_dialog.get_by_role("button", name="导入补充资料", exact=True).click()
             complete = (
                 test_business_graph_supplements.manifest("example", release, graph["release_no"], graph["menu"]["page_ref"])
-                + f"\n## 缺口 01 · 同步结果何时回写\n\n- 缺口编号 `{pending['key']}`\n\n"
+                + f"\n## 缺口 01 · 收费结果何时回写\n\n- 缺口编号 `{pending['key']}`\n\n"
                 + f"### 结论与依据\n\n{answer}\n"
             )
             dialog.get_by_label("选择 Markdown 补充资料").set_input_files({

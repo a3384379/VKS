@@ -71,6 +71,8 @@ def test_original_template_directory_update_safe_export_reopen_and_native_reimpo
         try:
             page.goto(blank.as_uri())
             expect(page.locator("#book-start h1")).to_contain_text("从你的文档开始")
+            expect(page.locator("#book-start .stats > div")).to_have_count(3)
+            expect(page.locator("#book-start .stats > div").filter(has_text="幅图表").locator("strong")).to_have_text("0")
             expect(page.get_by_role("button", name="文档更新", exact=True)).to_be_visible()
             expect(page.get_by_text("交互原型", exact=True)).to_have_count(0)
             page.locator("#fh-ai-launch").click()
@@ -91,6 +93,7 @@ def test_original_template_directory_update_safe_export_reopen_and_native_reimpo
             assert dict(authored["documents"])["guide/overview.md"] == original
             assert dict(authored["files"])["images/photo.png"] == (directory / "images/photo.png").read_bytes()
             page.goto(saved.as_uri())
+            expect(page.locator("#book-start .stats > div").filter(has_text="幅图表").locator("strong")).to_have_text("1")
             page.locator(".module-tab").filter(has_text="guide").click()
             expect(page.locator(".prose .doc-title")).to_have_text("Notes")
             assert page.evaluate("window.MD_EXECUTED") is None
