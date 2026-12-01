@@ -1293,7 +1293,8 @@
   }
 
   function openReaderTab(view) {
-    if (state.view === "graphs") {
+    if (state.view === view && graphReturn) return;
+    if (state.view === "graphs" || graphReturn) {
       const params = view === "documents" && state.doc
         ? new URLSearchParams(state.section ? { section: state.section } : { doc: state.doc })
         : new URLSearchParams({ view });

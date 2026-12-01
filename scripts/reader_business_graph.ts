@@ -228,6 +228,14 @@ function mount(reader: Reader) {
   let listMode = matchMedia("(max-width: 650px)").matches;
   const viewports = new Map<string, Viewport>();
   let gapEvents: AbortController | undefined;
+  const panelButtons = Object.entries(panels).map(([key, label]) => {
+    const panel = key as Panel;
+    const button = action(label, () => {
+      if (current) choose({ graph: current.graph, scenario: current.scenario, panel });
+    });
+    tabs.append(button);
+    return { panel, button };
+  });
 
   function choose(next: Position, replace = false) {
     if (!show(graphQuery(next))) return;
@@ -253,6 +261,7 @@ function mount(reader: Reader) {
         scenario: graph.default_scenario_key ?? "",
         panel: "flow",
       }));
+      button.dataset.graph = graph.graph_key;
       button.append(node("span", "", graph.menu.label));
       if (graph.release_no != null) {
         const version = node("small", "offline-graph-module-version", String(graph.release_no));
@@ -626,7 +635,11 @@ function mount(reader: Reader) {
     activeScene = scene;
     selected = item ?? { kind: "step", key: scene.start_step };
     if (graphChanged) {
-      moduleList();
+      if (!previous) moduleList();
+      else for (const button of rows.querySelectorAll<HTMLButtonElement>("button[data-graph]")) {
+        if (button.dataset.graph === graph.graph_key) button.setAttribute("aria-current", "page");
+        else button.removeAttribute("aria-current");
+      }
       const label = node("div", "offline-graph-title");
       label.append(iconHeading("h1", graph.title, "graph"));
       if (graph.release_no != null) label.append(node("span", "offline-graph-version", `知识版本 ${graph.release_no}`));
@@ -636,18 +649,19 @@ function mount(reader: Reader) {
         prototype.append(icon("prototype"), node("span", "", "打开模块原型"));
         heading.append(prototype);
       }
+      scenes.replaceChildren(...graph.scenarios.map((value) => {
+        const button = action(value.label, () => {
+          if (current) choose({ ...current, scenario: value.key, item: undefined });
+        });
+        button.dataset.scenario = value.key;
+        return button;
+      }));
     }
     if (refresh) {
-      scenes.replaceChildren(...graph.scenarios.map((value) => {
-        const button = action(value.label, () => choose({ graph: graph.graph_key, scenario: value.key, panel }));
-        button.setAttribute("aria-pressed", String(scene.key === value.key));
-        return button;
-      }));
-      tabs.replaceChildren(...Object.entries(panels).map(([key, label]) => {
-        const button = action(label, () => choose({ graph: graph.graph_key, scenario: scene.key, panel: key as Panel }));
-        button.setAttribute("aria-pressed", String(panel === key));
-        return button;
-      }));
+      for (const button of scenes.querySelectorAll<HTMLButtonElement>("button[data-scenario]")) {
+        button.setAttribute("aria-pressed", String(button.dataset.scenario === scene.key));
+      }
+      for (const control of panelButtons) control.button.setAttribute("aria-pressed", String(panel === control.panel));
       renderPanel();
     }
     syncSelection();
