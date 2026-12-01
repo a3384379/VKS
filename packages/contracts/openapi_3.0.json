@@ -7844,6 +7844,7 @@
               "status",
               "connect",
               "models",
+              "save",
               "enable",
               "resume",
               "disable",

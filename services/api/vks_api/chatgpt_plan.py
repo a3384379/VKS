@@ -203,7 +203,7 @@ def install_chatgpt_plan(app, service, actor, envelope):
                     raise DomainError("VKS_FORBIDDEN", "本机 Studio 已由另一个用户绑定 ChatGPT", 403)
                 session.begin()
             owns = session.setting("studio-owner").get("owner") == owner
-            if form.action in {"models", "enable", "resume", "disconnect"} and not owns:
+            if form.action in {"models", "save", "enable", "resume", "disconnect"} and not owns:
                 raise DomainError("VKS_FORBIDDEN", "请先连接本机 ChatGPT", 403)
             if form.action == "disconnect":
                 session.disconnect()
@@ -221,12 +221,16 @@ def install_chatgpt_plan(app, service, actor, envelope):
                 session.merge_setting(key, {"provider": PLAN_PROVIDER})
             models = (
                 session.models(status["profile_id"])
-                if form.action in {"models", "enable"} and status["connected"] else []
+                if form.action in {"models", "save", "enable"} and status["connected"] else []
             )
-            if form.action == "enable":
+            if form.action in {"save", "enable"}:
                 if not form.allow_external or form.model not in {m["id"] for m in models}:
                     raise DomainError("VKS_INVALID_INPUT", "请选择可用模型并允许发送本项目相关片段", 422)
-                session.setting(key, {"provider": PLAN_PROVIDER, "profile_id": status["profile_id"], "model": form.model})
+                config = {"profile_id": status["profile_id"], "model": form.model}
+                if form.action == "save":
+                    session.merge_setting(key, config, defaults={"provider": KEY_PROVIDER})
+                else:
+                    session.setting(key, {**config, "provider": PLAN_PROVIDER})
         except PlanError as exc:
             raise domain_error(exc) from exc
         selection = session.setting(key)
@@ -242,6 +246,6 @@ def install_chatgpt_plan(app, service, actor, envelope):
 
 class PlanInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["status", "connect", "models", "enable", "resume", "disable", "disconnect"]
+    action: Literal["status", "connect", "models", "save", "enable", "resume", "disable", "disconnect"]
     model: str = Field(default="", max_length=160)
     allow_external: bool = False

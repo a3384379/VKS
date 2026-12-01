@@ -9,7 +9,7 @@ type PlanAction =
   | "status"
   | "connect"
   | "models"
-  | "enable"
+  | "save"
   | "resume"
   | "disable"
   | "disconnect";
@@ -138,15 +138,15 @@ export function ChatGPTPlanSettings({
       discovery.current = null;
       return;
     }
-    if (!visible || status?.model || busy || discovery.current === account) return;
+    if (!visible || status?.can_resume || busy || discovery.current === account) return;
     discovery.current = account;
     void loadModels(account);
-  }, [account, visible, status?.model, busy, loadModels]);
+  }, [account, visible, status?.can_resume, busy, loadModels]);
 
-  async function change(action: "connect" | "enable" | "disconnect") {
+  async function change(action: "connect" | "save" | "disconnect") {
     setError("");
     try {
-      if (action === "enable") {
+      if (action === "save") {
         await changePlan(action, chosenModel, allowed);
       } else {
         await changePlan(action);
@@ -162,8 +162,10 @@ export function ChatGPTPlanSettings({
 
   const readiness = busy === "models" ? "正在读取本账号的可用模型…"
     : !chosenModel ? "读取可用模型后选择一个模型。"
-      : !allowed ? "勾选内容使用许可后即可启用。"
-        : status?.enabled ? "此项目正在使用 Codex 授权。" : "启用后，此项目将使用所选的 Codex 模型。";
+      : !allowed ? "勾选内容使用许可后即可保存。"
+        : status?.can_resume && chosenModel === status.model
+          ? "当前配置已保存。"
+          : "保存模型和内容使用许可。";
 
   return (
     <section
@@ -291,10 +293,10 @@ export function ChatGPTPlanSettings({
                   type="button"
                   aria-describedby="codex-plan-readiness"
                   disabled={!!busy || !allowed || !chosenModel}
-                  onClick={() => void change("enable")}
+                  onClick={() => void change("save")}
                 >
                   <Check size={15} />
-                  {busy === "enable" ? "正在启用…" : status.enabled ? "保存授权设置" : "启用 Codex 授权"}
+                  {busy === "save" ? "正在保存…" : "保存授权配置"}
                 </button>
                 <p id="codex-plan-readiness" role="status">{readiness}</p>
               </div>

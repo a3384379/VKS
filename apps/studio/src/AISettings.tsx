@@ -115,8 +115,7 @@ function ProjectAISettings({
 }) {
   const display = useDisplaySpeed();
   const plan = useChatGPTPlan(project);
-  const [sourceView, setSourceView] = useState<ModelSource | null>(null);
-  const [tab, setTab] = useState<"connection" | "retrieval">("connection");
+  const [tab, setTab] = useState<ModelSource | "retrieval">("api-key");
   const [catalog, setCatalog] = useState<Catalog | null>(null),
     [form, setForm] = useState<Form | null>(null),
     [configured, setConfigured] = useState(false),
@@ -137,11 +136,7 @@ function ProjectAISettings({
     base = "/projects/" + project + "/model-connections";
   const provider = catalog?.providers.find((p) => p.id === form?.provider);
   const codexSelected = plan.status?.selected ?? plan.status?.enabled ?? false;
-  const source = sourceView ?? (codexSelected ? "codex" : "api-key");
-  const switchingSource =
-    plan.action === "enable" ||
-    plan.action === "disable" ||
-    plan.action === "resume";
+  const switchingSource = plan.action === "disable" || plan.action === "resume";
   const apiKeyConfigured =
     catalog?.connections.find((p) => p.active)?.configured ??
     catalog?.legacy_configured;
@@ -150,8 +145,6 @@ function ProjectAISettings({
     catalog?.policy.enabled &&
     catalog.policy.allow_external &&
     !!catalog.policy.model_id;
-  const canSwitchToApiKey = codexSelected && apiKeyReady;
-  const canSwitchToCodex = !codexSelected && plan.status?.can_resume;
   function openProfile(c: Catalog, p: Profile) {
     const preset = c.providers.find((x) => x.id === p.provider)!;
     epoch.current++;
@@ -365,11 +358,7 @@ function ProjectAISettings({
       setCatalog(next);
       const active = next.connections.find((c) => c.active);
       if (active) openProfile(next, active);
-      setNotice(
-        codexSelected
-          ? "API Key 连接已保存。"
-          : "连接已保存，当前项目将使用所选模型。",
-      );
+      setNotice("API Key 配置已保存。");
     } catch (e) {
       if (current === epoch.current) setError(message(e));
     } finally {
@@ -378,18 +367,19 @@ function ProjectAISettings({
     }
   }
   async function selectSource(next: ModelSource) {
-    if (saving.current || switchingSource) return;
-    setTab("connection");
-    setSourceView(next);
+    if (saving.current || plan.action || !plan.status) return;
     setSourceError("");
-    const action = next === "api-key" && canSwitchToApiKey
-      ? "disable"
-      : next === "codex" && canSwitchToCodex
-        ? "resume"
-        : null;
-    if (!action || plan.action) return;
+    if ((next === "codex") === codexSelected) return;
+    if (next === "api-key" && !apiKeyReady) {
+      setSourceError("请先在「API Key 配置」保存可用的模型连接。");
+      return;
+    }
+    if (next === "codex" && !plan.status.can_resume) {
+      setSourceError("请先在「Codex 授权配置」完成授权并保存。");
+      return;
+    }
     try {
-      await plan.change(action);
+      await plan.change(next === "codex" ? "resume" : "disable");
     } catch (e) {
       setSourceError(message(e));
     }
@@ -442,8 +432,8 @@ function ProjectAISettings({
           <div className="ai-model-source-options" role="group" aria-label="项目模型来源">
             <button
               type="button"
-              aria-pressed={source === "api-key"}
-              disabled={busy === "save" || switchingSource || (!!plan.action && canSwitchToApiKey)}
+              aria-pressed={!!plan.status && !codexSelected}
+              disabled={busy === "save" || !!plan.action || !plan.status}
               onClick={() => void selectSource("api-key")}
             >
               <KeyRound size={15} aria-hidden="true" />
@@ -451,8 +441,8 @@ function ProjectAISettings({
             </button>
             <button
               type="button"
-              aria-pressed={source === "codex"}
-              disabled={busy === "save" || switchingSource || (!!plan.action && canSwitchToCodex)}
+              aria-pressed={codexSelected}
+              disabled={busy === "save" || !!plan.action || !plan.status}
               onClick={() => void selectSource("codex")}
             >
               <Terminal size={15} aria-hidden="true" />
@@ -473,40 +463,34 @@ function ProjectAISettings({
         </div>
       </div>
       <div className="ai-settings-tabs" role="tablist" aria-label="AI 设置分类">
-        <button
-          type="button"
-          id="ai-connection-tab"
-          role="tab"
-          aria-selected={tab === "connection"}
-          aria-controls="ai-connection-panel"
-          onClick={() => setTab("connection")}
-        >
-          模型连接
-        </button>
-        <button
-          type="button"
-          id="ai-retrieval-tab"
-          role="tab"
-          aria-selected={tab === "retrieval"}
-          aria-controls="ai-retrieval-panel"
-          onClick={() => setTab("retrieval")}
-        >
-          知识检索
-        </button>
+        {([
+          ["api-key", "API Key 配置"],
+          ["codex", "Codex 授权配置"],
+          ["retrieval", "知识检索"],
+        ] as const).map(([value, title]) => (
+          <button
+            key={value}
+            type="button"
+            id={`ai-${value}-tab`}
+            role="tab"
+            aria-selected={tab === value}
+            aria-controls={`ai-${value}-panel`}
+            onClick={() => {
+              setTab(value);
+              setSourceError("");
+            }}
+          >
+            {title}
+          </button>
+        ))}
       </div>
       <div
-        id="ai-connection-panel"
+        id="ai-api-key-panel"
         role="tabpanel"
-        aria-labelledby="ai-connection-tab"
-        hidden={tab !== "connection"}
+        aria-labelledby="ai-api-key-tab"
+        hidden={tab !== "api-key"}
       >
-        {source === "api-key" && codexSelected && !apiKeyReady && (
-          <p className="ai-key-readiness">保存可用的连接后，在上方选择 API Key。</p>
-        )}
-        <div hidden={source !== "codex"}>
-          <ChatGPTPlanSettings plan={plan} visible={tab === "connection" && source === "codex"} />
-        </div>
-        <div className="ai-layout" hidden={source !== "api-key"}>
+        <div className="ai-layout">
           <aside className="ai-connections">
             <div className="connection-list-heading">
               <b>我的连接</b>
@@ -987,16 +971,20 @@ function ProjectAISettings({
                   disabled={!!busy || switchingSource || !canConnect || !form.model_id.trim()}
                 >
                   <Save size={15} />
-                  {busy === "save"
-                    ? "正在保存…"
-                    : codexSelected
-                      ? "保存连接"
-                      : "保存并使用"}
+                  {busy === "save" ? "正在保存…" : "保存配置"}
                 </button>
               </footer>
             </fieldset>
           </form>
         </div>
+      </div>
+      <div
+        id="ai-codex-panel"
+        role="tabpanel"
+        aria-labelledby="ai-codex-tab"
+        hidden={tab !== "codex"}
+      >
+        <ChatGPTPlanSettings plan={plan} visible={tab === "codex"} />
       </div>
       <div
         id="ai-retrieval-panel"

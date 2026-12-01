@@ -77,7 +77,7 @@ def test_model_choices_expand_page_search_and_preserve_current(materials, tmp_pa
             page.get_by_role("button", name="收起其他模型", exact=True).click()
             expect(options).to_have_count(5)
             expect(select).to_have_value("gpt-5-12")
-            expect(page.get_by_role("button", name="保存并使用", exact=True)).to_be_enabled()
+            expect(page.get_by_role("button", name="保存配置", exact=True)).to_be_enabled()
             page.get_by_label("API Key", exact=True).fill("synthetic-unsaved-key")
             page.get_by_label("回答长度", exact=True).select_option("8000")
             page.get_by_label("回答显示方式", exact=True).select_option("fast")
@@ -87,7 +87,7 @@ def test_model_choices_expand_page_search_and_preserve_current(materials, tmp_pa
             page.locator(".rag-parameters > summary").click()
             page.get_by_label("嵌入模型", exact=True).select_option("text-embedding-3-large")
             page.get_by_label("向量维度", exact=True).select_option("3072")
-            page.get_by_role("tab", name="模型连接", exact=True).click()
+            page.get_by_role("tab", name="API Key 配置", exact=True).click()
             expect(select).to_have_value("gpt-5-12")
             expect(page.get_by_label("API Key", exact=True)).to_have_value("synthetic-unsaved-key")
             expect(page.get_by_label("回答长度", exact=True)).to_have_value("8000")
@@ -100,14 +100,14 @@ def test_model_choices_expand_page_search_and_preserve_current(materials, tmp_pa
             page.get_by_label("关联文档输入上限", exact=True).fill("256000")
             page.get_by_label("关联文档输出上限", exact=True).fill("32000")
             page.get_by_role("tab", name="知识检索", exact=True).click()
-            page.get_by_role("tab", name="模型连接", exact=True).click()
+            page.get_by_role("tab", name="API Key 配置", exact=True).click()
             expect(page.get_by_label("关联文档输入上限", exact=True)).to_have_value("256000")
             expect(page.get_by_label("关联文档输出上限", exact=True)).to_have_value("32000")
             expect(page.get_by_label("回答长度", exact=True)).to_have_value("8000")
             for width in (1440, 390):
                 page.set_viewport_size({"width": width, "height": 1000})
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-                panel = page.get_by_role("tabpanel", name="模型连接", exact=True)
+                panel = page.get_by_role("tabpanel", name="API Key 配置", exact=True)
                 assert panel.bounding_box()["width"] <= 1160
                 page.get_by_role("tab", name="知识检索", exact=True).click()
                 expect(page.get_by_label("嵌入模型", exact=True)).to_have_value("text-embedding-3-large")
@@ -115,13 +115,13 @@ def test_model_choices_expand_page_search_and_preserve_current(materials, tmp_pa
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 panel = page.get_by_role("tabpanel", name="知识检索", exact=True)
                 assert panel.bounding_box()["width"] <= 1160
-                page.get_by_role("tab", name="模型连接", exact=True).click()
+                page.get_by_role("tab", name="API Key 配置", exact=True).click()
 
         finally:
             browser.close()
 
 
-def test_header_switches_ready_sources_and_first_authorization_requires_consent(materials, tmp_path, monkeypatch):
+def test_source_switch_does_not_change_configuration_tab_or_save_drafts(materials, tmp_path, monkeypatch):
     web, _, _, _, projects = materials
     pid, aid = projects[0]
     api_model = {"id": "gpt-6-luna", "name": "Luna", "description": ""}
@@ -145,21 +145,36 @@ def test_header_switches_ready_sources_and_first_authorization_requires_consent(
     profile = {"available": True, "can_connect": False, "selected": False, "enabled": False,
                "connected": True, "model": "", "account": "synthetic@example.test"}
     actions = []
+    api_saves = []
+
+    def connection_request(route):
+        if route.request.method == "POST":
+            data = route.request.post_data_json
+            api_saves.append(data)
+            settings["max_output_tokens"] = data["max_output_tokens"]
+            catalog["policy"]["max_output_tokens"] = data["max_output_tokens"]
+            catalog["policy"]["row_version"] += 1
+        route.fulfill(json={"data": catalog})
 
     def plan_request(route):
         data = route.request.post_data_json
         action = data["action"]
         actions.append(action)
-        if action == "enable":
-            assert data["model"] == "synthetic-codex" and data["allow_external"] is True
-            profile.update(selected=True, enabled=True, model=data["model"])
+        assert action != "enable"
+        if action == "save":
+            assert data["model"] in {"synthetic-codex", "synthetic-codex-next"}
+            assert data["allow_external"] is True
+            profile.update(model=data["model"], enabled=profile["selected"])
         elif action == "disable":
             profile.update(selected=False, enabled=False)
         elif action == "resume":
-            assert profile["connected"] and profile["model"] == "synthetic-codex"
+            assert profile["connected"] and profile["model"]
             profile.update(selected=True, enabled=True)
         models = (
-            [{"id": "synthetic-codex", "name": "Synthetic Codex"}]
+            [
+                {"id": "synthetic-codex", "name": "Synthetic Codex"},
+                {"id": "synthetic-codex-next", "name": "Next Synthetic Codex"},
+            ]
             if action == "models" and actions.count("models") > 1 else []
         )
         route.fulfill(json={"data": {
@@ -170,7 +185,7 @@ def test_header_switches_ready_sources_and_first_authorization_requires_consent(
         browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
         try:
             page = browser.new_page(viewport={"width": 900, "height": 900})
-            page.route("**/model-connections", lambda route: route.fulfill(json={"data": catalog}))
+            page.route("**/model-connections", connection_request)
             page.route("**/model-connections/models", lambda route: route.fulfill(json={"data": {"models": [api_model]}}))
             page.route("**/chatgpt-plan", plan_request)
             login(page, url, pid, aid)
@@ -179,21 +194,33 @@ def test_header_switches_ready_sources_and_first_authorization_requires_consent(
             sources = title_bar.get_by_role("group", name="项目模型来源")
             codex = sources.get_by_role("button", name="Codex 授权", exact=True)
             api_key = sources.get_by_role("button", name="API Key", exact=True)
+            api_tab = page.get_by_role("tab", name="API Key 配置", exact=True)
+            codex_tab = page.get_by_role("tab", name="Codex 授权配置", exact=True)
+            rag_tab = page.get_by_role("tab", name="知识检索", exact=True)
+            answer_length = page.get_by_label("回答长度", exact=True)
+            codex_model = page.get_by_label("模型", exact=True)
             expect(page.get_by_text("当前使用 API Key", exact=True)).to_be_visible()
-            assert actions.count("models") == 0
+            expect(api_key).to_have_attribute("aria-pressed", "true")
+            expect(codex).to_have_attribute("aria-pressed", "false")
+            answer_length.select_option("8000")
+
             codex.click()
-            expect(page.get_by_text("当前使用 API Key", exact=True)).to_be_visible()
+            expect(title_bar.get_by_text("Codex 授权配置", exact=False)).to_be_visible()
+            expect(api_tab).to_have_attribute("aria-selected", "true")
+            expect(codex).to_have_attribute("aria-pressed", "false")
+            expect(answer_length).to_have_value("8000")
+            assert actions.count("models") == actions.count("resume") == 0
+
+            codex_tab.click()
             expect(page.get_by_role("button", name="退出 ChatGPT", exact=True)).to_have_count(0)
-            activate = page.get_by_role("button", name="启用 Codex 授权", exact=True)
-            expect(activate).to_be_visible()
-            expect(activate).to_be_disabled()
-            expect(page.get_by_label("模型", exact=True)).to_be_visible()
+            save_codex = page.get_by_role("button", name="保存授权配置", exact=True)
+            expect(save_codex).to_be_disabled()
+            expect(codex_model).to_be_visible()
             expect(page.get_by_text("此账号没有返回可用模型。", exact=True)).to_be_visible()
             assert actions.count("models") == 1
-            assert actions.count("enable") == 0
             page.get_by_role("button", name="读取可用模型", exact=True).click()
-            expect(page.get_by_label("模型", exact=True)).to_have_value("synthetic-codex")
-            expect(activate).to_be_disabled()
+            expect(codex_model).to_have_value("synthetic-codex")
+            expect(save_codex).to_be_disabled()
             consent = page.get_by_role("checkbox", name="允许将项目中有权读取且与请求相关的片段发送给 OpenAI")
             for width in (1440, 390):
                 page.set_viewport_size({"width": width, "height": 900})
@@ -204,29 +231,53 @@ def test_header_switches_ready_sources_and_first_authorization_requires_consent(
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 expect(sources).to_be_visible()
             consent.check()
-            activate.click()
+            save_codex.click()
+            expect(save_codex).to_be_enabled()
+            expect(api_key).to_have_attribute("aria-pressed", "true")
+            expect(codex_tab).to_have_attribute("aria-selected", "true")
+            assert actions.count("save") == 1 and actions.count("resume") == 0
+
+            api_tab.click()
+            expect(answer_length).to_have_value("8000")
+            codex.click()
             expect(page.get_by_text("当前使用 Codex 授权", exact=True)).to_be_visible()
-            assert actions.count("enable") == 1
+            expect(codex).to_have_attribute("aria-pressed", "true")
+            expect(api_tab).to_have_attribute("aria-selected", "true")
+            expect(answer_length).to_have_value("8000")
+            assert not api_saves
+
+            page.get_by_role("button", name="保存配置", exact=True).click()
+            expect(page.get_by_role("button", name="保存配置", exact=True)).to_be_enabled()
+            expect(codex).to_have_attribute("aria-pressed", "true")
+            assert len(api_saves) == 1 and api_saves[0]["max_output_tokens"] == 8000
+
+            codex_tab.click()
+            codex_model.select_option("synthetic-codex-next")
+            api_key.click()
+            expect(page.get_by_text("当前使用 API Key", exact=True)).to_be_visible()
+            expect(codex_tab).to_have_attribute("aria-selected", "true")
+            expect(codex_model).to_have_value("synthetic-codex-next")
+            assert actions.count("save") == 1 and actions.count("disable") == 1
+
+            rag_tab.click()
+            codex.click()
+            expect(codex).to_have_attribute("aria-pressed", "true")
+            expect(rag_tab).to_have_attribute("aria-selected", "true")
+            codex_tab.click()
+            expect(codex_model).to_have_value("synthetic-codex-next")
+
             profile.update(connected=False, enabled=False)
             page.reload()
             expect(page.get_by_text("当前选择 Codex 授权 · 连接未就绪", exact=True)).to_be_visible()
+            expect(codex).to_have_attribute("aria-pressed", "true")
+            codex_tab.click()
             expect(page.get_by_text("请在运行 Studio 的 Mac 上", exact=False)).to_be_visible()
             expect(page.get_by_role("button", name="使用 ChatGPT 登录", exact=True)).to_have_count(0)
             profile.update(connected=True, enabled=True)
             page.reload()
             expect(codex).to_have_attribute("aria-pressed", "true")
-            expect(page.get_by_label("模型", exact=True)).to_have_value("synthetic-codex")
-            page.get_by_role("tab", name="知识检索", exact=True).click()
-            api_key.click()
-            expect(page.get_by_text("当前使用 API Key", exact=True)).to_be_visible()
-            expect(page.get_by_role("tab", name="模型连接", exact=True)).to_have_attribute("aria-selected", "true")
-            assert actions.count("disable") == 1
-            page.reload()
-            expect(api_key).to_have_attribute("aria-pressed", "true")
-            expect(page.get_by_text("当前使用 API Key", exact=True)).to_be_visible()
-            codex.click()
-            expect(page.get_by_text("当前使用 Codex 授权", exact=True)).to_be_visible()
-            expect(page.get_by_label("模型", exact=True)).to_have_value("synthetic-codex")
-            assert actions.count("resume") == actions.count("enable") == 1
+            codex_tab.click()
+            expect(codex_model).to_have_value("synthetic-codex")
+            assert actions.count("save") == 1 and actions.count("resume") == 2
         finally:
             browser.close()

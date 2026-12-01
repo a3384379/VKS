@@ -388,7 +388,10 @@ def test_chatgpt_plan_selection_persists_and_is_local_and_read_only(assistant, m
 
         def models(self, selected):
             assert selected == profile["profile_id"]
-            return [{"id": "synthetic-plan", "name": "Synthetic model"}]
+            return [
+                {"id": "synthetic-plan", "name": "Synthetic model"},
+                {"id": "synthetic-plan-alt", "name": "Alternate synthetic model"},
+            ]
 
         def generate(self, selected, request, **_):
             assert selected == profile["profile_id"]
@@ -424,6 +427,9 @@ def test_chatgpt_plan_selection_persists_and_is_local_and_read_only(assistant, m
     site_connect = client.post(manage, json={"action": "connect"}, headers=site_headers)
     assert site_connect.status_code == 409 and site_connect.json()["error"]["code"] == "VKS_CHATGPT_LOCAL_LOGIN"
     assert not getattr(runtime, "login_started", False)
+    configure = {"action": "save", "model": "synthetic-plan", "allow_external": True}
+    unowned_save = client.post(manage, json=configure, headers=headers)
+    assert unowned_save.status_code == 403
     connected = client.post(manage, json={"action": "connect"}, headers=headers)
     assert connected.status_code == 200 and connected.json()["data"]["connected"], connected.text
     assert connected.json()["data"]["can_connect"] and runtime.login_started
@@ -436,10 +442,28 @@ def test_chatgpt_plan_selection_persists_and_is_local_and_read_only(assistant, m
     legacy_opt_in = client.post(root(pid) + "/questions", json=ask, headers=plan_headers)
     assert legacy_opt_in.json()["data"]["model_id"] == "synthetic-plan" and len(calls) == 1
     calls.clear()
+    runtime.setting(key, {})
+    for invalid in ({"allow_external": False}, {"model": "unknown-model"}):
+        rejected_save = client.post(manage, json={**configure, **invalid}, headers=headers)
+        assert rejected_save.status_code == 422 and not runtime.setting(key)
+    configured_only = client.post(manage, json=configure, headers=site_headers)
+    assert configured_only.status_code == 200, configured_only.text
+    saved = configured_only.json()["data"]
+    assert saved["model"] == "synthetic-plan" and saved["can_resume"]
+    assert not saved["selected"] and not saved["enabled"]
+    assert runtime.setting(key)["provider"] == chatgpt_plan.KEY_PROVIDER
+    refused = client.post(root(pid) + "/questions", json=ask, headers=plan_headers)
+    assert refused.status_code == 409 and not calls
+    default_after_save = client.post(root(pid) + "/questions", json=ask, headers=headers)
+    assert default_after_save.json()["data"]["model_id"] == "synthetic" and len(api_calls) == 2
     enabled = client.post(manage, json={"action": "enable", "model": "synthetic-plan", "allow_external": True},
                           headers=headers)
     assert enabled.status_code == 200 and enabled.json()["data"]["enabled"], enabled.text
     assert enabled.json()["data"]["selected"]
+    updated = client.post(manage, json={**configure, "model": "synthetic-plan-alt"}, headers=headers)
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["data"]["selected"] and updated.json()["data"]["model"] == "synthetic-plan-alt"
+    assert client.post(manage, json=configure, headers=headers).json()["data"]["enabled"]
     switched = client.post(manage, json={"action": "disable"}, headers=headers).json()["data"]
     assert switched["can_resume"] and not switched["selected"]
     profile["profile_id"] = "other-profile"
@@ -490,7 +514,7 @@ def test_chatgpt_plan_selection_persists_and_is_local_and_read_only(assistant, m
     profile["connected"] = False
     expired = client.post(root(pid) + "/questions", json=ask, headers=headers)
     assert expired.status_code == 409 and expired.json()["error"]["code"] == "VKS_CHATGPT_RECONNECT"
-    assert len(calls) == 3 and len(api_calls) == 1
+    assert len(calls) == 3 and len(api_calls) == 2
     status = client.post(manage, json={"action": "status"}, headers=headers).json()["data"]
     assert status["selected"] and not status["enabled"] and status["model"] == "synthetic-plan"
     bound = web.post(root(pid) + "/bindings", json=form(aid, package, section),
@@ -512,4 +536,4 @@ def test_chatgpt_plan_selection_persists_and_is_local_and_read_only(assistant, m
     refused = client.post(root(pid) + "/questions", json=ask, headers=plan_headers)
     assert refused.status_code == 409 and len(calls) == 3
     default_again = client.post(root(pid) + "/questions", json=ask, headers=headers)
-    assert default_again.json()["data"]["model_id"] == "synthetic" and len(api_calls) == 2
+    assert default_again.json()["data"]["model_id"] == "synthetic" and len(api_calls) == 3
