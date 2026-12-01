@@ -68,6 +68,7 @@ import { OnboardingWizard } from "./OnboardingWizard";
 import { JourneyCanvas } from "./JourneyCanvas";
 import { AgentWorkspace } from "./AgentWorkspace";
 import { HashRouteSync } from "./route-sync";
+import { containsEntity, opensInMap, readMapWorkspace } from "./map-workspace";
 import { workspaceBaseline } from "./workspace-baseline";
 import {
   emptyJourneyNavigation,
@@ -270,8 +271,14 @@ export default function App() {
     [loading, setLoading] = useState(false),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
+  const [graphEntry, setGraphEntry] = useState(initial.get("entity") || "");
+  const graphActionIntent = useRef("");
+  const graphNodes = useRef<readonly Entity[]>([]);
+  const graphView = view === "graph";
   const w =
     loadedWorkspace?.project.id === projectId &&
+    !!loadedWorkspace.map_context === graphView &&
+    (!graphView || loadedWorkspace.map_context?.entry === graphEntry) &&
     matchesBaseline(loadedWorkspace, baseline) &&
     loadedGrant.current === workspaceGrant(session, projectId)
       ? loadedWorkspace
@@ -281,9 +288,6 @@ export default function App() {
         hasProjectPermission(session, p.id, "knowledge:read"),
       )
     : loadedProjects;
-  const requestScope = JSON.stringify([projectId, baseline]);
-  const requestScopeRef = useRef(requestScope);
-  requestScopeRef.current = requestScope;
   const [createOpen, setCreateOpen] = useState(false),
     [searchOpen, setSearchOpen] = useState(initial.get("search") === "1"),
     [helpOpen, setHelpOpen] = useState(false),
@@ -304,6 +308,16 @@ export default function App() {
     triggerStateKey: initial.get("trigger") || undefined,
   });
   const [journey, setJourney] = useState(() => readJourneyNavigation(initial));
+  const graphParams = graphView
+    ? new URLSearchParams({
+        entity: graphEntry,
+        action: explanation.actionId,
+        journey: journey.journeyId,
+      }).toString()
+    : "";
+  const requestScope = JSON.stringify([projectId, baseline, graphParams]);
+  const requestScopeRef = useRef(requestScope);
+  requestScopeRef.current = requestScope;
   const [moduleId, setModuleId] = useState(initial.get("module") || "");
   const explanationRef = useRef(explanation);
   explanationRef.current = explanation;
@@ -339,7 +353,7 @@ export default function App() {
   const explorationRef = useRef(explorationWorkspace);
   explorationRef.current = explorationWorkspace;
   useEffect(() => {
-    if (!moduleId || !w || w.project.id !== projectId) return;
+    if (!moduleId || !w || w.map_context || w.project.id !== projectId) return;
     const controller = new AbortController();
     const requested = moduleScope;
     const query = moduleBaseline(
@@ -446,9 +460,23 @@ export default function App() {
     [navigateExplanation, beginUserRoute],
   );
   useEffect(() => {
-    if (!w || w.project.id !== projectId) return;
+    if (!w || w.map_context || w.project.id !== projectId) return;
     if (moduleId && !moduleEntities) return;
     const scopeWorkspace = explorationWorkspace || w;
+    if (graphActionIntent.current) {
+      const target = graphActionIntent.current;
+      graphActionIntent.current = "";
+      if (
+        view === "workbench" &&
+        target === explanation.actionId &&
+        moduleId &&
+        w.actions.some((action) => action.id === target) &&
+        !scopeWorkspace.actions.some((action) => action.id === target)
+      ) {
+        setModuleId("");
+        return;
+      }
+    }
     try {
       const actionId =
         explanation.actionId ||
@@ -649,10 +677,16 @@ export default function App() {
     let result: Workspace;
     let retainedBaseline = "";
     let fallbackBaseline = false;
-    const endpoint = `/projects/${projectId}/workspace`;
+    const read = async (params = new URLSearchParams()) => {
+      if (!graphView)
+        return api<Workspace>(`/projects/${projectId}/workspace?${params}`);
+      const keys = new URLSearchParams(graphParams);
+      for (const [key, value] of params) keys.set(key, value);
+      return readMapWorkspace(projectId, keys, sequence);
+    };
     try {
       try {
-        result = await api<Workspace>(`${endpoint}?${query}`);
+        result = await read(query);
       } catch (error) {
         if (!current()) return;
         if (
@@ -661,7 +695,7 @@ export default function App() {
           ![403, 404].includes(error.status)
         )
           throw error;
-        result = await api<Workspace>(endpoint);
+        result = await read();
         fallbackBaseline = true;
       }
       if (!current()) return;
@@ -681,7 +715,7 @@ export default function App() {
             ? { release_id: editingBaseline.slice(8) }
             : { analysis_set_id: editingBaseline.slice(6) },
         );
-        result = await api<Workspace>(`${endpoint}?${fixed}`);
+        result = await read(fixed);
         retainedBaseline = editingBaseline;
       }
     } catch (error) {
@@ -700,6 +734,7 @@ export default function App() {
     }
     if (!current()) return;
     if (fallbackBaseline) {
+      setGraphEntry("");
       setUnsavedChanges(false);
       setSelectedId("");
       setExplanation(emptyNavigation);
@@ -752,7 +787,16 @@ export default function App() {
       capabilities: result.capabilities || {},
     });
     setError("");
-  }, [projectId, baseline, requestScope, acceptSession, loadProjects, notify]);
+  }, [
+    projectId,
+    baseline,
+    graphView,
+    graphParams,
+    requestScope,
+    acceptSession,
+    loadProjects,
+    notify,
+  ]);
   useEffect(() => {
     if (!session?.authenticated || !projectId) return;
     let active = true;
@@ -893,6 +937,15 @@ export default function App() {
         : null;
       setRouteEpoch(epoch);
       setView(nextView);
+      if (
+        nextView === "graph" &&
+        (view !== "graph" ||
+          projectId !== nextProject ||
+          baseline !== nextBaseline ||
+          !graphNodes.current.some((node) => node.id === nextEntity))
+      ) {
+        setGraphEntry(nextEntity);
+      }
       setProjectId(nextProject);
       if (nextBaseline !== baseline && !nextBaseline) setWorkspace(null);
       setBaseline(nextBaseline);
@@ -985,6 +1038,17 @@ export default function App() {
     }
     openingProject.current = null;
     beginUserRoute();
+    if (next === "graph") setGraphEntry(entity?.id || selected);
+    if (
+      w?.map_context &&
+      next === "workbench" &&
+      entity &&
+      ["action", "ui_action"].includes(entity.type) &&
+      entity.id !== explanation.actionId
+    ) {
+      graphActionIntent.current = entity.id;
+      setExplanation({ ...emptyNavigation, actionId: entity.id });
+    }
     setView(next);
     if (next === "journeys" && entity?.type === "journey") {
       setJourney({
@@ -998,7 +1062,7 @@ export default function App() {
   }
   function navigateReadEntity(
     workspace: Workspace,
-    entity: Entity,
+    entity: Pick<Entity, "id" | "entity_id" | "entity_revision_id" | "type">,
     targetBaseline: string,
     stepKey = "",
   ) {
@@ -1007,11 +1071,7 @@ export default function App() {
     const available =
       entity.type === "relation"
         ? workspace.relations.some((relation) => relation.id === entity.id)
-        : workspace.entities.some(
-            (row) =>
-              row.entity_id === entity.entity_id &&
-              row.entity_revision_id === entity.entity_revision_id,
-          );
+        : containsEntity(workspace, entity);
     if (!available) return false;
     const scoped =
       moduleId && moduleEntities
@@ -1046,6 +1106,7 @@ export default function App() {
     setBaseline(targetBaseline);
     setSelectedId(entity.id);
     if (outsideModule) setModuleId("");
+    setGraphEntry(entity.id);
     if (entity.type === "journey") {
       setJourney({
         journeyId: entity.entity_id,
@@ -1077,6 +1138,7 @@ export default function App() {
     beginUserRoute();
     if (value !== baseline && !value) setWorkspace(null);
     setBaseline(value);
+    setGraphEntry("");
     setSelected("");
   }
   function openPrototype() {
@@ -1224,6 +1286,8 @@ export default function App() {
         </footer>
       </div>
     );
+  const navigationEntities =
+    w?.map_context?.navigation_entities ?? w?.entities ?? [];
   return (
     <div className="app">
       <aside className="sidebar">
@@ -1568,17 +1632,17 @@ export default function App() {
               </nav>
               {view !== "journeys" &&
                 journey.journeyId &&
-                w.entities.some(
+                navigationEntities.some(
                   (row) =>
-                    row.entity_id === journey.journeyId &&
+                    row.id === journey.journeyId &&
                     row.entity_revision_id === journey.revisionId,
                 ) && (
                   <div className="v2-return-context">
                     <Button onClick={() => navigateJourney(journey)}>
                       返回业务导览 ·{" "}
                       {
-                        w.entities.find(
-                          (row) => row.entity_id === journey.journeyId,
+                        navigationEntities.find(
+                          (row) => row.id === journey.journeyId,
                         )?.name
                       }
                     </Button>
@@ -1597,8 +1661,9 @@ export default function App() {
                       }}
                     >
                       返回业务动作 ·{" "}
-                      {w.actions.find((a) => a.id === explanation.actionId)
-                        ?.name || "原上下文"}
+                      {navigationEntities.find(
+                        (a) => a.id === explanation.actionId,
+                      )?.name || "原上下文"}
                     </Button>
                     <small>项目与知识版本保持固定</small>
                   </div>
@@ -1652,7 +1717,7 @@ export default function App() {
                 <Relations />
               ) : view === "graph" ? (
                 <ReadScope>
-                  <Graph />
+                  <Graph key={graphEntry} visibleNodes={graphNodes} />
                 </ReadScope>
               ) : view === "versions" ? (
                 <Versions />
@@ -1907,6 +1972,10 @@ function CreateProject({
     </Modal>
   );
 }
+type SearchEntry = Pick<
+  Entity,
+  "id" | "entity_id" | "entity_revision_id" | "name" | "type"
+> & { stable_key?: string };
 function SearchDialog({
   open,
   w,
@@ -1918,7 +1987,7 @@ function SearchDialog({
   w: Workspace | null;
   readScope: string;
   onClose: () => void;
-  onSelect: (e: Entity, workspace: Workspace) => void;
+  onSelect: (e: SearchEntry, workspace: Workspace) => void;
 }) {
   const scopeRef = useRef(readScope);
   scopeRef.current = readScope;
@@ -1934,7 +2003,7 @@ function SearchDialog({
   const [query, setQuery] = useState(""),
     [resultData, setResultData] = useState<{
       scope: string;
-      rows: Entity[];
+      rows: SearchEntry[];
     } | null>(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -2026,7 +2095,7 @@ function SearchDialog({
                 (r as { results?: unknown[] }).results ||
                 []
           ) as Array<{
-            entity?: { entity_id?: string; entity_revision_id?: string };
+            entity?: SearchEntry;
             entity_id?: string;
             entity_revision_id?: string;
             id?: string;
@@ -2037,6 +2106,8 @@ function SearchDialog({
               .map((hit) => {
                 const revision =
                   hit.entity?.entity_revision_id || hit.entity_revision_id;
+                if (w.map_context && hit.entity)
+                  return { ...hit.entity, id: hit.entity.entity_id };
                 return w.entities.find(
                   (e) =>
                     e.id ===
@@ -2044,7 +2115,7 @@ function SearchDialog({
                     (!revision || e.entity_revision_id === revision),
                 );
               })
-              .filter((e): e is Entity => !!e),
+              .filter((e): e is SearchEntry => !!e),
           });
         })
         .catch((e) => {
@@ -2061,34 +2132,36 @@ function SearchDialog({
       controller.abort();
     };
   }, [open, query, readScope, visibleModuleId, serviceKey, kind, descendants]);
-  async function openResult(entity: Entity) {
+  async function openResult(entity: SearchEntry) {
     if (!w) return;
     targetRequest.current?.abort();
     const controller = new AbortController();
     targetRequest.current = controller;
     const route = location.hash;
     try {
-      const workspace = await api<Workspace>(
-        `/projects/${w.project.id}/workspace?${moduleBaseline(w.selected_analysis_set?.id, w.selected_release?.id)}`,
-        { signal: controller.signal },
+      const params = new URLSearchParams(
+        moduleBaseline(w.selected_analysis_set?.id, w.selected_release?.id),
       );
+      const graphTarget = opensInMap(entity.type);
+      if (graphTarget) params.set("entity", entity.entity_id);
+      const workspace = graphTarget
+        ? await readMapWorkspace(w.project.id, params, 0, controller.signal)
+        : await api<Workspace>(
+            `/projects/${w.project.id}/workspace?${params}`,
+            { signal: controller.signal },
+          );
       if (
         controller.signal.aborted ||
         scopeRef.current !== readScope ||
         location.hash !== route
       )
         return;
-      const current = workspace.entities.find(
-        (row) =>
-          row.entity_id === entity.entity_id &&
-          row.entity_revision_id === entity.entity_revision_id,
-      );
-      if (!current) {
+      if (!containsEntity(workspace, entity)) {
         setResultData(null);
         setError("目标的准确修订已不在该版本的当前可见范围中，请重新检索");
         return;
       }
-      onSelect(current, workspace);
+      onSelect(entity, workspace);
     } catch (error) {
       if (!controller.signal.aborted && scopeRef.current === readScope)
         setError((error as Error).message);
@@ -2133,13 +2206,15 @@ function SearchDialog({
           知识类型
           <select value={kind} onChange={(e) => setKind(e.target.value)}>
             <option value="">全部类型</option>
-            {[...new Set(w?.entities.map((entity) => entity.type) || [])].map(
-              (type) => (
-                <option key={type} value={type}>
-                  {label(type)}
-                </option>
-              ),
-            )}
+            {(
+              w?.map_context?.entity_types ?? [
+                ...new Set(w?.entities.map((entity) => entity.type) || []),
+              ]
+            ).map((type) => (
+              <option key={type} value={type}>
+                {label(type)}
+              </option>
+            ))}
           </select>
         </label>
       </div>
@@ -2172,7 +2247,7 @@ function SearchDialog({
               <span>
                 <strong>{e.name}</strong>
                 <small>
-                  {label(e.type)} · {e.stable_key}
+                  {label(e.type)} · {e.stable_key || e.entity_revision_id}
                 </small>
               </span>
               <ArrowRight size={15} />

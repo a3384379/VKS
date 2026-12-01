@@ -281,3 +281,11 @@
   color: var(--graph-muted, #526e61);
   font-size: 12px;
 }
+
+.business-graph-canvas .business-graph-locate {
+  width: auto;
+  padding-inline: 8px;
+  gap: 5px;
+  white-space: nowrap;
+  font-size: 12px;
+}

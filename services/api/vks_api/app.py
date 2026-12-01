@@ -638,10 +638,12 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
 
     install_project_profile(app, service, actor, envelope, API)
     from .journeys import install_journeys
+    from .map_context import install_map_context
     from .workbench_v2 import install_workbench
 
     install_journeys(app, service, actor, envelope)
     install_workbench(app, service, actor, envelope)
+    install_map_context(app, service, actor, envelope)
     from .onboarding_report import install as install_onboarding_report
 
     install_onboarding_report(app, service, actor, envelope)

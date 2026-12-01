@@ -406,7 +406,7 @@ export function EntityCard({
   onClick,
   selected = false,
 }: {
-  entity: Entity;
+  entity: Pick<Entity, "type" | "name" | "stable_key">;
   onClick?: () => void;
   selected?: boolean;
 }) {

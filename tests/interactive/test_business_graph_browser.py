@@ -490,6 +490,28 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             }""")
             viewport = canvas.locator(".react-flow__viewport")
             original_transform = viewport.evaluate("element => element.style.transform")
+            locate = canvas.get_by_role("button", name="定位选中项", exact=True)
+            fit = canvas.get_by_role("button", name="显示完整画布", exact=True)
+
+            def locate_and_restore(node):
+                route = page.url
+                locate.press("Enter")
+                expect(locate).to_be_focused()
+                assert node.evaluate("""node => {
+                    const pane = node.closest('.business-graph-canvas-pane').getBoundingClientRect();
+                    const box = node.getBoundingClientRect();
+                    const scale = new DOMMatrix(getComputedStyle(node.closest('.react-flow__viewport')).transform).a;
+                    return scale >= 1 && Math.abs(box.left + box.width/2 - pane.left - pane.width/2) < 2 &&
+                        Math.abs(box.top + box.height/2 - pane.top - pane.height/2) < 2;
+                }""")
+                assert page.url == route
+                fit.press("Enter")
+                page.wait_for_function(all_nodes_fit)
+
+            locate_and_restore(long_node)
+            caption.press("Enter")
+            expect(caption).to_have_attribute("aria-pressed", "true")
+            locate_and_restore(branch)
             branch.click()
             expect(branch).to_have_attribute("aria-pressed", "true")
             expect(details.get_by_role("heading", name="收款待确认", exact=True)).to_be_visible()
@@ -582,6 +604,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(details).to_contain_text("读取原订单状态")
             effect_route = parse_qs(urlsplit(page.url).fragment)
             assert effect_route["effect"] == ["read-order"] and effect_route["panel"] == ["impact"]
+            locate_and_restore(effect_node)
             before_export = viewport.evaluate("element => element.style.transform")
             export_url = page.url
             more.click()

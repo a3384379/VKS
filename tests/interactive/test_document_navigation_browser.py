@@ -48,8 +48,13 @@ def test_studio_categories_source_order_lazy_heading_tree_and_global_search(mate
     z_doc = links.document(owner, pid, docs["业务概览 Z"]["revision_id"], aid)
     deep = next(section for section in z_doc["sections"] if section["name"] == "深层节点")
     second_pid, second_aid = projects[1]
+    directory = BytesIO()
+    with ZipFile(directory, "w") as archive:
+        archive.writestr("手册/000.md", "# 新项目说明\n\n新项目资料。")
+        for index in range(1, 101):
+            archive.writestr(f"手册/{index:03}.md", f"# 分页文档 {index:03}\n\n第 {index} 篇。")
     extra = test_materials.stage(
-        service, owner, manager, second_pid, second_aid, "documents", "# 新项目说明\n\n新项目资料。"
+        service, owner, manager, second_pid, second_aid, "documents", directory.getvalue(), filename="directory.zip"
     )
     test_materials.activate(service, owner, manager, second_pid, second_aid, [extra])
     process = None
@@ -174,6 +179,38 @@ def test_studio_categories_source_order_lazy_heading_tree_and_global_search(mate
                         page.goto(url + f"/#project={second_pid}&analysis={second_aid}&view=documents")
                         expect(article.get_by_role("heading", name="新项目说明", exact=True)).to_be_visible()
                         assert "业务概览 Z" not in sidebar.inner_text()
+                        expect(sidebar.locator(".document-open")).to_have_count(40)
+                        pager = sidebar.get_by_role("navigation", name="文档目录分页")
+                        pager.get_by_role("button", name="下一页").press("Enter")
+                        expect(sidebar.locator(".document-open").first).to_be_focused()
+                        expect(pager).to_contain_text("41–80 / 101")
+                        sidebar.locator(".document-open").first.press("PageDown")
+                        expect(pager).to_contain_text("81–101 / 101")
+                        sidebar.locator(".document-open").first.press("PageUp")
+                        expect(pager).to_contain_text("41–80 / 101")
+                        search = sidebar.get_by_role("textbox", name="搜索文档")
+                        search.fill("分页文档")
+                        results = sidebar.locator(".document-search-results button")
+                        expect(results).to_have_count(40)
+                        results.first.press("PageDown")
+                        expect(results.first).to_be_focused()
+                        expect(sidebar.get_by_role("navigation", name="搜索结果分页")).to_contain_text("41–80 / 100")
+                        results.first.press("PageDown")
+                        expect(results).to_have_count(20)
+                        results.last.press("Enter")
+                        selected = sidebar.locator(".document-open[aria-current=page]")
+                        expect(article.get_by_role("heading", name="分页文档 100", exact=True)).to_be_visible()
+                        expect(selected).to_have_text("分页文档 100")
+                        expect(pager).to_contain_text("81–101 / 101")
+                        page.set_viewport_size({"width": 390, "height": 844})
+                        expect(sidebar.locator(".document-open")).to_have_count(0)
+                        toggle = page.get_by_role("button", name="展开目录", exact=True)
+                        toggle.press("Enter")
+                        expect(selected).to_have_text("分页文档 100")
+                        selected.press("Escape")
+                        expect(toggle).to_be_focused()
+                        expect(sidebar.locator(".doc-list")).to_have_count(0)
+                        expect(article.get_by_role("heading", name="分页文档 100", exact=True)).to_be_visible()
                         assert not errors, errors
                     finally:
                         browser.close()

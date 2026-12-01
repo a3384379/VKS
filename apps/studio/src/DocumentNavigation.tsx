@@ -1,3 +1,5 @@
+import "./DocumentNavigation.css";
+
 import {
   useEffect,
   useId,
@@ -5,6 +7,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type KeyboardEvent,
   type ReactNode,
 } from "react";
 import {
@@ -216,6 +219,48 @@ function headingAncestors(
   }
 }
 
+// Count only visible rows. A page crossing a folder boundary repeats the
+// ancestor folders so their names, controls and list hierarchy stay available.
+const directoryPageSize = 40;
+type DirectoryRow = { node: NavigationNode; parents: NavigationFolder[] };
+
+function expandedDirectory(nodes: NavigationNode[], expanded: Set<string>) {
+  const rows: DirectoryRow[] = [];
+  function visit(items: NavigationNode[], parents: NavigationFolder[]) {
+    for (const node of items) {
+      rows.push({ node, parents });
+      if (node.kind === "folder" && expanded.has(node.id))
+        visit(node.children, [...parents, node]);
+    }
+  }
+  visit(nodes, []);
+  return rows;
+}
+
+function pageTree(rows: DirectoryRow[]) {
+  const root: NavigationNode[] = [];
+  const opened = new Map<string, NavigationFolder>();
+  for (const { node, parents } of rows) {
+    let children = root;
+    for (const folder of parents) {
+      let copy = opened.get(folder.id);
+      if (!copy) {
+        copy = { ...folder, children: [] };
+        children.push(copy);
+        opened.set(folder.id, copy);
+      }
+      children = copy.children;
+    }
+    if (node.kind === "document") children.push(node);
+    else {
+      const folder = { ...node, children: [] };
+      children.push(folder);
+      opened.set(node.id, folder);
+    }
+  }
+  return root;
+}
+
 export function DocumentLibrary({
   navigation,
   documents,
@@ -250,11 +295,16 @@ export function DocumentLibrary({
   hidden?: boolean;
   children: ReactNode;
 }) {
-  const compact = useSyncExternalStore(subscribeToDirectoryWidth, isCompactDirectory);
+  const compact = useSyncExternalStore(
+    subscribeToDirectoryWidth,
+    isCompactDirectory,
+  );
   const [desktopDirectoryOpen, setDesktopDirectoryOpen] = useState(true);
   const [mobileDirectoryOpen, setMobileDirectoryOpen] = useState(false);
   const directoryOpen = compact ? mobileDirectoryOpen : desktopDirectoryOpen;
-  const setDirectoryOpen = compact ? setMobileDirectoryOpen : setDesktopDirectoryOpen;
+  const setDirectoryOpen = compact
+    ? setMobileDirectoryOpen
+    : setDesktopDirectoryOpen;
   const directoryId = useId();
   const directoryToggle = useRef<HTMLButtonElement>(null);
   const closeMobileDirectory = () => {
@@ -406,10 +456,92 @@ export function DocumentLibrary({
     pack?.categories.find((category) => category.id === categoryId) ||
     (location?.package.id === pack?.id ? location?.category : undefined) ||
     pack?.categories[0];
-  const categoryEntries = entries.filter(
-    (entry) =>
-      entry.category.id === category?.id && entry.package.id === pack?.id,
+  const categoryCounts = useMemo(() => {
+    const byCategory = new Map<NavigationCategory, Set<string>>();
+    for (const entry of entries) {
+      let ids = byCategory.get(entry.category);
+      if (!ids) byCategory.set(entry.category, (ids = new Set()));
+      ids.add(entry.document.id);
+    }
+    return byCategory;
+  }, [entries]);
+  const showDirectory = directoryOpen && !hidden;
+  const term = query.trim().toLowerCase();
+  const rows = useMemo(
+    () =>
+      showDirectory && !term && category
+        ? expandedDirectory(category.children, folders)
+        : [],
+    [showDirectory, term, category, folders],
   );
+  const matches = useMemo(() => {
+    const unique = new Map<string, Entry>();
+    if (showDirectory && term) {
+      for (const entry of entries) {
+        const fields = [
+          entry.document.name,
+          entry.document.path,
+          entry.category.name,
+          ...entry.folders.map((folder) => folder.name),
+        ];
+        if (fields.join(" ").toLowerCase().includes(term))
+          unique.set(entry.document.id, entry);
+      }
+    }
+    return [...unique.values()];
+  }, [entries, term, showDirectory]);
+  const length = term ? matches.length : rows.length;
+  const pages = Math.ceil(length / directoryPageSize);
+  const pageKey = JSON.stringify([
+    scopeKey,
+    pack?.id,
+    category?.id,
+    selectedDocument,
+    selectedSection,
+    term,
+  ]);
+  const [pageChoice, setPageChoice] = useState({ key: "", page: 0 });
+  const selectedIndex = term
+    ? 0
+    : Math.max(
+        0,
+        rows.findIndex(({ node }) => node.id === selectedDocument),
+      );
+  const page = Math.max(
+    0,
+    Math.min(
+      pages - 1,
+      pageChoice.key === pageKey
+        ? pageChoice.page
+        : Math.floor(selectedIndex / directoryPageSize),
+    ),
+  );
+  const start = page * directoryPageSize;
+  const treePage = useMemo(
+    () => pageTree(rows.slice(start, start + directoryPageSize)),
+    [rows, start],
+  );
+  const focusList = () =>
+    requestAnimationFrame(() => {
+      const button = sidebar.current?.querySelector<HTMLButtonElement>(
+        ".document-folder, .document-open, .document-search-results button",
+      );
+      button?.focus();
+    });
+  const goToPage = (next: number) => {
+    if (next < 0 || next >= pages || next === page) return;
+    setPageChoice({ key: pageKey, page: next });
+    focusList();
+    if (sidebar.current) sidebar.current.scrollTop = 0;
+  };
+  const pageKeys = (event: KeyboardEvent) => {
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+    const step = event.key === "PageDown" ? 1 : event.key === "PageUp" ? -1 : 0;
+    if (step && page + step >= 0 && page + step < pages) {
+      event.preventDefault();
+      goToPage(page + step);
+    }
+  };
   useEffect(() => {
     if (hidden || !directoryOpen) return;
     const frame = requestAnimationFrame(() =>
@@ -419,7 +551,14 @@ export function DocumentLibrary({
       )?.scrollIntoView({ block: "nearest", inline: "nearest" }),
     );
     return () => cancelAnimationFrame(frame);
-  }, [selectedDocument, selectedSection, entryPath, cache[selectedDocument], hidden, directoryOpen]);
+  }, [
+    selectedDocument,
+    selectedSection,
+    entryPath,
+    cache[selectedDocument],
+    hidden,
+    directoryOpen,
+  ]);
   useEffect(() => {
     if (hidden || !directoryOpen) return;
     categoryTabs.current
@@ -560,28 +699,17 @@ export function DocumentLibrary({
       )}
     </ul>
   );
-  const matches = query.trim()
-    ? entries.filter((entry) =>
-        [
-          entry.document.name,
-          entry.document.path,
-          entry.category.name,
-          ...entry.folders.map((folder) => folder.name),
-        ]
-          .join(" ")
-          .toLowerCase()
-          .includes(query.trim().toLowerCase()),
-      )
-    : [];
-  const uniqueMatches = [
-    ...new Map(matches.map((entry) => [entry.document.id, entry])).values(),
-  ];
   return (
     <section
       className="document-library"
       hidden={hidden}
       onKeyDown={(event) => {
-        if (compact && directoryOpen && event.key === "Escape" && !event.defaultPrevented) {
+        if (
+          compact &&
+          directoryOpen &&
+          event.key === "Escape" &&
+          !event.defaultPrevented
+        ) {
           event.preventDefault();
           closeMobileDirectory();
         }
@@ -596,7 +724,11 @@ export function DocumentLibrary({
           aria-controls={`${directoryId}-categories ${directoryId}-tree`}
           onClick={() => setDirectoryOpen(!directoryOpen)}
         >
-          {directoryOpen ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
+          {directoryOpen ? (
+            <PanelLeftClose size={16} />
+          ) : (
+            <PanelLeftOpen size={16} />
+          )}
           {directoryOpen ? "收起目录" : "展开目录"}
         </button>
         <nav
@@ -605,7 +737,7 @@ export function DocumentLibrary({
           id={`${directoryId}-categories`}
           hidden={!directoryOpen}
         >
-          {tree.packages.length > 1 && (
+          {showDirectory && tree.packages.length > 1 && (
             <label className="document-package-picker">
               <span>资料包</span>
               <select
@@ -615,7 +747,8 @@ export function DocumentLibrary({
                   const next = tree.packages.find(
                     (pack) => pack.id === event.target.value,
                   );
-                  if (next?.categories[0]) openCategory(next, next.categories[0]);
+                  if (next?.categories[0])
+                    openCategory(next, next.categories[0]);
                 }}
               >
                 {tree.packages.map((pack) => (
@@ -627,35 +760,26 @@ export function DocumentLibrary({
             </label>
           )}
           <div className="document-category-tabs" ref={categoryTabs}>
-            {pack?.categories.map((item) => (
-              <button
-                key={item.id}
-                className={item.id === category?.id ? "active" : ""}
-                aria-current={item.id === category?.id ? "page" : undefined}
-                onClick={() => openCategory(pack, item)}
-              >
-                {item.name}
-                <span>
-                  {
-                    new Set(
-                      entries
-                        .filter(
-                          (entry) =>
-                            entry.package.id === pack.id &&
-                            entry.category.id === item.id,
-                        )
-                        .map((entry) => entry.document.id),
-                    ).size
-                  }
-                </span>
-              </button>
-            ))}
+            {showDirectory &&
+              pack?.categories.map((item) => (
+                <button
+                  key={item.id}
+                  className={item.id === category?.id ? "active" : ""}
+                  aria-current={item.id === category?.id ? "page" : undefined}
+                  onClick={() => openCategory(pack, item)}
+                >
+                  {item.name}
+                  <span>{categoryCounts.get(item)?.size || 0}</span>
+                </button>
+              ))}
           </div>
         </nav>
       </div>
       <div
         className="documents-space"
-        data-mobile-directory-open={compact && directoryOpen ? "true" : undefined}
+        data-mobile-directory-open={
+          compact && directoryOpen ? "true" : undefined
+        }
       >
         <aside
           className="doc-sidebar"
@@ -663,60 +787,92 @@ export function DocumentLibrary({
           id={`${directoryId}-tree`}
           hidden={!directoryOpen}
         >
-          <div className="sidebar-title">
-            <FileText size={17} />
-            <b>{query ? "全部搜索结果" : category?.name || "项目知识库"}</b>
-            <span>
-              {query
-                ? uniqueMatches.length
-                : new Set(categoryEntries.map((entry) => entry.document.id))
-                    .size}
-            </span>
-          </div>
-          <div className="search">
-            <Search size={15} />
-            <input
-              aria-label="搜索文档"
-              placeholder="搜索全部分类的文档…"
-              value={query}
-              onChange={(event) => onQuery(event.target.value)}
-            />
-          </div>
-          <div className="doc-list" ref={sidebar}>
-            {query.trim() ? (
-              <div className="document-search-results">
-                {uniqueMatches.length ? (
-                  uniqueMatches.map((entry) => (
-                    <button
-                      key={entry.document.id}
-                      onClick={() => {
-                        onQuery("");
-                        openFromDirectory(entry.document.id);
-                      }}
-                    >
-                      <FileText size={14} />
-                      <span>
-                        {entry.document.name}
-                        <small>
-                          {[
-                            entry.package.name,
-                            entry.category.name,
-                            ...entry.folders.map((folder) => folder.name),
-                          ].join(" / ")}
-                        </small>
-                      </span>
-                    </button>
-                  ))
+          {showDirectory && (
+            <>
+              <div className="sidebar-title">
+                <FileText size={17} />
+                <b>{term ? "全部搜索结果" : category?.name || "项目知识库"}</b>
+                <span>
+                  {term
+                    ? matches.length
+                    : (category && categoryCounts.get(category)?.size) || 0}
+                </span>
+              </div>
+              <div className="search">
+                <Search size={15} />
+                <input
+                  aria-label="搜索文档"
+                  placeholder="搜索全部分类的文档…"
+                  value={query}
+                  onChange={(event) => onQuery(event.target.value)}
+                />
+              </div>
+              {pages > 1 && (
+                <nav
+                  aria-label={term ? "搜索结果分页" : "文档目录分页"}
+                  className="document-pagination"
+                >
+                  <button
+                    type="button"
+                    onClick={() => goToPage(page - 1)}
+                    disabled={page === 0}
+                  >
+                    上一页
+                  </button>
+                  <span role="status">
+                    {start + 1}–{Math.min(start + directoryPageSize, length)} /{" "}
+                    {length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => goToPage(page + 1)}
+                    disabled={page === pages - 1}
+                  >
+                    下一页
+                  </button>
+                </nav>
+              )}
+              <div className="doc-list" ref={sidebar} onKeyDown={pageKeys}>
+                {term ? (
+                  <div className="document-search-results">
+                    {matches.length ? (
+                      matches
+                        .slice(start, start + directoryPageSize)
+                        .map((entry) => (
+                          <button
+                            key={entry.document.id}
+                            onClick={() => {
+                              onQuery("");
+                              openFromDirectory(entry.document.id);
+                            }}
+                          >
+                            <FileText size={14} />
+                            <span>
+                              {entry.document.name}
+                              <small>
+                                {[
+                                  entry.package.name,
+                                  entry.category.name,
+                                  ...entry.folders.map((folder) => folder.name),
+                                ].join(" / ")}
+                              </small>
+                            </span>
+                          </button>
+                        ))
+                    ) : (
+                      <p className="document-tree-empty">没有匹配的文档</p>
+                    )}
+                  </div>
+                ) : category ? (
+                  nodes(treePage)
                 ) : (
-                  <p className="document-tree-empty">没有匹配的文档</p>
+                  <p className="document-tree-empty">
+                    当前版本没有可阅读的文档
+                  </p>
                 )}
               </div>
-            ) : category ? (
-              nodes(category.children)
-            ) : (
-              <p className="document-tree-empty">当前版本没有可阅读的文档</p>
-            )}
-          </div>
+            </>
+          )}
         </aside>
         {children}
       </div>

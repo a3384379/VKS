@@ -1,5 +1,6 @@
 import { api } from "./api";
 import { useEffect, useRef, type ReactNode } from "react";
+import { containsEntity, opensInMap, readMapWorkspace } from "./map-workspace";
 import { moduleWorkspace } from "./module-context";
 import { Button } from "./components";
 import { useReadScope, useWorkspace } from "./context";
@@ -79,10 +80,20 @@ export function ProductEntityLink({
           ? { release_id: targetBaseline.slice(8) }
           : { analysis_set_id: targetBaseline.slice(6) },
       );
-      live = await api<Workspace>(
-        `/projects/${w.project.id}/workspace?${query}`,
-        { signal: controller.signal },
-      );
+      if (opensInMap(entity.type)) {
+        query.set("entity", entity.entity_id);
+        live = await readMapWorkspace(
+          w.project.id,
+          query,
+          0,
+          controller.signal,
+        );
+      } else {
+        live = await api<Workspace>(
+          `/projects/${w.project.id}/workspace?${query}`,
+          { signal: controller.signal },
+        );
+      }
       if (!isCurrent()) return;
       if (
         selectionVersion !== undefined &&
@@ -94,11 +105,7 @@ export function ProductEntityLink({
       const available =
         entity.type === "relation"
           ? live.relations.some((row) => row.id === entity.id)
-          : live.entities.some(
-              (row) =>
-                row.entity_id === entity.entity_id &&
-                row.entity_revision_id === entity.entity_revision_id,
-            );
+          : containsEntity(live, entity);
       if (!available) {
         notify(
           "目标的准确修订已不在该版本的当前可见范围中，请重新载入报告或模块",
