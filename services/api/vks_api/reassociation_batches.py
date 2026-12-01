@@ -13,6 +13,7 @@ from sqlalchemy import or_, select
 from .ai_gateway import ModelPolicy, ModelUsage
 from .association_limits import request_concurrency
 from .bulk_association import BulkAssociationService, target_id
+from .chatgpt_plan import require_api_key_batch
 from .interactive_ai import InteractiveAssistant, ReassociationEdit, ReassociationInput
 from .jobs import current_actor, job_timing
 from .materials import MaterialService
@@ -204,7 +205,7 @@ class ReassociationBatchService:
                 "next_offset": offset + limit if offset + limit < len(rows) else None,
             }
 
-    def enqueue(self, actor, pid, form, expected=None, key=None):
+    def enqueue(self, actor, pid, form, expected=None, key=None, *, before_enqueue=None):
         with self.service.db() as s:
             analysis = MaterialService(self.service)._draft(s, actor, pid, form.analysis_set_id)
             if expected is not None:
@@ -272,6 +273,8 @@ class ReassociationBatchService:
             def apply():
                 if pending_migration(s, pid, analysis.id):
                     raise DomainError("VKS_STATE_CONFLICT", MIGRATION_BLOCKED, 409)
+                if before_enqueue:
+                    before_enqueue()
                 job = self.service._new_job(
                     s,
                     actor,
@@ -582,7 +585,10 @@ def install_reassociation_batches(app, service, actor, envelope):
         if_match: str | None = Header(default=None),
         idempotency_key: str | None = Header(default=None, max_length=96),
     ):
-        return envelope(request, shared.enqueue(a, pid, payload, if_match, idempotency_key))
+        return envelope(request, shared.enqueue(
+            a, pid, payload, if_match, idempotency_key,
+            before_enqueue=lambda: require_api_key_batch(service, request, a, pid, "批量关联预览"),
+        ))
 
     @app.get(prefix + "/batch-preview/{jid}", response_model=PrototypeEnvelope[dict])
     def listing(

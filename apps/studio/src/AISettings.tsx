@@ -9,12 +9,13 @@ import {
   Save,
   Search,
   Sparkles,
+  Terminal,
   Wifi,
   X,
 } from "lucide-react";
 import { api, mutation } from "../../web/src/api";
 import { RAGSettings } from "./RAGSettings";
-import { ChatGPTPlanSettings } from "./ChatGPTPlanSettings";
+import { ChatGPTPlanSettings, useChatGPTPlan } from "./ChatGPTPlanSettings";
 import {
   answerModelCandidates,
   answerModelRestriction,
@@ -82,6 +83,8 @@ const initials: Record<string, string> = {
   custom: "＋",
 };
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+type ModelSource = "api-key" | "codex";
+
 export function AISettings({
   project,
   analysis,
@@ -91,7 +94,28 @@ export function AISettings({
   analysis: string;
   release: string;
 }) {
+  return (
+    <ProjectAISettings
+      key={project}
+      project={project}
+      analysis={analysis}
+      release={release}
+    />
+  );
+}
+
+function ProjectAISettings({
+  project,
+  analysis,
+  release,
+}: {
+  project: string;
+  analysis: string;
+  release: string;
+}) {
   const display = useDisplaySpeed();
+  const plan = useChatGPTPlan(project);
+  const [sourceView, setSourceView] = useState<ModelSource | null>(null);
   const [tab, setTab] = useState<"connection" | "retrieval">("connection");
   const [catalog, setCatalog] = useState<Catalog | null>(null),
     [form, setForm] = useState<Form | null>(null),
@@ -104,6 +128,7 @@ export function AISettings({
     [advancedAddress, setAdvancedAddress] = useState(false),
     [busy, setBusy] = useState(""),
     [error, setError] = useState(""),
+    [sourceError, setSourceError] = useState(""),
     [notice, setNotice] = useState(""),
     [test, setTest] = useState<{ ok: boolean; text: string } | null>(null),
     [dirty, setDirty] = useState(false);
@@ -111,6 +136,22 @@ export function AISettings({
     saving = useRef(false),
     base = "/projects/" + project + "/model-connections";
   const provider = catalog?.providers.find((p) => p.id === form?.provider);
+  const codexSelected = plan.status?.selected ?? plan.status?.enabled ?? false;
+  const source = sourceView ?? (codexSelected ? "codex" : "api-key");
+  const switchingSource =
+    plan.action === "enable" ||
+    plan.action === "disable" ||
+    plan.action === "resume";
+  const apiKeyConfigured =
+    catalog?.connections.find((p) => p.active)?.configured ??
+    catalog?.legacy_configured;
+  const apiKeyReady =
+    apiKeyConfigured &&
+    catalog?.policy.enabled &&
+    catalog.policy.allow_external &&
+    !!catalog.policy.model_id;
+  const canSwitchToApiKey = codexSelected && apiKeyReady;
+  const canSwitchToCodex = !codexSelected && plan.status?.can_resume;
   function openProfile(c: Catalog, p: Profile) {
     const preset = c.providers.find((x) => x.id === p.provider)!;
     epoch.current++;
@@ -309,7 +350,7 @@ export function AISettings({
   }
   async function save(e: React.FormEvent) {
     e.preventDefault();
-    if (!catalog || saving.current) return;
+    if (!catalog || saving.current || switchingSource) return;
     saving.current = true;
     const current = ++epoch.current;
     setBusy("save");
@@ -324,12 +365,33 @@ export function AISettings({
       setCatalog(next);
       const active = next.connections.find((c) => c.active);
       if (active) openProfile(next, active);
-      setNotice("连接已保存，当前项目将使用所选模型。");
+      setNotice(
+        codexSelected
+          ? "API Key 连接已保存。"
+          : "连接已保存，当前项目将使用所选模型。",
+      );
     } catch (e) {
       if (current === epoch.current) setError(message(e));
     } finally {
       saving.current = false;
       if (current === epoch.current) setBusy("");
+    }
+  }
+  async function selectSource(next: ModelSource) {
+    if (saving.current || switchingSource) return;
+    setTab("connection");
+    setSourceView(next);
+    setSourceError("");
+    const action = next === "api-key" && canSwitchToApiKey
+      ? "disable"
+      : next === "codex" && canSwitchToCodex
+        ? "resume"
+        : null;
+    if (!action || plan.action) return;
+    try {
+      await plan.change(action);
+    } catch (e) {
+      setSourceError(message(e));
     }
   }
   if (!catalog || !form)
@@ -374,12 +436,41 @@ export function AISettings({
         <div>
           <span className="eyebrow">项目设置 / 模型服务</span>
           <h1>AI 设置</h1>
-          <p>原型助手、文档问答与知识关联共用本项目的连接和检索设置。</p>
+          <p>选择项目 AI 的模型来源，并设置知识检索方式。</p>
         </div>
-        <span className={"ai-save-state " + (dirty ? "unsaved" : "")}>
-          <i />
-          {dirty ? "有未保存的修改" : "连接设置"}
-        </span>
+        <div className="ai-model-source">
+          <div className="ai-model-source-options" role="group" aria-label="项目模型来源">
+            <button
+              type="button"
+              aria-pressed={source === "api-key"}
+              disabled={busy === "save" || switchingSource || (!!plan.action && canSwitchToApiKey)}
+              onClick={() => void selectSource("api-key")}
+            >
+              <KeyRound size={15} aria-hidden="true" />
+              API Key
+            </button>
+            <button
+              type="button"
+              aria-pressed={source === "codex"}
+              disabled={busy === "save" || switchingSource || (!!plan.action && canSwitchToCodex)}
+              onClick={() => void selectSource("codex")}
+            >
+              <Terminal size={15} aria-hidden="true" />
+              Codex 授权
+            </button>
+          </div>
+          <span className="ai-model-source-current" role="status">
+            {switchingSource
+              ? "正在切换模型来源…"
+              : plan.status
+                ? codexSelected
+                  ? plan.status?.enabled ? "当前使用 Codex 授权" : "当前选择 Codex 授权 · 连接未就绪"
+                  : apiKeyReady ? "当前使用 API Key" : "当前选择 API Key · 连接未就绪"
+                : plan.error ? "无法读取当前模型来源" : "正在读取模型来源…"}
+          </span>
+          {sourceError && <span className="ai-model-source-error" role="alert">{sourceError}</span>}
+          {dirty && <span className="ai-model-source-dirty">API Key 配置有未保存的修改</span>}
+        </div>
       </div>
       <div className="ai-settings-tabs" role="tablist" aria-label="AI 设置分类">
         <button
@@ -409,8 +500,13 @@ export function AISettings({
         aria-labelledby="ai-connection-tab"
         hidden={tab !== "connection"}
       >
-        <ChatGPTPlanSettings key={project} project={project} />
-        <div className="ai-layout">
+        {source === "api-key" && codexSelected && !apiKeyReady && (
+          <p className="ai-key-readiness">保存可用的连接后，在上方选择 API Key。</p>
+        )}
+        <div hidden={source !== "codex"}>
+          <ChatGPTPlanSettings plan={plan} visible={tab === "connection" && source === "codex"} />
+        </div>
+        <div className="ai-layout" hidden={source !== "api-key"}>
           <aside className="ai-connections">
             <div className="connection-list-heading">
               <b>我的连接</b>
@@ -418,7 +514,7 @@ export function AISettings({
                 type="button"
                 className="icon"
                 aria-label="新增连接"
-                disabled={busy === "save"}
+                disabled={busy === "save" || switchingSource}
                 onClick={() =>
                   chooseProvider(catalog, catalog.providers[0], true)
                 }
@@ -434,7 +530,7 @@ export function AISettings({
                   "connection-item " +
                   (form.connection_id === c.id ? "selected" : "")
                 }
-                disabled={busy === "save"}
+                disabled={busy === "save" || switchingSource}
                 onClick={() => openProfile(catalog, c)}
               >
                 <span className={"provider-mark " + c.provider}>
@@ -460,7 +556,10 @@ export function AISettings({
             </div>
           </aside>
           <form className="ai-connection-form" onSubmit={save}>
-            <fieldset className="connection-fields" disabled={busy === "save"}>
+            <fieldset
+              className="connection-fields"
+              disabled={busy === "save" || switchingSource}
+            >
               <label className="mobile-connection-picker">
                 切换连接
                 <select
@@ -830,8 +929,8 @@ export function AISettings({
                   </label>
                 </div>
                 <p className="model-availability">
-                  保存即生效，无需重启。关联文档预算独立于问答和 AI 讲解；Luna
-                  默认输入 128,000、输出 16,000
+                  项目使用 API Key 时，连接保存后生效。关联文档使用独立预算，Luna 默认输入
+                  128,000、输出 16,000
                   tokens，可按复杂度提高，始终预留总上下文余量。输入使用本地预估，实际用量以服务商返回为准。
                 </p>
                 <label className="project-ai-toggle">
@@ -857,10 +956,7 @@ export function AISettings({
                   />
                   允许 AI 使用本项目获授权的相关内容
                 </label>
-                <p>
-                  密钥保存在本机实例的数据目录。点击“保存并使用”将保存当前连接及填写的
-                  Key。
-                </p>
+                <p>API Key 保存在 Studio 实例的数据目录。</p>
               </details>
               {test && (
                 <div
@@ -888,10 +984,14 @@ export function AISettings({
                 <button
                   className="primary"
                   type="submit"
-                  disabled={!!busy || !canConnect || !form.model_id.trim()}
+                  disabled={!!busy || switchingSource || !canConnect || !form.model_id.trim()}
                 >
                   <Save size={15} />
-                  {busy === "save" ? "正在保存…" : "保存并使用"}
+                  {busy === "save"
+                    ? "正在保存…"
+                    : codexSelected
+                      ? "保存连接"
+                      : "保存并使用"}
                 </button>
               </footer>
             </fieldset>

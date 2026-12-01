@@ -1,0 +1,150 @@
+.ai-model-source {
+  display: grid;
+  justify-items: end;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.ai-redesign .ai-title-row {
+  gap: 12px 24px;
+  flex-wrap: wrap;
+}
+
+.ai-model-source-options {
+  padding: 3px;
+  border: 1px solid #dce8df;
+  border-radius: 9px;
+  background: #fff;
+}
+
+.ai-model-source-options button {
+  padding: 7px 10px;
+  border-color: transparent;
+  box-shadow: none;
+  white-space: nowrap;
+}
+
+.ai-redesign .ai-layout[hidden] {
+  display: none;
+}
+
+.ai-model-source-options,
+.codex-plan-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ai-model-source-options button[aria-pressed="true"] {
+  background: #edf6ef;
+  border-color: #accfba;
+  color: #215f48;
+  font-weight: 650;
+}
+
+.ai-model-source-current,
+.ai-model-source-dirty,
+.ai-model-source-error,
+.codex-plan-status {
+  font-size: 12px;
+  color: #52715e;
+}
+
+.ai-model-source-dirty {
+  color: #79592a;
+}
+
+.ai-model-source-error {
+  color: #a74029;
+  overflow-wrap: anywhere;
+}
+
+.ai-key-readiness {
+  margin: 0 0 12px;
+  color: #52715e;
+  font-size: 13px;
+}
+
+@media (max-width: 760px) {
+  .ai-model-source {
+    justify-items: start;
+  }
+}
+
+.ai-redesign .codex-plan {
+  padding-bottom: 20px;
+}
+
+.codex-plan .connection-form-top {
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.codex-plan .connection-form-top p,
+.codex-plan p {
+  font-size: 13px;
+  color: #52715e;
+  line-height: 1.6;
+}
+
+.codex-plan .settings-message.error {
+  color: #a74029;
+}
+
+.codex-plan-actions a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  color: #215f48;
+  font-size: 13px;
+}
+
+.codex-plan-details {
+  display: grid;
+  justify-items: start;
+  gap: 14px;
+  margin-top: 16px;
+  border-top: 1px solid #e1ebe3;
+  padding-top: 16px;
+}
+
+.codex-plan-model {
+  display: grid;
+  gap: 6px;
+  width: min(100%, 400px);
+}
+
+.ai-redesign .codex-plan .codex-plan-consent {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 100%;
+  margin: 0;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.ai-redesign .codex-plan-consent input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 1px 0 0;
+  padding: 0;
+  accent-color: #176b57;
+}
+
+.codex-plan-activation {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.codex-plan .codex-plan-activation p {
+  margin: 0;
+}

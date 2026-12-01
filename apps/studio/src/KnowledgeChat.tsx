@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { api, apiResponse, mutation } from "../../web/src/api";
 import { conversationAnswer } from "./chatStream";
-import { chatGPTPlanHeaders } from "./ChatGPTPlanSettings";
+import { useChatGPTPlan } from "./ChatGPTPlanSettings";
 import { TaskTiming, type Timing } from "./TaskTiming";
 import {
   MarkdownReadingContext,
@@ -126,6 +126,7 @@ export function useKnowledgeChat(
   onUpdated?: (operations: Operation[]) => Promise<void>,
 ) {
   const project = prefix.split("/")[4] || "";
+  const { status: planStatus } = useChatGPTPlan(project, !!context || !!document);
   const identity = key;
   key = JSON.stringify([identity, sourceFingerprint]);
   const saved = useMemo(() => savedChat(key), [key]);
@@ -263,7 +264,6 @@ export function useKnowledgeChat(
         ...request,
         headers: {
           ...request.headers,
-          ...chatGPTPlanHeaders(project),
           "Idempotency-Key": requestId,
           Accept: "text/event-stream",
         },
@@ -351,7 +351,7 @@ export function useKnowledgeChat(
   return {
     ...current,
     storageError,
-    chatGPTPlan: !!chatGPTPlanHeaders(project)["X-VKS-Model-Access"],
+    chatGPTPlan: !!planStatus?.enabled,
     pendingOperation:
       /修改|改写|重写|更新|改成|改为|调整|补充|重新关联|导出|export|rewrite|update|reassociate/i.test(
         current.pending,

@@ -250,6 +250,9 @@ def install_explanation_batches(app, service, actor, envelope):
                 previous = latest(s, pid, analysis.id, a.id)
                 if previous and previous.state in ACTIVE:
                     raise DomainError("VKS_STATE_CONFLICT", "当前草稿已有批量讲解任务，请查看进度", 409)
+                from .chatgpt_plan import require_api_key_batch
+
+                require_api_key_batch(service, request, a, pid, "批量讲解")
                 model_id = current_model(s, pid)
                 history = None
                 if previous and model_id and full_scope:

@@ -7845,6 +7845,7 @@
               "connect",
               "models",
               "enable",
+              "resume",
               "disable",
               "disconnect"
             ],

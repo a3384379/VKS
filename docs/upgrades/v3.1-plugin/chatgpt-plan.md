@@ -2,9 +2,9 @@
 
 ## 本机 Studio
 
-1. 通过本机 Studio 启动器启动个人模式。在项目的「AI 设置 → 模型连接」找到「ChatGPT 订阅」，点击「使用 ChatGPT 登录」。
-2. 在系统浏览器中选择自己的 ChatGPT 账号，允许 VKS 使用 ChatGPT 额度。回 Studio 读取可用模型，选择模型并允许发送必要的项目片段，再点「本页使用 ChatGPT 额度」。
-3. 用现有「回答」和单条「AI 讲解」提问。当前页选用订阅时，输入框上方会标明用量来源。可在设置中切回项目模型。会话到期、撤销授权或达到用量限制时，检索及原文阅读继续可用。
+1. 在「AI 设置」顶部选择「API Key」或「Codex 授权」。已有可用配置时直接切换，Studio 按账号和项目保存选择。首次使用时，先保存 API Key 连接或完成 Codex 授权设置。
+2. 首次连接时，在本机 Studio 点「使用 ChatGPT 登录」，在浏览器完成授权。回到 Studio 后选择模型、确认允许发送项目相关片段，然后启用 Codex 授权。
+3. 「回答」和单条「AI 讲解」使用项目当前所选的模型来源。会话到期、撤销授权或达到用量限制时，本地检索及原文阅读继续可用。
 4. 手动启动 API 时，订阅入口要求个人模式、绑定回环地址、配置 `VKS_STUDIO_BASE_URL` 并设置 `VKS_CHATGPT_LOCAL=1`。入口面向用户控制的 macOS 和 Windows 本机运行时。
 
 ChatGPT 连接与 Studio 登录各自管理。连接器和同机 Studio 在相同的本机配置目录下共用选定账号。用户可在 ChatGPT 设置查看额度、应用限制和撤销授权。 [OpenAI 资格与用量说明](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites) · [OpenAI 接入条款](https://openai.com/policies/sign-in-with-chatgpt-terms/)
