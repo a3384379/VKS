@@ -3145,6 +3145,8 @@
     frameReady = false,
     frameMaterial = null,
     pendingReveal = null;
+  const prototypeOfflinePolicy =
+    "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data:; style-src 'unsafe-inline' blob: data:; img-src blob: data:; font-src blob: data:; media-src blob: data:; frame-src blob: data: about:; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'";
   function installPrototypePreviewStorage(shareParent = false) {
     // The opaque data origin has no browser Storage. Give only this preview a
     // volatile store, shared with its package-owned same-origin child frames.
@@ -3180,19 +3182,23 @@
       Object.defineProperty(window, name, { value: storage || memoryStorage(), configurable: true });
     }
   }
-  function prototypePreviewChildDocument(html, storageScript, depth = 0) {
+  function prototypePreviewChildDocument(html, storageScript, policy, depth = 0) {
     const parsed = new DOMParser().parseFromString(html, "text/html");
+    const csp = parsed.createElement("meta");
+    csp.httpEquiv = "Content-Security-Policy";
+    csp.content = policy;
     const storage = parsed.createElement("script");
     storage.textContent = storageScript;
-    parsed.head.prepend(storage);
+    parsed.head.prepend(csp, storage);
     if (depth < 8) {
       for (const frame of parsed.querySelectorAll("iframe[srcdoc]")) {
-        frame.srcdoc = prototypePreviewChildDocument(frame.srcdoc, storageScript, depth + 1);
+        const inline = frame.getAttributeNode("srcdoc");
+        inline.value = prototypePreviewChildDocument(inline.value, storageScript, policy, depth + 1);
       }
     }
     return "<!doctype html>" + parsed.documentElement.outerHTML;
   }
-  function prototypeBridge(nonce, installPreviewStorage, previewChildDocument) {
+  function prototypeBridge(nonce, installPreviewStorage, previewChildDocument, previewPolicy) {
     /* This function is stringified into the isolated source frame. */
     installPreviewStorage?.();
     const childStorage = installPreviewStorage ? "(" + installPreviewStorage.toString() + ")(true);" : "";
@@ -3221,7 +3227,7 @@
       const nativeSrcdoc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "srcdoc");
       Object.defineProperty(HTMLIFrameElement.prototype, "srcdoc", {
         ...nativeSrcdoc,
-        set(html) { nativeSrcdoc.set.call(this, previewChildDocument(String(html), childStorage)); },
+        set(html) { nativeSrcdoc.set.call(this, previewChildDocument(String(html), childStorage, previewPolicy)); },
       });
     }
     function localFrame(value) {
@@ -3244,8 +3250,11 @@
     });
     const nativeAttribute = HTMLIFrameElement.prototype.setAttribute;
     HTMLIFrameElement.prototype.setAttribute = function (name, value) {
-      if (String(name).toLowerCase() === "src" && htmlBlobs.has(String(value)))
+      const key = String(name).toLowerCase();
+      if (key === "src" && htmlBlobs.has(String(value)))
         localFrame.call(this, value);
+      else if (key === "srcdoc" && childStorage)
+        nativeAttribute.call(this, name, previewChildDocument(String(value), childStorage, previewPolicy));
       else nativeAttribute.call(this, name, value);
     };
     const send = (type, payload = {}) =>
@@ -3619,20 +3628,23 @@
       .forEach((node) => node.remove());
     const csp = parsed.createElement("meta");
     csp.httpEquiv = "Content-Security-Policy";
-    csp.content =
-      "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data:; style-src 'unsafe-inline' blob: data:; img-src blob: data:; font-src blob: data:; media-src blob: data:; frame-src blob: data: about:; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'";
+    csp.content = prototypeOfflinePolicy;
     const bridge = parsed.createElement("script");
     bridge.textContent =
       "(" +
       prototypeBridge.toString() +
       ")(" +
       JSON.stringify(nonce) + "," +
-      (preview ? installPrototypePreviewStorage.toString() + "," + prototypePreviewChildDocument.toString() : "null,null") +
+      (preview
+        ? installPrototypePreviewStorage.toString() + "," + prototypePreviewChildDocument.toString() + "," + JSON.stringify(prototypeOfflinePolicy)
+        : "null,null,null") +
       ");";
     if (preview) {
       const childStorage = "(" + installPrototypePreviewStorage.toString() + ")(true);";
-      for (const frame of parsed.querySelectorAll("iframe[srcdoc]"))
-        frame.srcdoc = prototypePreviewChildDocument(frame.srcdoc, childStorage);
+      for (const frame of parsed.querySelectorAll("iframe[srcdoc]")) {
+        const inline = frame.getAttributeNode("srcdoc");
+        inline.value = prototypePreviewChildDocument(inline.value, childStorage, prototypeOfflinePolicy);
+      }
     }
     parsed.head.prepend(bridge);
     parsed.head.prepend(csp);

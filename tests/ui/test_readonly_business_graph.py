@@ -201,5 +201,58 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
                 expect(document_preview.get_by_text("Remote test image（图片未包含在当前资料中）")).to_be_visible()
                 expect(document_preview.locator("img")).to_have_count(0)
                 assert not online_requests
+
+                library_data = json.loads(gzip.decompress(base64.b64decode(payload.group(1))))
+                graph_data = next(item for item in library_data["business_graphs"] if item["graph_key"] == "example")
+                scene = next(item for item in graph_data["scenarios"] if item["key"] == "normal")
+                module = next(item for item in scene["modules"] if item["key"] == "entry_module")
+                first_prototype = library_data["prototypes"][0]["id"]
+                locator = next(item for item in module["prototype_refs"] if item["package_id"] != first_prototype)
+                locator.update(
+                    label="Exact nested target", route="/exact.html", frame_path=["review"],
+                    selector="#probe-control", target_label="Nested exact control",
+                )
+                prototype_data = next(item for item in library_data["prototypes"] if item["id"] == locator["package_id"])
+                prototype_data["html"] = """
+<title>Prototype route startup</title><iframe id="review"></iframe>
+<script>
+let navigation = 0;
+localStorage.setItem("shared", "ready");
+window.__prototypePack = {
+  async show(route) {
+    const pending = ++navigation;
+    await new Promise(resolve => setTimeout(resolve, 150));
+    if (pending !== navigation) return;
+    const boot = "<script>window.__prototypePackPage={path:" + JSON.stringify(route) + "};" +
+      "if(localStorage.getItem('shared')!=='ready') throw Error('missing preview storage');<" + "/script>";
+    document.getElementById("review").srcdoc = boot +
+      '<img src="https://example.invalid/unavailable.png">' +
+      (route === "exact.html"
+        ? '<button id="probe-control">Nested exact control</button>'
+        : '<button id="probe-control">Wrong default control</button>');
+  },
+};
+setTimeout(() => window.__prototypePack.show("default.html"), 70);
+</script>
+"""
+                encoded = base64.b64encode(gzip.compress(json.dumps(library_data).encode()))
+                race_file = tmp_path / "prototype-route-race.html"
+                race_file.write_bytes(raw[:payload.start(1)] + encoded + raw[payload.end(1):])
+                csp_blocked = []
+                page.on("requestfailed", lambda request: csp_blocked.append(request.url) if request.failure == "csp" else None)
+                page.goto(race_file.as_uri() + "#" + urlsplit(graph_location).fragment)
+                details.get_by_role("region", name="关联原型", exact=True).get_by_role(
+                    "button", name="Exact nested target", exact=True
+                ).click()
+                frame = prototype_preview.locator("iframe")
+                expect(frame).to_have_class("reader-graph-preview-frame is-ready")
+                expect(frame.content_frame.frame_locator("#review").get_by_role(
+                    "button", name="Nested exact control", exact=True,
+                )).to_have_css("outline-width", "3px")
+                # Chromium reports a request event even if the local CSP
+                # rejected it before the network. No other requests are allowed.
+                assert csp_blocked and sorted(online_requests) == sorted(csp_blocked)
+                assert set(csp_blocked) == {"https://example.invalid/unavailable.png"}
+                assert not browser_errors
         finally:
             browser.close()
