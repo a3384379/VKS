@@ -226,6 +226,8 @@ def test_html_reader_uses_frozen_link_at_unicode_occurrence_and_preserves_return
             page.goto(file.as_uri() + "#section=section-0")
             link = page.get_by_role("link", name="修正后的引用")
             expect(link).to_have_attribute("href", "#section=section-9")
+            # A pointer click in WebKit can activate a link without focusing it.
+            link.evaluate("el => el.addEventListener('mousedown', e => e.preventDefault(), {once: true})")
             link.click()
             preview = page.get_by_role("dialog", name="引用原文")
             expect(preview).to_contain_text("目标内容已变化")

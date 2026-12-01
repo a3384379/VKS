@@ -653,7 +653,7 @@ function render(source, options = {}) {
           result.setAttribute("aria-haspopup", "dialog");
           result.addEventListener("click", (event) => {
             event.preventDefault();
-            target.choose();
+            target.choose(event.currentTarget);
           });
         } else if (target?.section || target?.document) {
           result.href = "#" + new URLSearchParams(
@@ -661,7 +661,7 @@ function render(source, options = {}) {
           );
           result.addEventListener("click", (event) => {
             event.preventDefault();
-            if (target.activate) target.activate();
+            if (target.activate) target.activate(event.currentTarget);
             else if (target.section) options.openSection?.(target.section);
             else options.openDocument?.(target.document);
           });

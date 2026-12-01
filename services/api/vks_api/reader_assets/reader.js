@@ -1400,24 +1400,24 @@
     const key = hrefKey(href);
     if (!match || position?.end?.offset !== match.end || key !== hrefKey(match.renderedHref)) {
       const candidates = frozenReferences.hrefs.get(doc.id)?.get(key);
-      return candidates?.length ? { choose: () => showReferenceChoices(candidates) } : null;
+      return candidates?.length ? { choose: (opener) => showReferenceChoices(candidates, opener) } : null;
     }
     const row = match.row;
-    if (row.excluded || row.resolution_status !== "resolved") return { choose: () => showReferencePreview(row, "outgoing"), referenceId: row.id };
+    if (row.excluded || row.resolution_status !== "resolved") return { choose: (opener) => showReferencePreview(row, "outgoing", opener), referenceId: row.id };
     const { document_revision_id, section_revision_id } = row.target;
     return { document: document_revision_id, section: section_revision_id, referenceId: row.id,
-      activate: () => showReferencePreview(row, "outgoing") };
+      activate: (opener) => showReferencePreview(row, "outgoing", opener) };
   }
   function referenceLabel(endpoint) {
     return sectionMap.get(endpoint.section_revision_id)?.title ||
       documentMap.get(endpoint.document_revision_id)?.title || "";
   }
-  function showReferencePreview(row, direction) {
+  function showReferencePreview(row, direction, opener) {
     const incoming = direction === "incoming";
     const endpoint = incoming ? row.source : row.target;
     const title = referenceLabel(endpoint);
     const location = sectionMap.get(endpoint.section_revision_id) || documentMap.get(endpoint.document_revision_id);
-    const dialog = referenceDialog("引用原文");
+    const dialog = referenceDialog("引用原文", opener);
     const body = el("div", { class: "reference-preview" },
       el("h3", {}, title || row.raw_href),
       el("p", { role: "status" }, referenceMessage(row)),
@@ -1450,9 +1450,9 @@
     return [row.excluded && "已排除", referenceStatuses[row.resolution_status],
       row.content_status === "changed" && "目标内容已变化，引用含义待复核"].filter(Boolean).join(" · ");
   }
-  function referenceDialog(title) {
+  function referenceDialog(title, trigger) {
     const previous = $(".reader-reference-dialog[open]");
-    const opener = previous?.referenceOpener || document.activeElement;
+    const opener = previous?.referenceOpener || trigger || document.activeElement;
     previous?.close();
     if (!history.state?.vksReferenceDialog) {
       history.pushState({ ...history.state, vksReferenceDialog: true }, "");
@@ -1491,11 +1491,11 @@
   function referenceListItem(row, title, description, direction) {
     const status = el("small", { id: "reference-status-" + row.id }, description);
     return el("li", {}, button(
-      [el("strong", {}, title), status], () => showReferencePreview(row, direction), "",
+      [el("strong", {}, title), status], (event) => showReferencePreview(row, direction, event.currentTarget), "",
       { "aria-label": title, "aria-describedby": status.id }
     ));
   }
-  function showReferenceChoices(rows) {
+  function showReferenceChoices(rows, opener) {
     // Native page layout and scroll are independent of the reader's selected chapter.
     const key = (row) => JSON.stringify([
       row.target.document_revision_id, row.target.section_revision_id,
@@ -1503,13 +1503,13 @@
     ]);
     const first = key(rows[0]);
     if (rows.every((row) => key(row) === first)) {
-      showReferencePreview(rows[0], "outgoing");
+      showReferencePreview(rows[0], "outgoing", opener);
       return;
     }
     const choices = [...new Map(rows.map((row) => [
       JSON.stringify([row.source.document_revision_id, row.source.section_revision_id, key(row)]), row,
     ])).values()];
-    const dialog = referenceDialog("选择准确引用");
+    const dialog = referenceDialog("选择准确引用", opener);
     const body = el("div", { class: "reader-reference-results" });
     dialog.append(el("p", {}, "同一链接地址对应不同引用。请按来源章节选择。"), body);
     function render(page) {
@@ -1524,8 +1524,8 @@
     render(0);
     dialog.showModal();
   }
-  function showReferenceList(doc) {
-    const dialog = referenceDialog("文档引用");
+  function showReferenceList(doc, opener) {
+    const dialog = referenceDialog("文档引用", opener);
     const body = el("div", { class: "reader-reference-results" });
     let mode = "outgoing", page = 0;
     const tabs = el("div", { class: "reader-reference-tabs" });
@@ -1567,7 +1567,7 @@
   }
   function referenceActions(doc) {
     return el("div", { class: "reader-reference-actions" },
-      button("文档引用", () => showReferenceList(doc), "", { "aria-haspopup": "dialog" }),
+      button("文档引用", (event) => showReferenceList(doc, event.currentTarget), "", { "aria-haspopup": "dialog" }),
       referenceReturn && button("返回引用前位置", () => {
         const { doc: previous, section, scroll } = referenceReturn;
         referenceReturn = null;
@@ -2775,7 +2775,7 @@
       const href = message.payload?.href;
       if (typeof href !== "string" || href.length > 8192) return;
       const candidates = nativeView.referencesByHref.get(href);
-      if (candidates?.length) showReferenceChoices(candidates);
+      if (candidates?.length) showReferenceChoices(candidates, nativeView.frame);
       return;
     }
     if (!["navigate", "changed"].includes(message.type)) return;
