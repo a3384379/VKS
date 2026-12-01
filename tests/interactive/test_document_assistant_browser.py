@@ -560,8 +560,10 @@ def test_studio_original_document_ui_uses_shared_model_citations_and_history(ass
             # Recommended questions fill the composer; submitting retains history.
             expect(panel.locator("#fh-ai-question")).to_have_value("请说明办理前提。")
             panel.locator("#fh-ai-send").click()
-            expect(panel.locator(".fh-ai-message.assistant")).to_have_count(2)
-            assert len(calls[-1]["history"]) == 2
+            answers = panel.locator(".fh-ai-message.assistant")
+            expect(answers).to_have_count(2)
+            expect(answers.nth(1)).to_contain_text("文档回答", timeout=15000)
+            assert calls[-1]["question"] == "请说明办理前提。" and len(calls[-1]["history"]) == 2
             panel.locator('[data-ai-tab="settings"]').click()
             expect(panel.locator("#fh-ai-reading-speed")).to_be_visible()
             assert (
