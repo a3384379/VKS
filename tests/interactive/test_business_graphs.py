@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from vks_api import ai_gateway, business_graph_overview, business_graphs
 from vks_api.ai_gateway import ModelPolicy, ModelUsage, PolicyInput
-from vks_api.business_graph_contracts import BusinessGraphInput
+from vks_api.business_graph_contracts import BusinessGraphInput, WorkspaceGraphMenus
 from vks_api.business_graphs import BusinessGraphService, graph_source_sha256
 from vks_api.interactive import InteractiveKnowledgeService
 from vks_api.materials import MaterialTrash
@@ -908,12 +908,23 @@ def test_registered_menu_maps_current_prototype_to_saved_reference(pilot, monkey
     assert web.get(entry, params=current_params).json()["data"]["release_id"] == newer["id"]
 
 
-@pytest.mark.parametrize("problem", ["reserved", "scope", "gap", "duplicated-main", "no-correlation-source", "menu"])
+@pytest.mark.parametrize("graph_key", ["entry", "versions"])
+def test_reserved_graph_keys_are_invalid_for_import_and_current_workspace(pilot, graph_key):
+    raw = {**pilot["raw"], "graph_key": graph_key}
+    with pytest.raises(ValidationError, match="reserved route"):
+        BusinessGraphInput.model_validate(raw)
+    with pytest.raises(ValidationError, match="reserved route"):
+        WorkspaceGraphMenus.model_validate({
+            "schema_version": 1,
+            "project_id": raw["project_id"],
+            "menus": [{"graph_key": graph_key, "menu": raw["menu"]}],
+        })
+
+
+@pytest.mark.parametrize("problem", ["scope", "gap", "duplicated-main", "no-correlation-source", "menu"])
 def test_malformed_graph_cannot_be_projected(pilot, problem):
     raw = deepcopy(pilot["raw"])
-    if problem == "reserved":
-        raw["graph_key"] = "entry"
-    elif problem == "scope":
+    if problem == "scope":
         raw["scenarios"][0]["evidence_keys"] = []
     elif problem == "gap":
         raw["data_objects"][0]["key"] = "normal"
