@@ -5,7 +5,13 @@ from collections import defaultdict, deque
 from hashlib import sha256
 
 from .cancellation import checkpoint
-from .document_references import converted_html_href, declarations_for_links, extract, valid_binding
+from .document_references import (
+    SOURCE_PARSER_VERSION,
+    converted_html_href,
+    declarations_for_links,
+    extract,
+    valid_binding,
+)
 from .vks_ingest import BundleError, canonical_json, safe_path
 
 MAX_DECLARATIONS = 200_000
@@ -28,16 +34,35 @@ def match_key(row, section_key):
     )
 
 
-def _match_occurrences(rows, links, locations, section_at):
+def _match_occurrences(rows, links, locations, section_at, *, previous_document_key=None):
     available = defaultdict(deque)
     positioned = {}
     for link, location in zip(links, locations, strict=True):
         available[match_key(link, section_at(link["line"]))].append(location)
         if pos := link["source_range"]:
             positioned[pos["start_offset"]] = link
+    # Older autolinks had no range. For otherwise indistinguishable rows only
+    # the original deterministic occurrence identity proves which one was edited.
+    ambiguous = {key for key, candidates in available.items() if len(candidates) > 1} if previous_document_key else set()
+    by_identity = {}
+    if ambiguous:
+        identities = declarations_for_links(links, previous_document_key, section_at)
+        for identity, location in zip(identities, locations, strict=True):
+            key = match_key(identity, identity["source_section_key"])
+            if key in ambiguous:
+                by_identity[key, identity["id"], identity["occurrence_key"]] = location
+        for key in ambiguous:
+            del available[key]
     matched, sidecar_only = {}, []
     for row in rows:
-        candidates = available.get(match_key(row, row["source_section_key"]))
+        key = match_key(row, row["source_section_key"])
+        if key in ambiguous:
+            location = by_identity.pop((key, row["id"], row["occurrence_key"]), None)
+            if location is None:
+                return None
+            matched[location] = row
+            continue
+        candidates = available.get(key)
         if not candidates and (pos := row["source_range"]):
             link = positioned.get(pos["start_offset"])
             if link and converted_html_href(row, link["raw_href"], link["origin"]):
@@ -49,7 +74,7 @@ def _match_occurrences(rows, links, locations, section_at):
             sidecar_only.append(row)
         else:
             return None
-    return None if any(available.values()) else (matched, sidecar_only)
+    return None if by_identity or any(available.values()) else (matched, sidecar_only)
 
 
 def _verified_sidecar(sidecar, markdown, path, key, section_at):
@@ -57,16 +82,19 @@ def _verified_sidecar(sidecar, markdown, path, key, section_at):
     links, _ = extract(markdown, path, locators=locations)
     rows = sidecar["declarations"]
     if _match_occurrences(rows, links, locations, section_at) is not None:
-        return sidecar
-    if sidecar.get("parser_version") is not None:
+        return dict(sidecar, parser_version=SOURCE_PARSER_VERSION)
+    parser_version = sidecar.get("parser_version")
+    if parser_version not in (None, 2):
         raise invalid()
 
     # Only the previous parser's exact declarations qualify for migration.
     # Match old and new parses by their original token locations, never by URL
     # alone. This drops literal examples and keeps edits on surviving links.
     previous_locations = []
-    previous, _ = extract(markdown, path, legacy=True, locators=previous_locations)
-    verified = _match_occurrences(rows, previous, previous_locations, section_at)
+    previous, _ = extract(
+        markdown, path, legacy=parser_version is None, previous_syntax=True, locators=previous_locations
+    )
+    verified = _match_occurrences(rows, previous, previous_locations, section_at, previous_document_key=key)
     if verified is None:
         raise invalid()
     by_location, sidecar_only = verified
@@ -86,7 +114,7 @@ def _verified_sidecar(sidecar, markdown, path, key, section_at):
                 row.update(origin="html", role=prior["role"])
                 if "native_role" in prior:
                     row["native_role"] = prior["native_role"]
-    return dict(sidecar, declarations=migrated + sidecar_only, parser_version=2)
+    return dict(sidecar, declarations=migrated + sidecar_only, parser_version=SOURCE_PARSER_VERSION)
 
 
 def attach_reference_manifest(manifest, artifacts, entities):

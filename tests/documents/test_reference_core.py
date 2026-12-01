@@ -976,3 +976,31 @@ def test_indistinguishable_interior_insert_never_moves_exclusion(workspace):
     new = reference_query(workspace, documents(workspace)["Source"], include_excluded=True)["items"]
     assert len(new) == 3 and not any(row["excluded"] for row in new)
     assert {row["reference_id"] for row in new}.isdisjoint(row["reference_id"] for row in old)
+
+
+def test_math_and_currency_have_reader_boundaries_and_exact_unicode_ranges():
+    href = "vks:document/规则%F0%9F%AA%B6#甲&amp;乙"
+    source = "\r\n\r\n".join([
+        r"公式 $\text{[inline](rules.md)}$。",
+        "$$$meta\r\n[block](hidden.md)\r\n\r\n<a href='hidden.md'>block</a>\r\n$$$$",
+        r"公式 $$[double](hidden.md)$$ 及 $$$[triple](hidden.md)$$$。",
+        r"金额 \$5 和 \$10，[price](price.md)。",
+        "$5 与 [ordinary](money.md)",
+        "$5 到 $10 [after](rules.md)",
+        ("表格\r\n\r\n| 费用 | 参考 |\r\n|---|---|\r\n| $5 [first](a.md) | $10 [second](b.md) |"
+        "\r\n| $[math](hidden.md)$ | \\| [second](b.md) |"),
+        f"🪶 <{href}> 与 <{href}>",
+        "> $$\r\n> [quoted](hidden.md)\r\n\r\n[outside](doc.md)",
+        "$$unclosed\r\n[hidden](hidden.md)",
+    ])
+    links, _ = extract(source, "guide.md")
+    expected = [
+        "[price](price.md)", "[ordinary](money.md)", "[after](rules.md)",
+        "[first](a.md)", "[second](b.md)", "[second](b.md)", f"<{href}>", f"<{href}>", "[outside](doc.md)",
+    ]
+    spans = [link["source_range"] for link in links]
+    assert [source[pos["start_offset"]:pos["end_offset"]] for pos in spans] == expected
+    assert len({pos["start_offset"] for pos in spans}) == len(expected)
+    assert [(row["href"], row["raw_href"], row["link_text"]) for row in links if row["href"] == href] == [
+        (href, href, href), (href, href, href),
+    ]

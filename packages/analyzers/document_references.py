@@ -14,12 +14,15 @@ from urllib.parse import unquote
 
 from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
-from mdit_py_plugins.footnote import footnote_plugin
 from markdown_it.helpers import parseLinkDestination
-from markdown_it.rules_inline import link
+from markdown_it.rules_block import table
+from markdown_it.rules_block.fence import make_fence_rule
+from markdown_it.rules_inline import autolink, link
 from markdown_it.rules_inline.html_inline import html_inline
+from mdit_py_plugins.footnote import footnote_plugin
 
 DOCUMENT_SUFFIXES = {".md", ".markdown", ".txt", ".html", ".htm"}
+SOURCE_PARSER_VERSION = 3
 RANGE_BASIS = "document_markdown_unicode_codepoints"
 STABLE_PREFIX = "vks:document/"
 REFERENCE_ID_PATTERN = r"[A-Za-z0-9_.:-]{1,96}"
@@ -43,12 +46,79 @@ def valid_binding(binding, basis):
     )
 
 
-def _record_link(state, silent):
-    start, mark = state.pos, len(state.tokens)
-    result = link(state, silent)
-    if result and not silent:
-        token = next(token for token in state.tokens[mark:] if token.type == "link_open")
-        token.meta["span"] = (start, state.pos)
+def _record_link(rule):
+    def record(state, silent):
+        start, mark = state.pos, len(state.tokens)
+        result = rule(state, silent)
+        if result and not silent:
+            token = next(token for token in state.tokens[mark:] if token.type == "link_open")
+            token.meta["span"] = (start, state.pos)
+        return result
+
+    return record
+
+
+# remark-math uses dollar runs like code spans: the closer has exactly the
+# opener's length, including after a backslash inside the literal. An unmatched
+# run stays ordinary text. Index runs once per inline block for bounded lookup.
+_DOLLARS = re.compile(r"\$+")
+
+
+def _math_text(state, silent):
+    if state.src[state.pos] != "$":
+        return False
+    start = state.pos
+    end = _DOLLARS.match(state.src, start, state.posMax).end()
+    width = end - start
+    if not hasattr(state, "vks_math_runs"):
+        runs = defaultdict(list)
+        for match in _DOLLARS.finditer(state.src):
+            runs[match.end() - match.start()].append(match.start())
+        state.vks_math_runs = runs
+    candidates = state.vks_math_runs.get(width, ())
+    index = bisect_right(candidates, start)
+    if index < len(candidates) and candidates[index] + width <= state.posMax:
+        close = candidates[index]
+        if not silent:
+            token = state.push("math_inline", "math", 0)
+            token.content = state.src[end:close]
+        state.pos = close + width
+    else:
+        if not silent:
+            state.pending += state.src[start:end]
+        state.pos = end
+    return True
+
+
+_math_flow = make_fence_rule(markers=("$",), token_type="math_block", min_markers=2, disallow_marker_in_info=("$",))
+
+
+def _table_cells(state, start_line, end_line, silent):
+    """Retain raw cell spelling and columns while the GFM table rule owns its boundaries."""
+    mark = len(state.tokens)
+    result = table(state, start_line, end_line, silent)
+    if not result or silent:
+        return result
+    current_line = None
+    for token in state.tokens[mark:]:
+        if token.type != "inline":
+            continue
+        line = token.map[0]
+        if line != current_line:
+            current_line = line
+            start = state.bMarks[line] + state.tShift[line]
+            raw = state.src[start : state.eMarks[line]]
+            base = start - (state.src.rfind("\n", 0, start) + 1)
+            # Match markdown-it's escapedSplit, retaining escaped pipes for raw_href.
+            cells = iter(re.split(r"(?<!\\)\|", raw))
+            offset = 0
+            if raw.startswith("|"):
+                next(cells)
+                offset = 1
+        cell = next(cells, "")
+        token.content = cell.strip()
+        token.meta["source_column"] = base + offset + len(cell) - len(cell.lstrip())
+        offset += len(cell) + 1
     return result
 
 
@@ -335,7 +405,7 @@ class _StaticHTML(HTMLParser):
             location = (
                 ("html", self.first_line, line_index + 1, column) if self.block else ("inline", self.first_line, start)
             )
-            self.locators.append(location)
+            self.locators.append(("source", row["source_range"]["start_offset"]) if row["source_range"] else location)
         self.pending = (row, self.block)
 
     def handle_startendtag(self, tag, attrs):
@@ -375,14 +445,25 @@ def _anchor_html(content):
     return BeautifulSoup(content, "html.parser").find("a")
 
 
-def extract(markdown, path, *, origin="markdown", navigation_hrefs=(), legacy=False, locators=None):
+def extract(
+    markdown, path, *, origin="markdown", navigation_hrefs=(), legacy=False, previous_syntax=False, locators=None
+):
     parser = MarkdownIt("commonmark", {"store_labels": True})
     if not legacy:
         parser.use(footnote_plugin, inline=False)
+    if not legacy and not previous_syntax:
+        parser.normalizeLinkText = lambda url: url
+        parser.block.ruler.at("table", _table_cells, {"alt": ["paragraph", "reference"]})
+        parser.enable("table")
+        parser.inline.ruler.before("backticks", "math_text", _math_text)
+        parser.block.ruler.before(
+            "fence", "math_flow", _math_flow, {"alt": ["paragraph", "reference", "blockquote", "list"]}
+        )
+    parser.inline.ruler.at("autolink", _record_link(autolink))
     # The default helpers are a shared module. Replace them only on this parser.
     parser.helpers = SimpleNamespace(**{**vars(parser.helpers), "parseLinkDestination": _destination})
     parser.normalizeLink = lambda href: href
-    parser.inline.ruler.at("link", _record_link)
+    parser.inline.ruler.at("link", _record_link(link))
     parser.inline.ruler.at("html_inline", _record_html)
     env = {}
     tokens = parser.parse(markdown, env)
@@ -417,7 +498,11 @@ def extract(markdown, path, *, origin="markdown", navigation_hrefs=(), legacy=Fa
                     and not anchor.find_parent(["pre", "code", "script", "style", "template"])
                 ):
                     if locators is not None:
-                        locators.append(("html", token.map[0], anchor.sourceline, anchor.sourcepos))
+                        offsets = lines.block_offsets(token.content.removesuffix("\n"), token.map)
+                        if offsets and anchor.sourceline:
+                            locators.append(("source", offsets[anchor.sourceline - 1] + anchor.sourcepos))
+                        else:
+                            locators.append(("html", token.map[0], anchor.sourceline, anchor.sourcepos))
                     declarations.append(
                         {
                             "raw_href": href,
@@ -434,7 +519,10 @@ def extract(markdown, path, *, origin="markdown", navigation_hrefs=(), legacy=Fa
             continue
         if token.type != "inline":
             continue
-        offsets = lines.block_offsets(token.content, token.map)
+        if "source_column" in token.meta:
+            offsets = [lines.offsets[token.map[0]] + token.meta["source_column"]]
+        else:
+            offsets = lines.block_offsets(token.content, token.map)
         inline_starts = [0, *(match.end() for match in re.finditer("\n", token.content))]
         children = token.children or []
         html.begin(token, token.content, offsets, inline_starts, navigational)
@@ -497,7 +585,12 @@ def extract(markdown, path, *, origin="markdown", navigation_hrefs=(), legacy=Fa
                 else None
             )
             if locators is not None:
-                locators.append(("inline", token.map[0], span[0] if span else i))
+                locators.append(
+                    ("source", placement["start_offset"]) if placement else ("inline", token.map[0], span[0] if span else i)
+                )
+            if (legacy or previous_syntax) and child.markup == "autolink":
+                # Historic extractors had no autolink span and reported the block's line.
+                placement, line = None, token.map[0] + 1
             declarations.append(
                 {
                     "raw_href": href if legacy else getattr(href, "raw", href),
@@ -517,26 +610,48 @@ def extract(markdown, path, *, origin="markdown", navigation_hrefs=(), legacy=Fa
 class SourceOccurrences:
     """Verify each frozen range against one actual document link, at most once."""
 
-    def __init__(self, markdown, path):
-        links, _ = extract(markdown, path)
+    def __init__(self, markdown, path, *, previous_syntax=False):
+        links, _ = extract(markdown, path, previous_syntax=previous_syntax)
+        self.unlocated = Counter((r["raw_href"], r["href"]) for r in links if r["source_range"] is None)
         self.remaining = {
             position["start_offset"]: (position["end_offset"], link["raw_href"], link["href"], link["origin"])
             for link in links
             if (position := link["source_range"]) is not None
         }
 
-    def take(self, row, position):
+    def take(self, row, position, *, strict_raw=False):
         start = position["start_offset"]
         declaration = self.remaining.get(start)
         if declaration is None:
             return False
         end, raw, href, origin = declaration
         # Older v1 exports stored only the decoded destination in raw_href.
-        exact = href == row.get("href", row["raw_href"]) and ("href" not in row or raw == row["raw_href"])
+        exact = href == row.get("href", row["raw_href"]) and (
+            raw == row["raw_href"] or ("href" not in row and not strict_raw)
+        )
         if end != position["end_offset"] or not (exact or converted_html_href(row, raw, origin)):
             return False
         del self.remaining[start]
         return True
+
+    @classmethod
+    def matches_previous_document(cls, markdown, path, rows):
+        """An unversioned frozen document may match the entire previous syntax, never a mix of both."""
+        old = cls(markdown, path, previous_syntax=True)
+        sidecar_only = Counter()
+        for row in rows:
+            if (position := row["source_range"]) is not None:
+                if not old.take(row, position):
+                    return False
+            elif row["origin"] != "explicit_binding":
+                key = row["raw_href"], row.get("href", row["raw_href"])
+                if old.unlocated[key] <= 0:
+                    return False
+                old.unlocated[key] -= 1
+            else:
+                sidecar_only[row["raw_href"], row.get("href", row["raw_href"])] += 1
+        # An old explicit binding can also belong to an authored autolink.
+        return not old.remaining and old.unlocated <= sidecar_only
 
 
 def declarations_for_links(links, document_key, section_at):

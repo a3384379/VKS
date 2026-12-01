@@ -96,6 +96,10 @@ class ReferenceIndex:
                 raise LibraryError("此成品库的引用扩展版本不受支持，请更新连接器。", UNSUPPORTED)
             if "resolver_version" in extension and extension["resolver_version"] != RESOLVER_VERSION:
                 raise LibraryError("此成品库的引用解析版本不受支持，请更新连接器。", UNSUPPORTED)
+            if "source_parser_version" in extension and (
+                type(extension["source_parser_version"]) is not int or extension["source_parser_version"] != 3
+            ):
+                raise LibraryError("此成品库的引用语法版本不受支持，请更新连接器。", UNSUPPORTED)
             self._load(extension)
         except LibraryError as error:
             self.state, self.reason, self.error = "error", str(error), error.code
@@ -103,7 +107,8 @@ class ReferenceIndex:
             self.state, self.reason, self.error = "error", "成品库文档引用索引损坏，请重新导出。", INVALID
 
     def _load(self, extension):
-        _shape(extension, "version scope generation index_state generated_at resolver_version references warnings")
+        _shape(extension, "version scope generation index_state generated_at resolver_version references warnings",
+               optional=("source_parser_version",))
         expected_scope = {
             "project_id": self.library.project_id,
             "release_id": self.library.snapshot_id,
@@ -137,8 +142,10 @@ class ReferenceIndex:
 
         identities, occurrences, digests, source_links = set(), set(), {}, {}
         outgoing, incoming = defaultdict(list), defaultdict(list)
+        strict_source = "source_parser_version" in extension
+        previous_candidates = set()
         for row in rows:
-            self._validate(row, digests, missing_positions, source_links)
+            self._validate(row, digests, missing_positions, source_links, previous_candidates, strict_source)
             source, target = row["source"], row["target"]
             occurrence = (source["document_revision_id"], row["occurrence_key"])
             if row["id"] in identities or occurrence in occurrences:
@@ -152,6 +159,13 @@ class ReferenceIndex:
                 incoming[("document", target["document_revision_id"])].append(row)
                 if target["section_revision_id"]:
                     incoming[("section", target["section_revision_id"])].append(row)
+
+        for did in previous_candidates:
+            document = self.library.documents[did]
+            if strict_source or not source_links[did].matches_previous_document(
+                document.markdown, document.path, outgoing[("document", did)]
+            ):
+                raise ValueError("source link")
 
         self.rows = sorted(rows, key=lambda row: row["id"])
         self.outgoing = {key: sorted(value, key=lambda row: row["id"]) for key, value in outgoing.items()}
@@ -186,7 +200,7 @@ class ReferenceIndex:
         ):
             raise ValueError("section membership")
 
-    def _validate(self, row, digests, missing_positions, source_links):
+    def _validate(self, row, digests, missing_positions, source_links, previous_candidates, strict_source):
         _shape(row, "id kind origin source target target_kind raw_href source_range resolution_status "
                     "content_status excluded basis_target_content_sha256 occurrence_key declaration_sha256 role",
                optional=("href",))
@@ -225,8 +239,8 @@ class ReferenceIndex:
             if did not in source_links:
                 document = self.library.documents[did]
                 source_links[did] = SourceOccurrences(document.markdown, document.path)
-            if not source_links[did].take(row, position):
-                raise ValueError("source link")
+            if not source_links[did].take(row, position, strict_raw=strict_source):
+                previous_candidates.add(did)
         target_doc, target_sec, target_hash = (
             target["document_revision_id"], target["section_revision_id"], target["content_sha256"]
         )

@@ -50,6 +50,9 @@
         "$ref": "#/$defs/warning"
       }
     },
+    "source_parser_version": {
+      "const": 3
+    },
     "resolver_version": {
       "const": "document-references-v1"
     }

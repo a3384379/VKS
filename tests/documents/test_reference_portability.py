@@ -78,7 +78,7 @@ def test_old_sidecars_migrate_verified_occurrences_only():
 
     attach_reference_manifest(manifest, artifacts, [document])
     upgraded = document["metadata"]["reference_sidecar"]
-    assert upgraded["parser_version"] == 2
+    assert upgraded["parser_version"] == 3
     new, kept = upgraded["declarations"]
     assert [new["raw_href"], kept["raw_href"]] == ["A&amp;B.md"] * 2
     assert new["binding"] is None and new["link_text"] == "new"
@@ -270,3 +270,31 @@ def test_bundle_roundtrip_unavailable_explicit_section_ignores_original_selector
         assert references("Public B", "incoming") == []
     finally:
         restored.engine.dispose()
+
+
+def test_previous_dollar_syntax_migrates_edits_by_occurrence_even_when_rows_are_reordered():
+    from packages.analyzers.reference_bundle import _verified_sidecar
+
+    href = "vks:document/规则"
+    source = f"🪶 $[literal](r.md)$，准确 [real](r.md) 以及 <{href}> 与 <{href}>。"
+
+    def section_at(_):
+        return None
+
+    rows = declarations_for_links(extract(source, "src.md", previous_syntax=True)[0], "source", section_at)
+    assert len(rows) == 4 and all(row["source_range"] is None for row in rows[-2:])
+    rows[2]["excluded"] = True
+    old = {"parser_version": 2, "declarations": list(reversed(rows))}
+    migrated = _verified_sidecar(old, source, "src.md", "source", section_at)
+    assert migrated["parser_version"] == 3
+    real, first, second = migrated["declarations"]
+    assert real["id"] == rows[1]["id"]
+    assert first["id"] == rows[2]["id"] and first["excluded"]
+    assert second["id"] == rows[3]["id"] and not second["excluded"]
+    assert first["source_range"]["start_offset"] == source.index(f"<{href}>")
+    assert second["source_range"]["start_offset"] == source.rindex(f"<{href}>")
+    with pytest.raises(BundleError):
+        _verified_sidecar(dict(old, parser_version=3), source, "src.md", "source", section_at)
+    rows[2]["id"] = "ref-made-up"
+    with pytest.raises(BundleError):
+        _verified_sidecar(old, source, "src.md", "source", section_at)

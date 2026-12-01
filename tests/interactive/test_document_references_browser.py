@@ -325,3 +325,76 @@ def test_studio_excluded_links_and_conflicting_retarget(materials, tmp_path, mon
             assert next(r for r in current()[3] if r["reference_id"] == row["reference_id"])["target_document_revision_id"] == docs["Available B"]["revision_id"]
         finally:
             browser.close()
+
+
+def test_math_is_literal_and_repeated_autolinks_preview_the_exact_occurrence(materials, tmp_path, monkeypatch):
+    from urllib.parse import quote
+
+    from vks_api.models import Entity
+    from vks_api.readonly_export import html_library, projection
+    from vks_connect.library import read_library
+
+    from tests.documents.test_reference_core import documents, edit_source, install, patch_for, reference_query
+
+    web, service, actor, manager, projects = materials
+    pid, aid = projects[0]
+    workspace = service, actor, pid, aid, manager
+    install(workspace, {"source.md": "# Source", "rules.md": "# Rules\n\n目标规则原文。"})
+    docs = documents(workspace)
+    with service.db() as session:
+        key = session.get(Entity, docs["Rules"]["entity_id"]).stable_key
+    href = "vks:document/" + quote(key, safe="")
+    body = (
+        "# Source\n\n🪶 $" + r"\text{[inline](rules.md)}" + "$。\n\n$$\n"
+        + r"\text{[formula](rules.md)}" + "\n$$\n\n"
+        + f"金额 $5。见 [real](rules.md)。两个出现 <{href}> 与 <{href}>。"
+    )
+    edit_source(workspace, docs["Source"], "write-links", body)
+    src = documents(workspace)["Source"]
+    items = reference_query(workspace, src)["items"]
+    assert len(items) == 3
+    first, second = sorted((row for row in items if row["raw_href"] == href),
+                           key=lambda row: row["source_range"]["start_offset"])
+    edit_source(workspace, src, "exclude-first", reference_patches=[patch_for(first, "exclude")])
+    src = documents(workspace)["Source"]
+    snapshot = manager.checkpoint(actor, pid, aid, "Frozen occurrences", "save-links")
+    with service.db() as session:
+        payload, _, _ = projection(service, session, actor, pid, snapshot["id"], {
+            "allowed_source": True, "allowed_confidential": True, "allowed_trace": True,
+        })
+    assert payload["document_references"]["source_parser_version"] == 3
+    file = tmp_path / "frozen.html"
+    file.write_bytes(html_library(payload))
+    library, _ = read_library(file)
+    assert library.references.state == "ready"
+    assert len(library.references.rows) == 3
+
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chromium_path(playwright))
+        try:
+            page = browser.new_page()
+            login(page, url, pid, aid, f"&doc={src['entity_revision_id']}&reader=standard")
+            for offline in (False, True):
+                if offline:
+                    page.goto(file.as_uri() + "#doc=" + src["entity_revision_id"])
+                reader = page if offline else page.locator(".document-reader")
+                preview = page.get_by_role("dialog", name="引用原文" if offline else "引用预览")
+                expect(reader.get_by_role("link", name="real", exact=True)).to_be_visible()
+                expect(reader.locator(".katex")).to_have_count(2)
+                expect(reader.get_by_role("link", name="inline", exact=True)).to_have_count(0)
+                expect(reader.get_by_role("link", name="formula", exact=True)).to_have_count(0)
+                occurrences = reader.get_by_role("link", name=href, exact=True)
+                expect(occurrences).to_have_count(2)
+                if offline:
+                    assert occurrences.evaluate_all("rows => rows.map(row => row.dataset.vksReference)") == [
+                        first["reference_id"], second["reference_id"],
+                    ]
+                occurrences.first.click()
+                expect(preview).to_contain_text("已排除")
+                page.keyboard.press("Escape")
+                occurrences.last.click()
+                expect(preview).to_contain_text("Rules")
+                expect(preview).not_to_contain_text("已排除")
+                page.keyboard.press("Escape")
+        finally:
+            browser.close()

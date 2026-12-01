@@ -720,23 +720,25 @@ function render(source, options = {}) {
   return root;
 }
 
-// The indexer locates occurrences in CommonMark source. Rendering also
-// supports GFM and math, which can give the same source different DOM ranges.
+// Validate frozen occurrences against authored Markdown, including literal math
+// and rendered footnotes, before matching their exact DOM positions.
 function captureDestination(token) {
   const href = this.resume();
   const node = this.stack[this.stack.length - 1];
   node.url = href;
   node.rawHref = this.sliceSerialize(token);
 }
-const referenceParser = unified().use(remarkParse)
+const destinations = {
+  exit: { resourceDestinationString: captureDestination, definitionDestinationString: captureDestination },
+};
+const referenceParser = parser().data("fromMarkdownExtensions", [destinations]);
+const previousReferenceParser = unified().use(remarkParse)
   .data("micromarkExtensions", [gfmFootnote()])
-  .data("fromMarkdownExtensions", [gfmFootnoteFromMarkdown(), {
-    exit: { resourceDestinationString: captureDestination, definitionDestinationString: captureDestination },
-  }]);
+  .data("fromMarkdownExtensions", [gfmFootnoteFromMarkdown(), destinations]);
 const literalHtml = new Set(["code", "pre", "script", "style", "template", "textarea", "iframe", "noscript", "object"]);
-function documentLinkPositions(source) {
+function documentLinkPositions(source, previousSyntax = false) {
   const links = new Map(), definitions = new Map(), references = [];
-  const syntax = referenceParser.parse(source);
+  const syntax = (previousSyntax ? previousReferenceParser : referenceParser).parse(source);
   const footnotes = new Map(), usedFootnotes = new Set();
   let hasHtml = false;
   function visit(node) {
@@ -745,8 +747,12 @@ function documentLinkPositions(source) {
       return;
     }
     if (node.type === "footnoteReference") usedFootnotes.add(node.identifier);
-    if (node.type === "link") links.set(node.position.start.offset, { end: node.position.end.offset, href: node.url, rawHref: node.rawHref });
-    else if (node.type === "linkReference") references.push(node);
+    if (node.type === "link") {
+      const start = node.position.start.offset, end = node.position.end.offset;
+      // CommonMark URI autolinks preserve the spelling between the brackets.
+      const rawHref = source[start] === "<" ? source.slice(start + 1, end - 1) : node.rawHref;
+      links.set(start, { end, href: node.url, rawHref });
+    } else if (node.type === "linkReference") references.push(node);
     else if (node.type === "definition" && !definitions.has(node.identifier)) definitions.set(node.identifier, node);
     else if (node.type === "html" && /<(?:a|code|pre|script|style|template|textarea|iframe|noscript|object)\b/i.test(node.value)) hasHtml = true;
     for (const child of node.children || []) visit(child);

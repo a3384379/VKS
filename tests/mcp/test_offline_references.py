@@ -605,3 +605,39 @@ def test_source_html_links_match_offline_reader_and_connector_across_blocks(tmp_
                 page.keyboard.press("Escape")
         finally:
             browser.close()
+
+
+def test_previous_frozen_math_requires_the_entire_previous_document(tmp_path, indexed_library):
+    source = indexed_library["documents"][0]
+    ext = indexed_library["document_references"]
+    proto = ext["references"][0]
+    href = "vks:document/rules"
+    markdown = f"😀 公式 $[old](rules.md)$，普通 [real](rules.md) 与 <{href}>。"
+    source["markdown"] = source["sections"][0]["content"] = markdown
+    rows = []
+    for i, expression in enumerate(("[old](rules.md)", "[real](rules.md)", None)):
+        row = deepcopy(proto)
+        row.update(id=f"ref-{i}", occurrence_key=f"occ-{i}", origin="markdown", raw_href="rules.md" if expression else href)
+        row["source"]["content_sha256"] = digest(markdown)
+        if expression:
+            start = markdown.index(expression)
+            row["source_range"].update(start_offset=start, end_offset=start + len(expression))
+        else:
+            row["source_range"] = None
+        rows.append(row)
+    ext.update(references=rows, index_state="partial", warnings=[{
+        "code": "SOURCE_LOCATOR_UNAVAILABLE", "message": "历史引用缺少位置。", "source_document_revision_id": source["id"],
+    }])
+
+    def read():
+        return Library(tmp_path / "frozen.html", "fixed", indexed_library).references
+
+    assert read().state == "partial" and len(read().rows) == 3
+    ext["source_parser_version"] = 3
+    assert read().error == "VKS_REFERENCE_INDEX_INVALID"
+    del ext["source_parser_version"]
+    removed = rows.pop()
+    assert read().error == "VKS_REFERENCE_INDEX_INVALID"
+    rows.append(removed)
+    rows[0]["source_range"]["start_offset"] += 1
+    assert read().error == "VKS_REFERENCE_INDEX_INVALID"

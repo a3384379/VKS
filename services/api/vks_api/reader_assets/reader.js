@@ -1202,7 +1202,8 @@
     const extension = data.document_references;
     if (!Object.hasOwn(data, "document_references")) return emptyReferenceIndex();
     if (
-      extension && (extension.version !== 1 || extension.resolver_version !== "document-references-v1")
+      extension && (extension.version !== 1 || extension.resolver_version !== "document-references-v1" ||
+        ("source_parser_version" in extension && extension.source_parser_version !== 3))
     ) return emptyReferenceIndex("此成品库的引用版本不受支持。");
     const stored = emptyReferenceIndex();
     try {
@@ -1299,7 +1300,6 @@
       }
       for (const [did, rows] of ranges) {
         const markdown = docs.get(did).markdown;
-        const links = window.VksReaderMarkdown.documentLinkPositions(markdown);
         const excerptStart = (range) => Math.max(0, range.start_offset - 140);
         const excerptEnd = (range) => Math.min(range.end_offset + 140, excerptStart(range) + 800);
         const offsets = [...new Set(rows.flatMap(({ source_range: range }) =>
@@ -1314,16 +1314,49 @@
           codepoints++;
         }
         if (offsets[cursor] === codepoints) codeUnits.set(offsets[cursor], position);
-        const exact = new Map();
-        for (const row of rows) {
-          const range = row.source_range;
-          const start = codeUnits.get(range.start_offset), end = codeUnits.get(range.end_offset);
-          const declaration = links.get(start);
-          if (!declaration || end !== declaration.end || exact.has(start) ||
-              !matchesSourceHref(row, declaration, markdown[start] === "[")) throw new Error();
-          exact.set(start, { row, end, renderedHref: declaration.href });
-          stored.excerpts.set(row, [codeUnits.get(excerptStart(range)), codeUnits.get(excerptEnd(range)) ?? markdown.length]);
+        function verifiedPositions(previousSyntax) {
+          const links = window.VksReaderMarkdown.documentLinkPositions(markdown, previousSyntax);
+          const exact = new Map();
+          for (const row of rows) {
+            const range = row.source_range;
+            const start = codeUnits.get(range.start_offset), end = codeUnits.get(range.end_offset);
+            const declaration = links.get(start);
+            if (!declaration || end !== declaration.end ||
+                !matchesSourceHref(row, declaration, markdown[start] === "[", extension.source_parser_version === 3)) return null;
+            links.delete(start);
+            exact.set(start, { row, end, renderedHref: declaration.href });
+            stored.excerpts.set(row, [codeUnits.get(excerptStart(range)), codeUnits.get(excerptEnd(range)) ?? markdown.length]);
+          }
+          if (previousSyntax) {
+            // Before syntax v3, protocol autolinks had no source range. Account
+            // for every old document link before accepting its frozen semantics.
+            const missing = new Map();
+            for (const [start, link] of links) {
+              if (!isIndexedDestination(link.href)) continue;
+              if (markdown[start] !== "<" || !link.href.startsWith("vks:document/") ||
+                  markdown.slice(start + 1, link.end - 1) !== link.href) return null;
+              missing.set(link.href, (missing.get(link.href) || 0) + 1);
+            }
+            const sidecars = new Map();
+            for (const row of stored.outgoing.get(did)) {
+              if (row.source_range) continue;
+              if (row.origin === "explicit_binding") {
+                if (row.href === undefined || row.href === row.raw_href)
+                  sidecars.set(row.raw_href, (sidecars.get(row.raw_href) || 0) + 1);
+                continue;
+              }
+              const count = missing.get(row.raw_href);
+              if (!count || (row.href ?? row.raw_href) !== row.raw_href) return null;
+              if (count === 1) missing.delete(row.raw_href);
+              else missing.set(row.raw_href, count - 1);
+            }
+            for (const [href, count] of missing) if (count > (sidecars.get(href) || 0)) return null;
+          }
+          return exact;
         }
+        const exact = verifiedPositions(false) ??
+          (extension.source_parser_version === undefined ? verifiedPositions(true) : null);
+        if (!exact) throw new Error();
         stored.positions.set(did, exact);
       }
       return {
@@ -1337,9 +1370,18 @@
     }
   }
 
-  function matchesSourceHref(row, declaration, markdownLink) {
+  function isIndexedDestination(href) {
+    if (href.startsWith("vks:document/")) return true;
+    if (/^(?:[a-z][a-z+0-9.-]*:|\/)/i.test(href)) return false;
+    const [target, fragment] = href.split("#");
+    let path = target.split("?")[0];
+    try { path = decodeURIComponent(path); }
+    catch { return !!fragment || /\.(?:md|markdown|txt|html?)$/i.test(path); }
+    return path ? /\.(?:md|markdown|txt|html?)$/i.test(path) : !!fragment;
+  }
+  function matchesSourceHref(row, declaration, markdownLink, strictRaw) {
     const href = row.href ?? row.raw_href;
-    if (declaration.href === href && (row.href === undefined || declaration.rawHref === row.raw_href)) return true;
+    if (declaration.href === href && (declaration.rawHref === row.raw_href || (row.href === undefined && !strictRaw))) return true;
     if (!markdownLink || !["html", "explicit_binding"].includes(row.origin)) return false;
     // Native links use HTML attribute decoding. The original Markdown converter instead
     // used HTML text decoding, which differs for ambiguous ampersands such as "&copy=2".

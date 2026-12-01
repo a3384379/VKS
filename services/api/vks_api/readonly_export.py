@@ -21,7 +21,7 @@ from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
 from sqlalchemy import select
 
-from packages.analyzers.document_references import SourceOccurrences
+from packages.analyzers.document_references import SOURCE_PARSER_VERSION, SourceOccurrences
 
 from .connector_source import ROOT
 from .documents import DocumentService
@@ -181,6 +181,15 @@ def project_references(extension, documents, rows):
     if extension["index_state"] == "partial" and not warnings:
         code = "REFERENCE_INDEX_PARTIAL"
         warnings[code, None] = {"code": code, "message": "保存版本的引用索引只覆盖已处理内容。", "source_document_revision_id": None}
+    # A new export can represent an old immutable revision. Mark the syntax
+    # only when every included source was indexed with the current parser.
+    source_ids = {row["source"]["document_revision_id"] for row in references}
+    if all(
+        did in rows and getattr(rows[did][1], "metadata_json", {}).get("reference_sidecar", {}).get("parser_version")
+        == SOURCE_PARSER_VERSION
+        for did in source_ids
+    ):
+        extension = dict(extension, source_parser_version=SOURCE_PARSER_VERSION)
     return {**extension, "index_state": "partial" if warnings else "ready", "references": references, "warnings": list(warnings.values())}
 
 

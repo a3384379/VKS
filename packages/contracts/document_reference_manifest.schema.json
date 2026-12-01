@@ -118,7 +118,7 @@
           }
         },
         "parser_version": {
-          "const": 2
+          "enum": [2, 3]
         }
       }
     },

@@ -20,6 +20,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from packages.analyzers.cancellation import checkpoint
 from packages.analyzers.document_references import (
     MAX_REFERENCE_HREF_CHARS,
+    SOURCE_PARSER_VERSION,
     declarations_for_links,
     extract,
     heading_aliases,
@@ -400,13 +401,14 @@ def _markdown_anchors(document, anchors):
     return result
 
 
-def _source_metadata(document, rows):
+def _source_metadata(document, rows, *, reparsed=False):
     if not rows and not document.revision.metadata_json.get("reference_sidecar"):
         return {}
     prior = document.revision.metadata_json.get("reference_sidecar")
+    syntax = SOURCE_PARSER_VERSION if reparsed or not prior else prior.get("parser_version")
     sidecar = {
         "version": 1,
-        **({"parser_version": 2} if not prior or prior.get("parser_version") == 2 else {}),
+        **({"parser_version": syntax} if syntax is not None else {}),
         "artifact_sha256": document.artifact.sha256 if document.artifact else None,
         "markdown_sha256": body_hash(document.revision),
         "declarations": rows,
@@ -629,7 +631,7 @@ def prepare_edit(service, s, actor, analysis, source, previous, patches, *, unch
         else:
             fail("VKS_INVALID_INPUT", "不支持的引用修复操作")
     rows = [_infer(after, source, row) for row in by_id.values()]
-    return dict(_source_metadata(source, rows), **anchor_meta)
+    return dict(_source_metadata(source, rows, reparsed=not unchanged), **anchor_meta)
 
 
 def _patch_target(service, s, actor, analysis, resolver, previous, declaration, patch):

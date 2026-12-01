@@ -1717,7 +1717,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "jsonschema", specifier = ">=4.23,<5" },
-    { name = "markdown-it-py", specifier = ">=3,<5" },
+    { name = "markdown-it-py", specifier = ">=4.2,<5" },
     { name = "markdownify", specifier = ">=1.2,<2" },
     { name = "mcp", specifier = ">=1.26,<2" },
     { name = "mdit-py-plugins", specifier = ">=0.7,<0.8" },
