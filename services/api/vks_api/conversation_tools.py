@@ -538,7 +538,7 @@ class ConversationTools:
             self.assistant._unchanged(actor, pid, scoped, input_key, None, None)
             self.assistant.ai.settle(usage_id, config, it, ot, "succeeded")
             return {
-                "write": write.model_dump(),
+                "write": write.model_dump(mode="json", exclude_unset=True),
                 "input_key": caller_key,
                 "model_id": config["model_id"],
                 "count": len(patchmap),

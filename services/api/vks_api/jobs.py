@@ -367,7 +367,10 @@ def _processor_version():
         root / "packages/analyzers/prototype_manifest.py",
         root / "packages/analyzers/business_points.py",
         root / "packages/analyzers/studio_manifest.py",
+        root / "packages/analyzers/document_references.py",
+        root / "packages/analyzers/reference_bundle.py",
         root / "packages/contracts/studio_manifest.schema.json",
+        root / "packages/contracts/document_reference_manifest.schema.json",
         root / "services/api/vks_api/studio_bundle.py",
         root / "packages/contracts/prototype_manifest.schema.json",
         root / "packages/contracts/business_points_manifest.schema.json",
@@ -631,6 +634,10 @@ def _execute_job(service, jid):
                     from .ai_gateway import AiService
 
                     document_output = AiService(service).prepare_document(jid)
+                if kind == "document_reference_rebuild":
+                    from .document_references import prepare_rebuild_job
+
+                    reference_output = prepare_rebuild_job(service, principal, pid, payload)
                 if kind == "material_migrate":
                     from .materials import migrate_job
 
@@ -743,6 +750,10 @@ def _execute_job(service, jid):
                     from .knowledge_tasks import KnowledgeTaskService
 
                     result = KnowledgeTaskService(service).finalize(s, job, task_output)
+                elif kind == "document_reference_rebuild":
+                    from .document_references import finish_rebuild_job
+
+                    result = finish_rebuild_job(service, s, principal, pid, payload, reference_output)
                 elif kind == "material_migrate":
                     result = material_output
                 elif kind == "associate_all":

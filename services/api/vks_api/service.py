@@ -47,6 +47,7 @@ JOB_SCOPES = {
     "import": "source:import",
     "import_preview": "source:import",
     "material_migrate": "knowledge:edit",
+    "document_reference_rebuild": "knowledge:edit",
     "associate_all": "knowledge:edit",
     "reassociation_preview": "knowledge:edit",
     "explanation_batch": "knowledge:edit",
@@ -594,7 +595,10 @@ class Service:
                 display_name=r.name,
                 stable_key=e.stable_key,
                 content=r.content,
-                metadata=r.metadata_json,
+                metadata={
+                    name: value for name, value in r.metadata_json.items()
+                    if name not in {"reference_sidecar", "reference_sidecar_sha256"}
+                },
                 locator=r.locator,
                 artifact_id=r.artifact_id,
                 row_version=r.metadata_json.get("row_version", 1),
@@ -614,6 +618,10 @@ class Service:
             "evidence_ids": r.evidence_ids,
             "reason": r.reason,
             "row_version": r.row_version,
+            **(
+                {key: r.metadata_json[key] for key in ("origin", "reference_ids", "occurrence_count")}
+                if (r.metadata_json or {}).get("origin") == "document_reference" else {}
+            ),
             **(
                 {"prototype_scope": r.metadata_json["prototype_scope"]}
                 if (r.metadata_json or {}).get("prototype_scope")
@@ -1297,6 +1305,8 @@ class Service:
         t = s.get(Entity, to.entity_id)
         a, b = f.type, t.type
         legal = {
+            "references": (r.metadata_json or {}).get("origin") == "document_reference"
+            and a in ("document", "section") and b in ("document", "section"),
             "documents": a != "section" and b == "section",
             "has_business_point": a == "action" and b == "business_point",
             "supported_by_section": a == "business_point" and b == "section",
@@ -1753,6 +1763,11 @@ class Service:
                 _, release = reading.baseline(s, actor, pid, release_id=release_id)
                 if not has_readable_knowledge(s, release):
                     raise DomainError("VKS_NOT_FOUND", "未找到保存版本", 404)
+            snapshot = s.get(Release, release_id).manifest_json.get("reference_snapshot")
+            reference_capability = (
+                isinstance(snapshot, dict) and snapshot.get("version") == 1
+                and snapshot.get("resolver_version") == "document-references-v1"
+            )
 
         w = self.workspace(actor, pid, release_id=release_id)
         pages, next_offset = PrototypePreviews(self).project_pages(
@@ -1767,7 +1782,8 @@ class Service:
             **({"prototype_pages_next_offset": next_offset} if next_offset is not None else {}),
             "sources": w["sources"],
             "modules": ModuleService(self).context(actor, pid, release_id),
-            "capabilities": w["capabilities"],
+            "capabilities": w["capabilities"] + (["document_references"] if reference_capability else []),
+            **({"document_references_version": 1} if reference_capability else {}),
             "unknowns": w["unknowns"],
         }
 
@@ -1937,6 +1953,7 @@ class Service:
 
     def save_snapshot(self, actor, pid, payload, key):
         """Save the current knowledge selection as an immutable version."""
+        from .document_references import freeze_snapshot
         from .prototype_read import validate_snapshot_prototypes
 
         with self.db() as s:
@@ -1950,15 +1967,20 @@ class Service:
                 existing = s.scalar(select(Release).where(Release.analysis_set_id == analysis.id))
                 if existing:
                     return self._saved_snapshot(s, actor, existing)
+                release_id = uid()
+                reference_snapshot, reference_details = freeze_snapshot(self, s, analysis, release_id)
                 rows = self._revisions(s, analysis.id)
                 if not rows:
                     raise DomainError("VKS_STATE_CONFLICT", "当前基线没有知识内容", 409)
                 manifest = self._manifest(s, analysis, rows)
+                manifest["reference_snapshot"] = reference_snapshot
+                if reference_details:
+                    manifest["reference_snapshot_details"] = reference_details
                 self._check_snapshot_access(s, actor, pid, manifest)
                 validate_snapshot_prototypes(s, pid, rows)
                 sequence = len(list(s.scalars(select(Release.id).where(Release.project_id == pid)))) + 1
                 result = Release(
-                    id=uid(),
+                    id=release_id,
                     project_id=pid,
                     analysis_set_id=analysis.id,
                     release_no="v" + str(sequence),

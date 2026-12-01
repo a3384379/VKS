@@ -2703,6 +2703,34 @@
       },
       "DraftInput": {
         "properties": {
+          "expected_selection_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Selection Version"
+          },
+          "section_identity_map": {
+            "items": {
+              "$ref": "#/components/schemas/SectionIdentity"
+            },
+            "type": "array",
+            "maxItems": 10000,
+            "title": "Section Identity Map"
+          },
+          "reference_patches": {
+            "items": {
+              "$ref": "#/components/schemas/ReferencePatch"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Reference Patches"
+          },
           "analysis_set_id": {
             "type": "string",
             "title": "Analysis Set Id"
@@ -2731,6 +2759,14 @@
           "base_revision_id",
           "markdown"
         ],
+        "dependentRequired": {
+          "reference_patches": [
+            "expected_selection_version"
+          ],
+          "section_identity_map": [
+            "expected_selection_version"
+          ]
+        },
         "title": "DraftInput"
       },
       "Edge": {
@@ -3165,6 +3201,45 @@
           "allowed_cidrs"
         ],
         "title": "EnvironmentInput"
+      },
+      "ExpectedReferenceTarget": {
+        "properties": {
+          "document_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          },
+          "content_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_revision_id"
+        ],
+        "title": "ExpectedReferenceTarget"
       },
       "ExplanationOutput": {
         "properties": {
@@ -5054,6 +5129,105 @@
         ],
         "title": "RectInput"
       },
+      "ReferencePatch": {
+        "if": {
+          "properties": {
+            "op": {
+              "const": "bind"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "target"
+          ]
+        },
+        "else": {
+          "not": {
+            "required": [
+              "target"
+            ]
+          }
+        },
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": [
+              "bind",
+              "unbind",
+              "exclude",
+              "restore",
+              "acknowledge_content"
+            ],
+            "title": "Op"
+          },
+          "reference_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+            "title": "Reference Id"
+          },
+          "expected_source_declaration_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Expected Source Declaration Sha256"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expect_target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpectedReferenceTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "op",
+          "reference_id",
+          "expected_source_declaration_sha256"
+        ],
+        "title": "ReferencePatch"
+      },
+      "ReferenceTarget": {
+        "properties": {
+          "document_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_revision_id"
+        ],
+        "title": "ReferenceTarget"
+      },
       "RelationCoverage": {
         "properties": {
           "linked": {
@@ -5388,6 +5562,18 @@
               }
             ],
             "title": "Max Total Chars"
+          },
+          "include_references": {
+            "type": "boolean",
+            "title": "Include References",
+            "default": false
+          },
+          "max_related": {
+            "type": "integer",
+            "maximum": 6.0,
+            "minimum": 0.0,
+            "title": "Max Related",
+            "default": 6
           }
         },
         "additionalProperties": false,
@@ -5396,6 +5582,41 @@
           "query"
         ],
         "title": "SearchInput"
+      },
+      "SectionIdentity": {
+        "properties": {
+          "new_heading_ordinal": {
+            "type": "integer",
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "New Heading Ordinal"
+          },
+          "section_key": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Section Key"
+          },
+          "expected_section_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Expected Section Revision Id"
+          },
+          "new_section_content_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "New Section Content Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "new_heading_ordinal",
+          "section_key",
+          "expected_section_revision_id",
+          "new_section_content_sha256"
+        ],
+        "title": "SectionIdentity"
       },
       "Semantics": {
         "properties": {

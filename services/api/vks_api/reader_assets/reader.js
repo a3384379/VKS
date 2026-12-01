@@ -61,19 +61,20 @@
           ? matches[0]
           : null;
       if (!doc) return null;
+      if (!href.includes("#")) return { document: doc.id };
       const anchor = decodeURIComponent(target.hash.slice(1));
-      const choices = sections.filter((item) => item.document_id === doc.id);
+      if (!anchor) return null;
+      const choices = sectionsByDocument.get(doc.id) || [];
       const slug = (value) =>
         value
           .toLowerCase()
           .trim()
           .replace(/[^\p{L}\p{N}\s_-]/gu, "")
           .replace(/\s+/g, "-");
-      const section =
-        choices.find(
-          (item) => item.id === anchor || slug(item.title) === slug(anchor),
-        ) || choices[0];
-      return section?.id || null;
+      const byId = choices.find((item) => item.id === anchor);
+      if (byId) return { section: byId.id };
+      const matching = choices.filter((item) => slug(item.title) === slug(anchor));
+      return matching.length === 1 ? { section: matching[0].id } : null;
     } catch {
       return null;
     }
@@ -91,6 +92,7 @@
     return {
       citations,
       openSection,
+      openDocument,
       referenceSource: origin?.markdown,
       referenceSources: sources.map(
         (doc) =>
@@ -166,8 +168,8 @@
           : null;
       },
       link: (href) => {
-        const section = documentLink(href, fromDocument);
-        if (section) return { section };
+        const location = documentLink(href, fromDocument);
+        if (location) return location;
         return safeLink(href) && !href.startsWith("#") ? { href } : null;
       },
     };
@@ -184,6 +186,7 @@
     sectionMap,
     documentMap,
     index = [];
+  let frozenReferences = emptyReferenceIndex(), referenceReturn = null;
   let contentGeneration = 0;
   let navigation = [],
     documentLocations = new Map(),
@@ -1174,6 +1177,312 @@
     );
   }
 
+  function emptyReferenceIndex(reason = "当前成品库未包含文档引用索引。") {
+    return { reason, records: [], outgoing: new Map(), incoming: new Map(), positions: new Map(), hrefs: new Map() };
+  }
+  const referenceId = (value) => typeof value === "string" && /^[A-Za-z0-9_.:-]{1,96}$/.test(value);
+  const referenceDigest = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+  const referenceStatuses = {
+    resolved: "可定位",
+    missing_document: "文档缺失",
+    missing_section: "章节缺失",
+    ambiguous: "目标不明确",
+    out_of_scope: "目标未收录",
+    unavailable: "目标不可用",
+    unsupported: "引用格式不支持",
+  };
+  async function loadReferenceIndex() {
+    const extension = data.document_references;
+    if (!Object.hasOwn(data, "document_references")) return emptyReferenceIndex();
+    if (
+      extension && (extension.version !== 1 || extension.resolver_version !== "document-references-v1")
+    ) return emptyReferenceIndex("此成品库的引用版本不受支持。");
+    const stored = emptyReferenceIndex();
+    try {
+      const scope = extension?.scope;
+      if (
+        !scope || scope.project_id !== data.project.id || scope.release_id !== data.snapshot.id ||
+        scope.manifest_sha256 !== data.snapshot.sha256 || !referenceDigest(scope.manifest_sha256) ||
+        !referenceDigest(extension.generation) || !["ready", "partial"].includes(extension.index_state) ||
+        !Array.isArray(extension.references) || extension.references.length > 200000 ||
+        !Array.isArray(extension.warnings) || extension.warnings.length > 1000 ||
+        Boolean(extension.warnings.length) !== (extension.index_state === "partial")
+      ) throw new Error();
+      const docs = new Map(), chapters = new Map(), digests = new Map(), ranges = new Map();
+      const ids = new Set(), occurrences = new Set(), missingPositions = new Set();
+      for (const doc of data.documents) {
+        if (!referenceId(doc.id) || docs.has(doc.id)) throw new Error();
+        docs.set(doc.id, doc);
+        for (const chapter of doc.sections || []) {
+          if (!referenceId(chapter.id) || chapters.has(chapter.id)) throw new Error();
+          chapters.set(chapter.id, { document: doc.id, content: chapter.content });
+        }
+      }
+      for (const warning of extension.warnings) {
+        if (warning?.source_document_revision_id !== null && !docs.has(warning?.source_document_revision_id))
+          throw new Error();
+        if (warning.code === "SOURCE_LOCATOR_UNAVAILABLE") missingPositions.add(warning.source_document_revision_id);
+      }
+      const digest = (id, content) => {
+        if (typeof content !== "string") throw new Error();
+        if (!digests.has(id)) {
+          digests.set(id, crypto.subtle.digest("SHA-256", new TextEncoder().encode(content)).then((value) =>
+            Array.from(new Uint8Array(value), (byte) => byte.toString(16).padStart(2, "0")).join("")
+          ));
+        }
+        return digests.get(id);
+      };
+      function endpointValid(endpoint) {
+        const did = endpoint?.document_revision_id, sid = endpoint?.section_revision_id;
+        return (did === null || docs.has(did)) && (sid === null || chapters.get(sid)?.document === did);
+      }
+      function indexRow(map, id, row) {
+        if (!map.has(id)) map.set(id, []);
+        map.get(id).push(row);
+      }
+      for (const row of extension.references) {
+        const { source, target } = row;
+        const doc = docs.get(source?.document_revision_id);
+        const occurrence = doc?.id + ":" + row.occurrence_key;
+        if (
+          !doc || !endpointValid(source) || !endpointValid(target) || !referenceId(row.id) || ids.has(row.id) ||
+          !referenceId(row.occurrence_key) || occurrences.has(occurrence) || !referenceDigest(row.declaration_sha256) ||
+          row.kind !== "references" || !["markdown", "html", "explicit_binding"].includes(row.origin) ||
+          !["content", "navigation"].includes(row.role) || !["section", "document"].includes(row.target_kind) ||
+          !Object.hasOwn(referenceStatuses, row.resolution_status) ||
+          !["unchanged", "changed", "unknown"].includes(row.content_status) || typeof row.excluded !== "boolean" ||
+          typeof row.raw_href !== "string" || !row.raw_href.length || row.raw_href.length > 8192 ||
+          source.content_sha256 !== await digest("document:" + doc.id, doc.markdown)
+        ) throw new Error();
+        ids.add(row.id);
+        occurrences.add(occurrence);
+        const pos = row.source_range;
+        if (pos === null) {
+          if (row.origin !== "explicit_binding" && !missingPositions.has(null) && !missingPositions.has(doc.id))
+            throw new Error();
+        } else {
+          if (
+            pos?.basis !== "document_markdown_unicode_codepoints" ||
+            !Number.isInteger(pos.start_offset) || !Number.isInteger(pos.end_offset) ||
+            pos.start_offset < 0 || pos.start_offset >= pos.end_offset || pos.end_offset > doc.markdown.length
+          ) throw new Error();
+          indexRow(ranges, doc.id, row);
+        }
+        const tid = target.document_revision_id, sid = target.section_revision_id;
+        if (row.resolution_status === "resolved") {
+          if (!tid || Boolean(sid) !== (row.target_kind === "section")) throw new Error();
+          const actual = await (sid
+            ? digest("section:" + sid, chapters.get(sid).content)
+            : digest("document:" + tid, docs.get(tid).markdown));
+          const basis = row.basis_target_content_sha256;
+          if (
+            actual !== target.content_sha256 ||
+            (basis !== null && !referenceDigest(basis)) ||
+            (row.content_status !== "unknown" && (!basis || (basis !== actual) !== (row.content_status === "changed")))
+          ) throw new Error();
+        } else if (
+          sid !== null || target.content_sha256 !== null || row.content_status !== "unknown" ||
+          Boolean(tid) !== (row.resolution_status === "missing_section") ||
+          (row.resolution_status === "missing_section" && row.target_kind !== "section")
+        ) throw new Error();
+        if (tid) indexRow(stored.incoming, tid, row);
+        indexRow(stored.outgoing, doc.id, row);
+        if (!stored.hrefs.has(doc.id)) stored.hrefs.set(doc.id, new Map());
+        indexRow(stored.hrefs.get(doc.id), hrefKey(row.raw_href), row);
+      }
+      for (const [did, rows] of ranges) {
+        const offsets = [...new Set(rows.flatMap((row) => [row.source_range.start_offset, row.source_range.end_offset]))]
+          .sort((a, b) => a - b);
+        const codeUnits = new Map();
+        let cursor = 0, codepoints = 0, position = 0;
+        for (const char of docs.get(did).markdown) {
+          if (offsets[cursor] === codepoints) codeUnits.set(offsets[cursor++], position);
+          if (cursor === offsets.length) break;
+          position += char.length;
+          codepoints++;
+        }
+        if (offsets[cursor] === codepoints) codeUnits.set(offsets[cursor++], position);
+        if (cursor !== offsets.length) throw new Error();
+        const exact = new Map();
+        for (const row of rows) {
+          const start = codeUnits.get(row.source_range.start_offset), end = codeUnits.get(row.source_range.end_offset);
+          if (exact.has(start)) throw new Error();
+          exact.set(start, { row, end });
+        }
+        stored.positions.set(did, exact);
+      }
+      return {
+        ...stored,
+        records: extension.references,
+        generation: extension.generation,
+        reason: extension.index_state === "partial" ? "当前成品仅包含部分引用索引。检查统计只覆盖已索引内容。" : "",
+      };
+    } catch {
+      return emptyReferenceIndex("此成品库的文档引用索引损坏，请重新导出。");
+    }
+  }
+
+  function hrefKey(value) {
+    try { return decodeURI(value); } catch { return value; }
+  }
+  function referenceLink(doc, href, position) {
+    const match = frozenReferences.positions.get(doc.id)?.get(position?.start?.offset);
+    const key = hrefKey(href);
+    if (!match || position?.end?.offset !== match.end || key !== hrefKey(match.row.raw_href)) {
+      const candidates = frozenReferences.hrefs.get(doc.id)?.get(key);
+      return candidates?.length ? { choose: () => showReferenceChoices(candidates) } : null;
+    }
+    const row = match.row;
+    if (row.excluded || row.resolution_status !== "resolved") return { blocked: true, referenceId: row.id };
+    const { document_revision_id, section_revision_id } = row.target;
+    return { document: document_revision_id, section: section_revision_id, referenceId: row.id,
+      activate: () => showReferencePreview(row, "outgoing") };
+  }
+  function referenceLabel(endpoint) {
+    return sectionMap.get(endpoint.section_revision_id)?.title ||
+      documentMap.get(endpoint.document_revision_id)?.title || "";
+  }
+  function showReferencePreview(row, direction) {
+    const incoming = direction === "incoming";
+    const endpoint = incoming ? row.source : row.target;
+    const title = referenceLabel(endpoint);
+    const location = sectionMap.get(endpoint.section_revision_id) || documentMap.get(endpoint.document_revision_id);
+    const dialog = referenceDialog("引用原文");
+    const body = el("div", { class: "reference-preview" },
+      el("h3", {}, title || row.raw_href),
+      el("p", { role: "status" }, referenceMessage(row)),
+    );
+    if (location && (incoming || row.resolution_status === "resolved" && !row.excluded)) {
+      let excerpt;
+      if (incoming && row.source_range) {
+        const markdown = documentMap.get(endpoint.document_revision_id).markdown;
+        const entry = [...frozenReferences.positions.get(endpoint.document_revision_id).entries()]
+          .find(([, item]) => item.row === row);
+        if (entry) {
+          const start = Math.max(0, entry[0] - 140);
+          excerpt = markdown.slice(start, Math.min(start + 800, entry[1] + 140));
+        }
+      }
+      excerpt ??= location.content?.slice(0, 800) ||
+        (sectionsByDocument.get(endpoint.document_revision_id) || []).slice(0, 10).map((section) => section.title).join("\n");
+      body.append(el("pre", {}, excerpt), button("打开原文", () => {
+        referenceReturn = { doc: state.doc, section: state.section, scroll: ui.docScroll.scrollTop };
+        dialog.close();
+        if (endpoint.section_revision_id) openSection(endpoint.section_revision_id);
+        else openDocument(endpoint.document_revision_id);
+        if (incoming && row.source_range) requestAnimationFrame(() => {
+          const occurrence = ui.docScroll.querySelector(`[data-vks-reference="${row.id}"]`);
+          occurrence?.scrollIntoView({ block: "center" });
+          occurrence?.classList.add("highlight");
+        });
+      }));
+    }
+    dialog.append(body);
+    dialog.showModal();
+  }
+  function referenceMessage(row) {
+    return [row.excluded && "已排除", referenceStatuses[row.resolution_status],
+      row.content_status === "changed" && "目标内容已变化，引用含义待复核"].filter(Boolean).join(" · ");
+  }
+  function referenceDialog(title) {
+    $(".reader-reference-dialog[open]")?.close();
+    const dialog = el("dialog", { class: "reader-reference-dialog", "aria-label": title });
+    dialog.append(el("header", {}, el("h2", {}, title), button("关闭", () => dialog.close())));
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    document.body.append(dialog);
+    return dialog;
+  }
+  function referencePagination(count, page, select) {
+    return count > 20 ? el("div", { class: "reader-reference-tabs" },
+      button("上一页", () => select(page - 1), "", { disabled: page === 0 }),
+      button("下一页", () => select(page + 1), "", { disabled: (page + 1) * 20 >= count }),
+    ) : null;
+  }
+  function showReferenceChoices(rows) {
+    // Native page layout and scroll are independent of the reader's selected chapter.
+    const key = (row) => JSON.stringify([
+      row.target.document_revision_id, row.target.section_revision_id,
+      row.resolution_status, row.content_status, row.excluded,
+    ]);
+    const first = key(rows[0]);
+    if (rows.every((row) => key(row) === first)) {
+      showReferencePreview(rows[0], "outgoing");
+      return;
+    }
+    const choices = [...new Map(rows.map((row) => [
+      JSON.stringify([row.source.document_revision_id, row.source.section_revision_id, key(row)]), row,
+    ])).values()];
+    const dialog = referenceDialog("选择准确引用");
+    const body = el("div", { class: "reader-reference-results" });
+    dialog.append(el("p", {}, "同一链接地址对应不同引用。请按来源章节选择。"), body);
+    function render(page) {
+      const items = choices.slice(page * 20, (page + 1) * 20).map((row) => {
+        const source = referenceLabel(row.source), target = referenceLabel(row.target) || row.raw_href;
+        const documentTitle = documentMap.get(row.source.document_revision_id)?.title;
+        return el("li", {}, button(`${source} → ${target}`, () => showReferencePreview(row, "outgoing")),
+          el("small", {}, [documentTitle !== source && documentTitle, referenceMessage(row)].filter(Boolean).join(" · ")),
+        );
+      });
+      replace(body, el("ul", {}, items), referencePagination(choices.length, page, render));
+    }
+    render(0);
+    dialog.showModal();
+  }
+  function showReferenceList(doc) {
+    const dialog = referenceDialog("文档引用");
+    const body = el("div", { class: "reader-reference-results" });
+    let mode = "outgoing", page = 0;
+    const tabs = el("div", { class: "reader-reference-tabs" });
+    for (const [kind, title] of [["outgoing", "引用"], ["incoming", "被引用"], ["check", "引用检查"]]) {
+      tabs.append(button(title, () => { mode = kind; page = 0; render(); }, "", { "data-mode": kind }));
+    }
+    dialog.append(tabs, body);
+    function render() {
+      for (const tab of tabs.children) tab.setAttribute("aria-pressed", String(tab.dataset.mode === mode));
+      const from = frozenReferences.outgoing.get(doc.id) || [], to = frozenReferences.incoming.get(doc.id) || [];
+      const section = state.section;
+      const rows = (mode === "incoming" ? to : mode === "check" ? frozenReferences.records : from)
+        .filter((row) => mode === "check" || (
+          !row.excluded && (!section || (mode === "incoming" ? row.target : row.source).section_revision_id === section)
+        ));
+      const reason = frozenReferences.reason;
+      const checked = rows.filter((row) => !row.excluded);
+      const stats = mode === "check" && frozenReferences.generation
+        ? el("p", {}, "已检查 " + rows.length + " 项 · 未解析 " +
+          checked.filter((row) => row.resolution_status !== "resolved").length + " 项 · 内容已变化 " +
+          checked.filter((row) => row.content_status === "changed").length + " 项 · 已排除 " +
+          (rows.length - checked.length) + " 项")
+        : null;
+      const matching = mode === "check"
+        ? rows.filter((row) => row.excluded || row.resolution_status !== "resolved" || row.content_status === "changed")
+        : rows;
+      const pageRows = matching.slice(page * 20, (page + 1) * 20);
+      const list = pageRows.length ? el("ul", {}, pageRows.map((row) => {
+        const endpoint = mode === "incoming" ? row.source : row.target;
+        return el("li", {},
+          button(referenceLabel(endpoint) || row.raw_href, () => showReferencePreview(row, mode)),
+          el("small", {}, referenceMessage(row))
+        );
+      })) : frozenReferences.generation ? el("p", {}, "当前范围无引用记录。") : null;
+      const pagination = referencePagination(matching.length, page, (next) => { page = next; render(); });
+      replace(body, reason ? el("p", { role: "status" }, reason) : null, stats, list, pagination);
+    }
+    render();
+    dialog.showModal();
+  }
+  function referenceActions(doc) {
+    return el("div", { class: "reader-reference-actions" },
+      button("文档引用", () => showReferenceList(doc), "", { "aria-haspopup": "dialog" }),
+      referenceReturn && button("返回引用前位置", () => {
+        const { doc: previous, section, scroll } = referenceReturn;
+        referenceReturn = null;
+        if (section) openSection(section);
+        else openDocument(previous);
+        requestAnimationFrame(() => { ui.docScroll.scrollTop = scroll; });
+      }),
+    );
+  }
+
   function rebuildDocumentState() {
     sections = data.documents.flatMap((doc) =>
       (doc.sections?.length
@@ -1659,6 +1968,10 @@
         native_documents: [],
         rag: { chunks: [] },
       };
+      delete data.document_references;
+      if (data.capabilities?.document_references) delete data.capabilities;
+      frozenReferences = emptyReferenceIndex();
+      referenceReturn = null;
       expandedFolders.clear();
       expandedDocuments.clear();
       expandedChapters.clear();
@@ -1891,12 +2204,13 @@
       );
     handbookView?.update();
   }
-  function nativeDocumentBridge(nonce, page) {
+  function nativeDocumentBridge(nonce, page, referenceHrefs) {
     /* This adapter runs only in an opaque source-document sandbox. */
     let revealGeneration = 0,
       revealing = false;
     const send = (type, payload = {}) =>
       parent.postMessage({ vks_native_reader: nonce, type, payload }, "*");
+    const indexedHrefs = new Set(referenceHrefs);
     const denyWrite = () => Promise.reject(new Error("此成品库为只读版本"));
     for (const name of [
       "showDirectoryPicker",
@@ -1925,7 +2239,12 @@
         if (!anchor) return;
         revealGeneration++;
         revealing = false;
-        if (anchor.dataset.vksNativePath) {
+        let href = anchor.dataset.vksNativeHref || anchor.getAttribute("href");
+        try { href = decodeURI(href); } catch {}
+        if (indexedHrefs.has(href)) {
+          event.preventDefault();
+          send("reference", { href });
+        } else if (anchor.dataset.vksNativePath) {
           event.preventDefault();
           send("navigate", {
             path: anchor.dataset.vksNativePath,
@@ -2085,6 +2404,7 @@
       nativeView.page === page &&
       nativeView.frame.isConnected
     ) {
+      ui.docScroll.querySelector(".reader-reference-actions")?.replaceWith(referenceActions(doc));
       revealNativeDocument(doc);
       return true;
     }
@@ -2095,7 +2415,15 @@
       referrerpolicy: "no-referrer",
     });
     const nonce = crypto.randomUUID();
-    nativeView = { packageId: original.id, page, frame, nonce, ready: false };
+    const referencesByHref = new Map();
+    for (const item of data.documents) {
+      if (item.native?.package_id !== original.id || item.native.page !== page) continue;
+      for (const [href, rows] of frozenReferences.hrefs.get(item.id) || []) {
+        if (!referencesByHref.has(href)) referencesByHref.set(href, []);
+        for (const row of rows) referencesByHref.get(href).push(row);
+      }
+    }
+    nativeView = { packageId: original.id, page, frame, nonce, ready: false, referencesByHref };
     const parsed = new DOMParser().parseFromString(html, "text/html");
     if (
       original.format === "charge-handbook" ||
@@ -2127,6 +2455,8 @@
       JSON.stringify(nonce) +
       "," +
       JSON.stringify(page).replaceAll("<", "\\u003c") +
+      "," +
+      JSON.stringify([...referencesByHref.keys()]).replaceAll("<", "\\u003c") +
       ");";
     parsed.head.prepend(bridge);
     parsed.head.prepend(csp);
@@ -2172,6 +2502,7 @@
           { class: "native-document-toolbar" },
           el("span", {}, "原样文档 · 内容只读"),
           el("div", { class: "spacer" }),
+          referenceActions(doc),
         ),
         frame,
       ),
@@ -2223,6 +2554,13 @@
         );
       return;
     }
+    if (message.type === "reference") {
+      const href = message.payload?.href;
+      if (typeof href !== "string" || href.length > 8192) return;
+      const candidates = nativeView.referencesByHref.get(href);
+      if (candidates?.length) showReferenceChoices(candidates);
+      return;
+    }
     if (!["navigate", "changed"].includes(message.type)) return;
     const path = message.payload?.path;
     let anchor = text(message.payload?.anchor).slice(0, 2000);
@@ -2235,12 +2573,14 @@
         item.native?.package_id === nativeView.packageId &&
         item.native.page === path,
     );
-    const destination =
-      candidates.find(
+    const exact = candidates.filter(
         (item) =>
           item.native.document_anchor === anchor ||
           item.native.sections.some((section) => section.anchor === anchor),
-      ) || (candidates.length === 1 ? candidates[0] : null);
+      );
+    const destination = anchor
+      ? exact.length === 1 ? exact[0] : null
+      : candidates.length === 1 ? candidates[0] : null;
     if (!destination) return;
     if (message.type === "navigate") {
       openDocument(destination.id);
@@ -2257,6 +2597,7 @@
     followDocument(state.doc);
     renderNavigation();
     renderDocList();
+    ui.docScroll.querySelector(".reader-reference-actions")?.replaceWith(referenceActions(destination));
     history.replaceState(
       null,
       "",
@@ -2291,6 +2632,7 @@
       { class: "document" },
       el("div", { class: "doc-meta" }, `${data.project.name} / 知识文档`),
       el("h1", {}, doc.title),
+      referenceActions(doc),
     );
     if (doc.native)
       article.prepend(
@@ -2364,6 +2706,7 @@
             .join("\n\n"),
         {
           ...markdownOptions(undefined, doc.id),
+          referenceLink: (href, position) => referenceLink(doc, href, position),
           title: doc.title,
           sections: mapped,
         },
@@ -5263,11 +5606,18 @@
           throw new Error(
             "当前浏览器不支持压缩数据读取，请使用新版 Chrome、Edge、Firefox 或 Safari。",
           );
+        let unpacked = 0;
+        const bound = new TransformStream({ transform(chunk, controller) {
+          unpacked += chunk.byteLength;
+          if (unpacked > 256 * 1024 * 1024) throw new Error("成品库数据超出读取限制。");
+          controller.enqueue(chunk);
+        }});
         raw = new Uint8Array(
           await new Response(
             new Blob([raw])
               .stream()
-              .pipeThrough(new DecompressionStream("gzip")),
+              .pipeThrough(new DecompressionStream("gzip"))
+              .pipeThrough(bound),
           ).arrayBuffer(),
         );
       }
@@ -5278,6 +5628,7 @@
         !Array.isArray(data.prototypes)
       )
         throw new Error("知识库数据版本不受支持。");
+      frozenReferences = await loadReferenceIndex();
       start();
     } catch (error) {
       replace(

@@ -71,6 +71,10 @@ def test_original_static_site_offline_styles_navigation_exact_sections_and_isola
                 "() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))))"
             )
             source.get_by_role("link", name="Read next", exact=True).click()
+            preview = page.get_by_role("dialog", name="引用原文")
+            expect(preview.get_by_role("heading", name="Exact rule", exact=True)).to_be_visible()
+            expect(source.get_by_role("heading", name="Original home", exact=True)).to_be_visible()
+            preview.get_by_role("button", name="打开原文", exact=True).click()
             expect(source.get_by_role("heading", name="Exact rule", exact=True)).to_be_visible()
             expect(page).to_have_url(re.compile(r"#section=" + re.escape(section["revision_id"])))
             assert source.locator("h1").evaluate("el=>getComputedStyle(el).color") == "rgb(23, 45, 67)"

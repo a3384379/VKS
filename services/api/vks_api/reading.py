@@ -456,6 +456,9 @@ class FrozenIndex:
     incoming: dict
     evidence_ids: set
     neighbors_by_policy: dict
+    reference_snapshot: dict | None
+    reference_details: dict
+    reference_maps: dict | None
 
     @classmethod
     def build(cls, manifest):
@@ -477,7 +480,37 @@ class FrozenIndex:
                     if policy is None or explanation_relation(row, policy):
                         adjacent[row["from_revision_id"]].add(row["to_revision_id"])
                         adjacent[row["to_revision_id"]].add(row["from_revision_id"])
-        return cls(selections, dict(outgoing), dict(incoming), evidence, {p: dict(v) for p, v in neighbors.items()})
+        snapshot = manifest.get("reference_snapshot")
+        details = manifest.get("reference_snapshot_details") or {}
+        references = snapshot.get("references") if isinstance(snapshot, dict) else None
+        maps = None
+        if isinstance(references, list) and isinstance(details, dict):
+            maps = {(end, kind): defaultdict(list) for end in ("source", "target") for kind in ("document", "section")}
+            selected_revisions = set(selections.values())
+            reference_ids = set()
+            try:
+                for row in references:
+                    rid = row["id"]
+                    if rid in reference_ids or row["source"]["document_revision_id"] not in selected_revisions:
+                        raise ValueError("Invalid frozen reference identity")
+                    reference_ids.add(rid)
+                    for (end, kind), index in maps.items():
+                        if key := row[end][kind + "_revision_id"]:
+                            if key not in selected_revisions:
+                                raise ValueError("Reference leaves its frozen selection")
+                            index[key].append(row)
+                    for candidate in details.get(rid, {}).get("candidate_endpoints", []):
+                        if any(
+                            candidate[key] and candidate[key] not in selected_revisions
+                            for key in ("document_revision_id", "section_revision_id")
+                        ):
+                            raise ValueError("Reference candidate leaves its frozen selection")
+            except (AttributeError, KeyError, TypeError, ValueError):
+                maps = None
+        return cls(
+            selections, dict(outgoing), dict(incoming), evidence, {p: dict(v) for p, v in neighbors.items()},
+            snapshot, details, maps,
+        )
 
 
 class ReadingService:
@@ -1307,7 +1340,9 @@ class ReadingService:
     def _search_match(query, name, stable_key, path, content, metadata, locator, canonical):
         direct = (name, stable_key, path)
         exact = any(query in value.casefold() for value in direct)
-        searchable = metadata
+        searchable = {key: value for key, value in metadata.items() if key not in (
+            "reference_sidecar", "reference_sidecar_sha256"
+        )} if "reference_sidecar" in metadata else metadata
         if prototype := metadata.get("prototype_manifest"):
             # Anchor positions and action keys are only discoverable
             # through their own authorized action projection.
@@ -1334,7 +1369,7 @@ class ReadingService:
         from .service import DomainError, canonical
 
         mode = payload.get("retrieval_mode", "legacy")
-        if mode != "legacy":
+        if mode != "legacy" or payload.get("include_references"):
             from .knowledge_search import search
 
             return search(self, actor, pid, payload, metadata=metadata, control=control)

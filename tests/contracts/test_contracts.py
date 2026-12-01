@@ -28,13 +28,34 @@ def test_standard_schema_and_openapi_validation():
     validate(yaml.safe_load((root / "openapi_1.0.yaml").read_text()), base_uri=(root / "openapi_1.0.yaml").as_uri())
 
 
+def test_offline_reference_schema_example():
+    root = ROOT / "packages/contracts"
+    schema = json.loads((root / "document_references.schema.json").read_text(encoding="utf-8"))
+    example = json.loads((root / "document_references.example.json").read_text(encoding="utf-8"))
+    validator = Draft202012Validator(schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
+    validator.validate(example)
+    assert not validator.is_valid({**example, "index_state": "partial"})
+    assert not validator.is_valid({**example, "generated_at": "invalid"})
+
+
+def test_reference_ids_match_across_portable_and_offline_schemas():
+    from packages.analyzers.document_references import valid_reference_id
+
+    root = ROOT / "packages/contracts"
+    portable = json.loads((root / "document_reference_manifest.schema.json").read_text(encoding="utf-8"))
+    offline = json.loads((root / "document_references.schema.json").read_text(encoding="utf-8"))
+    validators = (Draft202012Validator(portable["$defs"]["referenceId"]), Draft202012Validator(offline["$defs"]["id"]))
+    for value in ("ref-中文", "ref-1\n", "ref/1", "", "a" * 97, "A.b_:-0", "a" * 96):
+        assert all(validator.is_valid(value) is valid_reference_id(value) for validator in validators)
+
+
 def test_mcp_contracts_are_self_contained_and_do_not_approve():
     catalog = build()
     original = json.loads((ROOT / "packages/contracts/mcp_tools.json").read_text())
     assert len(original["tools"]) == 18
     assert {t["name"] for t in original["tools"]} <= {t["name"] for t in catalog["tools"]}
-    assert len(catalog["tools"]) == 31
-    assert len({t["name"] for t in catalog["tools"]}) == 31
+    assert len(catalog["tools"]) == 33
+    assert len({t["name"] for t in catalog["tools"]}) == 33
     for tool in catalog["tools"]:
         Draft202012Validator.check_schema(tool["inputSchema"])
         Draft202012Validator.check_schema(tool["outputSchema"])
@@ -57,8 +78,8 @@ def test_mcp_contracts_are_self_contained_and_do_not_approve():
 
 
 def test_v2_openapi_snapshot_and_journey_contract_match_runtime():
-    from scripts.freeze_v2_contracts import document
     from packages.journey_dsl import Journey
+    from scripts.freeze_v2_contracts import document
     root = ROOT / 'packages/contracts'
     frozen = json.loads((root / 'openapi_2.0.json').read_text())
     assert frozen == document()
@@ -78,3 +99,13 @@ def test_v3_http_and_mcp_contracts_match_runtime():
     assert frozen == document(3)
     validate(frozen)
     assert json.loads((root / "mcp_tools.v3.json").read_text()) == mcp_document()
+
+
+def test_v4_http_and_mcp_contracts_match_runtime():
+    from scripts.freeze_v4_contracts import document, mcp_document
+
+    root = ROOT / "packages/contracts"
+    frozen = json.loads((root / "openapi_4.0.json").read_text())
+    assert frozen == document(4)
+    validate(frozen)
+    assert json.loads((root / "mcp_tools.v4.json").read_text()) == mcp_document()

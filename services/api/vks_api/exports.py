@@ -545,6 +545,40 @@ def reimport_bundle(service, s, release, capabilities, rows, relations, evidence
         )
         return {"path": path, "sha256": digest(raw)}
 
+    portable_references = []
+    visible_keys = set(key_by_revision.values())
+    for entity, revision, artifact in rows:
+        if entity.type != "document" or not artifact or artifact.id not in paths or revision.id not in key_by_revision:
+            continue
+        sidecar = revision.metadata_json.get("reference_sidecar")
+        if not sidecar or not sidecar["declarations"]:
+            continue
+        if digest(canonical(sidecar)) != revision.metadata_json.get("reference_sidecar_sha256"):
+            raise BundleError("VKS_REFERENCE_INDEX_INVALID", "导出文档引用声明的摘要不匹配")
+        declarations = []
+        for row in sidecar["declarations"]:
+            if row["source_section_key"] and row["source_section_key"] not in visible_keys:
+                break
+            binding = row["binding"]
+            if binding and (
+                binding["document_key"] not in visible_keys
+                or binding["section_key"] and binding["section_key"] not in visible_keys
+            ):
+                if row["origin"] == "explicit_binding":
+                    continue
+                row = dict(row, binding=None, binding_origin=None, basis_target_content_sha256=None)
+            declarations.append(row)
+        else:
+            portable_references.append({
+                "documentKey": entity.stable_key,
+                "artifactPath": paths[artifact.id],
+                "sidecar": dict(sidecar, declarations=declarations),
+            })
+    references_ref = add_sidecar(
+        "export/document-references.json", "fixture", {**identity, "documents": portable_references},
+        sensitivity="confidential" if any(row["sensitivity"] == "confidential" for row in records) else "internal",
+    ) if portable_references else None
+
     studio, studio_snapshots = export_studio(
         service, s, rows, visible_relations, capabilities, add_file, layout, key_by_revision
     )
@@ -740,6 +774,7 @@ def reimport_bundle(service, s, release, capabilities, rows, relations, evidence
             "selectionManifest": selection_ref,
             **({"prototypeManifests": prototypes} if prototypes else {}),
             **({"studioManifest": studio_ref} if studio_ref else {}),
+            **({"documentReferencesManifest": references_ref} if references_ref else {}),
             **({"businessPointsManifest": point_ref} if point_ref else {}),
             "analysis_origin": "manual",
             # A default-deny artifact can never become an opt-in on export.
@@ -765,7 +800,7 @@ def reimport_bundle(service, s, release, capabilities, rows, relations, evidence
             or dst not in known
             or relation["excluded"]
             or relation["validity_status"] != "valid"
-            or relation["relation_type"] in ("observed_during", "has_business_point", "supported_by_section")
+            or relation["relation_type"] in ("observed_during", "has_business_point", "supported_by_section", "references")
             or (src, dst, relation["relation_type"]) in regenerated
         ):
             continue

@@ -83,6 +83,15 @@ class Section:
     indexed_title: str
     indexed_text: str
     counts: Counter
+    document_id: str | None
+
+
+@dataclass
+class Document:
+    title: str
+    markdown: str | None
+    partial: bool
+    section_ids: list[str]
 
 
 class Library:
@@ -99,9 +108,15 @@ class Library:
         self.manifest = string(snapshot, "sha256", 64)
         if not self.project_name or not self.version or not SHA256.fullmatch(self.manifest):
             raise ValueError("snapshot")
-        self.sections = {}
+        self.sections, self.documents = {}, {}
+        exact_documents = True
         for document in items(payload, "documents", 10000):
             title = string(document, "title", 2000)
+            did = document.get("id")
+            if not isinstance(did, str) or not IDENTITY.fullmatch(did) or did in self.documents:
+                did = None
+                exact_documents = False
+            section_ids = []
             images = document.get("images", {})
             if not isinstance(images, dict):
                 raise TypeError("images")
@@ -120,6 +135,13 @@ class Library:
                     indexed_title,
                     indexed_text,
                     Counter(terms(indexed_title + " " + indexed_text)),
+                    did,
+                )
+                section_ids.append(sid)
+            if did is not None:
+                markdown = document.get("markdown")
+                self.documents[did] = Document(
+                    title, markdown if isinstance(markdown, str) else None, document.get("partial") is True, section_ids
                 )
         self.bindings = {}
         self.section_bindings = defaultdict(list)
@@ -148,6 +170,9 @@ class Library:
             PROFILE, MODEL, DIMENSIONS
         ):
             self.local_vectors = LibraryVectors.read(local, self.sections)
+        from .library_references import ReferenceIndex
+
+        self.references = ReferenceIndex(self, payload, exact_documents=exact_documents)
 
     def context(self):
         return {
@@ -163,6 +188,7 @@ class Library:
             "binding_count": len(self.bindings),
             "vector_index": self.vectors.info() if self.vectors else None,
             "local_vector_index": self.local_vectors.info() if self.local_vectors else None,
+            "capabilities": self.references.capabilities(),
         }
 
     def section(self, section_id):
@@ -170,7 +196,13 @@ class Library:
             raise LibraryError("成品库未包含该章节。", "VKS_LIBRARY_SECTION_MISSING")
         return self.sections[section_id]
 
-    def url(self, section_id=None):
+    def url(self, section_id=None, *, document_revision_id=None):
+        if document_revision_id is not None:
+            if section_id is not None:
+                raise LibraryError("文档和章节只能选择一项。", "VKS_INVALID_INPUT")
+            if document_revision_id not in self.documents:
+                raise LibraryError("成品库未包含该文档。", "VKS_TARGET_UNAVAILABLE")
+            return self.path.as_uri() + "#" + urlencode({"doc": document_revision_id})
         if section_id is None:
             return self.path.as_uri()
         self.section(section_id)

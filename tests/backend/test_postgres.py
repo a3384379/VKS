@@ -64,6 +64,64 @@ def test_postgres_import_review_publish_and_immutable_read(postgres):
         assert len(rows) == 1
 
 
+def test_postgres_reference_patch_and_fixed_snapshot_do_not_mix_generations(postgres):
+    from vks_api.document_references import DocumentReferenceService
+    from vks_api.materials import MaterialService
+    from tests.interactive import test_materials
+    from tests.interactive.test_document_navigation import zip_docs
+
+    service, second, owner, project = postgres
+    pid = project["id"]
+    manager = MaterialService(service)
+    aid = manager.open(owner, pid)["analysis_set_id"]
+    raw = zip_docs([
+        ("source.md", "# Entry\n\nRead [limits](rules.md#limits)."),
+        ("rules.md", "# Rules\n\n## Limits\n\nLimit before charges."),
+    ])
+    prepared = test_materials.stage(service, owner, manager, pid, aid, "documents", raw, filename="pg-references.zip")
+    test_materials.activate(service, owner, manager, pid, aid, [prepared])
+    catalog = test_materials.selected(service, owner, pid, aid)
+    source = next(row for row in catalog["documents"] if row["name"] == "Entry")
+    doc, rev = source["id"], source["revision_id"]
+    exact = {"document_id": doc, "revision_id": rev}
+    shared = DocumentReferenceService(service)
+    original = shared.query(owner, pid, {**exact, "analysis_set_id": aid})
+    occurrence = original["items"][0]
+    assert occurrence["resolution_status"] == "resolved"
+    fixed = manager.checkpoint(owner, pid, aid, "Frozen refs", str(uuid4()))
+    draft = service.get_document(owner, doc, rev)
+    start = Barrier(2)
+
+    def patch(instance, operation):
+        start.wait(timeout=5)
+        try:
+            return instance.save_document(owner, doc, {
+                "analysis_set_id": aid, "base_revision_id": rev, "markdown": draft["markdown"],
+                "expected_selection_version": catalog["selection_version"],
+                "reference_patches": [{
+                    "op": operation, "reference_id": occurrence["reference_id"],
+                    "expected_source_declaration_sha256": occurrence["source_declaration_sha256"],
+                }],
+            }, draft["row_version"])
+        except DomainError as error:
+            return error.status
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [pool.submit(patch, instance, "exclude") for instance in (service, second)]
+        results = [future.result(timeout=20) for future in pending]
+    assert [r for r in results if isinstance(r, int)] == [412]
+    snapshot = shared.query(owner, pid, {**exact, "release_id": fixed["id"]})
+    assert snapshot["items"][0]["reference_id"] == occurrence["reference_id"]
+    assert not snapshot["items"][0]["excluded"]
+    repaired = next(row for row in results if isinstance(row, dict))
+    current = shared.query(owner, pid, {
+        "analysis_set_id": aid, "document_id": doc, "revision_id": repaired["entity_revision_id"],
+        "include_excluded": True,
+    })
+    assert current["generation"] != snapshot["generation"]
+    assert current["items"][0]["excluded"]
+
+
 def test_postgres_concurrent_review_returns_one_version_conflict(postgres):
     service, second, owner, project = postgres
     workspace = import_demo(service, owner, project)

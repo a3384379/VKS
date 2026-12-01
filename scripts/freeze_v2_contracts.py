@@ -40,10 +40,15 @@ def document(version=2):
             spec = app.openapi()
             paths = {key: value for key, value in spec["paths"].items() if key.startswith(f"/api/v{version}/")}
             schemas = spec["components"]["schemas"]
-            v3 = {key: value for key, value in spec["paths"].items() if key.startswith("/api/v3/")}
-            old = {key: value for key, value in spec["paths"].items() if key not in v3}
-            v3_refs = _reachable(v3, schemas)
-            selected = v3_refs if version == 3 else set(schemas) - (v3_refs - _reachable(old, schemas))
+            if version >= 3:
+                selected = _reachable(paths, schemas)
+            else:
+                newer = {
+                    key: value for key, value in spec["paths"].items()
+                    if key.startswith(("/api/v3/", "/api/v4/"))
+                }
+                old = {key: value for key, value in spec["paths"].items() if key not in newer}
+                selected = set(schemas) - (_reachable(newer, schemas) - _reachable(old, schemas))
             return dict(
                 openapi=spec["openapi"],
                 info={"title": f"VKS additive V{version} API", "version": f"{version}.0-dev"},

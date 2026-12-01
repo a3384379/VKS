@@ -7,6 +7,7 @@ and citation records as the raster editor. No private material is served statica
 
 from contextlib import nullcontext
 from typing import Annotated
+from urllib.parse import quote
 
 from fastapi import Depends, Header, Request
 from fastapi.responses import Response
@@ -37,7 +38,7 @@ from .prototype_edit import (
     version,
 )
 from .prototype_read import PrototypeReader, missing, selected_id
-from .reading import artifact_policy
+from .reading import artifact_policy, chunks
 from .service import Actor, DomainError, canonical, sha
 
 
@@ -112,6 +113,7 @@ class InteractiveChapter(Input):
     start_line: int = 1
     end_line: int = 1
     heading_level: int = 0
+    reference_href: str | None = None
 
 
 class NativeDocumentSection(Input):
@@ -142,6 +144,8 @@ class InteractiveDocument(Input):
     name: str
     content: str = ""
     partial: bool = False
+    reference_href: str | None = None
+    row_version: int | None = None
     sections: list[InteractiveChapter]
     native: NativeDocument | None = None
 
@@ -535,7 +539,9 @@ class InteractiveKnowledgeService:
 
     def document(self, actor, pid, rid, aid=None, release_id=None, *, native=True):
         with self.reader.reading.db() as s:
-            _, _, choices, _ = self.reader.scope(s, actor, pid, aid, release_id)
+            from packages.analyzers.document_references import STABLE_PREFIX
+
+            _, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id)
             entity, row = selected_id(s, self.service, actor, pid, choices, rid, "document")
             chapters = self.documents._sections(s, entity, row)
             from .document_projection import readable_document
@@ -546,11 +552,26 @@ class InteractiveKnowledgeService:
                 for c in chapters
                 if choices.get(c.entity_id) == c.id and self.service._visible_revision(s, actor, pid, c)
             }
+            projection = readable_document(row, chapters, visible)
+            href = STABLE_PREFIX + quote(entity.stable_key, safe="")
+            section_keys = {
+                eid: key
+                for batch in chunks(item["id"] for item in projection["sections"])
+                for eid, key in s.execute(select(Entity.id, Entity.stable_key).where(Entity.id.in_(batch)))
+            }
+            for item in projection["sections"]:
+                key = section_keys.get(item["id"])
+                if key:
+                    item["reference_href"] = href + "#" + quote(key, safe="")
             return {
                 "id": entity.id,
                 "revision_id": row.id,
                 "name": row.name,
-                **readable_document(row, chapters, visible),
+                "reference_href": href,
+                "row_version": row.metadata_json.get("row_version", 1)
+                if not release and not projection["partial"] and self.service._can(s, actor, pid, "knowledge:edit")
+                else None,
+                **projection,
                 "native": describe(
                     self.service,
                     s,

@@ -165,7 +165,10 @@ def test_ephemeral_native_codex_receives_version_and_registered_image(tmp_path):
             host.rpc("initialized", {}, notification=True)
             inventory = host.rpc("mcpServerStatus/list", {"serverName": key, "detail": "toolsAndAuthOnly"})
             tools = inventory["data"][0]["tools"]
-            assert "get_prototype_preview" in tools and "save_workspace_document" not in tools and len(tools) == 8
+            assert {
+                "get_prototype_preview", "get_document_references", "check_document_references",
+            } <= set(tools)
+            assert "save_workspace_document" not in tools and len(tools) == 10
             session = host.rpc(
                 "thread/start",
                 {
@@ -182,6 +185,11 @@ def test_ephemeral_native_codex_receives_version_and_registered_image(tmp_path):
             assert not context.get("isError")
             data = context["structuredContent"]["data"]
             assert data["scope"]["release_id"] == release
+            references = host.rpc("mcpServer/tool/call", {
+                **target, "tool": "check_document_references", "arguments": reference,
+            })
+            assert not references.get("isError")
+            assert references["structuredContent"]["data"]["index_state"] == "ready"
             page = next(row for row in data["prototype_pages"] if row["format"] == "raster")
             preview = host.rpc(
                 "mcpServer/tool/call",

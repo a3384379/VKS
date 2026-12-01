@@ -145,6 +145,45 @@ class Selection(Base):
     entity_revision_id: Mapped[str] = mapped_column(ForeignKey("entity_revision.id"))
 
 
+class DocumentReferenceGeneration(Base):
+    __tablename__ = "document_reference_generation"
+    analysis_set_id: Mapped[str] = mapped_column(ForeignKey("analysis_set.id"), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("project.id"))
+    scope_fingerprint: Mapped[str] = mapped_column(String(64))
+    generation: Mapped[str] = mapped_column(String(64))
+    index_state: Mapped[str] = mapped_column(String(20))
+    generated_at: Mapped[str] = mapped_column(String(40))
+    warnings: Mapped[list] = mapped_column(JSON, default=list)
+    inputs: Mapped[dict] = mapped_column(JSON, default=dict)
+    reference_count: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class DocumentReferenceIndex(Base):
+    __tablename__ = "document_reference_index"
+    __table_args__ = (
+        UniqueConstraint("analysis_set_id", "source_document_revision_id", "occurrence_key"),
+        Index("ix_document_reference_source", "analysis_set_id", "source_document_revision_id", "source_section_revision_id"),
+        Index("ix_document_reference_target", "analysis_set_id", "target_document_revision_id", "target_section_revision_id"),
+        Index("ix_document_reference_selector", "analysis_set_id", "selector_sha256"),
+    )
+
+    analysis_set_id: Mapped[str] = mapped_column(ForeignKey("analysis_set.id"), primary_key=True)
+    reference_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    project_id: Mapped[str] = mapped_column(ForeignKey("project.id"))
+    source_document_id: Mapped[str] = mapped_column(ForeignKey("entity.id"))
+    source_document_revision_id: Mapped[str] = mapped_column(ForeignKey("entity_revision.id"))
+    source_section_revision_id: Mapped[str | None] = mapped_column(ForeignKey("entity_revision.id"), nullable=True)
+    target_document_revision_id: Mapped[str | None] = mapped_column(ForeignKey("entity_revision.id"), nullable=True)
+    target_section_revision_id: Mapped[str | None] = mapped_column(ForeignKey("entity_revision.id"), nullable=True)
+    occurrence_key: Mapped[str] = mapped_column(String(128))
+    selector_sha256: Mapped[str] = mapped_column(String(64))
+    resolution_status: Mapped[str] = mapped_column(String(20))
+    content_status: Mapped[str] = mapped_column(String(20))
+    excluded: Mapped[bool] = mapped_column(Boolean, default=False)
+    declaration_sha256: Mapped[str] = mapped_column(String(64))
+    payload: Mapped[dict] = mapped_column(JSON)
+
+
 class Evidence(Identified, Base):
     __tablename__ = "evidence"
     project_id: Mapped[str] = mapped_column(ForeignKey("project.id"), index=True)

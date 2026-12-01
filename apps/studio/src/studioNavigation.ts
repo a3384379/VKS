@@ -13,8 +13,12 @@ const fields = [
   "reader",
   "review",
   "page_ref",
+  "reference_tab",
+  "reference_document",
+  "reference_problem",
 ] as const;
 const views = ["prototype", "documents", "projects", "materials", "links", "ai"];
+const referenceTabs = ["prototype", "documents", "check"];
 const readers = ["auto", "standard", "source", "original", "handbook"];
 const reference = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -28,7 +32,7 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
   const encoded = hash.replace(/^#/, "");
   const params = new URLSearchParams(encoded.length <= 4096 ? encoded : "");
   const route = Object.fromEntries(fields.map((key) => [key, params.get(key) || ""])) as Route;
-  const hasTarget = !!(route.doc || route.binding || route.package || route.book || route.review);
+  const hasTarget = !!(route.doc || route.binding || route.package || route.book || route.review || route.reference_document || route.reference_problem);
   const invalid =
     encoded.length > 4096 ||
     [...params].some(([key, value]) =>
@@ -38,6 +42,8 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
     ) ||
     (!!route.view && !views.includes(route.view)) ||
     (!!route.reader && !readers.includes(route.reader)) ||
+    (!!route.reference_tab && !referenceTabs.includes(route.reference_tab)) ||
+    (!!route.reference_problem && (!route.reference_document || route.reference_tab !== "check")) ||
     !!(route.analysis && route.release) ||
     !!(route.binding && route.page_ref) ||
     !!(route.section && !route.doc) ||

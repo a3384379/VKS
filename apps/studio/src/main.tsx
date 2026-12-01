@@ -26,6 +26,7 @@ import {
   RichMarkdown as Markdown,
   MarkdownReadingContext,
   type MarkdownSection,
+  type MarkdownReferenceLink,
   type ReadingContext,
 } from "./RichMarkdown";
 import { ApiError, api, mutation, observeUnauthenticated, setCsrf } from "../../web/src/api";
@@ -38,6 +39,19 @@ import type {
   RevealResult,
 } from "./runtime";
 import "./style.css";
+import "./document-references.css";
+import { DocumentReferences, type OpenReference } from "./DocumentReferences";
+import { DocumentSearch } from "./DocumentSearch";
+import { DraftDocumentEditor, RepairReference, UndoReference, type ReferenceSaveResult, type ReferenceUndo } from "./ReferenceEdit";
+import { ReferenceManagement } from "./ReferenceManagement";
+import { ReferencePreview } from "./ReferencePreview";
+import {
+  markdownReference,
+  type DocumentReference,
+  type ReferenceContext,
+  type ReferenceLocation,
+} from "./referenceModel";
+import { useDocumentReferencePreview } from "./useDocumentReferencePreview";
 import { AISettings } from "./AISettings";
 import { Projects } from "./Projects";
 import { DocumentCache } from "./DocumentCache";
@@ -105,12 +119,15 @@ type Chapter = {
   end_line?: number;
   render_start_line?: number;
   heading_level?: number;
+  reference_href?: string;
 };
 type Document = DocRef & {
   sections: Chapter[];
   content?: string;
   partial?: boolean;
   native?: NativeDocument | null;
+  row_version?: number;
+  reference_href?: string;
 };
 type Citation = {
   revision_id: string;
@@ -2381,6 +2398,89 @@ function Workspace({
     window.addEventListener("pointercancel", end, true);
     window.addEventListener("blur", end);
   }
+  const workspaceReferenceKey = `${route.project}:${scope}`;
+  const referenceContext = useMemo<ReferenceContext | null>(() => catalog ? {
+    project: route.project,
+    scope: route.release ? { release_id: route.release } : { analysis_set_id: route.analysis },
+    version: catalog.selection_version,
+    label: route.release ? "知识快照" : "当前草稿",
+  } : null, [catalog?.selection_version, route.project, route.release, route.analysis]);
+  const [associationPreference] = useState(() => localStorage.getItem("vks.studio.association-tab"));
+  const [referencePanel, setReferencePanel] = useState("");
+  const referenceToggle = useRef<HTMLButtonElement>(null);
+  const [referenceSearch, setReferenceSearch] = useState<number | null>(null);
+  const [documentEditor, setDocumentEditor] = useState<{ workspace: string; document: Document; context: ReferenceContext }>();
+  const [referenceRepair, setReferenceRepair] = useState<{ workspace: string; item: DocumentReference; context: ReferenceContext }>();
+  const [referenceSaved, setReferenceSaved] = useState<{ workspace: string; result: ReferenceSaveResult; undo?: ReferenceUndo }>();
+  const rememberReadingPosition = useCallback(() => {
+    const position = getRoute();
+    if (position.view !== "documents" || !position.doc) return;
+    const container = documentScrollRoot(reader.current);
+    if (!container) return;
+    const chapter = document.getElementById("section-" + position.section);
+    history.replaceState({ ...history.state, vksReadingPosition: {
+      route: position,
+      top: container.scrollTop,
+      chapter: position.section,
+      chapterOffset: chapter ? chapter.getBoundingClientRect().top - container.getBoundingClientRect().top : undefined,
+    } satisfies ReadingPosition }, "");
+  }, []);
+  const referencePreview = useDocumentReferencePreview(`${workspaceReferenceKey}:${generation}:${catalog?.selection_version}`, rememberReadingPosition);
+  const showReference: OpenReference = (location, item) => referencePreview.show({ location, item });
+  const openMarkdownReference = useCallback((link: MarkdownReferenceLink) => {
+    if (viewDoc && referenceContext) void referencePreview.resolve(referenceContext, viewDoc, link);
+  }, [viewDoc, referenceContext, referencePreview.resolve]);
+  function openReferenceLocation(location: ReferenceLocation) {
+    if (!catalog?.documents.some((doc) => doc.revision_id === location.document_revision_id)) return;
+    const replacePreview = !!history.state?.vksReferencePreview;
+    referencePreview.depart();
+    setReferenceSearch(null);
+    if (!replacePreview) rememberReadingPosition();
+    navigate({
+      view: "documents", doc: location.document_revision_id,
+      section: location.section_revision_id || "",
+      reader: handbookReader ? "handbook" : "standard", book: "",
+    }, replacePreview, { vksReferenceOrigin: true });
+  }
+  function inspectReference(item: DocumentReference) {
+    const replacePreview = !!history.state?.vksReferencePreview;
+    referencePreview.depart();
+    if (!replacePreview) rememberReadingPosition();
+    navigate({ view: "links", reference_tab: "check", reference_document: item.source_document_id, reference_problem: item.reference_id }, replacePreview, { vksReferenceOrigin: true });
+  }
+  function returnFromReference() {
+    if (history.state?.vksReferenceOrigin) history.back();
+  }
+  function closeReferencePanel() {
+    setReferencePanel("");
+    referenceToggle.current?.focus({ preventScroll: true });
+  }
+  const copyChapterReference = useCallback((section: string) => {
+    const detail = section ? viewDoc?.sections.find((item) => item.revision_id === section) : viewDoc;
+    if (!detail?.reference_href) return;
+    void navigator.clipboard.writeText(markdownReference(detail.name, detail.reference_href)).then(
+      () => setNotice("已复制 Markdown 引用"),
+      () => setNotice("无法写入剪贴板，请检查浏览器权限"),
+    );
+  }, [viewDoc, setNotice]);
+  function refreshReferenceWorkspace() {
+    void reload().catch((failure) => setNotice(text(failure)));
+  }
+  async function referenceChanged(result: ReferenceSaveResult, undo?: ReferenceUndo) {
+    const live = getRoute();
+    if (!sameWorkspace(route, live)) return;
+    setDocumentEditor(undefined);
+    setReferenceRepair(undefined);
+    setReferenceSaved({ workspace: workspaceReferenceKey, result, undo });
+    if (live.view === "documents" && documentRef?.id === result.document_id)
+      navigate({ doc: result.entity_revision_id, section: "" }, true);
+    try {
+      await reload();
+      if (sameWorkspace(route, getRoute())) setNotice("已保存草稿");
+    } catch (failure) {
+      if (sameWorkspace(route, getRoute())) setNotice(`草稿已保存，工作区刷新失败。${text(failure)}`);
+    }
+  }
   const markdownLinkRequest = useRef(0);
   const markdownReading = useMemo<ReadingContext>(
     () => ({
@@ -2389,30 +2489,28 @@ function Workspace({
       releaseId: route.release || undefined,
       selectionVersion: catalog?.selection_version,
       documents: catalog?.documents || [],
-      onDocument: (document, fragment) => {
+      onDocument: (document, fragment, signal) => {
         const request = ++markdownLinkRequest.current;
-        const openDocument = (section = "") => {
-          if (request !== markdownLinkRequest.current || !isCurrent(generation)) return;
-          navigate({ view: "documents", doc: document.revision_id, section });
-          if (fragment && !section) setNotice("已打开文档，未找到链接指定的章节");
+        const show = (location?: ReferenceLocation, error?: string) => {
+          if (!signal?.aborted && request === markdownLinkRequest.current && isCurrent(generation))
+            referencePreview.show({ location, error });
         };
-        if (!fragment) {
-          openDocument();
-          return;
-        }
+        const location = { document_revision_id: document.revision_id, document_title: document.name };
+        if (!fragment) { show(location); return; }
         const target = document.revision_id === viewDoc?.revision_id
           ? Promise.resolve(viewDoc) : documentCache.load(document.revision_id);
         void target.then((content) => {
-          const exact = content.sections.find((section) => section.revision_id === fragment);
+          const id = fragment.replace(/^section-/, "");
+          const exact = content.sections.find((section) => section.revision_id === id);
           const headings = exact ? [] : content.sections.filter((section) =>
             section.name.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "")
               .replace(/\s+/g, "-") === fragment.toLowerCase(),
           );
-          openDocument(exact?.revision_id || (headings.length === 1 ? headings[0].revision_id : ""));
+          const target = exact || (headings.length === 1 ? headings[0] : undefined);
+          if (target) show({ ...location, section_revision_id: target.revision_id, section_title: target.name });
+          else show(undefined, headings.length > 1 ? "目标章节不唯一。" : "找不到目标章节。");
         }).catch((error) => {
-          if (!(error instanceof DOMException && error.name === "AbortError") &&
-              request === markdownLinkRequest.current && isCurrent(generation))
-            setNotice(text(error));
+          if (!(error instanceof DOMException && error.name === "AbortError")) show(undefined, text(error));
         });
       },
       onSection: (reference) => openDoc(reference),
@@ -2435,9 +2533,8 @@ function Workspace({
       documentCache,
       generation,
       isCurrent,
-      navigate,
+      referencePreview.show,
       openDoc,
-      setNotice,
     ],
   );
   const chapterEntries = useMemo(
@@ -2451,13 +2548,22 @@ function Workspace({
       ),
     [viewDoc, bindings, catalog?.packages],
   );
+  const copyableChapters = useMemo(() => new Set(
+    viewDoc?.sections.filter((item) => item.reference_href).map((item) => item.revision_id),
+  ), [viewDoc]);
   const chapterTools = useCallback(
     (section: MarkdownSection) => {
       const hasEntries =
         chapterEntries && chapterEntries.has(section.revision_id);
-      if (!hasEntries && !catalog?.editable) return null;
       return (
         <div className="chapter-actions">
+          <button type="button" onClick={() => {
+            if (route.section !== section.revision_id) navigate({ section: section.revision_id });
+            setReferencePanel(workspaceReferenceKey);
+          }}><Link2 size={13} /> 查看引用</button>
+          {copyableChapters.has(section.revision_id) && (
+            <button type="button" onClick={() => copyChapterReference(section.revision_id)}><Copy size={13} /> 复制章节引用</button>
+          )}
           {hasEntries && (
             <button
               type="button"
@@ -2491,7 +2597,7 @@ function Workspace({
         </div>
       );
     },
-    [chapterEntries, catalog?.editable, editing, navigate, viewDoc?.name, associationBlocked],
+    [chapterEntries, catalog?.editable, editing, navigate, viewDoc, associationBlocked, workspaceReferenceKey, route.section, copyChapterReference, copyableChapters],
   );
   const titleChapter = viewDoc?.sections.find(
     (section) =>
@@ -2590,6 +2696,7 @@ function Workspace({
                 });
               })()}
               selectedSection={route.section}
+              onReferenceLink={openMarkdownReference}
               sectionHeadingActions={chapterTools}
               sectionActions={(s, position) =>
                 position === "before" &&
@@ -2619,6 +2726,7 @@ function Workspace({
       navigate,
       titleChapter,
       chapterTools,
+      openMarkdownReference,
     ],
   );
   if (checkingSession) return <div className="splash">正在确认登录状态…</div>;
@@ -2644,6 +2752,9 @@ function Workspace({
       page_ref: "",
       package: "",
       book: "",
+      reference_tab: "",
+      reference_document: "",
+      reference_problem: "",
       reader: hostedStudio ? "standard" : "",
       view: defaultWorkspaceView,
     });
@@ -2676,6 +2787,8 @@ function Workspace({
       package: "",
       book: "",
       reader: "",
+      reference_document: "",
+      reference_problem: "",
     });
     if (result.analysis_set_id === route.analysis) await reload();
   }
@@ -2685,6 +2798,8 @@ function Workspace({
       .catch((e) => setError(text(e)));
   }
   const currentView = route.view || "prototype";
+  const referencePanelOpen = currentView === "documents" && referencePanel === workspaceReferenceKey && !!viewDoc && !!referenceContext;
+  const associationTab = route.reference_tab || associationPreference || "prototype";
   const scopeFailed = failedScope === prefix + scope;
   const trackingDestination = !!(bindingId || pageRef || inDocuments && route.doc);
   const destinationFeedback = hasDestination && scopeFailed
@@ -2799,7 +2914,7 @@ function Workspace({
           <b>
             知境 <span>Studio</span>
           </b>
-          <span className="version">3.0</span>
+          <span className="version">4.0</span>
         </div>
         <button
           className="project-center-trigger"
@@ -2888,6 +3003,9 @@ function Workspace({
       </header>
       <div className="contextbar">
         <div>
+          {currentView === "documents" && history.state?.vksReferenceOrigin && (
+            <button type="button" className="reference-context-return" onClick={returnFromReference}>返回引用</button>
+          )}
           {canReturnToReading && (
             <button type="button" onClick={returnToReading}>
               <BookOpen size={14} /> 返回文档
@@ -2919,7 +3037,9 @@ function Workspace({
                     ? "安装、更新与恢复项目资料"
                     : currentView === "projects"
                       ? "每个项目独立维护原型与知识"
-                      : `${bindings.filter((b) => !b.excluded).length} 条有效关联`}
+                      : associationTab === "prototype"
+                        ? `${bindings.filter((b) => !b.excluded).length} 条有效关联`
+                        : associationTab === "check" ? "引用检查" : "文档引用"}
           </span>
         </div>
         <div>
@@ -2974,6 +3094,13 @@ function Workspace({
               <X size={14} />
               取消选择
             </button>
+          )}
+          {currentView === "documents" && referenceContext && (
+            <div className="reference-context-actions">
+              <button type="button" aria-label="检索知识" title="检索知识" onClick={() => setReferenceSearch(generation)}><Search size={16} /><span>检索</span></button>
+              {viewDoc && <button type="button" ref={referenceToggle} aria-expanded={referencePanelOpen} aria-label="文档引用" title="文档引用" onClick={() => referencePanelOpen ? closeReferencePanel() : setReferencePanel(workspaceReferenceKey)}><Link2 size={16} /><span>引用</span></button>}
+              {catalog?.editable && viewDoc?.row_version != null && !associationBlocked && <button type="button" aria-label="编辑草稿文档" title="编辑草稿文档" onClick={() => setDocumentEditor({ workspace: workspaceReferenceKey, document: viewDoc, context: referenceContext })}><FileText size={16} /><span>编辑</span></button>}
+            </div>
           )}
           {currentView === "documents" && nativePackage && (
             <button
@@ -3087,6 +3214,7 @@ function Workspace({
         className={
           "workspace " +
           (currentView === "links" ? "links-workspace " : "") +
+          (referencePanelOpen ? "reference-sidebar-open " : "") +
           (knowledge &&
           docked &&
           !detached.open &&
@@ -3250,6 +3378,9 @@ function Workspace({
               }}
             />
           )}
+        {referencePanelOpen && viewDoc && referenceContext && (
+          <DocumentReferences context={referenceContext} document={viewDoc} section={route.section} drawer onClose={closeReferencePanel} onPreview={showReference} onCheck={inspectReference} onCopy={copyChapterReference} />
+        )}
         {currentView === "projects" && (
           <Projects onOpen={openProject} onUpdate={refreshProjects} />
         )}
@@ -3279,8 +3410,38 @@ function Workspace({
             release={route.release}
           />
         )}
+        {currentView === "links" && (
+          <nav className="reference-management-nav reference-segment" aria-label="关联管理分类">
+            {[["prototype", "原型关联"], ["documents", "文档引用"], ["check", "引用检查"]].map(([key, label]) => (
+              <button key={key} type="button" aria-current={associationTab === key ? "page" : undefined} onClick={() => {
+                localStorage.setItem("vks.studio.association-tab", key);
+                navigate({ reference_tab: key, reference_document: "", reference_problem: "" });
+              }}>{label}</button>
+            ))}
+          </nav>
+        )}
+        {currentView === "links" && associationTab !== "prototype" && referenceContext && catalog && (
+          <ReferenceManagement
+            key={`${workspaceReferenceKey}:${associationTab}:${route.reference_document}:${route.reference_problem}`}
+            context={referenceContext} documents={catalog.documents} packages={catalog.packages}
+            load={(revision) => documentCache.load(revision)}
+            initialDocument={route.reference_document} highlighted={route.reference_problem}
+            check={associationTab === "check"} editable={!!catalog.editable && !route.release && !associationBlocked}
+            onPreview={showReference} onRepair={(item) => setReferenceRepair({ workspace: workspaceReferenceKey, item, context: referenceContext })}
+            onRefresh={refreshReferenceWorkspace} onReturn={history.state?.vksReferenceOrigin ? returnFromReference : undefined}
+          />
+        )}
+        {currentView === "links" && associationTab === "check" && referenceSaved?.workspace === workspaceReferenceKey && (
+          <div className="reference-save-result">
+            <span role="status">已保存修改</span>
+            <button type="button" onClick={() => openReferenceLocation({ document_revision_id: referenceSaved.result.entity_revision_id })}>查看修改</button>
+            {referenceSaved.undo && referenceContext && catalog?.editable && !associationBlocked && catalog.documents.some((item) => item.revision_id === referenceSaved.result.entity_revision_id) && (
+              <UndoReference key={referenceSaved.result.entity_revision_id} context={referenceContext} result={referenceSaved.result} undo={referenceSaved.undo} load={(revision) => documentCache.load(revision)} onSaved={(result) => void referenceChanged(result)} />
+            )}
+          </div>
+        )}
         <div
-          hidden={currentView !== "links"}
+          hidden={currentView !== "links" || associationTab !== "prototype"}
           className="association-management-layout"
         >
           {catalog && (
@@ -3290,7 +3451,7 @@ function Workspace({
                 project={route.project}
                 analysis={catalog.analysis_set_id}
                 accountId={accountId || ""}
-                visible={currentView === "links"}
+                visible={currentView === "links" && associationTab === "prototype"}
                 editable={!!catalog.editable && !route.release}
                 associationBlocked={associationBlocked}
                 onChanged={reload}
@@ -3346,6 +3507,18 @@ function Workspace({
           )}
         </div>
       </main>
+      {referenceSearch === generation && currentView === "documents" && referenceContext && catalog && (
+        <DocumentSearch context={referenceContext} documents={catalog.documents} onClose={() => setReferenceSearch(null)} onOpen={openReferenceLocation} />
+      )}
+      {catalog && documentEditor?.workspace === workspaceReferenceKey && currentView === "documents" && (
+        <DraftDocumentEditor document={documentEditor.document} context={documentEditor.context} documents={catalog.documents} packages={catalog.packages} load={(revision) => documentCache.load(revision)} onClose={() => setDocumentEditor(undefined)} onSaved={(result) => void referenceChanged(result)} onRefresh={refreshReferenceWorkspace} />
+      )}
+      {catalog && referenceRepair?.workspace === workspaceReferenceKey && currentView === "links" && (
+        <RepairReference item={referenceRepair.item} context={referenceRepair.context} documents={catalog.documents} packages={catalog.packages} load={(revision) => documentCache.load(revision)} onClose={() => setReferenceRepair(undefined)} onSaved={(result, undo) => void referenceChanged(result, undo)} onRefresh={refreshReferenceWorkspace} />
+      )}
+      {referencePreview.preview && referenceContext && (
+        <ReferencePreview {...referencePreview.preview} context={referenceContext} load={(revision) => documentCache.load(revision)} onClose={referencePreview.close} onOpen={openReferenceLocation} onCheck={inspectReference} />
+      )}
       {currentView === "documents" &&
         !originalBook &&
         prototypeChapter &&

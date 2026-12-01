@@ -100,6 +100,8 @@ async def smoke_library(command, cwd, env, settings):
         assert tools["analyze_vks_library"].meta["ui"]["visibility"] == ["app"]
         assert tools["vks_library_chatgpt_plan"].meta["ui"]["visibility"] == ["app"]
         assert tools["search_vks_library"].meta["ui"]["visibility"] == ["app", "model"]
+        for name in ("read_vks_library_references", "check_vks_library_references"):
+            assert tools[name].meta["ui"]["visibility"] == ["app", "model"]
         assert "search_knowledge" not in tools and "open_vks_studio" not in tools
         uri = panel.meta["ui"]["resourceUri"]
         resource = (await client.read_resource(uri)).contents[0]
@@ -113,6 +115,10 @@ async def smoke_library(command, cwd, env, settings):
         picked = await client.call_tool(panel.name, {})
         assert picked.meta["vks/library"]["library"] == context and context["version"] == "v7"
         scope = {"library_ref": context["library_ref"]}
+        references = await client.call_tool("check_vks_library_references", scope)
+        assert not references.isError, references.structuredContent
+        assert references.structuredContent["data"]["index_state"] == "not_available"
+        assert references.structuredContent["data"]["summary"] is None
         search = await client.call_tool("search_vks_library", {**scope, "query": "收费标准公式"})
         assert search.structuredContent["data"][0]["file_url"] == library_file.resolve().as_uri() + "#section=section-7"
         if expect_local:
@@ -178,7 +184,9 @@ async def smoke(command: Path, cwd: Path, url: str, server_settings):
         initialized = await client.initialize()
         assert initialized.serverInfo.name == "visual-knowledge-studio"
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-        assert {"list_projects", "get_prototype_preview"} <= set(tools)
+        assert {
+            "list_projects", "get_prototype_preview", "get_document_references", "check_document_references",
+        } <= set(tools)
         assert "save_workspace_document" not in tools
         assert tools["get_workspace_document"].inputSchema["required"].count("release_id") == 1
         if settings:

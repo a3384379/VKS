@@ -634,7 +634,9 @@ function render(source, options = {}) {
     if (tag === "details") result.open = !!props.open;
     if (tag === "a") {
       const href = String(props.href || "");
-      if (href.startsWith("#") && ids.has(href.slice(1))) {
+      const frozen = options.referenceLink?.(href, node.position);
+      if (frozen?.referenceId) result.dataset.vksReference = frozen.referenceId;
+      if (!frozen && href.startsWith("#") && ids.has(href.slice(1))) {
         result.href = "#" + ids.get(href.slice(1));
         result.addEventListener("click", (event) => {
           event.preventDefault();
@@ -642,13 +644,24 @@ function render(source, options = {}) {
             .getElementById(ids.get(href.slice(1)))
             ?.scrollIntoView({ block: "center" });
         });
-      } else if (options.link) {
-        const target = options.link(href);
-        if (target?.section) {
-          result.href = "#" + new URLSearchParams({ section: target.section });
+      } else if (frozen || options.link) {
+        const target = frozen || options.link(href);
+        if (target?.choose) {
+          result.href = "#";
+          result.setAttribute("aria-haspopup", "dialog");
           result.addEventListener("click", (event) => {
             event.preventDefault();
-            options.openSection?.(target.section);
+            target.choose();
+          });
+        } else if (target?.section || target?.document) {
+          result.href = "#" + new URLSearchParams(
+            target.section ? { section: target.section } : { doc: target.document },
+          );
+          result.addEventListener("click", (event) => {
+            event.preventDefault();
+            if (target.activate) target.activate();
+            else if (target.section) options.openSection?.(target.section);
+            else options.openDocument?.(target.document);
           });
         } else if (target?.href) {
           result.href = target.href;

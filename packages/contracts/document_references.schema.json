@@ -1,0 +1,565 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:vks:document-references:1",
+  "title": "VKS 4.0 document_references 成品库扩展",
+  "$comment": "验证 schema_version=1 成品封套中的 document_references 扩展本体，不验证整个既有 HTML 成品。字段闭包、同版归属、摘要与偏移一致性仍须应用服务验证。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "scope",
+    "generation",
+    "index_state",
+    "generated_at",
+    "resolver_version",
+    "references",
+    "warnings"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "scope": {
+      "$ref": "#/$defs/savedScope"
+    },
+    "generation": {
+      "$ref": "#/$defs/sha256",
+      "description": "先对准确选择修订、声明摘要、resolver版本等计算基础选择指纹，再冻结reference_snapshot，最后计算scope.manifest_sha256；generation不包含最终manifest摘要，避免循环哈希。"
+    },
+    "index_state": {
+      "enum": [
+        "ready",
+        "partial"
+      ]
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "references": {
+      "type": "array",
+      "maxItems": 200000,
+      "items": {
+        "$ref": "#/$defs/reference"
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "$ref": "#/$defs/warning"
+      }
+    },
+    "resolver_version": {
+      "const": "document-references-v1"
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,96}(?![\\s\\S])"
+    },
+    "nullableId": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/id"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "nullableSha256": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/sha256"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "stableKey": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "savedScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project_id",
+        "release_id",
+        "manifest_sha256"
+      ],
+      "properties": {
+        "project_id": {
+          "$ref": "#/$defs/id"
+        },
+        "release_id": {
+          "$ref": "#/$defs/id"
+        },
+        "manifest_sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "document_revision_id",
+        "section_revision_id",
+        "document_stable_key",
+        "section_stable_key",
+        "content_sha256"
+      ],
+      "properties": {
+        "document_revision_id": {
+          "$ref": "#/$defs/id"
+        },
+        "section_revision_id": {
+          "$ref": "#/$defs/nullableId"
+        },
+        "document_stable_key": {
+          "$ref": "#/$defs/stableKey"
+        },
+        "section_stable_key": {
+          "$ref": "#/$defs/stableKey"
+        },
+        "content_sha256": {
+          "$ref": "#/$defs/sha256",
+          "description": "本次导出规范Markdown整篇源文档的UTF-8 SHA-256；不是包含locator/metadata的Revision.content_sha256。"
+        }
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "document_revision_id",
+        "section_revision_id",
+        "document_stable_key",
+        "section_stable_key",
+        "content_sha256"
+      ],
+      "properties": {
+        "document_revision_id": {
+          "$ref": "#/$defs/nullableId"
+        },
+        "section_revision_id": {
+          "$ref": "#/$defs/nullableId"
+        },
+        "document_stable_key": {
+          "$ref": "#/$defs/stableKey"
+        },
+        "section_stable_key": {
+          "$ref": "#/$defs/stableKey"
+        },
+        "content_sha256": {
+          "$ref": "#/$defs/nullableSha256",
+          "description": "准确目标正文的UTF-8 SHA-256，章节目标为章节正文，文档目标为整篇正文；优先semantic_content_sha256。不是完整修订摘要。"
+        }
+      }
+    },
+    "sourceRange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "basis",
+        "start_offset",
+        "end_offset"
+      ],
+      "properties": {
+        "basis": {
+          "const": "document_markdown_unicode_codepoints"
+        },
+        "start_offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end_offset": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "origin",
+        "source",
+        "target",
+        "target_kind",
+        "raw_href",
+        "source_range",
+        "resolution_status",
+        "content_status",
+        "excluded",
+        "basis_target_content_sha256",
+        "occurrence_key",
+        "declaration_sha256",
+        "role"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id",
+          "description": "与在线item.reference_id及写补丁reference_id同值；投影和导出不重新发号。"
+        },
+        "kind": {
+          "const": "references"
+        },
+        "origin": {
+          "enum": [
+            "markdown",
+            "html",
+            "explicit_binding"
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "target_kind": {
+          "enum": [
+            "document",
+            "section"
+          ]
+        },
+        "source_range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/sourceRange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resolution_status": {
+          "enum": [
+            "resolved",
+            "missing_document",
+            "missing_section",
+            "ambiguous",
+            "out_of_scope",
+            "unavailable",
+            "unsupported"
+          ]
+        },
+        "content_status": {
+          "enum": [
+            "unchanged",
+            "changed",
+            "unknown"
+          ]
+        },
+        "excluded": {
+          "type": "boolean"
+        },
+        "raw_href": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "basis_target_content_sha256": {
+          "$ref": "#/$defs/nullableSha256",
+          "description": "引用最近明确核对时的目标纯正文摘要，用于与当前target.content_sha256比较。"
+        },
+        "occurrence_key": {
+          "$ref": "#/$defs/id"
+        },
+        "declaration_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "role": {
+          "enum": [
+            "content",
+            "navigation"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "resolution_status": {
+                "const": "resolved"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "target": {
+                "properties": {
+                  "document_revision_id": {
+                    "$ref": "#/$defs/id"
+                  },
+                  "content_sha256": {
+                    "$ref": "#/$defs/sha256"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "resolution_status": {
+                "const": "resolved"
+              },
+              "target_kind": {
+                "const": "section"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "target": {
+                "properties": {
+                  "section_revision_id": {
+                    "$ref": "#/$defs/id"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "target_kind": {
+                "const": "document"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "target": {
+                "properties": {
+                  "section_revision_id": {
+                    "type": "null"
+                  },
+                  "section_stable_key": {
+                    "type": "null"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "resolution_status": {
+                "const": "missing_document"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "target": {
+                "properties": {
+                  "document_revision_id": {
+                    "type": "null"
+                  },
+                  "section_revision_id": {
+                    "type": "null"
+                  },
+                  "content_sha256": {
+                    "type": "null"
+                  }
+                }
+              },
+              "content_status": {
+                "const": "unknown"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "resolution_status": {
+                "const": "missing_section"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "target_kind": {
+                "const": "section"
+              },
+              "target": {
+                "properties": {
+                  "document_revision_id": {
+                    "$ref": "#/$defs/id"
+                  },
+                  "section_revision_id": {
+                    "type": "null"
+                  },
+                  "content_sha256": {
+                    "type": "null"
+                  }
+                }
+              },
+              "content_status": {
+                "const": "unknown"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "resolution_status": {
+                "enum": [
+                  "ambiguous",
+                  "out_of_scope",
+                  "unavailable",
+                  "unsupported"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "target": {
+                "properties": {
+                  "document_revision_id": {
+                    "type": "null"
+                  },
+                  "section_revision_id": {
+                    "type": "null"
+                  },
+                  "content_sha256": {
+                    "type": "null"
+                  }
+                }
+              },
+              "content_status": {
+                "const": "unknown"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "content_status": {
+                "enum": [
+                  "unchanged",
+                  "changed"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "resolution_status": {
+                "const": "resolved"
+              },
+              "basis_target_content_sha256": {
+                "$ref": "#/$defs/sha256"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "warning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "message",
+        "source_document_revision_id"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "REFERENCE_INDEX_PARTIAL",
+            "REFERENCE_LIMIT_REACHED",
+            "SOURCE_LOCATOR_UNAVAILABLE"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "source_document_revision_id": {
+          "$ref": "#/$defs/nullableId"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "index_state": {
+            "const": "ready"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "warnings": {
+            "maxItems": 0
+          },
+          "references": {
+            "items": {
+              "if": {
+                "properties": {
+                  "origin": {
+                    "enum": [
+                      "markdown",
+                      "html"
+                    ]
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "source_range": {
+                    "$ref": "#/$defs/sourceRange"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "index_state": {
+            "const": "partial"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "warnings": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ]
+}

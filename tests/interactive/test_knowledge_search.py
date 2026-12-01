@@ -20,15 +20,18 @@ from vks_api.knowledge import KnowledgeService
 from vks_api.knowledge_search import SearchControl
 from vks_api.mcp_gateway import REQUIREMENTS_READONLY, APIBridge, create_http_app
 from vks_api.models import Artifact, Job, Revision, uid
+from vks_api.modules import ModuleService
 from vks_api.oauth import OAuthGrant, OAuthIssuer, OAuthPrincipal
 from vks_api.service import DomainError
 from vks_api.vector_rag import RagSettings
 
-from tests.interactive import test_knowledge
+from tests.interactive import test_knowledge, test_materials
+from tests.interactive.test_document_navigation import zip_docs
 from tests.mcp.test_requirements_readonly import connect
 from tests.ui.test_frontend_browser import live_api
 
 workspace = test_knowledge.workspace
+materials = test_materials.materials
 REAL_REQUEST_MODEL = ai_gateway.request_model
 
 
@@ -165,6 +168,59 @@ def test_keyword_caps_budgets_and_filters_before_ranking(corpus):
         json={"analysis_set_id": draft_id, "query": "服务申请", "retrieval_mode": "keyword"},
     )
     assert draft.status_code == 403
+
+
+def test_reference_expansion_filters_targets_before_the_candidate_limit(materials):
+    api, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    query = "batchretryentry"
+    links = "\n".join(f"- [Rule {i}](rule-{i}.md#detail)" for i in range(20))
+    raw = zip_docs([
+        ("entry.md", f"# Entry\n\n{query}.\n\n{links}"),
+        *((f"rule-{i}.md", f"# Rule {i}\n\n## Detail\n\nThreshold {i}.") for i in range(20)),
+    ])
+    package = test_materials.stage(service, owner, manager, pid, aid, "documents", raw, filename="rules.zip")
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    documents = service.workspace(owner, pid, aid)["documents"]
+    source = next(document for document in documents if document["name"] == "Entry")
+    release = service.save_snapshot(owner, pid, {"analysis_set_id": aid}, uid())
+    token = service.create_token(owner, pid, {"name": "module reader", "scopes": ["knowledge:read"]})
+    references = api.post(
+        f"/api/v4/projects/{pid}/document-references/query",
+        headers={"Authorization": "Bearer " + token["token"]},
+        json={
+            "release_id": release["id"], "document_id": source["entity_id"],
+            "revision_id": source["entity_revision_id"], "direction": "outgoing",
+        },
+    )
+    assert references.status_code == 200, references.text
+    occurrences = references.json()["data"]["items"]
+    assert len(occurrences) == 20
+    # Keep only one target past the unfiltered candidate limit in the module.
+    edge = max(occurrences, key=lambda item: item["reference_id"])
+    section_entities = []
+    for label in ("source", "target"):
+        document = service.get_document(owner, edge[f"{label}_document_id"], edge[f"{label}_document_revision_id"])
+        section_entities.append(next(
+            item["entity_id"] for item in document["sections"] if item["revision_id"] == edge[f"{label}_section_revision_id"]
+        ))
+    modules = ModuleService(service)
+    module = modules.create(owner, pid, {"key": "retry-rules", "name": "Retry rules"})
+    modules.set_members(owner, pid, module["id"], {
+        "release_id": release["id"], "entity_ids": section_entities,
+    }, module["row_version"])
+
+    response = search(
+        api, pid, release, token, query, retrieval_mode="keyword", kinds=["section"],
+        include_references=True, limit=8, module_id=module["id"],
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["retrieval"]["reference_result_count"] == 1
+    assert [hit["entity"]["entity_revision_id"] for hit in result["data"]] == [
+        edge["source_section_revision_id"], edge["target_section_revision_id"],
+    ]
+    assert result["data"][1]["reference_path"]["reference_id"] == edge["reference_id"]
 
 
 def test_saved_search_keeps_older_section_and_explicit_embedding_downgrade(corpus):

@@ -1,0 +1,261 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:vks:contracts:document-reference-manifest:1",
+  "title": "VKSBundle portable document reference declarations",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "projectKey",
+    "baselineKey",
+    "documents"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "1.0"
+    },
+    "projectKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "baselineKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "documents": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 5000,
+      "items": {
+        "$ref": "#/$defs/document"
+      }
+    }
+  },
+  "$defs": {
+    "referenceId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.:-]{1,96}(?![\\s\\S])"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "range": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "basis",
+        "start_offset",
+        "end_offset"
+      ],
+      "properties": {
+        "basis": {
+          "const": "document_markdown_unicode_codepoints"
+        },
+        "start_offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end_offset": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "document": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "documentKey",
+        "artifactPath",
+        "sidecar"
+      ],
+      "properties": {
+        "documentKey": {
+          "$ref": "#/$defs/key"
+        },
+        "artifactPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "sidecar": {
+          "$ref": "#/$defs/sidecar"
+        }
+      }
+    },
+    "sidecar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "artifact_sha256",
+        "markdown_sha256",
+        "declarations"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "artifact_sha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "markdown_sha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "declarations": {
+          "type": "array",
+          "maxItems": 200000,
+          "items": {
+            "$ref": "#/$defs/declaration"
+          }
+        }
+      }
+    },
+    "declaration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "occurrence_key",
+        "source_section_key",
+        "raw_href",
+        "href",
+        "link_text",
+        "source_range",
+        "definition_range",
+        "role",
+        "origin",
+        "anchor_text",
+        "binding",
+        "binding_origin",
+        "basis_target_content_sha256",
+        "excluded"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/referenceId"
+        },
+        "occurrence_key": {
+          "$ref": "#/$defs/referenceId"
+        },
+        "source_section_key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/key"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "raw_href": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Complete declaration from the source. Hrefs exceeding the 4096-code-point serving limit are preserved for round trips and reported as unindexed."
+        },
+        "href": {
+          "type": "string",
+          "minLength": 1
+        },
+        "link_text": {
+          "type": "string",
+          "description": "Full parsed link label. The containing sidecar artifact and source file retain the VKSBundle entry byte limits."
+        },
+        "source_range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/range"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "definition_range": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/range"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "role": {
+          "enum": [
+            "content",
+            "navigation"
+          ]
+        },
+        "origin": {
+          "enum": [
+            "markdown",
+            "html",
+            "explicit_binding"
+          ]
+        },
+        "anchor_text": {
+          "$ref": "#/$defs/digest"
+        },
+        "binding": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "document_key",
+                "section_key"
+              ],
+              "properties": {
+                "document_key": {
+                  "$ref": "#/$defs/key"
+                },
+                "section_key": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/key"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "binding_origin": {
+          "enum": [
+            "inferred",
+            "explicit",
+            null
+          ]
+        },
+        "basis_target_content_sha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "excluded": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

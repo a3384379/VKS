@@ -6,10 +6,12 @@ import json
 import re
 from copy import deepcopy
 from io import BytesIO
+from pathlib import Path
 from zipfile import ZipFile
 
 import numpy as np
 import pytest
+from jsonschema import Draft202012Validator
 from PIL import Image
 from sqlalchemy import select
 from vks_api import ai_gateway
@@ -591,6 +593,43 @@ def install_image_package(ctx, color, package_id=None):
     )
     test_materials.activate(ctx["service"], ctx["owner"], ctx["manager"], ctx["pid"], ctx["aid"], [staged])
     return staged, image
+
+
+def test_frozen_reference_endpoints_follow_full_and_single_document_export(library, tmp_path):
+    from vks_connect.library import read_library
+
+    ctx = library
+    install_image_package(ctx, "blue")
+    fixed = snapshot(ctx)
+    actor = reader(ctx)
+    payload, raw, *_ = export(ctx, fixed, actor=actor)
+    extension = payload["document_references"]
+    contract = Path(__file__).resolve().parents[2] / "packages/contracts/document_references.schema.json"
+    validator = Draft202012Validator(json.loads(contract.read_text(encoding="utf-8")), format_checker=Draft202012Validator.FORMAT_CHECKER)
+    validator.validate(extension)
+    reference = next(row for row in extension["references"] if row["raw_href"] == "../other.md")
+    assert reference["resolution_status"] == "resolved"
+    assert reference["role"] == "content"
+    assert extension["scope"]["manifest_sha256"] == payload["snapshot"]["sha256"]
+    source, target = reference["source"], reference["target"]
+    file = tmp_path / "导出的成品库.html"
+    file.write_bytes(raw)
+    book, _ = read_library(file)
+    assert book.references.check()["index_state"] == "ready"
+    backrefs = book.references.read(document_revision_id=target["document_revision_id"], direction="incoming")
+    assert backrefs["items"][0]["reference_id"] == reference["id"]
+    with ctx["service"].db() as session:
+        source_entity_id = session.get(Revision, source["document_revision_id"]).entity_id
+        limited, *_ = projection(ctx["service"], session, actor, ctx["pid"], fixed["id"], {
+            "allowed_source": False,
+            "allowed_confidential": False,
+            "allowed_trace": False,
+        }, document_ids=[source_entity_id])
+    [projected] = limited["document_references"]["references"]
+    validator.validate(limited["document_references"])
+    assert projected["id"] == reference["id"] and projected["resolution_status"] == "out_of_scope"
+    assert not any(projected["target"].values()) and projected["basis_target_content_sha256"] is None
+    assert limited["document_references"]["generation"] == extension["generation"]
 
 
 def test_embedded_images_follow_fixed_package_version_when_markdown_revision_is_reused(library):

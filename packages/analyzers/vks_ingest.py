@@ -626,6 +626,7 @@ def parse_bundle(data: bytes, expected_project_key: str) -> ParsedBundle:
         ("businessPointsManifest", "business_points_manifest.schema.json", "fixture"),
         ("studioManifest", "studio_manifest.schema.json", "fixture"),
         ("selectionManifest", "import_manifest.schema.json", "fixture"),
+        ("documentReferencesManifest", "document_reference_manifest.schema.json", "fixture"),
     ]:
         reference = manifest.get(field)
         if reference is None:
@@ -1108,4 +1109,8 @@ def parse_bundle(data: bytes, expected_project_key: str) -> ParsedBundle:
         result.studio_manifest = validate_studio(
             sidecars["studioManifest"], artifacts, result.entities
         )
+    if "documentReferencesManifest" in sidecars:
+        from .reference_bundle import attach_reference_manifest
+
+        attach_reference_manifest(sidecars["documentReferencesManifest"], artifacts, result.entities)
     return result

@@ -49,7 +49,7 @@ from .sidebar import (
     sidebar_tool,
 )
 
-VERSION = "3.1.0-rc.13"
+VERSION = "4.0.0-rc.1"
 HTTP_TOKEN: ContextVar[str | None] = ContextVar("vks_mcp_http_token", default=None)
 CATALOG: dict = {}
 TOOLS: dict = {}
@@ -84,6 +84,8 @@ READONLY_TOOLS = (
     "get_prototype_action_context",
     "get_evidence",
     "get_prototype_preview",
+    "get_document_references",
+    "check_document_references",
 )
 MAX_READONLY_RESULT_BYTES = 256 * 1024
 MAX_PREVIEW_API_BYTES = 320 * 1024
@@ -258,6 +260,9 @@ class APIBridge:
             return await self.request("POST", interactive + "/bindings", body=a, key=key, if_match=version)
         if name == "get_workspace_document":
             return await self.request("POST", interactive + "/tools/document", body=a)
+        if name in {"get_document_references", "check_document_references"}:
+            action = "query" if name == "get_document_references" else "check"
+            return await self.request("POST", f"/api/v4/projects/{project}/document-references/{action}", body=a)
         if name == "save_workspace_document":
             return await self.request("POST", interactive + "/tools/document/save", body=a, key=key)
         if name == "export_workspace_documents":
@@ -356,10 +361,14 @@ def public_projection(value, schema):
     if isinstance(value, list):
         return [public_projection(item, schema.get("items", {})) for item in value]
     if isinstance(value, dict) and "properties" in schema:
+        required = set(schema.get("required", []))
+        if "if" in schema:
+            branch = "then" if Draft202012Validator(schema["if"]).is_valid(value) else "else"
+            required.update(schema.get(branch, {}).get("required", []))
         return {
             k: public_projection(v, schema["properties"][k])
             for k, v in value.items()
-            if k in schema["properties"] and (v is not None or k in schema.get("required", []))
+            if k in schema["properties"] and (v is not None or k in required)
         }
     return value
 
@@ -552,7 +561,9 @@ def create_server(bridge: APIBridge, profile=FULL, *, default_project_id=None, s
                 raise tool_error("VKS_INVALID_INPUT", "参数不符合工具契约")
             if readonly and name == "get_evidence":
                 arguments.setdefault("max_chars", 4000)
-            enhanced_search = name == "search_knowledge" and arguments.get("retrieval_mode", "legacy") != "legacy"
+            enhanced_search = name == "search_knowledge" and (
+                arguments.get("include_references") or arguments.get("retrieval_mode", "legacy") != "legacy"
+            )
             if enhanced_search and isinstance(request := server.request_context.request, Request):
                 result = await _dispatch_http_search(bridge, arguments, request)
             else:

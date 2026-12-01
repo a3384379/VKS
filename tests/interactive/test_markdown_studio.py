@@ -248,6 +248,7 @@ def test_studio_whole_document_diagrams_images_and_assistant_use_rich_markdown(m
             panel.get_by_role("button", name="收起助手面板", exact=True).click()
             page.get_by_role("button", name="文档", exact=True).click()
             article.get_by_role("link", name="包内链接", exact=True).click()
+            page.get_by_role("dialog", name="引用预览").get_by_role("button", name="打开原文章节", exact=True).click()
             expect(article.get_by_role("heading", name="包一其他资料", exact=True)).to_be_visible()
             expect(article.locator(".chapter-selected")).to_contain_text("目标段落")
             assert "不应跳到这个包" not in article.inner_text()

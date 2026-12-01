@@ -100,7 +100,7 @@ def mcp_document():
         tool(
             "export_workspace_documents",
             "导出当前项目文档",
-            "从草稿复制不可变导出快照，不冻结当前工作区；或导出指定保存版本。返回任务，使用 get_job 查看并取得下载地址。",
+            "从草稿复制不可变导出快照，也可导出指定保存版本。readonly_html 可选 local_vectors 离线生成向量。返回任务，使用 get_job 取得下载地址。",
             WorkspaceExport,
             write=True,
         ),

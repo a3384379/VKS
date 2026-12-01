@@ -571,6 +571,8 @@ class DocumentService:
         return artifact
 
     def save_draft(self, actor, eid, payload, version, *, session=None, validate=None, generation=None):
+        from .document_references import _document, chapter_identity_map, draft_document, prepare_edit, refresh_index
+
         markdown = payload["markdown"]
         if len(markdown.encode()) > 1_000_000:
             fail("VKS_LIMIT_EXCEEDED", "文档草稿超过大小限制", 413)
@@ -581,6 +583,12 @@ class DocumentService:
             if old.id != payload["base_revision_id"]:
                 fail("VKS_VERSION_CONFLICT", "文档修订已更新，请比较后重新保存", 412)
             self.service._version(old.metadata_json.get("row_version", 1), version)
+            guarded = bool({"section_identity_map", "reference_patches"}.intersection(payload))
+            expected = payload.get("expected_selection_version")
+            if guarded and expected is None:
+                fail("VKS_INVALID_INPUT", "保存章节身份或引用补丁时需要当前选择版本")
+            if expected is not None:
+                self.service._version(analysis.selection_version, expected)
             if validate:
                 validate(s)
             previous = self._sections(s, document, old, analysis.id)
@@ -592,19 +600,64 @@ class DocumentService:
             locked = set(old.metadata_json.get("locked_section_ids", []))
             if not actor.human and requested != locked:
                 fail("VKS_FORBIDDEN", "机器身份不能更改人工章节锁", 403)
+            patches = payload.get("reference_patches") or []
+            remaps = payload.get("section_identity_map") or []
+            previous_source = _document(s, document, old, previous)
+            if patches and markdown == old.content and not remaps and requested == locked and not generation:
+                edit_metadata = prepare_edit(
+                    self.service, s, actor, analysis, previous_source, previous_source, patches, unchanged=True,
+                )
+                artifact = previous_source.artifact
+                if artifact is None:
+                    fail("VKS_REFERENCE_INDEX_INVALID", "原始文档制品无法定位", 409)
+                metadata = self.with_sections(
+                    s, document, artifact, previous,
+                    dict(old.metadata_json, **edit_metadata, row_version=old.metadata_json.get("row_version", 1) + 1),
+                )
+                new = self._revision(s, document, artifact, old.name, old.content, old.locator, metadata)
+                selection.entity_revision_id = new.id
+                for relation in s.scalars(select(Relation).where(
+                    Relation.analysis_set_id == analysis.id, Relation.relation_type != "references",
+                    (Relation.from_revision_id == old.id) | (Relation.to_revision_id == old.id),
+                )):
+                    if relation.from_revision_id == old.id:
+                        relation.from_revision_id = new.id
+                    if relation.to_revision_id == old.id:
+                        relation.to_revision_id = new.id
+                    relation.row_version += 1
+                analysis.selection_version += 1
+                refresh_index(self.service, s, analysis)
+                self.service.audit(s, actor, document.project_id, "workspace.document.save", new.id)
+                return self._dto(s, document, new, analysis.id, sections=previous)
             sections = parse_sections(markdown, old.name)
             matched, used, ambiguities = match_sections(previous, sections)
+            if remaps:
+                explicit, claimed = chapter_identity_map(s, actor, self.service, document, previous, sections, remaps)
+                remaining = [i for i in range(len(sections)) if i not in explicit]
+                inferred, used, ambiguities = match_sections(
+                    [row for row in previous if row.entity_id not in claimed], [sections[i] for i in remaining],
+                )
+                matched = dict(explicit)
+                matched.update({remaining[i]: row for i, row in inferred.items()})
+                used.update(claimed)
+                ambiguities = [dict(item, ordinal=remaining[item["ordinal"]]) for item in ambiguities]
             assert_section_locks(previous, sections, matched, locked & requested)
-            artifact = self._artifact(s, analysis, document, old, markdown, generation=generation)
+            preserve_artifact = bool(remaps and markdown == old.content and previous_source.artifact and not generation)
+            artifact = previous_source.artifact if preserve_artifact else self._artifact(
+                s, analysis, document, old, markdown, generation=generation,
+            )
             metadata = dict(
                 old.metadata_json,
                 row_version=old.metadata_json.get("row_version", 1) + 1,
-                source_kind="platform_draft",
                 original_artifact_id=old.metadata_json.get("original_artifact_id", old.artifact_id),
                 locked_section_ids=sorted(requested),
                 section_count=len(sections),
                 identity_ambiguities=ambiguities,
             )
+            if not preserve_artifact:
+                metadata["source_kind"] = "platform_draft"
+                metadata.pop("reference_native_source", None)
+                metadata.pop("reference_native_anchors", None)
             old_to_new, evidence_for_revision, chapters = {}, {}, []
             for index, row in enumerate(sections):
                 prior = matched.get(index)
@@ -635,13 +688,23 @@ class DocumentService:
                     "startLine": row["startLine"],
                     "endLine": row["endLine"],
                 }
-                chapter = self._revision(s, entity, artifact, row["title"], row["content"], locator, chapter_metadata)
+                if (
+                    preserve_artifact and prior and prior.content == row["content"]
+                    and prior.locator.get("startLine") == row["startLine"]
+                    and prior.locator.get("endLine") == row["endLine"]
+                    and (entity.id in requested) == (entity.id in locked)
+                ):
+                    chapter = prior
+                else:
+                    chapter = self._revision(s, entity, artifact, row["title"], row["content"], locator, chapter_metadata)
                 chapters.append(chapter)
                 selected = s.get(Selection, (analysis.id, entity.id))
                 if selected:
                     selected.entity_revision_id = chapter.id
                 else:
                     s.add(Selection(analysis_set_id=analysis.id, entity_id=entity.id, entity_revision_id=chapter.id))
+                if prior and prior.id == chapter.id:
+                    continue
                 if prior:
                     old_to_new[prior.id] = chapter.id
                 evidence = Evidence(
@@ -664,13 +727,23 @@ class DocumentService:
                 s.flush()
                 evidence_for_revision[chapter.id] = evidence.id
             metadata = self.with_sections(s, document, artifact, chapters, metadata)
+            locator = old.locator if preserve_artifact else {"kind": "file", "path": artifact.relative_path}
+            source = draft_document(s, document, artifact, markdown, locator, metadata, chapters)
+            metadata.update(prepare_edit(
+                self.service, s, actor, analysis, source, previous_source, patches, unchanged=False,
+            ))
+            if "reference_sidecar" in metadata and metadata["reference_sidecar"]["markdown_sha256"] != digest(markdown):
+                metadata.pop("reference_sidecar")
+                metadata.pop("reference_sidecar_sha256", None)
             new = self._revision(
                 s,
                 document,
                 artifact,
-                next((section["title"] for section in sections if section["headingEndLine"] > 0), sections[0]["title"]),
+                old.name if preserve_artifact else next(
+                    (section["title"] for section in sections if section["headingEndLine"] > 0), sections[0]["title"],
+                ),
                 markdown,
-                {"kind": "file", "path": artifact.relative_path},
+                locator,
                 metadata,
             )
             selection.entity_revision_id = new.id
@@ -680,7 +753,9 @@ class DocumentService:
                 old_selection = s.get(Selection, (analysis.id, removed_revision.entity_id))
                 if old_selection:
                     s.delete(old_selection)
-            for relation in s.scalars(select(Relation).where(Relation.analysis_set_id == analysis.id)):
+            for relation in s.scalars(select(Relation).where(
+                Relation.analysis_set_id == analysis.id, Relation.relation_type != "references",
+            )):
                 old_from, old_to = relation.from_revision_id, relation.to_revision_id
                 changed = old_from in old_to_new or old_to in old_to_new
                 missing = any(rid in {r.id for r in removed} for rid in (old_from, old_to))
@@ -699,6 +774,8 @@ class DocumentService:
                         if rid in evidence_for_revision
                     ]
                     relation.evidence_ids = list(dict.fromkeys([*relation.evidence_ids, *extra]))
+            analysis.selection_version += 1
+            refresh_index(self.service, s, analysis)
             self.service.audit(s, actor, document.project_id, "workspace.document.save", new.id)
             return self._dto(s, document, new, analysis.id)
 
@@ -714,6 +791,7 @@ class DocumentService:
             "row_version": revision.metadata_json.get("row_version", 1),
             "original_artifact_id": revision.metadata_json.get("original_artifact_id", revision.artifact_id),
             "identity_ambiguities": revision.metadata_json.get("identity_ambiguities", []),
+            **({"selection_version": analysis.selection_version} if aid and (analysis := s.get(Analysis, aid)) else {}),
         }
 
     def read_revision(self, actor, eid, rid):

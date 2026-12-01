@@ -1,5 +1,7 @@
 # VKS 1.0 候选版验证记录
 
+2026-12-02，4.0 文档引用的合成回归、真实资料副本升级及各平台验证范围见[4.0 验证记录](upgrades/v4/VERIFICATION.md)。
+
 2026-11-21 起：VKS 3.1 的隔离 SDK 和工程检查见[验证记录](upgrades/v3.1-plugin/VERIFICATION.md)。
 
 2026-11-11 起：3.0 首发工程及离线试点检查见[3.0 验证记录](upgrades/v3/VERIFICATION.md)。

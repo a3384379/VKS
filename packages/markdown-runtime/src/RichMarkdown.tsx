@@ -73,13 +73,22 @@ type AstNode = {
   data?: { chapterHeading?: string };
 };
 
+export type MarkdownReferenceLink = {
+  href: string;
+  line?: number;
+  offset?: number;
+  legacyFallback?: (signal: AbortSignal) => boolean;
+};
+
+const canonicalReference = /^vks:document\/(?:[a-zA-Z0-9._~-]|%[a-fA-F0-9]{2})+(?:#(?:[a-zA-Z0-9._~-]|%[a-fA-F0-9]{2})+)?$/;
+
 export type ReadingContext = {
   projectId?: string;
   analysisSetId?: string;
   releaseId?: string;
   selectionVersion?: number;
   documents: MarkdownDocument[];
-  onDocument?: (document: MarkdownDocument, fragment: string) => void;
+  onDocument?: (document: MarkdownDocument, fragment: string, signal?: AbortSignal) => void;
   onSection?: (reference: MarkdownReference) => void;
   loadDocument?: (revisionId: string, signal: AbortSignal) => Promise<string>;
 };
@@ -110,7 +119,11 @@ const schema = {
     th: [...(defaultSchema.attributes?.th || []), "align"],
     td: [...(defaultSchema.attributes?.td || []), "align"],
   },
-  protocols: { ...defaultSchema.protocols, src: ["http", "https", "data"] },
+  protocols: {
+    ...defaultSchema.protocols,
+    src: ["http", "https", "data"],
+    href: [...(defaultSchema.protocols?.href || []), "vks"],
+  },
 };
 
 function inlineRaster(source: string) {
@@ -150,6 +163,7 @@ export const RichMarkdown = memo(function RichMarkdown({
   revisionId,
   references = [],
   onReference,
+  onReferenceLink,
   hideCitationRevisionIds = false,
   omitInitialTitle,
   sections,
@@ -163,6 +177,7 @@ export const RichMarkdown = memo(function RichMarkdown({
   revisionId?: string;
   references?: MarkdownReference[];
   onReference?: (reference: MarkdownReference) => void;
+  onReferenceLink?: (link: MarkdownReferenceLink) => void;
   hideCitationRevisionIds?: boolean;
   omitInitialTitle?: string;
   sections?: MarkdownSection[];
@@ -227,6 +242,7 @@ export const RichMarkdown = memo(function RichMarkdown({
     revisionId,
     references,
     onReference,
+    onReferenceLink,
     hideCitationRevisionIds,
     sections,
     sectionActions,
@@ -241,6 +257,7 @@ export const RichMarkdown = memo(function RichMarkdown({
     revisionId,
     references,
     onReference,
+    onReferenceLink,
     hideCitationRevisionIds,
     sections,
     sectionActions,
@@ -604,10 +621,52 @@ export const RichMarkdown = memo(function RichMarkdown({
           </span>
         );
       },
-      a: ({ href, children }) => {
-        const { reading, references } = latest.current;
+      a: ({ href, children, node }) => {
+        const { reading, references, onReferenceLink } = latest.current;
         const source = href || "";
         const doc = sourceDocument();
+        const canonical = canonicalReference.test(source);
+        const ordinaryRelative = !!source && !/^(?:[a-z][a-z\d+.-]*:|\/)/i.test(source);
+        const legacyTarget = () => {
+          if (!doc || !ordinaryRelative) return;
+          const origin = reading.documents.find((item) => item.revision_id === doc.revision_id);
+          if (!origin) return;
+          try {
+            const target = new URL(source, "https://document.invalid/" + origin.path);
+            const path = decodeURIComponent(target.pathname).replace(/^\//, "");
+            const candidates = reading.documents.filter((item) =>
+              item.path === path && (!origin.namespace || item.namespace === origin.namespace)
+            );
+            const match = source.startsWith("#") ? origin : candidates.length === 1 ? candidates[0] : undefined;
+            if (match) return { match, fragment: decodeURIComponent(target.hash.slice(1)) };
+          } catch {
+            // Invalid destinations stay inert.
+          }
+        };
+        let documentPath = "";
+        if (onReferenceLink && ordinaryRelative) {
+          const path = source.split(/[?#]/, 1)[0];
+          try { documentPath = decodeURIComponent(path); }
+          catch { documentPath = path; }
+        }
+        const possibleReference = canonical ||
+          (source.startsWith("#") && source.length > 1 && !(references.length && /^#\d+$/.test(source))) ||
+          /\.(?:md|markdown|txt|html?)$/i.test(documentPath);
+        const generatedFootnote = node?.properties?.dataFootnoteRef != null || node?.properties?.dataFootnoteBackref != null;
+        if (doc && onReferenceLink && possibleReference && !generatedFootnote) return (
+          <a href={canonical ? "#" : source} onClick={(event) => {
+            event.preventDefault();
+            onReferenceLink({
+              href: source, line: node?.position?.start.line, offset: node?.position?.start.offset,
+              legacyFallback: canonical ? undefined : (signal) => {
+                const destination = legacyTarget();
+                if (!destination || !reading.onDocument) return false;
+                reading.onDocument(destination.match, destination.fragment, signal);
+                return true;
+              },
+            });
+          }}>{children}</a>
+        );
         if (source.startsWith("#") && !/^#\d+$/.test(source)) {
           let fragment = "";
           try {
@@ -669,48 +728,14 @@ export const RichMarkdown = memo(function RichMarkdown({
           !/^[a-z][a-z\d+.-]*:/i.test(source) &&
           !source.startsWith("//")
         ) {
-          const origin = reading.documents.find(
-            (item) => item.revision_id === doc.revision_id,
-          );
-          if (origin) {
-            try {
-              const target = new URL(
-                source,
-                "https://document.invalid/" + origin.path,
-              );
-              const path = decodeURIComponent(target.pathname).replace(
-                /^\//,
-                "",
-              );
-              const candidates = reading.documents.filter(
-                (item) =>
-                  item.path === path &&
-                  (!origin.namespace || item.namespace === origin.namespace),
-              );
-              const match = source.startsWith("#")
-                ? origin
-                : candidates.length === 1
-                  ? candidates[0]
-                  : undefined;
-              if (match && reading.onDocument)
-                return (
-                  <a
-                    href={"#" + match.revision_id}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      reading.onDocument?.(
-                        match,
-                        decodeURIComponent(target.hash.slice(1)),
-                      );
-                    }}
-                  >
-                    {children}
-                  </a>
-                );
-            } catch {
-              /* Fall through to an authorized attachment or inert text. */
-            }
-          }
+          const destination = legacyTarget();
+          if (destination && reading.onDocument)
+            return (
+              <a href={"#" + destination.match.revision_id} onClick={(event) => {
+                event.preventDefault();
+                reading.onDocument?.(destination.match, destination.fragment);
+              }}>{children}</a>
+            );
           const target = attachmentUrl(
             doc.id,
             doc.revision_id,
@@ -806,7 +831,7 @@ export const RichMarkdown = memo(function RichMarkdown({
           ],
           chapterPlugin,
         ]}
-        urlTransform={(url) => inlineRaster(url) || defaultUrlTransform(url)}
+        urlTransform={(url, key) => (key === "href" && onReferenceLink && canonicalReference.test(url) ? url : inlineRaster(url) || defaultUrlTransform(url))}
         components={renderers}
       >
         {content}

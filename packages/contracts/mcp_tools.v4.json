@@ -1,0 +1,2069 @@
+{
+  "schema_version": "4.0-dev",
+  "tools": [
+    {
+      "name": "get_document_references",
+      "description": "读取准确文档或章节的引用与被引用。",
+      "required_scopes": [
+        "knowledge:read"
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "if": {
+          "properties": {
+            "include_comparison": {
+              "const": true
+            }
+          },
+          "required": [
+            "include_comparison"
+          ]
+        },
+        "oneOf": [
+          {
+            "required": [
+              "release_id"
+            ]
+          },
+          {
+            "required": [
+              "analysis_set_id"
+            ]
+          }
+        ],
+        "properties": {
+          "release_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Release Id"
+          },
+          "analysis_set_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Analysis Set Id"
+          },
+          "resolution_status": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "resolved",
+                    "missing_document",
+                    "missing_section",
+                    "ambiguous",
+                    "out_of_scope",
+                    "unavailable",
+                    "unsupported"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resolution Status"
+          },
+          "content_status": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "unchanged",
+                    "changed",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 3,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Content Status"
+          },
+          "include_excluded": {
+            "default": false,
+            "title": "Include Excluded",
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 20,
+            "maximum": 50,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cursor"
+          },
+          "document_id": {
+            "format": "uuid",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "revision_id": {
+            "format": "uuid",
+            "title": "Revision Id",
+            "type": "string"
+          },
+          "section_revision_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Section Revision Ids",
+            "uniqueItems": true
+          },
+          "direction": {
+            "default": "both",
+            "enum": [
+              "outgoing",
+              "incoming",
+              "both"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "reference_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reference Id"
+          },
+          "include_comparison": {
+            "default": false,
+            "title": "Include Comparison",
+            "type": "boolean"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "document_id",
+          "revision_id",
+          "project_id"
+        ],
+        "then": {
+          "properties": {
+            "reference_id": {
+              "type": "string"
+            },
+            "direction": {
+              "enum": [
+                "both",
+                "outgoing"
+              ]
+            },
+            "cursor": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "reference_id"
+          ]
+        },
+        "title": "ReferenceQuery",
+        "type": "object"
+      },
+      "outputSchema": {
+        "$defs": {
+          "ReferenceComparison": {
+            "properties": {
+              "scope": {
+                "$ref": "#/$defs/ReferenceScope"
+              },
+              "reference_id": {
+                "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+                "title": "Reference Id",
+                "type": "string"
+              },
+              "before": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ReferenceText"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "after": {
+                "$ref": "#/$defs/ReferenceText"
+              },
+              "truncated": {
+                "title": "Truncated",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "scope",
+              "reference_id",
+              "before",
+              "after",
+              "truncated"
+            ],
+            "title": "ReferenceComparison",
+            "type": "object"
+          },
+          "ReferenceItem": {
+            "properties": {
+              "reference_id": {
+                "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+                "title": "Reference Id",
+                "type": "string"
+              },
+              "direction": {
+                "enum": [
+                  "outgoing",
+                  "incoming",
+                  "both"
+                ],
+                "title": "Direction",
+                "type": "string"
+              },
+              "kind": {
+                "const": "references",
+                "title": "Kind",
+                "type": "string"
+              },
+              "source_document_revision_id": {
+                "format": "uuid",
+                "title": "Source Document Revision Id",
+                "type": "string"
+              },
+              "source_document_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Document Id"
+              },
+              "source_document_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Document Key"
+              },
+              "source_document_stable_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Document Stable Key"
+              },
+              "source_document_title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Document Title"
+              },
+              "source_section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Section Revision Id"
+              },
+              "source_section_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Section Key"
+              },
+              "source_section_stable_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Section Stable Key"
+              },
+              "source_content_sha256": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Content Sha256"
+              },
+              "source_section_title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Section Title"
+              },
+              "source_section_path": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Section Path"
+              },
+              "source_locator": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Locator"
+              },
+              "source_studio_url": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Studio Url"
+              },
+              "target_document_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Document Revision Id"
+              },
+              "target_document_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Document Id"
+              },
+              "target_document_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Document Key"
+              },
+              "target_document_stable_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Document Stable Key"
+              },
+              "target_document_title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Document Title"
+              },
+              "target_section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Section Revision Id"
+              },
+              "target_section_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Section Key"
+              },
+              "target_section_stable_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Section Stable Key"
+              },
+              "target_section_title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Section Title"
+              },
+              "target_section_path": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Section Path"
+              },
+              "target_locator": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Locator"
+              },
+              "target_studio_url": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Studio Url"
+              },
+              "target_content_sha256": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Content Sha256"
+              },
+              "basis_target_content_sha256": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Basis Target Content Sha256"
+              },
+              "resolution_status": {
+                "enum": [
+                  "resolved",
+                  "missing_document",
+                  "missing_section",
+                  "ambiguous",
+                  "out_of_scope",
+                  "unavailable",
+                  "unsupported"
+                ],
+                "title": "Resolution Status",
+                "type": "string"
+              },
+              "content_status": {
+                "enum": [
+                  "unchanged",
+                  "changed",
+                  "unknown"
+                ],
+                "title": "Content Status",
+                "type": "string"
+              },
+              "excluded": {
+                "title": "Excluded",
+                "type": "boolean"
+              },
+              "raw_href": {
+                "title": "Raw Href",
+                "type": "string"
+              },
+              "role": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "content",
+                      "navigation"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Role"
+              },
+              "origin": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "markdown",
+                      "html",
+                      "explicit_binding"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Origin"
+              },
+              "binding_origin": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "inferred",
+                      "explicit"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Binding Origin"
+              },
+              "occurrence_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Occurrence Key"
+              },
+              "source_declaration_sha256": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Declaration Sha256"
+              },
+              "declaration_sha256": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Declaration Sha256"
+              },
+              "source_range": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Range"
+              },
+              "occurrence": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Occurrence"
+              },
+              "link_text": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Link Text"
+              },
+              "excerpt": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Excerpt"
+              },
+              "candidates": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Candidates"
+              },
+              "diagnostic": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Diagnostic"
+              }
+            },
+            "required": [
+              "reference_id",
+              "direction",
+              "kind",
+              "source_document_revision_id",
+              "resolution_status",
+              "content_status",
+              "excluded",
+              "raw_href"
+            ],
+            "title": "ReferenceItem",
+            "type": "object"
+          },
+          "ReferencePage": {
+            "properties": {
+              "scope": {
+                "$ref": "#/$defs/ReferenceScope"
+              },
+              "generation": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Generation"
+              },
+              "index_state": {
+                "enum": [
+                  "ready",
+                  "partial",
+                  "building",
+                  "error",
+                  "not_available"
+                ],
+                "title": "Index State",
+                "type": "string"
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Reason"
+              },
+              "job_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Job Id"
+              },
+              "items": {
+                "items": {
+                  "$ref": "#/$defs/ReferenceItem"
+                },
+                "title": "Items",
+                "type": "array"
+              },
+              "next_cursor": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Next Cursor"
+              },
+              "truncated": {
+                "title": "Truncated",
+                "type": "boolean"
+              },
+              "comparison": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ReferenceComparison"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "scope",
+              "generation",
+              "index_state",
+              "items",
+              "next_cursor",
+              "truncated"
+            ],
+            "title": "ReferencePage",
+            "type": "object"
+          },
+          "ReferenceScope": {
+            "properties": {
+              "project_id": {
+                "format": "uuid",
+                "title": "Project Id",
+                "type": "string"
+              },
+              "release_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Release Id"
+              },
+              "analysis_set_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Analysis Set Id"
+              },
+              "manifest_sha256": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Manifest Sha256"
+              },
+              "selection_version": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Selection Version"
+              }
+            },
+            "required": [
+              "project_id"
+            ],
+            "title": "ReferenceScope",
+            "type": "object"
+          },
+          "ReferenceText": {
+            "properties": {
+              "revision_id": {
+                "format": "uuid",
+                "title": "Revision Id",
+                "type": "string"
+              },
+              "content": {
+                "title": "Content",
+                "type": "string"
+              },
+              "content_sha256": {
+                "pattern": "^[a-f0-9]{64}$",
+                "title": "Content Sha256",
+                "type": "string"
+              },
+              "offset": {
+                "title": "Offset",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "revision_id",
+              "content",
+              "content_sha256",
+              "offset"
+            ],
+            "title": "ReferenceText",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/ReferencePage"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[ReferencePage]",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "check_document_references",
+      "description": "检查当前范围内引用的定位状态与原文内容变化。",
+      "required_scopes": [
+        "knowledge:read"
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "release_id"
+            ]
+          },
+          {
+            "required": [
+              "analysis_set_id"
+            ]
+          }
+        ],
+        "properties": {
+          "release_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Release Id"
+          },
+          "analysis_set_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Analysis Set Id"
+          },
+          "resolution_status": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "resolved",
+                    "missing_document",
+                    "missing_section",
+                    "ambiguous",
+                    "out_of_scope",
+                    "unavailable",
+                    "unsupported"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resolution Status"
+          },
+          "content_status": {
+            "anyOf": [
+              {
+                "items": {
+                  "enum": [
+                    "unchanged",
+                    "changed",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                "maxItems": 3,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Content Status"
+          },
+          "include_excluded": {
+            "default": false,
+            "title": "Include Excluded",
+            "type": "boolean"
+          },
+          "limit": {
+            "default": 20,
+            "maximum": 50,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cursor"
+          },
+          "document_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Document Ids"
+          },
+          "reference_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reference Id"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "title": "ReferenceCheck",
+        "type": "object",
+        "required": [
+          "project_id"
+        ]
+      },
+      "outputSchema": {
+        "$defs": {
+          "ReferenceCheckPage": {
+            "properties": {
+              "scope": {
+                "$ref": "#/$defs/ReferenceScope"
+              },
+              "generation": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Generation"
+              },
+              "index_state": {
+                "enum": [
+                  "ready",
+                  "partial",
+                  "building",
+                  "error",
+                  "not_available"
+                ],
+                "title": "Index State",
+                "type": "string"
+              },
+              "reason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Reason"
+              },
+              "job_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Job Id"
+              },
+              "items": {
+                "items": {
+                  "$ref": "#/$defs/ReferenceItem"
+                },
+                "title": "Items",
+                "type": "array"
+              },
+              "next_cursor": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Next Cursor"
+              },
+              "truncated": {
+                "title": "Truncated",
+                "type": "boolean"
+              },
+              "comparison": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ReferenceComparison"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "summary": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ReferenceSummary"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "scope",
+              "generation",
+              "index_state",
+              "items",
+              "next_cursor",
+              "truncated",
+              "summary"
+            ],
+            "title": "ReferenceCheckPage",
+            "type": "object"
+          },
+          "ReferenceComparison": {
+            "properties": {
+              "scope": {
+                "$ref": "#/$defs/ReferenceScope"
+              },
+              "reference_id": {
+                "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+                "title": "Reference Id",
+                "type": "string"
+              },
+              "before": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ReferenceText"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "after": {
+                "$ref": "#/$defs/ReferenceText"
+              },
+              "truncated": {
+                "title": "Truncated",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "scope",
+              "reference_id",
+              "before",
+              "after",
+              "truncated"
+            ],
+            "title": "ReferenceComparison",
+            "type": "object"
+          },
+          "ReferenceItem": {
+            "properties": {
+              "reference_id": {
+                "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+                "title": "Reference Id",
+                "type": "string"
+              },
+              "direction": {
+                "enum": [
+                  "outgoing",
+                  "incoming",
+                  "both"
+                ],
+                "title": "Direction",
+                "type": "string"
+              },
+              "kind": {
+                "const": "references",
+                "title": "Kind",
+                "type": "string"
+              },
+              "source_document_revision_id": {
+                "format": "uuid",
+                "title": "Source Document Revision Id",
+                "type": "string"
+              },
+              "source_document_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Document Id"
+              },
+              "source_document_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Document Key"
+              },
+              "source_document_stable_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Document Stable Key"
+              },
+              "source_document_title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Document Title"
+              },
+              "source_section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Section Revision Id"
+              },
+              "source_section_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Section Key"
+              },
+              "source_section_stable_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Section Stable Key"
+              },
+              "source_content_sha256": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Content Sha256"
+              },
+              "source_section_title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Section Title"
+              },
+              "source_section_path": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Section Path"
+              },
+              "source_locator": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Locator"
+              },
+              "source_studio_url": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Studio Url"
+              },
+              "target_document_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Document Revision Id"
+              },
+              "target_document_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Document Id"
+              },
+              "target_document_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Document Key"
+              },
+              "target_document_stable_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Document Stable Key"
+              },
+              "target_document_title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Document Title"
+              },
+              "target_section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Section Revision Id"
+              },
+              "target_section_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Section Key"
+              },
+              "target_section_stable_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Section Stable Key"
+              },
+              "target_section_title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Section Title"
+              },
+              "target_section_path": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Section Path"
+              },
+              "target_locator": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Locator"
+              },
+              "target_studio_url": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Studio Url"
+              },
+              "target_content_sha256": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Content Sha256"
+              },
+              "basis_target_content_sha256": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Basis Target Content Sha256"
+              },
+              "resolution_status": {
+                "enum": [
+                  "resolved",
+                  "missing_document",
+                  "missing_section",
+                  "ambiguous",
+                  "out_of_scope",
+                  "unavailable",
+                  "unsupported"
+                ],
+                "title": "Resolution Status",
+                "type": "string"
+              },
+              "content_status": {
+                "enum": [
+                  "unchanged",
+                  "changed",
+                  "unknown"
+                ],
+                "title": "Content Status",
+                "type": "string"
+              },
+              "excluded": {
+                "title": "Excluded",
+                "type": "boolean"
+              },
+              "raw_href": {
+                "title": "Raw Href",
+                "type": "string"
+              },
+              "role": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "content",
+                      "navigation"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Role"
+              },
+              "origin": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "markdown",
+                      "html",
+                      "explicit_binding"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Origin"
+              },
+              "binding_origin": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "inferred",
+                      "explicit"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Binding Origin"
+              },
+              "occurrence_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Occurrence Key"
+              },
+              "source_declaration_sha256": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Declaration Sha256"
+              },
+              "declaration_sha256": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Declaration Sha256"
+              },
+              "source_range": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Range"
+              },
+              "occurrence": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Occurrence"
+              },
+              "link_text": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Link Text"
+              },
+              "excerpt": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Excerpt"
+              },
+              "candidates": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Candidates"
+              },
+              "diagnostic": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Diagnostic"
+              }
+            },
+            "required": [
+              "reference_id",
+              "direction",
+              "kind",
+              "source_document_revision_id",
+              "resolution_status",
+              "content_status",
+              "excluded",
+              "raw_href"
+            ],
+            "title": "ReferenceItem",
+            "type": "object"
+          },
+          "ReferenceScope": {
+            "properties": {
+              "project_id": {
+                "format": "uuid",
+                "title": "Project Id",
+                "type": "string"
+              },
+              "release_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Release Id"
+              },
+              "analysis_set_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Analysis Set Id"
+              },
+              "manifest_sha256": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Manifest Sha256"
+              },
+              "selection_version": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Selection Version"
+              }
+            },
+            "required": [
+              "project_id"
+            ],
+            "title": "ReferenceScope",
+            "type": "object"
+          },
+          "ReferenceSummary": {
+            "properties": {
+              "checked_reference_count": {
+                "minimum": 0,
+                "title": "Checked Reference Count",
+                "type": "integer"
+              },
+              "unresolved_reference_count": {
+                "minimum": 0,
+                "title": "Unresolved Reference Count",
+                "type": "integer"
+              },
+              "changed_reference_count": {
+                "minimum": 0,
+                "title": "Changed Reference Count",
+                "type": "integer"
+              },
+              "excluded_reference_count": {
+                "minimum": 0,
+                "title": "Excluded Reference Count",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "checked_reference_count",
+              "unresolved_reference_count",
+              "changed_reference_count",
+              "excluded_reference_count"
+            ],
+            "title": "ReferenceSummary",
+            "type": "object"
+          },
+          "ReferenceText": {
+            "properties": {
+              "revision_id": {
+                "format": "uuid",
+                "title": "Revision Id",
+                "type": "string"
+              },
+              "content": {
+                "title": "Content",
+                "type": "string"
+              },
+              "content_sha256": {
+                "pattern": "^[a-f0-9]{64}$",
+                "title": "Content Sha256",
+                "type": "string"
+              },
+              "offset": {
+                "title": "Offset",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "revision_id",
+              "content",
+              "content_sha256",
+              "offset"
+            ],
+            "title": "ReferenceText",
+            "type": "object"
+          }
+        },
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/ReferenceCheckPage"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[ReferenceCheckPage]",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    }
+  ]
+}

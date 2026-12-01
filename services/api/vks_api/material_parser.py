@@ -4,6 +4,7 @@ import json
 from collections import Counter
 from html import escape
 from io import BytesIO
+from hashlib import sha256
 from pathlib import PurePosixPath
 from zipfile import BadZipFile, ZipFile
 
@@ -155,11 +156,37 @@ def inventory_report(html, route="/", frame_path=None):
     }
 
 
-def html_markdown(raw, name):
+def html_markdown(raw, name, reference_metadata=None):
     soup = BeautifulSoup(text(raw), "html.parser")
     for node in soup(["script", "style", "noscript", "iframe", "object", "embed", "template"]):
         node.decompose()
     root = soup.body or soup
+    if reference_metadata is not None:
+        headings = root.find_all(["h1", "h2", "h3", "h4", "h5", "h6"])
+        heading_order = {id(heading): index for index, heading in enumerate(headings)}
+        anchors = {}
+        last_heading = None
+        links = []
+        for node in root.descendants:
+            if not getattr(node, "name", None):
+                continue
+            if id(node) in heading_order:
+                last_heading = heading_order[id(node)]
+            for alias in {node.get("id"), node.get("name") if node.name == "a" else None} - {None, ""}:
+                next_node = node.find_next_sibling()
+                # HTML exporters commonly place an empty named anchor followed
+                # immediately by a heading instead of giving that heading an ID.
+                ordinal = heading_order.get(id(next_node), last_heading) if node.name == "a" and not node.get_text(strip=True) else last_heading
+                anchors.setdefault(alias, []).append(ordinal)
+            if node.name == "a" and node.get("href") and node.get_text(strip=True):
+                links.append({
+                    "href": node["href"],
+                    "role": "navigation" if node.find_parent("nav") else "content",
+                })
+        reference_metadata.update(
+            original_source_sha256=sha256(raw).hexdigest(), anchors=anchors, links=links,
+            heading_count=len(headings),
+        )
 
     def language(node):
         code = node.find("code") or node
@@ -241,6 +268,7 @@ def parse(kind, files, entry=""):
     if len(names) != len(set(names)):
         fail("资料含重复文件路径")
     documents, targets, warnings = [], [], []
+    reference_native_metadata = {}
     authored, embedded_files = None, []
     original = b""
     fmt = "markdown"
@@ -348,7 +376,9 @@ def parse(kind, files, entry=""):
                         fail("一个文档包只能有一份独立 HTML 阅读入口；请拆为多个包")
                     original, fmt = raw, "charge-handbook"
                 else:
-                    documents.append((name, html_markdown(raw, name)))
+                    native = {}
+                    documents.append((name, html_markdown(raw, name, native)))
+                    reference_native_metadata[name] = native
                     if len(document_files) == 1:
                         original, fmt, entry = raw, "html-document", name
             except BundleError:
@@ -393,5 +423,6 @@ def parse(kind, files, entry=""):
         "files": expanded + embedded_files,
         "warnings": warnings,
         "navigation": navigation,
+        "reference_native_metadata": reference_native_metadata,
         **({"template": authored["template"], "document_names": authored["document_names"]} if authored else {}),
     }

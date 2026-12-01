@@ -856,6 +856,7 @@ class MaterialService:
                 raise DomainError("VKS_INTEGRITY_ERROR", "旧资料包存在重复文档路径，无法唯一更新。", 409)
             old_docs[path] = previous_row
         consumed = set()
+        prior_reference_documents = {}
         for path, markdown in parsed["documents"]:
             source_body_sha256 = sha(markdown)
             preserved_manual = False
@@ -868,11 +869,17 @@ class MaterialService:
                     and r.entity_id not in consumed
                 ]
                 prior = matches[0] if len(matches) == 1 else None
+            native_source = parsed.get("reference_native_metadata", {}).get(path)
+            native_changed = bool(
+                prior and native_source
+                and prior.metadata_json.get("reference_native_source", {}).get("original_source_sha256")
+                != native_source["original_source_sha256"]
+            )
             if prior:
                 consumed.add(prior.entity_id)
                 current_choice = s.get(Selection, (analysis.id, prior.entity_id))
                 current = s.get(Revision, current_choice.entity_revision_id) if current_choice else prior
-                source_unchanged = (
+                source_unchanged = not native_changed and (
                     prior.content == markdown or prior.metadata_json.get("source_body_sha256") == source_body_sha256
                 )
                 if current and source_unchanged and (current.id != prior.id or current.content != markdown):
@@ -890,6 +897,7 @@ class MaterialService:
                 prior = current or prior
             if (
                 prior
+                and not native_changed
                 and prior.content == markdown
                 and document_path(prior) == path
                 and (not parsed.get("document_names", {}).get(path) or parsed["document_names"][path] == prior.name)
@@ -916,6 +924,8 @@ class MaterialService:
                 if prior
                 else _new_entity(s, pid, "document", "material." + package.id + ".document." + uid())
             )
+            if prior:
+                prior_reference_documents[doc_entity.id] = prior
             sections = parse_sections(markdown, PurePosixPath(path).stem)
             previous_sections = self.docs._sections(s, s.get(Entity, prior.entity_id), prior) if prior else []
             matched, _, _ = match_sections(previous_sections, sections)
@@ -958,6 +968,23 @@ class MaterialService:
                 sections[0]["title"] if sections else PurePosixPath(path).stem,
             )
             title = parsed.get("document_names", {}).get(path) or title
+            native = parsed.get("reference_native_metadata", {}).get(path) if not preserved_manual else None
+            native_metadata = {}
+            if native:
+                heading_keys = [
+                    s.get(Entity, chapter.entity_id).stable_key
+                    for chapter, section in zip(chapters, sections) if section["headingEndLine"] > 0
+                ]
+                # Preserve a pre-heading anchor only when its section is known.
+                preface = s.get(Entity, chapters[0].entity_id).stable_key if not sections[0]["headingEndLine"] else None
+                anchors = {
+                    anchor: [
+                        key for ordinal in positions
+                        if (key := (preface if ordinal is None else heading_keys[ordinal]))
+                    ]
+                    for anchor, positions in native["anchors"].items()
+                } if len(heading_keys) == native["heading_count"] else {key: [] for key in native["anchors"]}
+                native_metadata = {"reference_native_source": native, "reference_native_anchors": anchors}
             document = self.docs._revision(
                 s,
                 doc_entity,
@@ -973,11 +1000,20 @@ class MaterialService:
                     "source_body_sha256": source_body_sha256,
                     "logical_source_key": "material." + package.id,
                     "locked_section_ids": list(prior.metadata_json.get("locked_section_ids", [])) if prior else [],
+                    **native_metadata,
                 },
             )
             members.extend([document.id, *[c.id for c in chapters]])
             counts["updated" if prior else "added"] += 1
         counts["removed"] = len([r for r in old_docs.values() if r.entity_id not in consumed])
+        if members:
+            from .document_references import initialize_imported_documents
+
+            draft_members = [row for rid in members if (row := s.get(Revision, rid)) is not None]
+            references = initialize_imported_documents(
+                self.service, s, analysis, draft_members, prior_reference_documents, selected=False,
+            )
+            members = [references.get(rid, rid) for rid in members]
         meta = {
             "kind": form.kind,
             "format": parsed["format"],
@@ -1187,6 +1223,9 @@ class MaterialService:
                 s.add(AnalysisSource(analysis_set_id=analysis.id, source_snapshot_id=snapshot.id, role=snapshot.role))
         analysis.sources = sources
         analysis.selection_version += 1
+        from .document_references import refresh_index
+
+        refresh_index(self.service, s, analysis)
         state = s.get(StudioWorkspace, pid)
         if state:
             state.analysis_set_id = analysis.id
@@ -1259,7 +1298,9 @@ class MaterialService:
 
     def _migrate_graph(self, s, actor, pid, analysis, before, after, selected_before):
         selected = {r.entity_id: r for r in self.service._revisions(s, analysis.id)}
-        edges = list(s.scalars(select(Relation).where(Relation.analysis_set_id == analysis.id)))
+        edges = list(s.scalars(select(Relation).where(
+            Relation.analysis_set_id == analysis.id, Relation.relation_type != "references",
+        )))
         reattachment = CitationReattachment(self, s, actor, analysis, selected, edges)
         report = {"relocated": 0, "reused": 0, "reattached": 0, "reassociate": 0, "unresolved": 0, "removed": 0}
         targets, issues = [], []

@@ -1,0 +1,143 @@
+{
+  "version": 1,
+  "scope": {
+    "project_id": "00000000-0000-4000-8000-000000000001",
+    "release_id": "00000000-0000-4000-8000-000000000002",
+    "manifest_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "generation": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "index_state": "ready",
+  "generated_at": "2026-12-01T15:00:00Z",
+  "references": [
+    {
+      "id": "ref-example-batch-amount",
+      "kind": "references",
+      "origin": "markdown",
+      "source": {
+        "document_revision_id": "00000000-0000-4000-8000-000000000101",
+        "section_revision_id": "00000000-0000-4000-8000-000000000111",
+        "document_stable_key": "charge.batch-invoice",
+        "section_stable_key": "charge.batch-invoice.amount",
+        "content_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "target": {
+        "document_revision_id": "00000000-0000-4000-8000-000000000201",
+        "section_revision_id": "00000000-0000-4000-8000-000000000211",
+        "document_stable_key": "charge.invoice-rules",
+        "section_stable_key": "charge.invoice-rules.amount",
+        "content_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      },
+      "target_kind": "section",
+      "source_range": {
+        "basis": "document_markdown_unicode_codepoints",
+        "start_offset": 120,
+        "end_offset": 151
+      },
+      "resolution_status": "resolved",
+      "content_status": "unchanged",
+      "excluded": false,
+      "raw_href": "../公共开票规则.md#金额计算",
+      "basis_target_content_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "occurrence_key": "occ-example-1",
+      "declaration_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "role": "content"
+    },
+    {
+      "id": "ref-example-batch-status",
+      "kind": "references",
+      "origin": "explicit_binding",
+      "source": {
+        "document_revision_id": "00000000-0000-4000-8000-000000000101",
+        "section_revision_id": "00000000-0000-4000-8000-000000000112",
+        "document_stable_key": "charge.batch-invoice",
+        "section_stable_key": "charge.batch-invoice.retry",
+        "content_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "target": {
+        "document_revision_id": "00000000-0000-4000-8000-000000000301",
+        "section_revision_id": "00000000-0000-4000-8000-000000000311",
+        "document_stable_key": "charge.invoice-status",
+        "section_stable_key": "charge.invoice-status.batch",
+        "content_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      },
+      "target_kind": "section",
+      "source_range": null,
+      "resolution_status": "resolved",
+      "content_status": "changed",
+      "excluded": false,
+      "raw_href": "开票状态说明 / 批次状态",
+      "basis_target_content_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "occurrence_key": "occ-example-2",
+      "declaration_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "role": "content"
+    },
+    {
+      "id": "ref-example-missing-section",
+      "kind": "references",
+      "origin": "markdown",
+      "source": {
+        "document_revision_id": "00000000-0000-4000-8000-000000000101",
+        "section_revision_id": "00000000-0000-4000-8000-000000000112",
+        "document_stable_key": "charge.batch-invoice",
+        "section_stable_key": "charge.batch-invoice.retry",
+        "content_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "target": {
+        "document_revision_id": "00000000-0000-4000-8000-000000000301",
+        "section_revision_id": null,
+        "document_stable_key": "charge.invoice-status",
+        "section_stable_key": null,
+        "content_sha256": null
+      },
+      "target_kind": "section",
+      "source_range": {
+        "basis": "document_markdown_unicode_codepoints",
+        "start_offset": 520,
+        "end_offset": 560
+      },
+      "resolution_status": "missing_section",
+      "content_status": "unknown",
+      "excluded": false,
+      "raw_href": "../开票状态说明.md#旧版失败处理",
+      "basis_target_content_sha256": null,
+      "occurrence_key": "occ-example-3",
+      "declaration_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "role": "content"
+    },
+    {
+      "id": "ref-example-not-exported",
+      "kind": "references",
+      "origin": "markdown",
+      "source": {
+        "document_revision_id": "00000000-0000-4000-8000-000000000101",
+        "section_revision_id": "00000000-0000-4000-8000-000000000111",
+        "document_stable_key": "charge.batch-invoice",
+        "section_stable_key": "charge.batch-invoice.amount",
+        "content_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "target": {
+        "document_revision_id": null,
+        "section_revision_id": null,
+        "document_stable_key": null,
+        "section_stable_key": null,
+        "content_sha256": null
+      },
+      "target_kind": "document",
+      "source_range": {
+        "basis": "document_markdown_unicode_codepoints",
+        "start_offset": 180,
+        "end_offset": 205
+      },
+      "resolution_status": "out_of_scope",
+      "content_status": "unknown",
+      "excluded": false,
+      "raw_href": "../退款处理说明.md",
+      "basis_target_content_sha256": null,
+      "occurrence_key": "occ-example-4",
+      "declaration_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "role": "content"
+    }
+  ],
+  "warnings": [],
+  "resolver_version": "document-references-v1"
+}

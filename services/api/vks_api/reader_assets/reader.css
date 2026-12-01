@@ -1569,3 +1569,33 @@ a {
 .document-ai-resize.resize-se{right:0;bottom:0;cursor:nwse-resize}.document-ai-resize.resize-sw{left:0;bottom:0;cursor:nesw-resize}
 .document-ai-window[data-window-mode=docked] .document-ai-drag,.document-ai-window[data-window-mode=docked] .document-ai-resize:not(.resize-w),.document-ai-window.expanded .document-ai-drag,.document-ai-window.expanded .document-ai-resize{display:none}
 .document-ai-window iframe{display:block;border:0;width:100%;height:100%}
+.reader-reference-actions, .reader-reference-tabs, .reader-reference-dialog > header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.reader-reference-actions { margin-block: 8px; }
+.reader-reference-dialog {
+  color: #26392f;
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  width: min(680px, calc(100% - 24px));
+  max-height: 84vh;
+  overflow: auto;
+}
+.reader-reference-dialog > header { justify-content: space-between; }
+.reader-reference-dialog > header h2 { margin: 4px 0 12px; }
+.reader-reference-dialog button { text-align: left; }
+.reader-reference-dialog [aria-pressed="true"] { font-weight: 700; }
+.reader-reference-dialog ul { padding-inline-start: 20px; }
+.reader-reference-dialog li + li { margin-top: 8px; }
+.reader-reference-dialog li small { display: block; margin-top: 2px; }
+.reader-reference-dialog pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}

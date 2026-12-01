@@ -427,7 +427,9 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
 
     @app.put(API + "/documents/{eid}/draft")
     def draft(eid: str, payload: DraftInput, request: Request, a: Actor = Depends(actor), if_match: str = Header(...)):
-        return envelope(request, service.save_document(a, eid, payload.model_dump(), if_match))
+        values = payload.model_dump(mode="json", exclude_unset=True)
+        values.setdefault("locked_section_ids", [])
+        return envelope(request, service.save_document(a, eid, values, if_match))
 
     @app.get(API + "/analysis-sets/{aid}/link-candidates")
     def candidates(aid: str, request: Request, a: Actor = Depends(actor)):
@@ -467,7 +469,7 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
         from starlette.concurrency import run_in_threadpool
 
         args = payload.model_dump(exclude_none=True, exclude_unset=True)
-        if payload.retrieval_mode == "legacy":
+        if payload.retrieval_mode == "legacy" and not payload.include_references:
             return envelope(request, await run_in_threadpool(service.search, a, pid, args))
         from .knowledge_search import run_search_request
 
@@ -602,8 +604,10 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
 
     install_prototype(app, service, actor, envelope)
     from .interactive import install_interactive
+    from .document_reference_routes import install_document_reference_routes
 
     install_interactive(app, service, actor, envelope)
+    install_document_reference_routes(app, service, actor, envelope)
 
     from .prototype_previews import install_prototype_previews
 

@@ -88,6 +88,8 @@ class RelationshipService:
             if analysis.state == "frozen":
                 fail("VKS_STATE_CONFLICT", "固定版本不可修改，请创建草稿", 409)
             self.service._version(relation.row_version, version)
+            if (relation.metadata_json or {}).get("origin") == "document_reference":
+                fail("VKS_STATE_CONFLICT", "请在来源文档中修复或排除该处引用", 409)
             if not payload["excluded"]:
                 self.service._verify_relation(s, relation)
             relation.excluded = payload["excluded"]
@@ -106,6 +108,8 @@ class RelationshipService:
     def _correct(self, s, actor, rid, payload, version):
         """Share the caller's transaction, including proposal resolution and policy."""
         r = self._lock_for_actor(s, actor, rid, "knowledge:read")
+        if (r.metadata_json or {}).get("origin") == "document_reference":
+            fail("VKS_STATE_CONFLICT", "请在来源文档中改选引用目标", 409)
         self.service._version(r.row_version, version)
         if r.analysis_set_id != payload["analysis_set_id"]:
             fail("VKS_INVALID_INPUT", "纠错必须固定相同基线")
