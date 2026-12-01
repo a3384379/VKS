@@ -146,10 +146,25 @@
   background: white;
 }
 
-.graph-directory-results > ul {
+.graph-directory-results > ul,
+.graph-directory-group > ul {
   padding: 0;
   margin: 0;
   list-style: none;
+}
+
+.graph-directory-group > .graph-directory-group-heading {
+  margin: 0;
+  padding: 10px 14px;
+  border-top: 1px solid var(--directory-line);
+  background: #f4f8f5;
+  color: #20372b;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.graph-directory-group + .graph-directory-row {
+  border-top: 1px solid var(--directory-line);
 }
 
 .graph-directory-columns,
@@ -176,7 +191,8 @@
   background: #f8fbf9;
 }
 
-.graph-directory-row h2 {
+.graph-directory-row h2,
+.graph-directory-row h3 {
   font-size: 15px;
   line-height: 1.35;
 }

@@ -9,6 +9,7 @@ from .business_graph_contracts import GraphEvidence
 from .business_graph_generation import load_active_graph_revisions, load_generated_graph
 from .business_graphs import BusinessGraphService, can_read_impact_target, load_impact_sidecar, load_saved_graph
 from .models import Revision
+from .prototype_menu import menu_position_lookup
 from .service import DomainError
 
 
@@ -194,6 +195,7 @@ def project_business_graphs(
         GraphSupplements(graphs).apply_statuses(s, actor, pid, gap_targets, allowed_sections=document_sections)
 
     payload = []
+    menu_position = menu_position_lookup(service, s)
     for saved, source_page, graph, scenarios, gaps in rendered:
         rendered_scenes = []
         for scene in scenarios:
@@ -227,5 +229,6 @@ def project_business_graphs(
             else scenarios[0].key,
             "menu": _offline_page(graph.menu.label, source_page),
             "scenarios": rendered_scenes,
+            **menu_position(source_page),
         })
     return payload

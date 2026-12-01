@@ -1,8 +1,9 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
-import { Check, ChevronDown, Network, Search } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Check, ChevronDown, ChevronRight, Network, Search } from "lucide-react";
 import {
   graphDestination,
   graphOverviewPath,
+  groupGraphModules,
   matchGraphModules,
   useGraphResource,
   type GraphGapOverview,
@@ -23,13 +24,27 @@ export default function BusinessGraphSwitcher({ currentGraphKey, project, scope,
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [groupOpen, setGroupOpen] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const [searchCollapsed, setSearchCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const contentId = useId();
   const disclosure = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const selected = useRef<HTMLButtonElement>(null);
   const response = useGraphResource<GraphGapOverview>(graphOverviewPath(project, scope), `${refreshKey}:${retry}`);
   const overview = response.phase === "ready" ? response.data : undefined;
-  const rows = overview ? matchGraphModules(overview.modules, query) : [];
+  const groups = useMemo(() => groupGraphModules(matchGraphModules(overview?.modules || [], query)), [overview, query]);
+  const selectedGroup = overview?.modules.find((module) => module.graph_key === currentGraphKey)?.menu_group?.key;
+  const searching = !!query.trim();
+  const selectedGroupOpen = selectedGroup ? groupOpen.get(selectedGroup) ?? true : false;
+
+  useLayoutEffect(() => {
+    if (selectedGroup) setGroupOpen((previous) => previous.get(selectedGroup) === true
+      ? previous : new Map(previous).set(selectedGroup, true));
+  }, [currentGraphKey, selectedGroup]);
+
+  useEffect(() => {
+    if (!searching) setSearchCollapsed((previous) => previous.size ? new Set() : previous);
+  }, [searching]);
 
   useLayoutEffect(() => {
     if (!list.current?.clientHeight || !selected.current) return;
@@ -37,7 +52,7 @@ export default function BusinessGraphSwitcher({ currentGraphKey, project, scope,
     const row = selected.current.getBoundingClientRect();
     if (row.top < viewport.top) list.current.scrollTop += row.top - viewport.top;
     else if (row.bottom > viewport.bottom) list.current.scrollTop += row.bottom - viewport.bottom;
-  }, [currentGraphKey, expanded, overview]);
+  }, [currentGraphKey, expanded, overview, selectedGroupOpen]);
 
   return (
     <aside className="business-graph-switcher" aria-label="图谱模块" data-expanded={expanded}>
@@ -77,35 +92,67 @@ export default function BusinessGraphSwitcher({ currentGraphKey, project, scope,
               <input
                 type="search"
                 aria-label="搜索图谱模块"
-                placeholder="搜索模块或场景"
+                placeholder="搜索菜单、模块或场景"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
               />
             </div>
-            {rows.length === 0 ? (
+            {groups.length === 0 ? (
               <p role="status">{overview.modules.length ? "没有匹配的模块。" : "此范围暂无图谱模块。"}</p>
             ) : (
               <ul ref={list} role="list" aria-label="可选图谱模块">
-                {rows.map(({ module, scenario }) => (
-                  <li key={module.graph_key}>
-                    <button
-                      type="button"
-                      ref={module.graph_key === currentGraphKey ? selected : undefined}
-                      aria-current={module.graph_key === currentGraphKey ? "page" : undefined}
-                      onClick={() => {
-                        if (disclosure.current?.getClientRects().length) disclosure.current.focus({ preventScroll: true });
-                        setExpanded(false);
-                        if (module.graph_key !== currentGraphKey || scenario) {
-                          onSelect(graphDestination(overview, module, scenario));
-                        }
-                      }}
-                    >
-                      <span>{module.module_label}</span>
-                      <small>{module.has_graph ? module.release_no : "待生成"}</small>
-                      {module.graph_key === currentGraphKey && <Check size={14} aria-hidden="true" />}
-                    </button>
-                  </li>
-                ))}
+                {groups.map(({ group, rows }) => {
+                  const modules = rows.map(({ module, scenario }) => (
+                    <li key={module.graph_key}>
+                      <button
+                        type="button"
+                        className="business-graph-switcher-module"
+                        ref={module.graph_key === currentGraphKey ? selected : undefined}
+                        aria-current={module.graph_key === currentGraphKey ? "page" : undefined}
+                        onClick={() => {
+                          if (disclosure.current?.getClientRects().length) disclosure.current.focus({ preventScroll: true });
+                          setExpanded(false);
+                          if (module.graph_key !== currentGraphKey || scenario)
+                            onSelect(graphDestination(overview, module, scenario));
+                        }}
+                      >
+                        <span>{module.module_label}</span>
+                        <small>{module.has_graph ? module.release_no : "待生成"}</small>
+                        {module.graph_key === currentGraphKey && <Check size={14} aria-hidden="true" />}
+                      </button>
+                    </li>
+                  ));
+                  if (!group) return modules;
+                  const open = searching ? !searchCollapsed.has(group.key) :
+                    groupOpen.get(group.key) ?? group.key === selectedGroup;
+                  const branchId = `${contentId}-group-${encodeURIComponent(group.key)}`;
+                  return (
+                    <li className="business-graph-switcher-group" key={group.key}>
+                      <button
+                        type="button"
+                        className="business-graph-switcher-group-toggle"
+                        aria-expanded={open}
+                        aria-controls={branchId}
+                        onClick={() => {
+                          if (searching) {
+                            setSearchCollapsed((previous) => {
+                              const next = new Set(previous);
+                              if (open) next.add(group.key);
+                              else next.delete(group.key);
+                              return next;
+                            });
+                          } else setGroupOpen((previous) => new Map(previous).set(group.key, !open));
+                        }}
+                      >
+                        <ChevronRight size={14} aria-hidden="true" />
+                        <span>{group.label}</span>
+                      </button>
+                      <ul role="list" aria-label={group.label} id={branchId} hidden={!open}>
+                        {open && modules}
+                      </ul>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </>

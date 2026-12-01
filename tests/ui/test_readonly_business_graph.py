@@ -1,6 +1,7 @@
 """An exported, single-file Studio graph works without an application server."""
 
 import base64
+from copy import deepcopy
 import gzip
 import json
 from pathlib import Path
@@ -92,6 +93,7 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
             page.get_by_role("navigation", name="知识库视图").get_by_role("button", name="关联图谱", exact=True).click()
             graph = page.get_by_role("region", name="关联图谱", exact=True)
             sidebar = graph.get_by_role("complementary", name="图谱模块")
+            expect(sidebar.locator(".offline-graph-menu-group")).to_have_count(0)
             sidebar.get_by_role("button", name=source["menu"]["label"], exact=True).click()
             expect(graph.get_by_role("heading", name="Example graph", exact=True)).to_be_visible()
             expect(page.get_by_role("button", name="scene normal", exact=True)).to_be_visible()
@@ -177,11 +179,60 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
             assert not online_requests
             assert not browser_errors
 
+            payload = re.search(rb'id="vks-payload"[^>]*>\s*([A-Za-z0-9+/=]+)\s*</script>', raw)
+            assert payload is not None
+            library_data = json.loads(gzip.decompress(base64.b64decode(payload.group(1))))
+            example = next(item for item in library_data["business_graphs"] if item["graph_key"] == "example")
+            group_a = {"key": "prepaid", "label": "预存管理", "order": 1}
+            group_b = {"key": "payment", "label": "收费管理", "order": 2}
+            ledger, later, legacy = (deepcopy(example) for _ in range(3))
+            example.update(menu_group=group_b, menu_order=0)
+            example["scenarios"][0]["label"] = "核对流水"
+            ledger.update(graph_key="prepaid-ledger", menu_group=group_a, menu_order=0, title="预存台账图谱")
+            ledger["menu"]["label"] = "预存台账"
+            later.update(graph_key="prepaid-history", menu_group=group_a, menu_order=1)
+            later["menu"]["label"] = "预存流水"
+            legacy.update(graph_key="legacy-example")
+            legacy["menu"]["label"] = "旧目录模块"
+            library_data["business_graphs"] = [example, later, legacy, ledger]
+            encoded = base64.b64encode(gzip.compress(json.dumps(library_data).encode()))
+            grouped_file = tmp_path / "grouped-export.html"
+            grouped_file.write_bytes(raw[:payload.start(1)] + encoded + raw[payload.end(1):])
+
+            page.goto(grouped_file.as_uri())
+            page.get_by_role("navigation", name="知识库视图").get_by_role("button", name="关联图谱", exact=True).click()
+            expect(graph.get_by_role("heading", name="预存台账图谱", exact=True)).to_be_visible()
+            assert sidebar.locator(".offline-graph-menu-group-toggle span").all_text_contents() == ["预存管理", "收费管理"]
+            first_group = sidebar.get_by_role("button", name="预存管理", exact=True)
+            second_group = sidebar.get_by_role("button", name="收费管理", exact=True)
+            expect(first_group).to_have_attribute("aria-expanded", "true")
+            expect(second_group).to_have_attribute("aria-expanded", "false")
+            assert first_group.locator(".offline-graph-menu-group-count").text_content() == "2"
+            assert sidebar.get_by_role("list", name="预存管理", exact=True).get_by_role("button").all_text_contents()[0].startswith("预存台账")
+            expect(sidebar.get_by_role("button", name="旧目录模块", exact=True)).to_be_visible()
+            first_group.press("Enter")
+            expect(first_group).to_have_attribute("aria-expanded", "false")
+            expect(sidebar.get_by_role("button", name="预存台账", exact=True)).to_have_count(0)
+            search = sidebar.get_by_role("searchbox", name="搜索菜单、模块或场景")
+            search.fill("预存管理")
+            expect(first_group).to_have_attribute("aria-expanded", "true")
+            expect(sidebar.get_by_role("button", name="预存流水", exact=True)).to_be_visible()
+            search.fill("")
+            expect(first_group).to_have_attribute("aria-expanded", "false")
+            search.fill("核对流水")
+            expect(second_group).to_have_attribute("aria-expanded", "true")
+            sidebar.get_by_role("button", name=example["menu"]["label"], exact=True).click()
+            expect(graph.get_by_role("heading", name="Example graph", exact=True)).to_be_visible()
+            page.go_back()
+            search.fill("")
+            expect(first_group).to_have_attribute("aria-expanded", "true")
+            expect(sidebar.get_by_role("button", name="预存台账", exact=True)).to_have_attribute("aria-current", "page")
+            assert not online_requests
+            assert not browser_errors
+
             if linked:
                 # Keep the real exported reader and graph while varying its frozen
                 # content. Displaying a remote Markdown image is not a preview action.
-                payload = re.search(rb'id="vks-payload"[^>]*>\s*([A-Za-z0-9+/=]+)\s*</script>', raw)
-                assert payload is not None
                 library_data = json.loads(gzip.decompress(base64.b64decode(payload.group(1))))
                 document = next(
                     item for item in library_data["documents"]

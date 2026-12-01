@@ -1,6 +1,8 @@
 """Click through graph generation and adoption with a simulated model provider."""
 
 import json
+import re
+from threading import Event
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
@@ -71,6 +73,7 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             ))
 
     calls = []
+    release_first_request = Event()
 
     def model(config, body):
         assert config.get("_chatgpt_plan") == ("fixture-profile" if codex else None)
@@ -78,6 +81,8 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
         request = json.loads(body["input"][1]["content"])
         assert request["menu_label"] == "收费项目"
         source = next(row for row in request["sources"] if "选择计费类别" in row["excerpt"])
+        if not calls:
+            assert release_first_request.wait(timeout=12), "Studio never released the first model response"
         calls.append(source["key"])
         evidence = [source["key"]]
         answer = {
@@ -128,7 +133,16 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             graph.get_by_role("button", name="AI 生成图谱", exact=True).click()
             dialog = page.get_by_role("dialog", name="AI 图谱生成")
             expect(dialog).to_be_visible()
-            dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
+            generate = dialog.get_by_role("button", name="生成图谱预览", exact=True)
+            generate.click()
+            pending = dialog.get_by_role("status").filter(has_text="完整结果生成后一次性显示")
+            expect(pending).to_be_visible()
+            expect(pending).to_contain_text(re.compile(r"已等待 [1-9][0-9]* 秒"))
+            expect(dialog.get_by_text("预计剩余", exact=False)).to_have_count(0)
+            expect(dialog.get_by_text("等待首项结果", exact=False)).to_have_count(0)
+            expect(generate).to_be_disabled()
+            release_first_request.set()
+            expect(pending).to_have_count(0)
             expect(dialog.get_by_text("填写名称及类别", exact=False)).to_be_visible()
             expect(dialog.get_by_text("收费项目怎样生效？", exact=False)).to_be_visible()
             assert f"release={saved['id']}" in dialog.get_by_role("link", name="收费项目", exact=False).get_attribute("href")
@@ -175,4 +189,5 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             expect(graph.get_by_role("heading", name="填写名称及类别", exact=True)).to_be_visible()
             assert len(calls) == 2
         finally:
+            release_first_request.set()
             browser.close()

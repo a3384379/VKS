@@ -8985,6 +8985,28 @@
             },
             "type": "array",
             "title": "Gaps"
+          },
+          "menu_group": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphMenuGroup"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "menu_order": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Menu Order"
           }
         },
         "additionalProperties": false,
@@ -9583,6 +9605,34 @@
           "page_ref"
         ],
         "title": "GraphMenu"
+      },
+      "GraphMenuGroup": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "order": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Order"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "order"
+        ],
+        "title": "GraphMenuGroup"
       },
       "GraphMenuInput": {
         "properties": {

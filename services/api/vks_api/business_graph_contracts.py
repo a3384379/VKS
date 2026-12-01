@@ -220,6 +220,12 @@ class GraphGapOverviewItem(GraphGapState):
     evidence: list[GraphEvidence]
 
 
+class GraphMenuGroup(GraphRecord):
+    key: GraphKey
+    label: GraphLabel
+    order: int = Field(ge=0)
+
+
 class GraphGapOverviewModule(GraphRecord):
     graph_key: GraphKey
     module_label: GraphLabel
@@ -229,6 +235,8 @@ class GraphGapOverviewModule(GraphRecord):
     release_no: GraphLabel | None = None
     scenarios: list[GraphScenarioSummary]
     gaps: list[GraphGapOverviewItem]
+    menu_group: GraphMenuGroup | None = None
+    menu_order: int | None = Field(default=None, ge=0)
 
 
 class GraphGapOverview(GraphRecord):

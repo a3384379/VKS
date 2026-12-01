@@ -233,8 +233,8 @@ export default function BusinessGraphGeneration({
           </button>
           {busy === "preview" && (
             <span role="status">
-              正在生成预览…
-              <TaskTiming timing={{ started_at: runningSince }} state="running" total={1} />
+              正在等待图谱预览，完整结果生成后一次性显示。
+              <TaskTiming timing={{ started_at: runningSince }} state="running" elapsedOnly />
             </span>
           )}
         </div>
