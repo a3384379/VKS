@@ -359,33 +359,28 @@ def test_persisted_explanation_expires_when_generation_contract_changes(assistan
     assert not repeated["cached"] and len(calls) == 2
 
 
-def test_chatgpt_plan_is_explicit_local_and_read_only(assistant, monkeypatch):
+def test_chatgpt_plan_selection_persists_and_is_local_and_read_only(assistant, monkeypatch, tmp_path):
+    from dataclasses import replace
     from types import SimpleNamespace
 
+    from fastapi import Request
     from fastapi.testclient import TestClient
     from vks_api import chatgpt_plan
-    from vks_connect.chatgpt_plan import responses_body
+    from vks_api.service import DomainError
+    from vks_connect.chatgpt_plan import PlanSession, responses_body
 
-    (web, service, _owner, pid, aid, grant, _package, section, _), body, _ = assistant
+    (web, service, _owner, pid, aid, grant, package, section, _), body, api_calls = assistant
     origin = "http://127.0.0.1:5193"
     service.studio_base_url = origin + "/"
     service.personal_mode = True
     monkeypatch.setenv("VKS_CHATGPT_LOCAL", "1")
     profile = {"profile_id": "authorized-profile", "connected": True, "account": "synthetic@example.test",
                "pending": False, "message": ""}
-    calls, settings = [], {}
+    calls = []
 
-    class Runtime:
-        def claim_studio(self, owner):
-            settings["studio-owner"] = {"owner": owner}
-            return True
-
-        def setting(self, key, value=None):
-            if value is not None:
-                settings[key] = value
-            return settings.get(key, {})
-
+    class Runtime(PlanSession):
         def begin(self):
+            self.login_started = True
             return {}
 
         def status(self):
@@ -403,9 +398,16 @@ def test_chatgpt_plan_is_explicit_local_and_read_only(assistant, monkeypatch):
             assert payload["input"][0]["role"] == "developer" and payload["store"] is False
             return response(section["entity_revision_id"])
 
-    runtime = Runtime()
+    runtime = Runtime(tmp_path)
     monkeypatch.setattr(chatgpt_plan, "runtime", lambda _: runtime)
-    monkeypatch.setattr(ai_gateway, "request_model", ai_gateway._request_model)
+    api_request = ai_gateway.request_model
+
+    def request_model(config, request):
+        if config.get("_chatgpt_plan"):
+            return ai_gateway._request_model(config, request)
+        return api_request(config, request)
+
+    monkeypatch.setattr(ai_gateway, "request_model", request_model)
     session, owner = service.login(service.bootstrap_token)
     client = TestClient(web.app, base_url=origin, client=("127.0.0.1", 43210))
     client.cookies.set("vks_session", session)
@@ -414,15 +416,59 @@ def test_chatgpt_plan_is_explicit_local_and_read_only(assistant, monkeypatch):
     monkeypatch.setattr(chatgpt_plan, "sys", SimpleNamespace(platform="linux"))
     unavailable = client.post(manage, json={"action": "connect"}, headers=headers)
     assert unavailable.status_code == 200 and unavailable.json()["data"] == {"available": False}
-    assert not settings
+    assert not runtime.root.exists()
     monkeypatch.setattr(chatgpt_plan, "sys", SimpleNamespace(platform="darwin"))
+    site_headers = {**headers, "X-VKS-Studio-Proxy": "sites"}
+    site_status = client.post(manage, json={"action": "status"}, headers=site_headers)
+    assert site_status.json()["data"]["available"] and not site_status.json()["data"]["can_connect"]
+    site_connect = client.post(manage, json={"action": "connect"}, headers=site_headers)
+    assert site_connect.status_code == 409 and site_connect.json()["error"]["code"] == "VKS_CHATGPT_LOCAL_LOGIN"
+    assert not getattr(runtime, "login_started", False)
     connected = client.post(manage, json={"action": "connect"}, headers=headers)
     assert connected.status_code == 200 and connected.json()["data"]["connected"], connected.text
+    assert connected.json()["data"]["can_connect"] and runtime.login_started
+    ask = {**body, "question": "What is the rule for Add?"}
+    plan_headers = {**headers, "X-VKS-Model-Access": "chatgpt-plan"}
+    key = chatgpt_plan.selection_key(service, owner, pid)
+    runtime.setting(key, {"profile_id": profile["profile_id"], "model": "synthetic-plan"})
+    legacy_default = client.post(root(pid) + "/questions", json=ask, headers=headers)
+    assert legacy_default.json()["data"]["model_id"] == "synthetic" and len(api_calls) == 1
+    legacy_opt_in = client.post(root(pid) + "/questions", json=ask, headers=plan_headers)
+    assert legacy_opt_in.json()["data"]["model_id"] == "synthetic-plan" and len(calls) == 1
+    calls.clear()
     enabled = client.post(manage, json={"action": "enable", "model": "synthetic-plan", "allow_external": True},
                           headers=headers)
     assert enabled.status_code == 200 and enabled.json()["data"]["enabled"], enabled.text
-    ask = {**body, "question": "What is the rule for Add?"}
-    plan_headers = {**headers, "X-VKS-Model-Access": "chatgpt-plan"}
+    assert enabled.json()["data"]["selected"]
+    switched = client.post(manage, json={"action": "disable"}, headers=headers).json()["data"]
+    assert switched["can_resume"] and not switched["selected"]
+    profile["profile_id"] = "other-profile"
+    different = client.post(manage, json={"action": "resume"}, headers=headers)
+    assert different.status_code == 409 and runtime.setting(key)["provider"] == chatgpt_plan.KEY_PROVIDER
+    profile["profile_id"] = "authorized-profile"
+    restored = client.post(manage, json={"action": "resume"}, headers=headers)
+    assert restored.status_code == 200 and restored.json()["data"]["enabled"]
+    runtime = Runtime(tmp_path)
+
+    def read_request(fetch_site="same-origin", host="127.0.0.1:5193"):
+        return Request({
+            "type": "http", "method": "GET", "scheme": "http", "path": "/",
+            "client": ("127.0.0.1", 43210),
+            "headers": [(b"host", host.encode()), (b"cookie", b"vks_session=test"),
+                        (b"sec-fetch-site", fetch_site.encode())],
+        })
+
+    with chatgpt_plan.studio_plan(service, read_request(), owner, pid, allow_read=True):
+        assert chatgpt_plan.current_selection(owner, pid)["model"] == "synthetic-plan"
+        assert chatgpt_plan.current_selection(replace(owner, id="another-actor"), pid) is None
+        assert chatgpt_plan.current_selection(owner, "another-project") is None
+    assert chatgpt_plan.current_selection(owner, pid) is None
+    with pytest.raises(DomainError, match="跨站点读取"):
+        with chatgpt_plan.studio_plan(service, read_request("cross-site"), owner, pid, allow_read=True):
+            pytest.fail("A cross-site request must not access the model selection")
+    with chatgpt_plan.studio_plan(service, read_request(host="outside.example.test"), owner, pid, allow_read=True):
+        assert chatgpt_plan.current_selection(owner, pid) is None
+
     denied = client.post(root(pid) + "/questions", json=ask,
                          headers={**plan_headers, "Origin": "http://example.test"})
     assert denied.status_code == 403 and not calls
@@ -430,17 +476,40 @@ def test_chatgpt_plan_is_explicit_local_and_read_only(assistant, monkeypatch):
         **_headers(grant, 0, "plan-denied"), "Origin": origin, "X-VKS-Model-Access": "chatgpt-plan",
     })
     assert denied.status_code == 403 and not calls
-    answer = client.post(root(pid) + "/questions", json=ask, headers=plan_headers)
+    answer = client.post(root(pid) + "/questions", json=ask, headers=site_headers)
     assert answer.status_code == 200, answer.text
     assert answer.json()["data"]["model_id"] == "synthetic-plan"
     assert answer.json()["data"]["sections"]
     streamed = client.post(root(pid) + "/conversation", json={**body, "question": "导出项目"},
-                           headers={**plan_headers, "Accept": "text/event-stream", "Idempotency-Key": "plan-chat"})
+                           headers={**headers, "Accept": "text/event-stream", "Idempotency-Key": "plan-chat"})
     assert "event: complete" in streamed.text and '"operations": []' in streamed.text, streamed.text
-    explain = client.post(root(pid) + "/explain", headers=plan_headers, json=body)
+    explain = client.post(root(pid) + "/explain", headers=headers, json=body)
     assert explain.status_code == 200 and explain.json()["data"]["model_id"] == "synthetic-plan", explain.text
     assert len(calls) == 3
     assert not web.get(root(pid) + "/bindings", params={"analysis_set_id": aid}, headers=_headers(grant, 0, "read")).json()["data"]
-    client.post(manage, json={"action": "disable"}, headers=headers)
+    profile["connected"] = False
+    expired = client.post(root(pid) + "/questions", json=ask, headers=headers)
+    assert expired.status_code == 409 and expired.json()["error"]["code"] == "VKS_CHATGPT_RECONNECT"
+    assert len(calls) == 3 and len(api_calls) == 1
+    status = client.post(manage, json={"action": "status"}, headers=headers).json()["data"]
+    assert status["selected"] and not status["enabled"] and status["model"] == "synthetic-plan"
+    bound = web.post(root(pid) + "/bindings", json=form(aid, package, section),
+                     headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], "batch-binding"))
+    assert bound.status_code == 200, bound.text
+    selection = current(web, pid, aid, grant)["selection_version"]
+    batch_headers = {**headers, "If-Match": str(selection), "Idempotency-Key": "batch-plan-test"}
+    binding = web.get(root(pid) + "/bindings", params={"analysis_set_id": aid},
+                      headers=_headers(grant, 0, "read")).json()["data"][0]
+    for route, payload in (
+        ("explanation-batches", {"analysis_set_id": aid, "binding_ids": [binding["id"]]}),
+        ("reassociate/batch-preview", {"analysis_set_id": aid, "items": [body]}),
+    ):
+        rejected = client.post(root(pid) + "/" + route, json=payload, headers=batch_headers)
+        assert rejected.status_code == 409, rejected.text
+        assert rejected.json()["error"]["code"] == "VKS_CHATGPT_BATCH_REQUIRES_API_KEY"
+    disabled = client.post(manage, json={"action": "disable"}, headers=headers).json()["data"]
+    assert not disabled["selected"] and not disabled["enabled"] and disabled["model"] == "synthetic-plan"
     refused = client.post(root(pid) + "/questions", json=ask, headers=plan_headers)
     assert refused.status_code == 409 and len(calls) == 3
+    default_again = client.post(root(pid) + "/questions", json=ask, headers=headers)
+    assert default_again.json()["data"]["model_id"] == "synthetic" and len(api_calls) == 2

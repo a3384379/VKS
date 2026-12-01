@@ -172,6 +172,12 @@ class PlanSession:
                 self.write(db, key, value)
             return self.read(db, key, {})
 
+    def merge_setting(self, key, values):
+        with self.database(write=True) as db:
+            merged = {**self.read(db, key, {}), **values}
+            self.write(db, key, merged)
+            return merged
+
     def claim_studio(self, owner):
         with self.database(write=True) as db:
             current = self.read(db, "studio-owner")

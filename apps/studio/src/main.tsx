@@ -39,7 +39,6 @@ import type {
 } from "./runtime";
 import "./style.css";
 import { AISettings } from "./AISettings";
-import { chatGPTPlanHeaders } from "./ChatGPTPlanSettings";
 import { Projects } from "./Projects";
 import { DocumentCache } from "./DocumentCache";
 import {
@@ -1661,7 +1660,7 @@ function Workspace({
           `${prefix}/${mode === "explain" ? "explain" : "assist"}`,
           {
             ...modelRequest,
-            headers: { ...modelRequest.headers, ...(mode === "explain" ? chatGPTPlanHeaders(route.project) : {}) },
+            headers: modelRequest.headers,
             signal: controller.signal,
           },
         );

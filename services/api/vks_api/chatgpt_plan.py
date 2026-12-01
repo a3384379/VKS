@@ -18,6 +18,8 @@ from vks_connect.chatgpt_plan import PlanError, PlanSession
 from vks_connect.config import is_loopback
 
 CURRENT_PLAN = ContextVar("vks_chatgpt_plan", default=None)
+PLAN_PROVIDER = "chatgpt-plan"
+KEY_PROVIDER = "api-key"
 
 
 @lru_cache(maxsize=2)
@@ -25,14 +27,17 @@ def runtime(root):
     return PlanSession(Path(root) if root else None)
 
 
-def local_session(service, request, actor):
+def local_session(service, request, actor, *, allow_read=False):
+    origin = request.headers.get("origin")
+    local_origin = (service.studio_base_url or "").rstrip("/")
+    read = allow_read and request.method == "GET"
     return (
         os.getenv("VKS_CHATGPT_LOCAL") == "1"
         and sys.platform in {"darwin", "win32"} and service.personal_mode
-        and actor.human and bool(actor.csrf_token)
+        and actor.human and bool(actor.csrf_token) and bool(request.cookies.get("vks_session"))
         and request.client and is_loopback(request.client.host)
-        and service.studio_base_url and is_loopback(urlsplit(service.studio_base_url).hostname or "")
-        and request.headers.get("origin") == service.studio_base_url.rstrip("/")
+        and is_loopback(request.url.hostname or "") and is_loopback(urlsplit(local_origin).hostname or "")
+        and (origin == local_origin or (read and origin is None))
     )
 
 
@@ -47,20 +52,59 @@ def domain_error(error):
     return DomainError(error.code, str(error), 409 if error.status == 401 else error.status)
 
 
-@contextmanager
-def studio_plan(service, request, actor, project):
-    if request.headers.get("x-vks-model-access") != "chatgpt-plan":
-        yield
-        return
-    if not local_session(service, request, actor):
-        raise DomainError("VKS_FORBIDDEN", "ChatGPT 订阅仅供本机 Studio 用户使用", 403)
-    with service.db() as db:
-        service.require(db, actor, project, "knowledge:read")
+def ready(selection, status):
+    return bool(selection.get("model") and status["connected"] and selection.get("profile_id") == status["profile_id"])
+
+
+def _local_setting(service, request, actor, project, *, allow_read=False):
+    if not local_session(service, request, actor, allow_read=allow_read):
+        return None, None, {}
     session = runtime(os.getenv("VKS_CONNECT_CONFIG_DIR"))
     key = selection_key(service, actor, project)
-    selection = session.setting(key)
-    status = session.status()
-    if not selection.get("model") or not status["connected"] or selection.get("profile_id") != status["profile_id"]:
+    return session, key, session.setting(key)
+
+
+def _owns_studio(session, service, actor):
+    return session.setting("studio-owner").get("owner") == selection_key(service, actor, "")
+
+
+def studio_plan_readiness(service, request, actor, project):
+    session, _, selection = _local_setting(service, request, actor, project)
+    if selection.get("provider") != PLAN_PROVIDER:
+        return False, False
+    with service.db() as db:
+        service.require(db, actor, project, "knowledge:read")
+    return True, _owns_studio(session, service, actor) and ready(selection, session.status())
+
+
+def require_api_key_batch(service, request, actor, project, label):
+    _, _, selection = _local_setting(service, request, actor, project)
+    if selection.get("provider") == PLAN_PROVIDER:
+        raise DomainError("VKS_CHATGPT_BATCH_REQUIRES_API_KEY", f"{label}使用 API Key，请先在 AI 设置切换", 409)
+
+
+@contextmanager
+def studio_plan(service, request, actor, project, *, allow_read=False):
+    legacy_request = request.headers.get("x-vks-model-access") == PLAN_PROVIDER
+    if allow_read and request.method == "GET" and request.headers.get("sec-fetch-site") == "cross-site":
+        raise DomainError("VKS_FORBIDDEN", "跨站点读取模型状态被拒绝", 403)
+    session, key, selection = _local_setting(service, request, actor, project, allow_read=allow_read)
+    if session is None:
+        if legacy_request:
+            raise DomainError("VKS_FORBIDDEN", "ChatGPT 订阅仅供本机 Studio 用户使用", 403)
+        yield
+        return
+    provider = selection.get("provider")
+    if not legacy_request and provider != PLAN_PROVIDER:
+        yield
+        return
+    with service.db() as db:
+        service.require(db, actor, project, "knowledge:read")
+    if (
+        provider == KEY_PROVIDER
+        or not _owns_studio(session, service, actor)
+        or not ready(selection, session.status())
+    ):
         raise DomainError("VKS_CHATGPT_RECONNECT", "请在 AI 设置选择并启用当前 ChatGPT 连接", 409)
     reset = CURRENT_PLAN.set((actor.id, project, selection, key))
     try:
@@ -75,8 +119,7 @@ def current_selection(actor, project):
         return None
     selection, key = context[2:]
     session = runtime(os.getenv("VKS_CONNECT_CONFIG_DIR"))
-    status = session.status()
-    if session.setting(key) != selection or not status["connected"] or status["profile_id"] != selection["profile_id"]:
+    if session.setting(key) != selection or not ready(selection, session.status()):
         raise DomainError("VKS_CHATGPT_RECONNECT", "ChatGPT 连接或项目设置已变化，请重新发起", 409)
     return selection
 
@@ -145,6 +188,9 @@ def install_chatgpt_plan(app, service, actor, envelope):
             return envelope(request, {"available": False})
         with service.db() as s:
             service.require(s, user, pid, "project:manage")
+        can_connect = request.headers.get("x-vks-studio-proxy") != "sites"
+        if form.action == "connect" and not can_connect:
+            raise DomainError("VKS_CHATGPT_LOCAL_LOGIN", "请在运行 Studio 的 Mac 上使用 ChatGPT 登录并完成授权", 409)
         session = runtime(os.getenv("VKS_CONNECT_CONFIG_DIR"))
         key = selection_key(service, user, pid)
         owner = selection_key(service, user, "")
@@ -157,15 +203,22 @@ def install_chatgpt_plan(app, service, actor, envelope):
                     raise DomainError("VKS_FORBIDDEN", "本机 Studio 已由另一个用户绑定 ChatGPT", 403)
                 session.begin()
             owns = session.setting("studio-owner").get("owner") == owner
-            if form.action in {"models", "enable", "disconnect"} and not owns:
+            if form.action in {"models", "enable", "resume", "disconnect"} and not owns:
                 raise DomainError("VKS_FORBIDDEN", "请先连接本机 ChatGPT", 403)
             if form.action == "disconnect":
                 session.disconnect()
             if form.action == "disable":
-                session.setting(key, {})
+                session.merge_setting(key, {"provider": KEY_PROVIDER})
             status = session.status() if owns else {
                 "connected": False, "account": "", "profile_id": "", "pending": False, "message": "",
             }
+            if form.action == "resume":
+                saved = session.setting(key)
+                if not ready(saved, status) or saved["model"] not in {
+                    model["id"] for model in session.models(status["profile_id"])
+                }:
+                    raise DomainError("VKS_CHATGPT_RECONNECT", "请重新选择模型并确认内容使用许可", 409)
+                session.merge_setting(key, {"provider": PLAN_PROVIDER})
             models = (
                 session.models(status["profile_id"])
                 if form.action in {"models", "enable"} and status["connected"] else []
@@ -173,20 +226,22 @@ def install_chatgpt_plan(app, service, actor, envelope):
             if form.action == "enable":
                 if not form.allow_external or form.model not in {m["id"] for m in models}:
                     raise DomainError("VKS_INVALID_INPUT", "请选择可用模型并允许发送本项目相关片段", 422)
-                session.setting(key, {"profile_id": status["profile_id"], "model": form.model})
+                session.setting(key, {"provider": PLAN_PROVIDER, "profile_id": status["profile_id"], "model": form.model})
         except PlanError as exc:
             raise domain_error(exc) from exc
         selection = session.setting(key)
-        active = owns and status["connected"] and selection.get("profile_id") == status["profile_id"]
+        selected = selection.get("provider") == PLAN_PROVIDER
+        can_resume = owns and ready(selection, status)
         return envelope(request, {
-            "available": True, "connected": status["connected"], "account": status["account"],
+            "available": True, "can_connect": can_connect, "connected": status["connected"], "account": status["account"],
             "pending": status["pending"], "message": status["message"],
-            "enabled": bool(active), "model": selection.get("model", "") if active else "", "models": models,
+            "selected": selected, "enabled": selected and can_resume, "can_resume": can_resume,
+            "model": selection.get("model", "") if owns else "", "models": models,
         })
 
 
 class PlanInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    action: Literal["status", "connect", "models", "enable", "disable", "disconnect"]
+    action: Literal["status", "connect", "models", "enable", "resume", "disable", "disconnect"]
     model: str = Field(default="", max_length=160)
     allow_external: bool = False
