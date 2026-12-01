@@ -317,12 +317,29 @@ def test_map_opens_exact_journey_revision_and_reads_symbol_without_entering_rela
             base = s["url"] + f"/#view=graph&project={s['pid']}&baseline=draft:{s['aid']}&entity="
             page.goto(base + target["journey_id"])
             expect(page.locator(".graph-detail h2").filter(has_text="导航B")).to_be_visible()
+            reads = []
+            page.on("request", lambda req: reads.append(req.url) if "/workspace?" in req.url else None)
             page.get_by_role("button", name="打开对象上下文", exact=True).click()
             expect(page.get_by_label("当前导览", exact=True)).to_be_visible()
             route = parameters(page)
             assert route["view"] == ["journeys"] and route["journey"] == [target["journey_id"]]
             assert route["journey_revision"] == [target["revision_id"]]
             assert route["baseline"] == ["draft:" + s["aid"]]
+
+            expected = s["url"] + f"/api/v1/projects/{s['pid']}/workspace?analysis_set_id={s['aid']}"
+            page.wait_for_load_state("networkidle")
+            assert reads == [expected]
+
+            # Explicit reauthorization and native back/forward are separate reads.
+            with page.expect_response(lambda response: response.url == expected):
+                page.evaluate("window.dispatchEvent(new Event('focus'))")
+            page.go_back()
+            expect(page.locator(".graph-detail .logical-key")).to_be_visible()
+            with page.expect_response(lambda response: response.url == expected):
+                page.go_forward()
+            expect(page.get_by_label("当前导览", exact=True)).to_be_visible()
+            page.wait_for_load_state("networkidle")
+            assert reads == [expected] * 3
 
             page.goto(base + symbol["entity_id"])
             expect(page.locator(".graph-detail .logical-key")).to_have_text(symbol["stable_key"])

@@ -375,6 +375,47 @@ def test_revoked_draft_is_hidden_while_new_workspace_authorizes(site):
             browser.close()
 
 
+def test_map_object_read_is_reauthorized_if_grant_changes_during_navigation(site):
+    service = site.service
+    _, owner = service.login(service.bootstrap_token)
+    key = "map-object-grant-change"
+    pid = service.create_project(owner, {"key": key, "name": key}, key)["id"]
+    aid = import_project(service, owner, pid, build_bundle(project=key), key)
+    username, password = "map-object-editor", "synthetic-map-object-password"
+    user = identity.create_user(service, owner, {"username": username, "password": password, "display_name": username})
+
+    def set_role(role):
+        service.set_member(owner, pid, {"user_id": user["id"], "role": role, "status": "active"},
+                           service.get_project(owner, pid)["row_version"])
+
+    set_role("editor")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 1080})
+            _open_project(page, site, pid, "graph", username=username, password=password, baseline="draft:" + aid)
+            page.get_by_label("查找并定位实体", exact=True).fill("收费项管理（合成）")
+            page.locator(".graph-search-results button").filter(has_text="charge.items").click()
+            expect(page.locator(".graph-detail .logical-key")).to_have_text("charge.items")
+            page.wait_for_load_state("networkidle")
+
+            def narrow_grant(route):
+                set_role("viewer")
+                route.continue_()
+
+            endpoint = f"/api/v1/projects/{pid}/workspace?analysis_set_id={aid}"
+            reads = []
+            page.on("response", lambda response: reads.append(response.status) if response.url.endswith(endpoint) else None)
+            page.route("**/api/v1/auth/session", narrow_grant, times=1)
+            page.get_by_role("button", name="打开对象上下文", exact=True).click()
+            expect(page.get_by_text("请求的知识版本已无法读取", exact=False)).to_be_visible()
+            expect(page.get_by_role("region", name="原型画布")).to_have_count(0)
+            assert len(reads) == 2 and reads[0] == 200 and reads[1] in (403, 404)
+            assert "baseline" not in parse_qs(page.url.split("#")[1])
+        finally:
+            browser.close()
+
+
 def test_prototype_menu_groups_persist_and_keep_exact_page_under_filter(site):
     service = site.service
     _, owner = service.login(service.bootstrap_token)
@@ -465,6 +506,8 @@ def test_knowledge_map_keeps_authorized_prototype_navigation_and_document_entry(
                         target = next(row for row in prototype_pages if row["stable_key"] == "charge.items")
                         assert location["ui_page"] == [target["id"]] and location["baseline"] == [baseline]
                         assert location["view"] == ["workbench"]
+                        page.wait_for_load_state("networkidle")
+                        assert len(full_reads) == 1 and full_reads[0].endswith("release_id=" + snapshot["id"])
                         page.go_back()
                         expect(page.locator(".graph-detail .logical-key")).to_have_text("charge.items")
                         nav.get_by_role("button", name="文档", exact=True).click()

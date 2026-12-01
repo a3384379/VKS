@@ -248,7 +248,17 @@ function workspaceHash(
   if (search) query.set("search", "1");
   return `#${query}`;
 }
+type NavigationWorkspace = {
+  workspace: Workspace;
+  grant: string;
+  baseline: string;
+  view: View;
+  entityId: string;
+  epoch: number;
+};
+
 export default function App() {
+  const navigationWorkspace = useRef<NavigationWorkspace | null>(null);
   const workspaceRequest = useRef(0);
   const loadedGrant = useRef("");
   const authenticatedActor = useRef<string | undefined>(undefined);
@@ -257,10 +267,12 @@ export default function App() {
   );
   const routeSync = useRef(new HashRouteSync(window.location.hash));
   const [routeEpoch, setRouteEpoch] = useState(0);
-  const beginUserRoute = useCallback(
-    () => setRouteEpoch(routeSync.current.user()),
-    [],
-  );
+  const beginUserRoute = useCallback(() => {
+    navigationWorkspace.current = null;
+    const epoch = routeSync.current.user();
+    setRouteEpoch(epoch);
+    return epoch;
+  }, []);
   const [session, setSession] = useState<Session | null>(null),
     [authError, setAuthError] = useState("");
   const [loadedProjects, setProjects] = useState<Project[]>([]),
@@ -657,155 +669,187 @@ export default function App() {
       })
       .catch((e) => setAuthError(e.message));
   }, [acceptSession, loadProjects]);
-  const refresh = useCallback(async () => {
-    if (!projectId || requestScopeRef.current !== requestScope) return;
-    const sequence = ++workspaceRequest.current;
-    const current = () =>
-      sequence === workspaceRequest.current &&
-      requestScopeRef.current === requestScope;
-    const query = new URLSearchParams();
-    if (baseline.startsWith("release:"))
-      query.set("release_id", baseline.slice(8));
-    if (baseline.startsWith("draft:"))
-      query.set("analysis_set_id", baseline.slice(6));
-    const currentSession = await api<Session>("/auth/session");
-    if (!current()) return;
-    const identityChanged = acceptSession(currentSession);
-    if (!currentSession.authenticated) {
-      setWorkspace(null);
-      return;
-    }
-    if (identityChanged)
-      void loadProjects().catch((error) => {
-        if (current()) setError(error.message);
-      });
-    let result: Workspace;
-    let retainedBaseline = "";
-    let fallbackBaseline = false;
-    const read = async (params = new URLSearchParams()) => {
-      if (!graphView)
-        return api<Workspace>(`/projects/${projectId}/workspace?${params}`);
-      const keys = new URLSearchParams(graphParams);
-      for (const [key, value] of params) keys.set(key, value);
-      return readMapWorkspace(projectId, keys, sequence);
-    };
-    try {
+  const refresh = useCallback(
+    async (navigation?: NavigationWorkspace) => {
+      if (!projectId || requestScopeRef.current !== requestScope) return;
+      const sequence = ++workspaceRequest.current;
+      const current = () =>
+        sequence === workspaceRequest.current &&
+        requestScopeRef.current === requestScope;
+      const query = new URLSearchParams();
+      if (baseline.startsWith("release:"))
+        query.set("release_id", baseline.slice(8));
+      if (baseline.startsWith("draft:"))
+        query.set("analysis_set_id", baseline.slice(6));
+      const currentSession = await api<Session>("/auth/session");
+      if (!current()) return;
+      const identityChanged = acceptSession(currentSession);
+      if (!currentSession.authenticated) {
+        setWorkspace(null);
+        return;
+      }
+      if (identityChanged)
+        void loadProjects().catch((error) => {
+          if (current()) setError(error.message);
+        });
+      // A product link or search result just fetched and validated this exact
+      // entity revision. Only its destination load can reuse the installed read.
+      if (
+        navigation &&
+        !identityChanged &&
+        navigation.workspace === workspaceRef.current &&
+        navigation.grant === workspaceGrant(currentSession, projectId) &&
+        routeSync.current.isCurrent(navigation.epoch, window.location.hash)
+      ) {
+        setError("");
+        return;
+      }
+      let result: Workspace;
+      let retainedBaseline = "";
+      let fallbackBaseline = false;
+      const read = async (params = new URLSearchParams()) => {
+        if (!graphView)
+          return api<Workspace>(`/projects/${projectId}/workspace?${params}`);
+        const keys = new URLSearchParams(graphParams);
+        for (const [key, value] of params) keys.set(key, value);
+        return readMapWorkspace(projectId, keys, sequence);
+      };
       try {
-        result = await read(query);
+        try {
+          result = await read(query);
+        } catch (error) {
+          if (!current()) return;
+          if (
+            !baseline ||
+            !(error instanceof ApiError) ||
+            ![403, 404].includes(error.status)
+          )
+            throw error;
+          result = await read();
+          fallbackBaseline = true;
+        }
+        if (!current()) return;
+        const visible = workspaceRef.current;
+        const editingBaseline = visible && workspaceBaseline(visible);
+        if (
+          !baseline &&
+          unsavedChanges.current &&
+          visible?.project.id === projectId &&
+          editingBaseline &&
+          workspaceBaseline(result) !== editingBaseline
+        ) {
+          // A moving default must not retarget an unsaved editor. Reauthorize
+          // its original fixed baseline instead of retaining stale visible data.
+          const fixed = new URLSearchParams(
+            editingBaseline.startsWith("release:")
+              ? { release_id: editingBaseline.slice(8) }
+              : { analysis_set_id: editingBaseline.slice(6) },
+          );
+          result = await read(fixed);
+          retainedBaseline = editingBaseline;
+        }
       } catch (error) {
         if (!current()) return;
         if (
-          !baseline ||
-          !(error instanceof ApiError) ||
-          ![403, 404].includes(error.status)
-        )
-          throw error;
-        result = await read();
-        fallbackBaseline = true;
-      }
-      if (!current()) return;
-      const visible = workspaceRef.current;
-      const editingBaseline = visible && workspaceBaseline(visible);
-      if (
-        !baseline &&
-        unsavedChanges.current &&
-        visible?.project.id === projectId &&
-        editingBaseline &&
-        workspaceBaseline(result) !== editingBaseline
-      ) {
-        // A moving default must not retarget an unsaved editor. Reauthorize
-        // its original fixed baseline instead of retaining stale visible data.
-        const fixed = new URLSearchParams(
-          editingBaseline.startsWith("release:")
-            ? { release_id: editingBaseline.slice(8) }
-            : { analysis_set_id: editingBaseline.slice(6) },
-        );
-        result = await read(fixed);
-        retainedBaseline = editingBaseline;
-      }
-    } catch (error) {
-      if (!current()) return;
-      if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
-        setWorkspace(null);
-        setUnsavedChanges(false);
-        setSelected("");
-        if (error.status === 401) {
-          acceptSession({ authenticated: false });
-        } else {
-          await loadProjects();
+          error instanceof ApiError &&
+          [401, 403, 404].includes(error.status)
+        ) {
+          setWorkspace(null);
+          setUnsavedChanges(false);
+          setSelected("");
+          if (error.status === 401) {
+            acceptSession({ authenticated: false });
+          } else {
+            await loadProjects();
+          }
         }
+        throw error;
       }
-      throw error;
-    }
-    if (!current()) return;
-    if (fallbackBaseline) {
-      setGraphEntry("");
-      setUnsavedChanges(false);
-      setSelectedId("");
-      setExplanation(emptyNavigation);
-      setJourney(emptyJourneyNavigation);
-      setModuleId("");
-      setBaseline(workspaceBaseline(result));
-      notify("请求的知识版本已无法读取，已打开当前可见版本。", "info");
-    }
-    if (openingProject.current === projectId || openingProject.current === "") {
-      openingProject.current = null;
-      const { location, unavailable } = projectEntry(result, currentSession);
-      if (location) {
+      if (!current()) return;
+      if (fallbackBaseline) {
+        setGraphEntry("");
+        setUnsavedChanges(false);
+        setSelectedId("");
+        setExplanation(emptyNavigation);
+        setJourney(emptyJourneyNavigation);
+        setModuleId("");
         setBaseline(workspaceBaseline(result));
-        setExplanation(location);
-        setSelectedId(location.actionId);
-        setView("workbench");
+        notify("请求的知识版本已无法读取，已打开当前可见版本。", "info");
       }
-      if (unavailable)
-        notify("上次的原型位置已不可用，已恢复当前可见入口。", "info");
-    }
-    if (retainedBaseline) {
-      setBaseline(retainedBaseline);
-      notify(
-        "默认基线已变化；当前未保存草稿仍固定在原知识基线，保存或还原后可再切换。",
-        "info",
+      if (
+        openingProject.current === projectId ||
+        openingProject.current === ""
+      ) {
+        openingProject.current = null;
+        const { location, unavailable } = projectEntry(result, currentSession);
+        if (location) {
+          setBaseline(workspaceBaseline(result));
+          setExplanation(location);
+          setSelectedId(location.actionId);
+          setView("workbench");
+        }
+        if (unavailable)
+          notify("上次的原型位置已不可用，已恢复当前可见入口。", "info");
+      }
+      if (retainedBaseline) {
+        setBaseline(retainedBaseline);
+        notify(
+          "默认基线已变化；当前未保存草稿仍固定在原知识基线，保存或还原后可再切换。",
+          "info",
+        );
+      }
+      setProjects((previous) =>
+        previous.some((p) => p.id === result.project.id)
+          ? previous
+          : [result.project, ...previous],
       );
-    }
-    setProjects((previous) =>
-      previous.some((p) => p.id === result.project.id)
-        ? previous
-        : [result.project, ...previous],
-    );
-    loadedGrant.current = workspaceGrant(currentSession, projectId);
-    setWorkspace({
-      ...result,
-      entities: result.entities || [],
-      relations: result.relations || [],
-      evidence: result.evidence || [],
-      documents: result.documents || [],
-      pages: result.pages || [],
-      actions: result.actions || [],
-      scenarios: result.scenarios || [],
-      sources: result.sources || [],
-      jobs: result.jobs || [],
-      audit_events: result.audit_events || [],
-      analysis_sets: result.analysis_sets || [],
-      releases: result.releases || [],
-      unknowns: result.unknowns || [],
-      stats: result.stats || {},
-      capabilities: result.capabilities || {},
-    });
-    setError("");
-  }, [
-    projectId,
-    baseline,
-    graphView,
-    graphParams,
-    requestScope,
-    acceptSession,
-    loadProjects,
-    notify,
-  ]);
+      loadedGrant.current = workspaceGrant(currentSession, projectId);
+      setWorkspace({
+        ...result,
+        entities: result.entities || [],
+        relations: result.relations || [],
+        evidence: result.evidence || [],
+        documents: result.documents || [],
+        pages: result.pages || [],
+        actions: result.actions || [],
+        scenarios: result.scenarios || [],
+        sources: result.sources || [],
+        jobs: result.jobs || [],
+        audit_events: result.audit_events || [],
+        analysis_sets: result.analysis_sets || [],
+        releases: result.releases || [],
+        unknowns: result.unknowns || [],
+        stats: result.stats || {},
+        capabilities: result.capabilities || {},
+      });
+      setError("");
+    },
+    [
+      projectId,
+      baseline,
+      graphView,
+      graphParams,
+      requestScope,
+      acceptSession,
+      loadProjects,
+      notify,
+    ],
+  );
   useEffect(() => {
     if (!session?.authenticated || !projectId) return;
     let active = true;
     const current = workspaceRef.current;
+    const navigation = navigationWorkspace.current;
+    navigationWorkspace.current = null;
+    const reusable =
+      navigation &&
+      navigation.workspace === current &&
+      navigation.view === view &&
+      navigation.entityId === selected &&
+      navigation.baseline === baseline &&
+      navigation.epoch === routeEpoch
+        ? navigation
+        : undefined;
     const samePinnedBaseline =
       current?.project.id === projectId &&
       !!baseline &&
@@ -814,7 +858,7 @@ export default function App() {
       setWorkspace(null);
       setLoading(true);
     }
-    void refresh()
+    void refresh(reusable)
       .catch((e) => {
         if (active) setError(e.message);
       })
@@ -935,6 +979,7 @@ export default function App() {
       }
       const epoch = routeSync.current.native(window.location.hash);
       if (epoch === null) return;
+      navigationWorkspace.current = null;
       openingProject.current = implicitProjectRoute(
         window.location.hash.slice(1),
       )
@@ -1090,8 +1135,9 @@ export default function App() {
           ? !scoped.pages.some((page) => page.id === entity.id)
           : entity.type === "scenario" &&
             !scoped.scenarios.some((scene) => scene.id === entity.id));
+    const destination = entityContextView(entity.type);
     let next: ExplanationNavigation | undefined;
-    if (entityContextView(entity.type) === "workbench") {
+    if (destination === "workbench") {
       try {
         next = resolveExplanation(
           outsideModule ? workspace : scoped,
@@ -1108,8 +1154,24 @@ export default function App() {
       }
     }
     openingProject.current = null;
-    beginUserRoute();
+    const epoch = beginUserRoute();
     loadedGrant.current = workspaceGrant(session, projectId);
+    if (
+      graphView &&
+      !workspace.map_context &&
+      destination !== "graph" &&
+      !!targetBaseline &&
+      matchesBaseline(workspace, targetBaseline)
+    ) {
+      navigationWorkspace.current = {
+        workspace,
+        grant: loadedGrant.current,
+        baseline: targetBaseline,
+        view: destination,
+        entityId: entity.id,
+        epoch,
+      };
+    }
     setWorkspace(workspace);
     setBaseline(targetBaseline);
     setSelectedId(entity.id);
@@ -1127,7 +1189,7 @@ export default function App() {
       explanationRef.current = next;
       setExplanation(next);
       setView("workbench");
-    } else setView(entityContextView(entity.type));
+    } else setView(destination);
     return true;
   }
   function chooseBaseline(value: string) {
