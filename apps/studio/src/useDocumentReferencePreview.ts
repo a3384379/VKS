@@ -134,7 +134,7 @@ export function useDocumentReferencePreview(
             return;
           }
           for (const item of page.items) {
-            if (!equalHref(item.raw_href, link.href)) continue;
+            if (!equalHref(item.href ?? item.raw_href, link.href)) continue;
             if (
               offset !== undefined &&
               item.source_range?.start_offset === offset

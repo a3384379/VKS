@@ -154,7 +154,7 @@ def root(s, pid, rid):
 
 
 def readable(service, s, actor, pid, row):
-    from .reading import chunks
+    from .reading import ReadingService, chunks
 
     members = row.metadata_json[ROOT].get("members", [])
     complete = service._can(s, actor, pid, "source:read") and service._can(s, actor, pid, "trace:read")
@@ -177,10 +177,33 @@ def readable(service, s, actor, pid, row):
             )
         result = found == set(members)
     else:
-        result = all(
-            (r := s.get(Revision, rid)) and r.project_id == pid and service._visible_revision(s, actor, pid, r)
-            for rid in members
-        )
+        result = True
+        reader = ReadingService(service)
+        allowed_artifacts = set()
+        for batch in chunks(set(members)):
+            owners = list(s.execute(
+                select(Revision.id, Revision.artifact_id, Entity.type)
+                .join(Entity, Entity.id == Revision.entity_id)
+                .where(Revision.id.in_(batch), Revision.project_id == pid, Entity.project_id == pid)
+            ))
+            if len(owners) != len(batch):
+                result = False
+                break
+            # For project-owned documents and chapters the current artifact
+            # accounts for every source/trace restriction. Scenarios and other
+            # types still run their own complete revision policy.
+            representatives = {
+                artifact: rid for rid, artifact, kind in owners
+                if kind in {"document", "section"} and artifact not in allowed_artifacts
+            }
+            required = list(representatives.values()) + [
+                rid for rid, _, kind in owners if kind not in {"document", "section"}
+            ]
+            if any(not service._visible_revision(s, actor, pid, revision)
+                   for revision in reader.revision_rows(s, required)):
+                result = False
+                break
+            allowed_artifacts.update(representatives)
     retained[cache_key] = result
     return result
 

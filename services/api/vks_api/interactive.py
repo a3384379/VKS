@@ -5,6 +5,7 @@ P0 stores the immutable DOM locator in an Action revision, using the same knowle
 and citation records as the raster editor. No private material is served statically.
 """
 
+from collections import defaultdict
 from contextlib import nullcontext
 from typing import Annotated
 from urllib.parse import quote
@@ -262,11 +263,18 @@ class InteractiveKnowledgeService:
         return [dict(package) for package in cache[key]]
 
     def _build_packages(self, s, actor, pid, choices, *, kind=None, package_id=None):
+        from .interactive_targets import selected_roots
         from .materials import COMPOSITION, ROOT, readable
         from .native_documents import complete_selection, package_documents
-        from .interactive_targets import selected_roots
 
         installed = selected_roots(self.service, s, pid, choices)
+        legacy_packages = select(Artifact).where(
+            Artifact.project_id == pid, Artifact.relative_path == "offline/original.html"
+        )
+        if package_id is not None:
+            legacy_packages = legacy_packages.where(Artifact.id == package_id)
+        if not installed and not s.scalar(select(legacy_packages.exists())):
+            return []
         projection = None if installed else self._package_scope(s, actor, pid, choices)
         fallback = None
         if not installed and projection is None:
@@ -312,11 +320,7 @@ class InteractiveKnowledgeService:
             else {s.get(Artifact, r.artifact_id).snapshot_id for _, r in fallback or [] if r.artifact_id}
         )
         rows = []
-        for art in s.scalars(
-            select(Artifact).where(Artifact.project_id == pid, Artifact.relative_path == "offline/original.html")
-        ):
-            if package_id is not None and art.id != package_id:
-                continue
+        for art in s.scalars(legacy_packages):
             if art.snapshot_id not in snapshots:
                 continue
             snapshot = s.get(SourceSnapshot, art.snapshot_id)
@@ -417,41 +421,25 @@ class InteractiveKnowledgeService:
             else:
                 legacy.add((revision.artifact_id, entity.stable_key))
         chapters = []
-        for batch in chunks(choices.values()):
-            rows = list(
-                s.scalars(
-                    select(Revision)
-                    .join(Entity, Entity.id == Revision.entity_id)
-                    .where(
-                        Revision.id.in_(batch),
-                        Revision.project_id == pid,
-                        Entity.project_id == pid,
-                        Entity.type == "section",
-                    )
-                    .options(
-                        load_only(
-                            Revision.id,
-                            Revision.entity_id,
-                            Revision.project_id,
-                            Revision.artifact_id,
-                            Revision.metadata_json,
-                            Revision.content_sha256,
-                        )
-                    )
-                )
+        readable_artifacts = {}
+        candidates = choices.values() if legacy else mapped.keys()
+        for batch in chunks(candidates):
+            query = (
+                select(Revision.id, Revision.entity_id, Revision.artifact_id, Revision.content_sha256,
+                       Revision.metadata_json["document_key"].as_string())
+                .join(Entity, Entity.id == Revision.entity_id)
+                .where(Revision.id.in_(batch), Revision.project_id == pid,
+                       Entity.project_id == pid, Entity.type == "section")
             )
-            self.reader.reading.preload(s, rows)
-            for row in rows:
-                membership = (row.artifact_id, row.metadata_json.get("document_key"))
-                if (
-                    choices.get(row.entity_id) != row.id
-                    or membership not in mapped.get(row.id, set()) | legacy
-                    or not self.service._visible_revision(s, actor, pid, row)
-                ):
-                    continue
-                # _visible_revision retains the existing complete-reader fast path
-                # while still checking entity/artifact ownership for every chapter.
-                chapters.append((row.id, row.content_sha256))
+            rows = list(s.execute(query))
+            representatives = {art: rid for rid, _, art, _, _ in rows if art not in readable_artifacts}
+            for row in self.reader.reading.revision_rows(s, representatives.values()):
+                readable_artifacts[row.artifact_id] = self.service._visible_revision(s, actor, pid, row)
+            for rid, eid, artifact, digest, document_key in rows:
+                membership = (artifact, document_key)
+                if (choices.get(eid) == rid and (membership in legacy or membership in mapped.get(rid, ()))
+                        and readable_artifacts[artifact]):
+                    chapters.append((rid, digest))
         return sha(
             canonical(
                 {
@@ -607,7 +595,7 @@ class InteractiveKnowledgeService:
                 return [self.service.relation_dto(edge)
                         for edge in sorted(edges.values(), key=Relation.citation_order)]
         if release:
-            relations = [r for r in self.service._relations(s, analysis, release) if r["relation_type"] in kinds]
+            relations = self.reader.reading.index(s, release).binding_edges
             if action_ids is not None:
                 points = {
                     r["to_revision_id"]
@@ -615,7 +603,7 @@ class InteractiveKnowledgeService:
                     if r["relation_type"] == "has_business_point" and r["from_revision_id"] in action_ids
                 }
                 relations = [r for r in relations if r["from_revision_id"] in action_ids | points]
-            return relations
+            return [dict(row, evidence_ids=list(row["evidence_ids"])) for row in relations]
         query = select(Relation).where(Relation.analysis_set_id == analysis.id, Relation.relation_type.in_(kinds))
         if action_ids is not None:
             points = select(Relation.to_revision_id).where(
@@ -658,8 +646,12 @@ class InteractiveKnowledgeService:
             return self._project_bindings(s, actor, pid, choices, relations)
 
     def _project_bindings(self, s, actor, pid, choices, relations):
-        from .reading import chunks
+        from .reading import chunks, preload_relation_policies
 
+        if not any(edge["relation_type"] == "has_business_point" for edge in relations):
+            return []
+        source_allowed, trace_allowed = self.reader.reading.permissions(s, actor, pid)
+        preload_relation_policies(s, rows=relations, source_allowed=source_allowed, trace_allowed=trace_allowed)
         relation_ids = {rid for edge in relations for rid in (edge["from_revision_id"], edge["to_revision_id"])}
         rows = {r.id: (e, r) for e, r in self._rows(s, actor, pid, choices, revision_ids=relation_ids)}
         document_keys = {r.metadata_json.get("document_key") for e, r in rows.values() if e.type == "section"}
@@ -673,7 +665,7 @@ class InteractiveKnowledgeService:
             evidence.extend(s.scalars(select(Evidence).where(Evidence.id.in_(batch))))
         retained.update({(Evidence, row.id): row for row in evidence})
         self.reader.reading.preload(s, evidence=evidence)
-        full_access = self.service._can(s, actor, pid, "source:read") and self.service._can(s, actor, pid, "trace:read")
+        full_access = source_allowed and trace_allowed
 
         def evidence_visible(eid):
             row = s.get(Evidence, eid)
@@ -710,9 +702,8 @@ class InteractiveKnowledgeService:
         for edge in visible:
             if edge["relation_type"] == "supported_by_section" and not edge["excluded"]:
                 section_edges.setdefault(edge["from_revision_id"], []).append(edge)
-        documents = self._citation_documents(
-            s, rows, {edge["to_revision_id"] for edges in section_edges.values() for edge in edges}
-        )
+        cited = {edge["to_revision_id"] for edges in section_edges.values() for edge in edges}
+        documents = self._citation_documents(s, rows.values(), (rows[rid][1] for rid in cited if rid in rows))
         out = []
         for edge in visible:
             action = rows[edge["from_revision_id"]][1]
@@ -758,14 +749,17 @@ class InteractiveKnowledgeService:
             )
         return out
 
-    def _citation_documents(self, s, rows, section_ids):
-        by_key = {r.metadata_json.get("document_key") for _, r in rows.values() if r.id in section_ids}
+    def _citation_documents(self, s, candidates, sections):
+        by_key = defaultdict(set)
+        for chapter in sections:
+            by_key[chapter.metadata_json.get("document_key")].add(chapter.id)
+        documents = [(e, r) for e, r in candidates if e.type == "document" and e.stable_key in by_key]
+        if len(documents) > 1:
+            self.documents.prefetch_section_members(s, documents)
         result = {}
-        for entity, document in rows.values():
-            if entity.type != "document" or entity.stable_key not in by_key:
-                continue
+        for entity, document in documents:
             try:
-                members = self.documents.section_members(s, entity, document, section_ids)
+                members = self.documents.section_members(s, entity, document, by_key[entity.stable_key])
             except DomainError:
                 continue
             for rid in members:
@@ -792,8 +786,6 @@ class InteractiveKnowledgeService:
         return ids
 
     def _selected_citation_documents(self, s, actor, pid, choices, sections):
-        from .reading import chunks
-
         keys = {row.metadata_json.get("document_key") for row in sections}
         ids = self._document_selections(s, pid, choices, keys)
         cache = s.info.setdefault("vks_citation_document_rows", {})
@@ -804,8 +796,7 @@ class InteractiveKnowledgeService:
             documents = {r.id: (e, r) for e, r in self._rows(s, actor, pid, choices, revision_ids=ids)}
             if scoped:
                 cache[key] = documents
-        rows = {**documents, **{r.id: (s.get(Entity, r.entity_id), r) for r in sections}}
-        return self._citation_documents(s, rows, {r.id for r in sections})
+        return self._citation_documents(s, documents.values(), sections)
 
     def save(self, actor, pid, form, expected, key, *, generation=None, validate=None):
         service = self.service

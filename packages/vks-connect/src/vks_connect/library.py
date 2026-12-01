@@ -92,6 +92,7 @@ class Document:
     markdown: str | None
     partial: bool
     section_ids: list[str]
+    path: str
 
 
 class Library:
@@ -141,7 +142,8 @@ class Library:
             if did is not None:
                 markdown = document.get("markdown")
                 self.documents[did] = Document(
-                    title, markdown if isinstance(markdown, str) else None, document.get("partial") is True, section_ids
+                    title, markdown if isinstance(markdown, str) else None, document.get("partial") is True, section_ids,
+                    document["path"] if isinstance(document.get("path"), str) else "",
                 )
         self.bindings = {}
         self.section_bindings = defaultdict(list)

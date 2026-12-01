@@ -641,9 +641,29 @@
                 "title": "Excluded",
                 "type": "boolean"
               },
+              "target_kind": {
+                "enum": [
+                  "document",
+                  "section"
+                ],
+                "title": "Target Kind",
+                "type": "string"
+              },
               "raw_href": {
                 "title": "Raw Href",
                 "type": "string"
+              },
+              "href": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Href"
               },
               "role": {
                 "anyOf": [
@@ -819,6 +839,7 @@
               "resolution_status",
               "content_status",
               "excluded",
+              "target_kind",
               "raw_href"
             ],
             "title": "ReferenceItem",
@@ -1732,9 +1753,29 @@
                 "title": "Excluded",
                 "type": "boolean"
               },
+              "target_kind": {
+                "enum": [
+                  "document",
+                  "section"
+                ],
+                "title": "Target Kind",
+                "type": "string"
+              },
               "raw_href": {
                 "title": "Raw Href",
                 "type": "string"
+              },
+              "href": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Href"
               },
               "role": {
                 "anyOf": [
@@ -1910,6 +1951,7 @@
               "resolution_status",
               "content_status",
               "excluded",
+              "target_kind",
               "raw_href"
             ],
             "title": "ReferenceItem",

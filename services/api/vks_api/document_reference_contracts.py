@@ -242,7 +242,9 @@ class ReferenceItem(BaseModel):
     resolution_status: ResolutionStatus
     content_status: ContentStatus
     excluded: bool
+    target_kind: Literal["document", "section"]
     raw_href: str
+    href: str | None = None
     role: Literal["content", "navigation"] | None = None
     origin: Literal["markdown", "html", "explicit_binding"] | None = None
     binding_origin: Literal["inferred", "explicit"] | None = None

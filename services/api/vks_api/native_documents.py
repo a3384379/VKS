@@ -30,8 +30,8 @@ def complete_selection(service, s, actor, pid, choices, documents):
 
     documents = set(documents)
     full_access = service._can(s, actor, pid, "source:read") and service._can(s, actor, pid, "trace:read")
-    if full_access and s.info.get("vks_read_only"):
-        projected = _complete_mapped_selection(s, pid, choices, documents)
+    if s.info.get("vks_read_only"):
+        projected = _complete_mapped_selection(service, s, actor, pid, choices, documents, full_access)
         if projected is not None:
             return projected
     retained = s.info.setdefault("vks_prefetched", {})
@@ -86,14 +86,14 @@ def complete_selection(service, s, actor, pid, choices, documents):
     return True
 
 
-def _complete_mapped_selection(s, pid, choices, document_ids):
+def _complete_mapped_selection(service, s, actor, pid, choices, document_ids, full_access):
     """Validate mapped ownership without loading names, bodies or ORM instances.
 
     None delegates legacy documents to the authoritative frozen/AST resolver.
-    The caller has already checked both source and trace capability for this
-    read snapshot; restricted readers continue through revision policy checks.
+    Documents and their chapters share an artifact after the ownership checks
+    below. Its current source/trace policy applies to all of those rows.
     """
-    from .reading import chunks
+    from .reading import ReadingService, chunks
 
     documents = {}
     ids = [choices.get(eid) for eid in document_ids]
@@ -137,6 +137,13 @@ def _complete_mapped_selection(s, pid, choices, document_ids):
         ):
             return False
         members.update(mapping)
+    if not full_access:
+        representatives = {row[3]: row[0] for row in documents.values()}
+        revisions = ReadingService(service).revision_rows(s, representatives.values())
+        if len(revisions) != len(representatives) or any(
+            not service._visible_revision(s, actor, pid, revision) for revision in revisions
+        ):
+            return False
     chapters = {}
     for batch in chunks(members):
         query = (

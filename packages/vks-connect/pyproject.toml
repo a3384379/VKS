@@ -8,6 +8,9 @@ version = "4.0.0rc1"
 description = "VKS version-pinned requirements MCP connector"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+  "beautifulsoup4>=4.13,<5",
+  "markdown-it-py>=3,<5",
+  "mdit-py-plugins>=0.7,<0.8",
   "httpx>=0.28,<1",
   "jsonschema>=4.23,<5",
   "mcp>=1.30,<2",

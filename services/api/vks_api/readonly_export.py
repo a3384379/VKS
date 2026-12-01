@@ -21,6 +21,8 @@ from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
 from sqlalchemy import select
 
+from packages.analyzers.document_references import SourceOccurrences
+
 from .connector_source import ROOT
 from .documents import DocumentService
 from .exports import allow_artifact, canonical, digest, document_export_choices, read_original
@@ -83,6 +85,8 @@ def capabilities(service, s, actor, job):
 
 def project_references(extension, documents, rows):
     """Reduce an actor-visible frozen index to the exact material in this export."""
+    from .document_references import project_unavailable_source
+
     documents = {doc["id"]: doc for doc in documents}
     sections = {section["id"]: section for doc in documents.values() for section in doc["sections"]}
     warnings = {
@@ -90,7 +94,7 @@ def project_references(extension, documents, rows):
         for warning in extension["warnings"]
         if warning["source_document_revision_id"] in documents or warning["source_document_revision_id"] is None
     }
-    hashes, offsets = {}, {}
+    hashes, offsets, source_links = {}, {}, {}
 
     def content_hash(rid, content):
         if rid not in hashes:
@@ -143,7 +147,13 @@ def project_references(extension, documents, rows):
             continue
         original_range = row["source_range"]
         position = remap(did, doc, sid, original_range) if original_range is not None else None
-        if doc["partial"] and sid is None and position is None:
+        if doc["partial"] and original_range is not None and position is not None:
+            if did not in source_links:
+                source_links[did] = SourceOccurrences(doc["markdown"], doc.get("path") or "")
+            if not source_links[did].take(row, position):
+                # A reference definition or other parsing context may be outside the visible sections.
+                position = None
+        if doc["partial"] and position is None and (sid is None or original_range is not None):
             mark_partial(did)
             continue  # No proof the declaration was included in the projection.
         if position is None and row["origin"] != "explicit_binding":
@@ -160,7 +170,7 @@ def project_references(extension, documents, rows):
                        content_status="unknown", basis_target_content_sha256=None)
         elif row["resolution_status"] != "resolved":
             row["basis_target_content_sha256"] = None
-        references.append(row)
+        references.append(project_unavailable_source(row))
 
     if len(references) > 200000:
         raise DomainError("VKS_BUDGET_EXCEEDED", "成品库引用数量超出限制，请缩小导出范围", 422)

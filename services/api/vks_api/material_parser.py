@@ -1,16 +1,19 @@
 """Data-only readers for installable prototype and documentation packages."""
 
 import json
+import re
 from collections import Counter
-from html import escape
-from io import BytesIO
 from hashlib import sha256
+from html import escape, unescape
+from io import BytesIO
 from pathlib import PurePosixPath
+from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
 from bs4 import BeautifulSoup
 from markdownify import MarkdownConverter
 
+from packages.analyzers.document_references import html_attribute_value, html_href_span
 from packages.analyzers.offline_prototype import PROTOTYPE, _inflate, _scripts, offline_bundle
 from packages.analyzers.vks_ingest import BundleError, safe_path
 
@@ -157,7 +160,8 @@ def inventory_report(html, route="/", frame_path=None):
 
 
 def html_markdown(raw, name, reference_metadata=None):
-    soup = BeautifulSoup(text(raw), "html.parser")
+    source = text(raw)
+    soup = BeautifulSoup(source, "html.parser")
     for node in soup(["script", "style", "noscript", "iframe", "object", "embed", "template"]):
         node.decompose()
     root = soup.body or soup
@@ -166,7 +170,6 @@ def html_markdown(raw, name, reference_metadata=None):
         heading_order = {id(heading): index for index, heading in enumerate(headings)}
         anchors = {}
         last_heading = None
-        links = []
         for node in root.descendants:
             if not getattr(node, "name", None):
                 continue
@@ -176,15 +179,16 @@ def html_markdown(raw, name, reference_metadata=None):
                 next_node = node.find_next_sibling()
                 # HTML exporters commonly place an empty named anchor followed
                 # immediately by a heading instead of giving that heading an ID.
-                ordinal = heading_order.get(id(next_node), last_heading) if node.name == "a" and not node.get_text(strip=True) else last_heading
+                ordinal = (
+                    heading_order.get(id(next_node), last_heading)
+                    if node.name == "a" and not node.get_text(strip=True)
+                    else last_heading
+                )
                 anchors.setdefault(alias, []).append(ordinal)
-            if node.name == "a" and node.get("href") and node.get_text(strip=True):
-                links.append({
-                    "href": node["href"],
-                    "role": "navigation" if node.find_parent("nav") else "content",
-                })
         reference_metadata.update(
-            original_source_sha256=sha256(raw).hexdigest(), anchors=anchors, links=links,
+            original_source_sha256=sha256(raw).hexdigest(),
+            anchors=anchors,
+            links=[],
             heading_count=len(headings),
         )
 
@@ -194,20 +198,52 @@ def html_markdown(raw, name, reference_metadata=None):
             (value.removeprefix("language-") for value in code.get("class", []) if value.startswith("language-")), ""
         )
 
-    # Parse as data. Preserve structure without executing source HTML/scripts.
-    return (
-        MarkdownConverter(
-            heading_style="ATX",
-            bullets="-",
-            code_language_callback=language,
-            keep_inline_images_in=["td", "th", "h1", "h2", "h3", "h4", "h5", "h6"],
-            table_infer_header=True,
-            bs4_options="html.parser",
-        )
-        .convert_soup(root)
-        .strip()
-        or f"# {name}"
-    )
+    options = {
+        "heading_style": "ATX",
+        "bullets": "-",
+        "code_language_callback": language,
+        "keep_inline_images_in": ["td", "th", "h1", "h2", "h3", "h4", "h5", "h6"],
+        "table_infer_header": True,
+        "bs4_options": "html.parser",
+    }
+    markdown = MarkdownConverter(**options).convert_soup(root).strip() or f"# {name}"
+    if reference_metadata is not None and root.find("a", href=True):
+        # Trace the actual converter output. An href shared by a skipped code
+        # sample, literal Markdown or another <a> cannot identify an occurrence.
+        marker = "VKS" + uuid4().hex + "X"
+        links = []
+        line_starts = [0, *(m.end() for m in re.finditer("\n", source))]
+
+        class TracedConverter(MarkdownConverter):
+            def convert_a(self, el, text, parent_tags):
+                rendered = super().convert_a(el, text, parent_tags)
+                if el.get("href") and "_noformat" not in parent_tags and rendered.lstrip().startswith("["):
+                    offset = len(rendered) - len(rendered.lstrip())
+                    token = marker + str(len(links)) + "X"
+                    link = {"href": el["href"], "role": "navigation" if el.find_parent("nav") else "content"}
+                    if el.sourceline and el.sourcepos is not None:
+                        span = html_href_span(source, line_starts[el.sourceline - 1] + el.sourcepos)
+                        if span and unescape(raw_href := source[span[0] : span[1]]) == el["href"]:
+                            # Unicode offsets in the UTF-8-sig-decoded original HTML.
+                            link.update(
+                                raw_href=raw_href,
+                                href=html_attribute_value(raw_href),
+                                converted_href=el["href"],
+                                original_href_range=list(span),
+                            )
+                    links.append(link)
+                    return rendered[:offset] + token + rendered[offset:]
+                return rendered
+
+        traced = TracedConverter(**options).convert_soup(root).strip()
+        pattern = re.compile(marker + r"(\d+)X")
+        if pattern.sub("", traced) == markdown and marker not in markdown:
+            skipped = 0
+            for match in pattern.finditer(traced):
+                start = match.start() - skipped
+                reference_metadata["links"].append(dict(links[int(match[1])], start_offset=start))
+                skipped += len(match[0])
+    return markdown
 
 
 def zip_files(raw, budget=None):

@@ -1170,9 +1170,28 @@
             "type": "boolean",
             "title": "Excluded"
           },
+          "target_kind": {
+            "type": "string",
+            "enum": [
+              "document",
+              "section"
+            ],
+            "title": "Target Kind"
+          },
           "raw_href": {
             "type": "string",
             "title": "Raw Href"
+          },
+          "href": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Href"
           },
           "role": {
             "anyOf": [
@@ -1337,6 +1356,7 @@
           "resolution_status",
           "content_status",
           "excluded",
+          "target_kind",
           "raw_href"
         ],
         "title": "ReferenceItem"

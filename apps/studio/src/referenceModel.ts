@@ -95,6 +95,7 @@ export type DocumentReference = {
   binding_origin?: "explicit" | "inferred" | null;
   basis_target_content_sha256?: string | null;
   raw_href: string;
+  href?: string;
   link_text?: string;
   excerpt?: string;
   occurrence?: SourceRange | null;
@@ -164,6 +165,7 @@ export function referenceLocation(
       section_path: item.source_section_path,
     };
   if (
+    item.excluded ||
     item.resolution_status !== "resolved" ||
     !item.target_document_revision_id
   )

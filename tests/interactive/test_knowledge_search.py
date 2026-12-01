@@ -580,3 +580,45 @@ async def test_sdk_reads_enhanced_search_without_edit_or_export_scope(corpus, tr
             hit = public["data"][0]
             assert hit["locator"]["document_revision_id"] == hit["document_revision_id"]
             assert "逐笔确认" in hit["excerpt"]
+
+
+def test_saved_search_batches_artifact_access_and_document_membership(materials):
+    from sqlalchemy import event
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    corpus_size = 32
+    archive = zip_docs(
+        (f"rule-{i}.md", f"# Rule {i}\n\nkeyword{i:02d} [next](rule-{(i + 1) % corpus_size}.md)".encode())
+        for i in range(corpus_size)
+    )
+    package = test_materials.stage(service, owner, manager, pid, aid, "documents", archive, filename="rules.zip")
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    saved = manager.checkpoint(owner, pid, aid, "Rules", uid())
+    token = service.create_token(owner, pid, {"name": "rules reader", "scopes": ["knowledge:read"]})["token"]
+    per_artifact = per_document = 0
+
+    def count_individual_reads(_conn, _cursor, statement, _params, _context, _many):
+        nonlocal per_artifact, per_document
+        sql = " ".join(statement.lower().split())
+        per_artifact += int("from artifact where artifact.id = " in sql)
+        per_document += int("count(distinct(entity_revision.entity_id))" in sql and "json_each" in sql)
+
+    event.listen(service.engine, "before_cursor_execute", count_individual_reads)
+    try:
+        catalog = web.get(
+            f"/api/v3/projects/{pid}/interactive/catalog", params={"release_id": saved["id"]},
+            headers={"Authorization": "Bearer " + token},
+        )
+        assert catalog.status_code == 200 and len(catalog.json()["data"]["documents"]) == corpus_size
+        response = web.post(
+            f"/api/v1/projects/{pid}/search",
+            json={"release_id": saved["id"], "query": "keyword00", "kinds": ["section"],
+                  "retrieval_mode": "keyword", "include_references": True},
+            headers={"Authorization": "Bearer " + token},
+        )
+    finally:
+        event.remove(service.engine, "before_cursor_execute", count_individual_reads)
+    assert response.status_code == 200, response.text
+    assert response.json()["data"][0]["entity"]["name"] == "Rule 0"
+    assert per_artifact < corpus_size and per_document < corpus_size

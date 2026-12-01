@@ -167,6 +167,14 @@ def test_native_handbook_home_controls_fake_ai_storage_reader_switch_and_exact_l
             expect(page).to_have_url(re.compile(r"(?:[#&])section=" + re.escape(exact["revision_id"]) + r"(?:&|$)"))
             expect(page.locator(".document-reader")).to_have_count(0)
             expect(page.locator(".document-library .markdown")).to_have_count(0)
+            refs_toggle = page.get_by_role("button", name="文档引用", exact=True)
+            refs_toggle.click()
+            panel = page.get_by_role("complementary", name="文档引用")
+            panel.get_by_role("button", name="被引用", exact=True).click()
+            expect(panel.get_by_role("listitem")).to_contain_text("Original entry home")
+            page.keyboard.press("Escape")
+            expect(refs_toggle).to_be_focused()
+            expect(source.locator("#exact-rule")).to_be_in_viewport()
             page.get_by_role("button", name="返回文档", exact=True).click()
             expect(page.locator(".document-reader .chapter-selected")).to_have_attribute(
                 "id", "section-" + exact["revision_id"]

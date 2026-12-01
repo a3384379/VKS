@@ -3,12 +3,19 @@
 import re
 import unicodedata
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
+from hashlib import sha256
+from html import unescape
+from html.entities import html5
+from html.parser import HTMLParser
 from pathlib import PurePosixPath
+from types import SimpleNamespace
 from urllib.parse import unquote
 
 from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
+from mdit_py_plugins.footnote import footnote_plugin
+from markdown_it.helpers import parseLinkDestination
 from markdown_it.rules_inline import link
 from markdown_it.rules_inline.html_inline import html_inline
 
@@ -21,6 +28,19 @@ MAX_REFERENCE_HREF_CHARS = 4096
 
 def valid_reference_id(value):
     return isinstance(value, str) and re.fullmatch(REFERENCE_ID_PATTERN, value) is not None
+
+
+def valid_binding(binding, basis):
+    if "status" in binding:
+        return (
+            set(binding) == {"status", "target_kind"}
+            and binding["status"] in ("unavailable", "out_of_scope")
+            and binding["target_kind"] in ("document", "section")
+            and basis is None
+        )
+    return isinstance(binding.get("document_key"), str) and (
+        binding.get("section_key") is None or isinstance(binding["section_key"], str)
+    )
 
 
 def _record_link(state, silent):
@@ -46,6 +66,7 @@ def source_range(start, end):
 
 class SourceLines:
     def __init__(self, markdown):
+        self.source = markdown
         self.lines = []
         self.offsets = []
         start = 0
@@ -163,14 +184,203 @@ def heading_aliases(heading):
     return {normalized, "-".join(slug.split())} - {""}
 
 
+class _Destination(str):
+    """Carry the spelling read by CommonMark through inline and reference rules."""
+
+    def __new__(cls, decoded, raw):
+        value = super().__new__(cls, decoded)
+        value.raw = raw
+        return value
+
+
+def _destination(source, pos, maximum):
+    result = parseLinkDestination(source, pos, maximum)
+    if result.ok:
+        raw = source[pos : result.pos]
+        result.str = _Destination(result.str, raw[1:-1] if raw.startswith("<") else raw)
+    return result
+
+
+# HTMLParser supplies decoded attribute values and the exact start tag. Scan
+# complete attributes so text inside another quoted value cannot become a href.
+_ATTRIBUTE = re.compile(r"""\s+([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?""")
+_ANCHOR_TAG = re.compile(r"<a(?=[\s/>])", re.IGNORECASE)
+_LITERAL_CONTAINERS = {"code", "pre", "script", "style", "template", "textarea", "iframe", "noscript", "object"}
+
+
+def html_href_span(source, start=0):
+    """Offsets of the original href value in an anchor at an exact source position."""
+    tag = _ANCHOR_TAG.match(source, start)
+    if tag is None:
+        return None
+    offset = tag.end()
+    while attribute := _ATTRIBUTE.match(source, offset):
+        if attribute[1].casefold() == "href":
+            return attribute.span(attribute.lastindex) if attribute.lastindex > 1 else None
+        offset = attribute.end()
+    return None
+
+
+_CHARACTER_REFERENCE = re.compile(r"&#(?:[xX][a-fA-F0-9]+|[0-9]+);?|&[a-zA-Z][a-zA-Z0-9]*;?")
+
+
+def html_attribute_value(raw):
+    """An ambiguous ampersand before an alphanumeric or '=' stays literal in attributes."""
+    raw = raw.replace("\r\n", "\n").replace("\r", "\n")
+
+    def decode(match):
+        name = match[0][1:]
+        if name.startswith("#"):
+            return unescape(match[0])
+        if not name.endswith(";") and raw[match.end() : match.end() + 1] == "=":
+            return match[0]
+        return html5.get(name, match[0])
+
+    return _CHARACTER_REFERENCE.sub(decode, raw)
+
+
+def converted_html_href(row, canonical_raw, origin):
+    """Verify the original attribute and the destination written by the legacy HTML converter."""
+    raw = row["raw_href"]
+    return (
+        origin == "markdown"
+        and row["origin"] in {"html", "explicit_binding"}
+        and unescape(raw) == canonical_raw
+        and html_attribute_value(raw) == row.get("href", raw)
+    )
+
+
+class _StaticHTML(HTMLParser):
+    """Keep inert-container and navigation context across CommonMark tokens."""
+
+    def __init__(self, path, lines, navigation_hrefs, declarations, anchors, locators):
+        super().__init__()
+        self.path = path
+        self.lines = lines
+        self.navigation_hrefs = navigation_hrefs
+        self.declarations = declarations
+        self.anchors = anchors
+        self.locators = locators
+        self.literal = []
+        self.nav_depth = 0
+        self.pending = None
+
+    def begin(self, token, source, offsets, starts, navigational):
+        self.source = source
+        self.first_line = token.map[0]
+        self.block = token.type == "html_block"
+        self.offsets = offsets
+        self.starts = starts
+        self.navigational = navigational
+
+    def consume(self, chunk, base=0):
+        self.reset()
+        self.base = base
+        self.chunk_starts = [0, *(m.end() for m in re.finditer("\n", chunk))]
+        self.feed(chunk)
+
+    def tag_offset(self):
+        line, column = self.getpos()
+        return self.base + self.chunk_starts[line - 1] + column
+
+    def handle_starttag(self, tag, attributes):
+        if tag in _LITERAL_CONTAINERS:
+            self.literal.append(tag)
+        if self.literal:
+            return
+        if tag == "nav":
+            self.nav_depth += 1
+        # Browsers use the first attribute when a name is repeated.
+        attrs = dict(reversed(attributes))
+        start = self.tag_offset()
+        line_index = bisect_right(self.starts, start) - 1
+        column = start - self.starts[line_index]
+        line = (
+            bisect_right(self.lines.offsets, self.offsets[line_index] + column)
+            if self.offsets
+            else self.first_line + line_index + 1
+        )
+        for name in {attrs.get("id"), attrs.get("name") if tag == "a" else None} - {None, ""}:
+            self.anchors[name].append(line)
+        if tag != "a":
+            return
+        self.pending = None
+        raw_tag = self.get_starttag_text()
+        end = start + len(raw_tag)
+        span = html_href_span(raw_tag)
+        if span is None:
+            return
+        raw_href = raw_tag[span[0] : span[1]]
+        href = html_attribute_value(raw_href)
+        if not href or not selector(href, self.path):
+            return
+        # CommonMark normalized line endings before tokenization. Retain the
+        # actual attribute spelling from the document when its span is mapped.
+        exact = self.lines.inline_range(self.starts, self.offsets, (start + span[0], start + span[1]))
+        if exact:
+            raw_href = self.lines.source[exact["start_offset"] : exact["end_offset"]]
+        row = {
+            "raw_href": raw_href,
+            "href": href,
+            "source_range": self.lines.inline_range(self.starts, self.offsets, (start, end)),
+            "definition_range": None,
+            "link_text": "",
+            "line": line,
+            "role": "navigation" if self.nav_depth or self.navigational or href in self.navigation_hrefs else "content",
+            "origin": "html",
+            "context": "" if self.block else self.source.strip(),
+        }
+        self.declarations.append(row)
+        if self.locators is not None:
+            location = (
+                ("html", self.first_line, line_index + 1, column) if self.block else ("inline", self.first_line, start)
+            )
+            self.locators.append(location)
+        self.pending = (row, self.block)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if tag == "a":
+            self.pending = None
+        self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        if self.literal:
+            if tag in self.literal:
+                del self.literal[len(self.literal) - 1 - self.literal[::-1].index(tag) :]
+            return
+        if tag == "nav":
+            self.nav_depth = max(0, self.nav_depth - 1)
+        if tag == "a" and self.pending is not None:
+            row, block = self.pending
+            start = self.tag_offset()
+            end = self.source.find(">", start) + 1
+            opening = row["source_range"]
+            closing = self.lines.inline_range(self.starts, self.offsets, (start, end))
+            if opening and closing:
+                label = self.lines.source[opening["end_offset"] : closing["start_offset"]]
+                row["source_range"] = source_range(opening["start_offset"], closing["end_offset"])
+                if block:
+                    label = BeautifulSoup(label, "html.parser").get_text(" ", strip=True)
+                    row["context"] = label
+                row["link_text"] = label
+            else:
+                row["source_range"] = None
+            self.pending = None
+
+
 def _anchor_html(content):
     if not re.match(r"^\s*<a\b", content, flags=re.IGNORECASE):
         return None
     return BeautifulSoup(content, "html.parser").find("a")
 
 
-def extract(markdown, path, *, origin="markdown", navigation_hrefs=()):
+def extract(markdown, path, *, origin="markdown", navigation_hrefs=(), legacy=False, locators=None):
     parser = MarkdownIt("commonmark", {"store_labels": True})
+    if not legacy:
+        parser.use(footnote_plugin, inline=False)
+    # The default helpers are a shared module. Replace them only on this parser.
+    parser.helpers = SimpleNamespace(**{**vars(parser.helpers), "parseLinkDestination": _destination})
     parser.normalizeLink = lambda href: href
     parser.inline.ruler.at("link", _record_link)
     parser.inline.ruler.at("html_inline", _record_html)
@@ -180,11 +390,19 @@ def extract(markdown, path, *, origin="markdown", navigation_hrefs=()):
     declarations = []
     anchors = defaultdict(list)
     navigational = False
+    html = _StaticHTML(path, lines, navigation_hrefs, declarations, anchors, locators)
     for token in tokens:
         if token.type == "html_block" and token.map:
             marker = token.content.strip().casefold()
-            if marker in {"<!-- vks:toc:start -->", "<!-- vks:toc:end -->"}:
+            if not html.literal and marker in {"<!-- vks:toc:start -->", "<!-- vks:toc:end -->"}:
                 navigational = marker.endswith("start -->")
+                continue
+            if not legacy:
+                content = token.content.removesuffix("\n")
+                offsets = lines.block_offsets(content, token.map)
+                starts = [0, *(match.end() for match in re.finditer("\n", content))]
+                html.begin(token, content, offsets, starts, navigational)
+                html.consume(content)
                 continue
             if not re.match(r"^\s*<a\b", token.content, flags=re.IGNORECASE):
                 continue
@@ -198,6 +416,8 @@ def extract(markdown, path, *, origin="markdown", navigation_hrefs=()):
                     and selector(href, path)
                     and not anchor.find_parent(["pre", "code", "script", "style", "template"])
                 ):
+                    if locators is not None:
+                        locators.append(("html", token.map[0], anchor.sourceline, anchor.sourcepos))
                     declarations.append(
                         {
                             "raw_href": href,
@@ -217,7 +437,13 @@ def extract(markdown, path, *, origin="markdown", navigation_hrefs=()):
         offsets = lines.block_offsets(token.content, token.map)
         inline_starts = [0, *(match.end() for match in re.finditer("\n", token.content))]
         children = token.children or []
+        html.begin(token, token.content, offsets, inline_starts, navigational)
         for i, child in enumerate(children):
+            if not legacy and child.type == "html_inline":
+                html.consume(child.content, child.meta["span"][0])
+                continue
+            if not legacy and html.literal:
+                continue
             definition = None
             if child.type == "link_open":
                 href = child.attrGet("href")
@@ -270,17 +496,76 @@ def extract(markdown, path, *, origin="markdown", navigation_hrefs=()):
                 if token.map
                 else None
             )
+            if locators is not None:
+                locators.append(("inline", token.map[0], span[0] if span else i))
             declarations.append(
                 {
-                    "raw_href": href,
-                    "href": href,
+                    "raw_href": href if legacy else getattr(href, "raw", href),
+                    "href": str(href),
                     "link_text": label,
                     "source_range": placement,
                     "definition_range": definition,
                     "line": line,
-                    "role": "navigation" if navigational or href in navigation_hrefs else "content",
+                    "role": "navigation" if html.nav_depth or navigational or href in navigation_hrefs else "content",
                     "origin": declaration_origin,
                     "context": token.content.strip(),
                 }
             )
     return declarations, dict(anchors)
+
+
+class SourceOccurrences:
+    """Verify each frozen range against one actual document link, at most once."""
+
+    def __init__(self, markdown, path):
+        links, _ = extract(markdown, path)
+        self.remaining = {
+            position["start_offset"]: (position["end_offset"], link["raw_href"], link["href"], link["origin"])
+            for link in links
+            if (position := link["source_range"]) is not None
+        }
+
+    def take(self, row, position):
+        start = position["start_offset"]
+        declaration = self.remaining.get(start)
+        if declaration is None:
+            return False
+        end, raw, href, origin = declaration
+        # Older v1 exports stored only the decoded destination in raw_href.
+        exact = href == row.get("href", row["raw_href"]) and ("href" not in row or raw == row["raw_href"])
+        if end != position["end_offset"] or not (exact or converted_html_href(row, raw, origin)):
+            return False
+        del self.remaining[start]
+        return True
+
+
+def declarations_for_links(links, document_key, section_at):
+    from .vks_ingest import canonical_json
+
+    def digest(value):
+        return sha256(canonical_json(value)).hexdigest()
+
+    repeated = Counter()
+    rows = []
+    for item in links:
+        link = dict(item)
+        source_key = section_at(link.pop("line"))
+        context = link.pop("context")
+        anchor = digest([source_key, link["href"], link["link_text"], context])
+        ordinal = repeated[anchor]
+        repeated[anchor] += 1
+        occurrence = "occ-" + digest([document_key, anchor, ordinal])[:40]
+        rows.append(
+            {
+                **link,
+                "id": "ref-" + digest([document_key, occurrence])[:40],
+                "occurrence_key": occurrence,
+                "source_section_key": source_key,
+                "anchor_text": anchor,
+                "binding": None,
+                "binding_origin": None,
+                "basis_target_content_sha256": None,
+                "excluded": False,
+            }
+        )
+    return rows

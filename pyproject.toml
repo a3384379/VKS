@@ -20,6 +20,7 @@ dependencies = [
   "tree-sitter-java>=0.23,<0.24",
   "playwright>=1.56,<2",
   "markdown-it-py>=3,<5",
+  "mdit-py-plugins>=0.7,<0.8",
   "celery>=5.5,<6",
   "PyJWT[crypto]>=2.10,<3",
   "reportlab>=4,<5",

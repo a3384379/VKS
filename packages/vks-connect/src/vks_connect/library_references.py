@@ -9,6 +9,19 @@ from hashlib import sha256
 
 from .library import IDENTITY, SHA256, LibraryError
 
+try:
+    from .document_references import SourceOccurrences
+except ModuleNotFoundError as error:
+    if error.name != f"{__package__}.document_references":
+        raise
+    # Editable checkouts share the analyzer source with the service.
+    from pathlib import Path
+    from runpy import run_path
+
+    SourceOccurrences = run_path(str(Path(__file__).resolve().parents[3] / "analyzers/document_references.py"))[
+        "SourceOccurrences"
+    ]
+
 RESOLUTIONS = (
     "resolved", "missing_document", "missing_section", "ambiguous", "out_of_scope", "unavailable", "unsupported"
 )
@@ -53,8 +66,8 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
-def _shape(row, fields):
-    if not isinstance(row, dict) or row.keys() != set(fields.split()):
+def _shape(row, fields, optional=()):
+    if not isinstance(row, dict) or row.keys() - optional != set(fields.split()):
         raise ValueError("reference shape")
 
 
@@ -122,10 +135,10 @@ class ReferenceIndex:
             if warning["code"] == "SOURCE_LOCATOR_UNAVAILABLE":
                 missing_positions.add(did)
 
-        identities, occurrences, digests = set(), set(), {}
+        identities, occurrences, digests, source_links = set(), set(), {}, {}
         outgoing, incoming = defaultdict(list), defaultdict(list)
         for row in rows:
-            self._validate(row, digests, missing_positions)
+            self._validate(row, digests, missing_positions, source_links)
             source, target = row["source"], row["target"]
             occurrence = (source["document_revision_id"], row["occurrence_key"])
             if row["id"] in identities or occurrence in occurrences:
@@ -173,9 +186,10 @@ class ReferenceIndex:
         ):
             raise ValueError("section membership")
 
-    def _validate(self, row, digests, missing_positions):
+    def _validate(self, row, digests, missing_positions, source_links):
         _shape(row, "id kind origin source target target_kind raw_href source_range resolution_status "
-                    "content_status excluded basis_target_content_sha256 occurrence_key declaration_sha256 role")
+                    "content_status excluded basis_target_content_sha256 occurrence_key declaration_sha256 role",
+               optional=("href",))
         origin, resolution, content = row["origin"], row["resolution_status"], row["content_status"]
         target_kind, href, basis = row["target_kind"], row["raw_href"], row["basis_target_content_sha256"]
         if (
@@ -183,6 +197,7 @@ class ReferenceIndex:
             or row["role"] not in ("content", "navigation") or target_kind not in ("document", "section")
             or resolution not in RESOLUTIONS or content not in CONTENT_STATES
             or not isinstance(row["excluded"], bool) or not isinstance(href, str) or not 0 < len(href) <= 4096
+            or ("href" in row and (not isinstance(row["href"], str) or not 0 < len(row["href"]) <= 4096))
             or not _matches(IDENTITY, row["id"]) or not _matches(IDENTITY, row["occurrence_key"])
             or not _matches(SHA256, row["declaration_sha256"])
             or basis is not None and not _matches(SHA256, basis)
@@ -207,6 +222,11 @@ class ReferenceIndex:
                 or not 0 <= start < end <= len(self.library.documents[did].markdown)
             ):
                 raise ValueError("source range")
+            if did not in source_links:
+                document = self.library.documents[did]
+                source_links[did] = SourceOccurrences(document.markdown, document.path)
+            if not source_links[did].take(row, position):
+                raise ValueError("source link")
         target_doc, target_sec, target_hash = (
             target["document_revision_id"], target["section_revision_id"], target["content_sha256"]
         )
@@ -291,6 +311,7 @@ class ReferenceIndex:
             "content_status": row["content_status"],
             "excluded": row["excluded"],
             "raw_href": row["raw_href"],
+            **({"href": row["href"]} if "href" in row else {}),
             "excerpt": excerpt,
             "occurrence": {key: row[key] for key in ("occurrence_key", "source_range", "declaration_sha256")},
             **({"notice": CHANGED_NOTICE} if row["content_status"] == "changed" else {}),

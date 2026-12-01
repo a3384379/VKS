@@ -319,19 +319,22 @@ class PrototypePreviews:
         return page
 
     def project_pages(self, actor, pid, release_id, *, query="", offset=0, limit=20):
-        from itertools import chain, islice
-
         with self.reader.reading.db() as s:
             _, release, choices, _ = self.reader.scope(s, actor, pid, None, release_id)
-            needle = query.strip().casefold()
-            matched = (
-                row
-                for row in chain(self._html_pages(s, actor, pid, choices), self._raster_pages(s, actor, pid, choices))
-                if needle in row.page["label"].casefold()
-            )
-            pages = list(islice(matched, offset, offset + limit + 1))
-            next_offset = offset + limit if len(pages) > limit and offset + limit <= MAX_PAGE_OFFSET else None
-            return [self._public_page(pid, release, page) for page in pages[:limit]], next_offset
+            return self.selected_pages(s, actor, pid, release, choices, query=query, offset=offset, limit=limit)
+
+    def selected_pages(self, s, actor, pid, release, choices, *, query="", offset=0, limit=20):
+        from itertools import chain, islice
+
+        needle = query.strip().casefold()
+        matched = (
+            row
+            for row in chain(self._html_pages(s, actor, pid, choices), self._raster_pages(s, actor, pid, choices))
+            if needle in row.page["label"].casefold()
+        )
+        pages = list(islice(matched, offset, offset + limit + 1))
+        next_offset = offset + limit if len(pages) > limit and offset + limit <= MAX_PAGE_OFFSET else None
+        return [self._public_page(pid, release, page) for page in pages[:limit]], next_offset
 
     def studio_pages(self, actor, pid, aid, rid, package, page_ref, route, frame_path, offset, limit):
         with self.reader.reading.db() as s:

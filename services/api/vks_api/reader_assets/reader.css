@@ -1588,10 +1588,14 @@ a {
 .reader-reference-dialog > header { justify-content: space-between; }
 .reader-reference-dialog > header h2 { margin: 4px 0 12px; }
 .reader-reference-dialog button { text-align: left; }
-.reader-reference-dialog [aria-pressed="true"] { font-weight: 700; }
-.reader-reference-dialog ul { padding-inline-start: 20px; }
-.reader-reference-dialog li + li { margin-top: 8px; }
-.reader-reference-dialog li small { display: block; margin-top: 2px; }
+.reader-reference-dialog [aria-pressed="true"] { color: var(--green); background: var(--soft); font-weight: 700; }
+.reader-reference-dialog ul { list-style: none; padding: 0; }
+.reader-reference-dialog li + li { border-top: 1px solid var(--border); }
+.reader-reference-dialog li button { width: 100%; padding: 8px; overflow-wrap: anywhere; }
+.reader-reference-dialog li small { display: block; margin-top: 2px; color: #506459; }
+@media (max-width: 700px) {
+  .reader-reference-dialog button { min-width: 44px; min-height: 44px; }
+}
 .reader-reference-dialog pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

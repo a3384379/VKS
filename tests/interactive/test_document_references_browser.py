@@ -1,8 +1,10 @@
 """Exact Studio reference navigation and repair against an isolated live API."""
 
 from playwright.sync_api import expect, sync_playwright
+from vks_api.document_references import DocumentReferenceService
 from vks_api.interactive import InteractiveKnowledgeService
 from vks_api.models import uid
+from vks_api.project_tools import DocumentWrite, ProjectTools
 
 from tests.interactive import test_materials
 from tests.interactive.test_document_navigation import zip_docs
@@ -81,18 +83,31 @@ def test_studio_reference_preview_incoming_repair_and_frozen_navigation(material
             issue = inspector.locator(".reference-problem-list > li").filter(has_text="目标不唯一")
             repair = page.get_by_role("dialog", name="修复引用")
 
-            def bind_second_candidate():
+            def bind_second_candidate(competing_edit=False):
                 issue.get_by_role("button", name="选择目标", exact=True).click()
                 repair.get_by_role("list", name="目标文档").get_by_role("button", name="公共规范").click()
                 repair.get_by_label("目标章节", exact=True).select_option(second["revision_id"])
                 expect(repair).to_contain_text("第二个不同候选。")
                 expect(repair).not_to_contain_text("第一个不同候选。")
                 repair.get_by_role("button", name="使用此目标", exact=True).click()
+                if competing_edit:
+                    service.save_document(owner, a["id"], {
+                        "analysis_set_id": aid,
+                        "base_revision_id": a["revision_id"],
+                        "markdown": a["content"] + "\n\n其他会话补充的来源说明。",
+                    }, str(a["row_version"]))
+                    repair.get_by_role("button", name="保存修改", exact=True).click()
+                    expect(repair.get_by_role("alert")).to_contain_text("当前输入已保留")
+                    expect(repair.get_by_role("button", name="重试保存")).to_be_disabled()
+                    repair.get_by_role("button", name="刷新工作区").click()
+                    expect(repair).to_contain_text("其他会话补充的来源说明。")
+                    repair.get_by_role("button", name="确认使用最新版本").click()
+                    expect(repair).to_contain_text("已选择 · 重复标题")
                 repair.get_by_role("button", name="保存修改", exact=True).click()
                 expect(repair).to_have_count(0)
                 expect(issue).to_have_count(0)
 
-            bind_second_candidate()
+            bind_second_candidate(competing_edit=True)
             page.get_by_role("button", name="撤销本次修改", exact=True).click()
             expect(issue).to_have_count(1)
             bind_second_candidate()
@@ -151,7 +166,15 @@ def test_studio_reference_preview_incoming_repair_and_frozen_navigation(material
             editor.get_by_role("button", name="刷新工作区", exact=True).click()
             expect(editor).to_contain_text("另一个会话已写入。")
             expect(markdown).to_have_value(pending)
-            page.keyboard.press("Escape")
+            confirm = editor.get_by_role("button", name="确认合并并使用最新版本")
+            expect(confirm).to_be_disabled()
+            markdown.fill(pending + "\n\n另一个会话已写入。")
+            confirm.click()
+            editor.get_by_role("button", name="保存草稿", exact=True).click()
+            expect(editor).to_have_count(0)
+            expect(reader).to_contain_text("本窗口保留输入。")
+            expect(reader).to_contain_text("另一个会话已写入。")
+            expect(reader).to_contain_text("其他会话补充的来源说明。")
 
             page.goto(url + f"/#project={pid}&analysis={aid}&view=documents&doc={b['revision_id']}&reader=standard")
             open_editor.click()
@@ -199,5 +222,106 @@ def test_studio_reference_preview_incoming_repair_and_frozen_navigation(material
             page.keyboard.press("Escape")
             expect(page.get_by_role("button", name="编辑草稿文档", exact=True)).to_have_count(0)
             assert not errors
+        finally:
+            browser.close()
+
+
+
+def test_studio_excluded_links_and_conflicting_retarget(materials, tmp_path, monkeypatch):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    package = test_materials.stage(
+        service, owner, manager, pid, aid, "documents", zip_docs([
+            ("source.md", '# Source\n\n[排除的 Markdown](a.md?case=x&amp;y)\n\n原句 <a href="a.md?case=x&amp;y">排除的 HTML</a>。\n\n[待选择](missing.md)'),
+            ("a.md", "# Available A\n\n目标甲的正文。"),
+            ("b.md", "# Available B\n\n目标乙的正文。"),
+        ]), filename="docs.zip",
+    )
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    interactive = InteractiveKnowledgeService(service)
+    refs = DocumentReferenceService(service)
+    tools = ProjectTools(service)
+
+    def current():
+        catalog = interactive.catalog(owner, pid, aid)
+        docs = {item["name"]: item for item in catalog["documents"]}
+        source = interactive.document(owner, pid, docs["Source"]["revision_id"], aid, native=False)
+        rows = refs.query(owner, pid, {
+            "analysis_set_id": aid, "document_id": source["id"], "revision_id": source["revision_id"],
+            "include_excluded": True,
+        })["items"]
+        return catalog, docs, source, rows
+
+    def apply(catalog, source, patches):
+        tools.save_document(owner, pid, DocumentWrite(
+            analysis_set_id=aid, document_id=source["id"], base_revision_id=source["revision_id"],
+            row_version=source["row_version"], expected_selection_version=catalog["selection_version"],
+            markdown=source["content"], reference_patches=patches,
+        ), uid())
+
+    catalog, docs, source, rows = current()
+    assert len(rows) == 3
+    apply(catalog, source, [
+        {"op": "exclude", "reference_id": row["reference_id"],
+         "expected_source_declaration_sha256": row["source_declaration_sha256"]}
+        for row in rows if row.get("href", row["raw_href"]) == "a.md?case=x&y"
+    ])
+    catalog, docs, source, rows = current()
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chromium_path(p), headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            login(page, url, pid, aid, f"&doc={source['revision_id']}&reader=standard")
+            reader = page.locator(".document-reader")
+            preview = page.get_by_role("dialog", name="引用预览")
+            for label in ("排除的 Markdown", "排除的 HTML"):
+                link = reader.get_by_role("link", name=label, exact=True)
+                link.focus()
+                page.keyboard.press("Enter")
+                expect(preview).to_contain_text("已排除")
+                expect(preview.locator("code")).to_have_text("a.md?case=x&amp;y")
+                expect(preview).not_to_contain_text("目标甲的正文")
+                expect(preview.get_by_role("button", name="打开原文文档")).to_have_count(0)
+                expect(preview.get_by_role("button", name="查看引用检查")).to_be_visible()
+                assert preview.evaluate("el => el.scrollWidth <= el.clientWidth")
+                page.keyboard.press("Escape")
+                expect(link).to_be_focused()
+            reader.get_by_role("link", name="待选择").click()
+            preview.get_by_role("button", name="查看引用检查").click()
+            page.get_by_role("button", name="选择目标", exact=True).click()
+            repair = page.get_by_role("dialog", name="修复引用")
+            repair.get_by_role("list", name="目标文档").get_by_role("button", name="Available B").click()
+            repair.get_by_role("button", name="使用此目标").click()
+            row = next(row for row in rows if row["raw_href"] == "missing.md")
+            apply(catalog, source, [{
+                "op": "bind", "reference_id": row["reference_id"],
+                "expected_source_declaration_sha256": row["source_declaration_sha256"],
+                "target": {"document_revision_id": docs["Available A"]["revision_id"]},
+            }])
+            repair.get_by_role("button", name="保存修改").click()
+            expect(repair.get_by_role("alert")).to_contain_text("当前输入已保留")
+            held_refresh = []
+            page.route("**/interactive/catalog?*", lambda route: held_refresh.append(route), times=1)
+            with page.expect_request(lambda request: "/interactive/catalog?" in request.url):
+                repair.get_by_role("button", name="刷新工作区").click()
+            expect(repair.get_by_role("button", name="正在刷新…")).to_be_disabled()
+            held_refresh.pop().continue_()
+            expect(repair.get_by_role("region", name="保存冲突")).to_contain_text("Available A")
+            repair.get_by_role("button", name="确认使用最新版本").click()
+            expect(repair.get_by_role("button", name="保存修改")).to_be_disabled()
+            expect(repair).to_contain_text("重新选择要绑定的目标")
+            assert repair.evaluate("el => el.scrollWidth <= el.clientWidth")
+            repair.get_by_role("list", name="目标文档").get_by_role("button", name="Available B").click()
+            repair.get_by_role("button", name="使用此目标").click()
+            held_save = []
+            page.route("**/interactive/tools/document/save", lambda route: held_save.append(route), times=1)
+            with page.expect_request(lambda request: request.url.endswith("/interactive/tools/document/save")):
+                repair.get_by_role("button", name="保存修改").click()
+            expect(repair.get_by_role("button", name="正在保存…")).to_be_disabled()
+            page.keyboard.press("Escape")
+            expect(repair).to_be_visible()
+            held_save.pop().continue_()
+            expect(repair).to_have_count(0)
+            assert next(r for r in current()[3] if r["reference_id"] == row["reference_id"])["target_document_revision_id"] == docs["Available B"]["revision_id"]
         finally:
             browser.close()

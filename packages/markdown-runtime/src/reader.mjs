@@ -4,6 +4,8 @@ import { stripCitationRevisionIds } from "./citationRevisionIds.ts";
 import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
+import { gfmFootnote } from "micromark-extension-gfm-footnote";
+import { gfmFootnoteFromMarkdown } from "mdast-util-gfm-footnote";
 import remarkMath from "remark-math";
 import remarkRehype from "remark-rehype";
 import rehypeRaw from "rehype-raw";
@@ -718,6 +720,78 @@ function render(source, options = {}) {
   return root;
 }
 
+// The indexer locates occurrences in CommonMark source. Rendering also
+// supports GFM and math, which can give the same source different DOM ranges.
+function captureDestination(token) {
+  const href = this.resume();
+  const node = this.stack[this.stack.length - 1];
+  node.url = href;
+  node.rawHref = this.sliceSerialize(token);
+}
+const referenceParser = unified().use(remarkParse)
+  .data("micromarkExtensions", [gfmFootnote()])
+  .data("fromMarkdownExtensions", [gfmFootnoteFromMarkdown(), {
+    exit: { resourceDestinationString: captureDestination, definitionDestinationString: captureDestination },
+  }]);
+const literalHtml = new Set(["code", "pre", "script", "style", "template", "textarea", "iframe", "noscript", "object"]);
+function documentLinkPositions(source) {
+  const links = new Map(), definitions = new Map(), references = [];
+  const syntax = referenceParser.parse(source);
+  const footnotes = new Map(), usedFootnotes = new Set();
+  let hasHtml = false;
+  function visit(node) {
+    if (node.type === "footnoteDefinition") {
+      if (!footnotes.has(node.identifier)) footnotes.set(node.identifier, node);
+      return;
+    }
+    if (node.type === "footnoteReference") usedFootnotes.add(node.identifier);
+    if (node.type === "link") links.set(node.position.start.offset, { end: node.position.end.offset, href: node.url, rawHref: node.rawHref });
+    else if (node.type === "linkReference") references.push(node);
+    else if (node.type === "definition" && !definitions.has(node.identifier)) definitions.set(node.identifier, node);
+    else if (node.type === "html" && /<(?:a|code|pre|script|style|template|textarea|iframe|noscript|object)\b/i.test(node.value)) hasHtml = true;
+    for (const child of node.children || []) visit(child);
+  }
+  visit(syntax);
+  for (const id of usedFootnotes) {
+    for (const child of footnotes.get(id)?.children || []) visit(child);
+  }
+  for (const node of references) {
+    const definition = definitions.get(node.identifier);
+    if (definition && !/^\[\d+\]$/.test(source.slice(node.position.start.offset, node.position.end.offset)))
+      links.set(node.position.start.offset, { end: node.position.end.offset, href: definition.url, rawHref: definition.rawHref });
+  }
+  if (!hasHtml) return links;
+
+  function visitHtml(node, literal = false) {
+    literal ||= literalHtml.has(node.tagName);
+    if (node.tagName === "a" && typeof node.properties?.href === "string" && node.position) {
+      const start = node.position.start.offset;
+      if (literal) links.delete(start);
+      else if (/^<a\b/i.test(source.slice(start, start + 3))) {
+        let end = node.position.end.offset;
+        const open = /<a\b(?:[^>"']|"[^"]*"|'[^']*')*>/iy;
+        open.lastIndex = start;
+        const tag = open.exec(source);
+        if (tag) {
+          const close = /<\/a\s*>/iy;
+          close.lastIndex = source.lastIndexOf("</", end - 1);
+          // An implicitly closed HTML anchor has only an opening-tag locator.
+          if (close.lastIndex < start || !close.test(source) || close.lastIndex !== end) end = open.lastIndex;
+          const attrs = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+          for (const attr of tag[0].slice(2).matchAll(attrs)) {
+            if (attr[1].toLowerCase() !== "href") continue;
+            links.set(start, { end, href: node.properties.href, rawHref: attr[2] ?? attr[3] ?? attr[4] ?? "" });
+            break;
+          }
+        }
+      }
+    }
+    for (const child of node.children || []) visitHtml(child, literal);
+  }
+  visitHtml(convert.runSync(syntax));
+  return links;
+}
+
 const referenceCache = new Map();
 function imageReferences(source, referenceSources = []) {
   if (typeof referenceSources === "string")
@@ -743,5 +817,6 @@ window.VksReaderMarkdown = {
   render,
   sanitizedSvg,
   imageReferences,
+  documentLinkPositions,
   showSelectionMenu,
 };

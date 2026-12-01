@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import RLock
 
-from sqlalchemy import Text, cast, func, literal, or_, select
+from sqlalchemy import Text, case, cast, func, literal, or_, select
 from sqlalchemy.orm import load_only
 
 from .models import Analysis, Artifact, Entity, Evidence, Relation, Release, Revision, Selection
@@ -95,7 +95,7 @@ def relation_is_visible(row, revision_ids, evidence_ids, *, s=None, source_allow
         and row["to_revision_id"] in revision_ids
         and bool(set(row["evidence_ids"]) & evidence_ids)
     )
-    if visible and s is not None:
+    if visible and s is not None and not (source_allowed and trace_allowed):
         policy = relation_policy(s, row)
         visible = (not policy["requires_source_read"] or source_allowed) and (
             not policy["requires_trace_read"] or trace_allowed
@@ -407,6 +407,27 @@ def _artifact_policy(s, artifact, _active=None):
     return dict(metadata, requires_source_read=bool(source), requires_trace_read=bool(trace))
 
 
+def preload_relation_policies(s, *, rows, source_allowed, trace_allowed):
+    """Keep candidate relations and their policy inputs in the current transaction."""
+    if source_allowed and trace_allowed:
+        return
+    retained = s.info.setdefault("vks_prefetched", {})
+    ids = {row["id"] if isinstance(row, dict) else row.id for row in rows}
+    missing = [rid for rid in ids if (Relation, rid) not in retained]
+    for batch in chunks(missing):
+        for relation in s.scalars(select(Relation).where(Relation.id.in_(batch)).options(
+            load_only(Relation.id, Relation.project_id, Relation.reason, Relation.metadata_json)
+        )):
+            retained[(Relation, relation.id)] = relation
+    artifact_ids = {
+        aid for rid in ids if (relation := retained.get((Relation, rid))) is not None
+        for aid in (relation.metadata_json or {}).get("model_provenance_artifact_ids", [])
+    }
+    for batch in chunks(aid for aid in artifact_ids if (Artifact, aid) not in retained):
+        for artifact in s.scalars(select(Artifact).where(Artifact.id.in_(batch))):
+            retained[(Artifact, artifact.id)] = artifact
+
+
 def relation_policy(s, relation):
     """Provenance protects derived wording independently of selected citations."""
     if isinstance(relation, dict):
@@ -456,6 +477,7 @@ class FrozenIndex:
     incoming: dict
     evidence_ids: set
     neighbors_by_policy: dict
+    binding_edges: tuple
     reference_snapshot: dict | None
     reference_details: dict
     reference_maps: dict | None
@@ -466,12 +488,15 @@ class FrozenIndex:
         outgoing = defaultdict(dict)
         incoming = defaultdict(dict)
         evidence = set()
+        binding_edges = []
         neighbors = {policy: defaultdict(set) for policy in (None, "valid", "outdated", "all")}
         for value in manifest["relations"]:
             from .models import relation_payload
 
             value = relation_payload(value)
             row = dict(value, evidence_ids=tuple(value["evidence_ids"]))
+            if row["relation_type"] in {"has_business_point", "supported_by_section"}:
+                binding_edges.append(row)
             outgoing[row["from_revision_id"]].setdefault(row["to_revision_id"], []).append(row)
             incoming[row["to_revision_id"]].setdefault(row["from_revision_id"], []).append(row)
             evidence.update(row["evidence_ids"])
@@ -509,7 +534,7 @@ class FrozenIndex:
                 maps = None
         return cls(
             selections, dict(outgoing), dict(incoming), evidence, {p: dict(v) for p, v in neighbors.items()},
-            snapshot, details, maps,
+            tuple(binding_edges), snapshot, details, maps,
         )
 
 
@@ -734,19 +759,19 @@ class ReadingService:
                     Revision.entity_id,
                     Entity.type,
                     Entity.stable_key,
-                    Artifact.kind,
-                    Artifact.sensitivity,
-                    Artifact.metadata_json,
-                    Artifact.id,
-                    Artifact.relative_path,
-                    Revision.metadata_json,
+                    Artifact,
+                    case((Entity.type.in_(("scenario", "page", "action")), Revision.metadata_json)),
                 )
                 .join(Entity, Revision.entity_id == Entity.id)
                 .outerjoin(Artifact, Revision.artifact_id == Artifact.id)
                 .where(Revision.project_id == pid, Revision.id.in_(batch))
             )
-            for rid, eid, kind, key, art_kind, sensitivity, metadata, artifact_id, path, revision_metadata in rows:
-                if artifact_id and (
+            for rid, eid, kind, key, artifact, revision_metadata in rows:
+                art_kind = artifact.kind if artifact else None
+                sensitivity = artifact.sensitivity if artifact else None
+                metadata = artifact.metadata_json if artifact else {}
+                path = artifact.relative_path if artifact else ""
+                if artifact and (
                     (path or "").startswith(("documents/generated-", "journeys/"))
                     or art_kind == "markdown"
                     and (path or "").startswith("documents/")
@@ -755,7 +780,7 @@ class ReadingService:
                     or (metadata or {}).get("prototype_surface_artifact_ids")
                     or (metadata or {}).get("prototype_input_artifact_ids")
                 ):
-                    metadata = artifact_policy(s, s.get(Artifact, artifact_id))
+                    metadata = artifact_policy(s, artifact)
                 if kind == "scenario" and scenario_trace_required(revision_metadata):
                     metadata = dict(
                         metadata or {},
@@ -991,12 +1016,18 @@ class ReadingService:
 
         def usable(row):
             return (
-                (not relation_types or row["relation_type"] in relation_types)
-                and relation_is_visible(
+                relation_is_visible(
                     row, allowed, valid_evidence, s=s, source_allowed=source_allowed, trace_allowed=trace_allowed
                 )
                 and (explanation_policy is None or explanation_relation(row, explanation_policy))
             )
+
+        def candidates(**filters):
+            rows = self.edge_rows(s, analysis.id, index, **filters)
+            if relation_types:
+                rows = [row for row in rows if row["relation_type"] in relation_types]
+            preload_relation_policies(s, rows=rows, source_allowed=source_allowed, trace_allowed=trace_allowed)
+            return rows
 
         for _ in range(depth):
             neighbors = set()
@@ -1011,7 +1042,7 @@ class ReadingService:
                 for node in frontier:
                     neighbors.update(adjacent.get(node, ()))
             else:
-                for row in self.edge_rows(s, analysis.id, index, frontier=frontier):
+                for row in candidates(frontier=frontier):
                     if usable(row) and row["from_revision_id"] in allowed and row["to_revision_id"] in allowed:
                         neighbors.update((row["from_revision_id"], row["to_revision_id"]))
             neighbors = (neighbors & allowed) - selected
@@ -1030,7 +1061,7 @@ class ReadingService:
             nodes = [{key: node[key] for key in PUBLIC_FIELDS} for node in nodes]
         edges = [
             dict(row, evidence_ids=[e for e in row["evidence_ids"] if e in valid_evidence])
-            for row in self.edge_rows(s, analysis.id, index, selected=selected)
+            for row in candidates(selected=selected)
             if usable(row)
         ]
         edges.sort(key=lambda row: row["id"])

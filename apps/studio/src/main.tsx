@@ -2466,13 +2466,25 @@ function Workspace({
   function refreshReferenceWorkspace() {
     void reload().catch((failure) => setNotice(text(failure)));
   }
+  async function refreshDraftDocument(documentId: string, signal: AbortSignal) {
+    const fresh = await reload();
+    const entry = fresh?.c.documents.find((item) => item.id === documentId);
+    if (!entry || !fresh?.c.editable || fresh.c.analysis_set_id !== route.analysis || !referenceContext)
+      throw new Error("当前工作草稿中没有可编辑的源文档。");
+    const document = await api<Document>(`${prefix}/documents/${encodeURIComponent(entry.revision_id)}?${scope}&native=false`, { signal });
+    if (document.id !== documentId || document.revision_id !== entry.revision_id ||
+        document.partial || document.content === undefined || document.row_version == null)
+      throw new Error("无法读取最新源文档的完整正文和保存版本。");
+    return { document, context: { ...referenceContext, version: fresh.c.selection_version } };
+  }
   async function referenceChanged(result: ReferenceSaveResult, undo?: ReferenceUndo) {
     const live = getRoute();
     if (!sameWorkspace(route, live)) return;
     setDocumentEditor(undefined);
     setReferenceRepair(undefined);
     setReferenceSaved({ workspace: workspaceReferenceKey, result, undo });
-    if (live.view === "documents" && documentRef?.id === result.document_id)
+    if (live.view === "documents" && (documentRef?.id === result.document_id ||
+        (documentEditor?.document.id === result.document_id && live.doc === documentEditor.document.revision_id)))
       navigate({ doc: result.entity_revision_id, section: "" }, true);
     try {
       await reload();
@@ -3511,10 +3523,10 @@ function Workspace({
         <DocumentSearch context={referenceContext} documents={catalog.documents} onClose={() => setReferenceSearch(null)} onOpen={openReferenceLocation} />
       )}
       {catalog && documentEditor?.workspace === workspaceReferenceKey && currentView === "documents" && (
-        <DraftDocumentEditor document={documentEditor.document} context={documentEditor.context} documents={catalog.documents} packages={catalog.packages} load={(revision) => documentCache.load(revision)} onClose={() => setDocumentEditor(undefined)} onSaved={(result) => void referenceChanged(result)} onRefresh={refreshReferenceWorkspace} />
+        <DraftDocumentEditor document={documentEditor.document} context={documentEditor.context} documents={catalog.documents} packages={catalog.packages} load={(revision) => documentCache.load(revision)} onClose={() => setDocumentEditor(undefined)} onSaved={(result) => void referenceChanged(result)} onRefresh={refreshDraftDocument} />
       )}
       {catalog && referenceRepair?.workspace === workspaceReferenceKey && currentView === "links" && (
-        <RepairReference item={referenceRepair.item} context={referenceRepair.context} documents={catalog.documents} packages={catalog.packages} load={(revision) => documentCache.load(revision)} onClose={() => setReferenceRepair(undefined)} onSaved={(result, undo) => void referenceChanged(result, undo)} onRefresh={refreshReferenceWorkspace} />
+        <RepairReference item={referenceRepair.item} context={referenceRepair.context} documents={catalog.documents} packages={catalog.packages} load={(revision) => documentCache.load(revision)} onClose={() => setReferenceRepair(undefined)} onSaved={(result, undo) => void referenceChanged(result, undo)} onRefresh={refreshDraftDocument} />
       )}
       {referencePreview.preview && referenceContext && (
         <ReferencePreview {...referencePreview.preview} context={referenceContext} load={(revision) => documentCache.load(revision)} onClose={referencePreview.close} onOpen={openReferenceLocation} onCheck={inspectReference} />

@@ -289,6 +289,12 @@
             "content",
             "navigation"
           ]
+        },
+        "href": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "Decoded source destination when it differs from raw_href."
         }
       },
       "allOf": [

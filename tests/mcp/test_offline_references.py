@@ -203,6 +203,17 @@ def test_partial_document_discards_unverifiable_source_and_whole_target_hash(ind
 
 
 def test_html_reader_uses_frozen_link_at_unicode_occurrence_and_preserves_return(tmp_path, indexed_library):
+    root = indexed_library["documents"][0]
+    prefix, suffix = "来源 😀" * 151, "🧩后文" * 151
+    root["markdown"] = root["sections"][0]["content"] = prefix + root["markdown"] + suffix
+    for row in indexed_library["document_references"]["references"]:
+        if row["source"]["document_revision_id"] == root["id"]:
+            row["source"]["content_sha256"] = digest(root["markdown"])
+            if position := row["source_range"]:
+                for key in ("start_offset", "end_offset"):
+                    position[key] += len(prefix)
+    position = indexed_library["document_references"]["references"][0]["source_range"]
+    excerpt = root["markdown"][position["start_offset"] - 140 : position["end_offset"] + 140]
     file = tmp_path / "Unicode 文件.html"
     file.write_bytes(html_library(indexed_library))
     with sync_playwright() as playwright:
@@ -219,13 +230,22 @@ def test_html_reader_uses_frozen_link_at_unicode_occurrence_and_preserves_return
             preview = page.get_by_role("dialog", name="引用原文")
             expect(preview).to_contain_text("目标内容已变化")
             expect(preview).to_contain_text("已冻结的目标正文 9")
+            original_url = page.url
+            page.go_back()
+            expect(preview).to_have_count(0)
+            expect(link).to_be_focused()
+            assert page.url == original_url
+            link.click()
             preview.get_by_role("button", name="打开原文").click()
             assert page.url.endswith("#section=section-9")
             page.get_by_role("button", name="文档引用").click()
             links = page.get_by_role("dialog", name="文档引用")
             links.get_by_role("button", name="被引用").click()
-            expect(links.get_by_role("button", name="primaryterm", exact=True)).to_be_visible()
-            links.get_by_role("button", name="关闭").click()
+            links.get_by_role("button", name="primaryterm", exact=True).click()
+            assert preview.locator("pre").text_content() == excerpt
+            expect(preview).to_contain_text("😀 [修正后的引用]")
+            page.keyboard.press("Escape")
+            expect(preview).to_have_count(0)
             page.get_by_role("button", name="返回引用前位置").click()
             assert page.url.endswith("#section=section-0")
             assert not errors and not [url for url in requests if url.startswith(("http:", "https:"))]
@@ -297,5 +317,291 @@ def test_repeated_href_does_not_use_previously_selected_chapter(tmp_path, indexe
             expect(preview).to_contain_text("已冻结的目标正文 10")
             preview.get_by_role("button", name="打开原文").click()
             assert page.url.endswith("#section=section-10")
+        finally:
+            browser.close()
+
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["markdown", "native"])
+def test_excluded_reader_click_shows_status_without_opening_target(tmp_path, indexed_library, native):
+    data = indexed_library
+    source = data["documents"][0]
+    row = data["document_references"]["references"][0]
+    row["excluded"] = True
+    row["href"] = "document-1.md#a&b"
+    row["raw_href"] = "document-1.md#a&amp;b"
+    declaration = "[已排除的引用](" + row["raw_href"] + ")"
+    source["markdown"] = source["sections"][0]["content"] = "😀前文 " + declaration
+    row["source"]["content_sha256"] = digest(source["markdown"])
+    row["source_range"].update(start_offset=len("😀前文 "), end_offset=len(source["markdown"]))
+    data["document_references"]["references"] = [row]
+    if native:
+        source["native"] = {
+            "package_id": "native", "page": "index.html", "document_anchor": "", "sections": [],
+        }
+        data["native_documents"] = [{
+            "id": "native", "format": "html-document", "pages": {"index.html":
+                '<html><head></head><body><a href="document-1.md#a&amp;b">已排除的引用</a></body></html>'},
+        }]
+    file = tmp_path / "excluded.html"
+    file.write_bytes(html_library(data))
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chromium_path(p), headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            url = file.as_uri() + "#doc=document-0"
+            page.goto(url)
+            reader = page.frame_locator(".native-document-frame") if native else page
+            link = reader.get_by_role("link", name="已排除的引用", exact=True)
+            link.focus()
+            page.keyboard.press("Enter")
+            preview = page.get_by_role("dialog", name="引用原文")
+            expect(preview).to_contain_text("已排除")
+            expect(preview.get_by_role("button", name="打开原文")).to_have_count(0)
+            expect(preview).not_to_contain_text("已冻结的目标正文")
+            assert preview.evaluate("el => el.scrollWidth <= el.clientWidth")
+            assert preview.get_by_role("button", name="关闭").bounding_box()["height"] >= 44
+            page.keyboard.press("Escape")
+            expect(preview).to_have_count(0)
+            assert page.url == url
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize("changed", ["range", "href", "raw_spelling"])
+def test_reader_discards_mismatched_frozen_source_declaration(tmp_path, indexed_library, changed):
+    row = indexed_library["document_references"]["references"][0]
+    if changed == "range":
+        row["source_range"].update(start_offset=0, end_offset=2)
+    elif changed == "raw_spelling":
+        row["href"] = row["raw_href"]
+        row["raw_href"] = "forged-spelling.md"
+    else:
+        row["raw_href"] = "wrong.md"
+    file = tmp_path / "corrupt.html"
+    file.write_bytes(html_library(indexed_library))
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chromium_path(p), headless=True)
+        try:
+            page = browser.new_page()
+            page.goto(file.as_uri() + "#doc=document-0")
+            expect(page.get_by_text("修正后的引用", exact=True)).to_be_visible()
+            page.get_by_role("button", name="文档引用").click()
+            expect(page.get_by_role("dialog", name="文档引用")).to_contain_text("文档引用索引损坏")
+        finally:
+            browser.close()
+
+
+def test_mobile_reader_reference_controls_focus_and_empty_scope(tmp_path, indexed_library):
+    data = indexed_library
+    # One valid occurrence leaves the check tab with zero issues.
+    row = data["document_references"]["references"][0]
+    row.update(content_status="unchanged", basis_target_content_sha256=row["target"]["content_sha256"])
+    data["document_references"]["references"] = [row]
+    file = tmp_path / "mobile.html"
+    file.write_bytes(html_library(data))
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chromium_path(p), headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            page.goto(file.as_uri() + "#doc=document-0")
+            opener = page.get_by_role("button", name="文档引用")
+            opener.press("Enter")
+            dialog = page.get_by_role("dialog", name="文档引用")
+            expect(dialog.get_by_role("button", name="关闭")).to_be_focused()
+            assert dialog.get_by_role("button").evaluate_all(
+                "buttons => buttons.every(b => b.offsetHeight >= 44 && b.offsetWidth >= 44)"
+            )
+            assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+            dialog.get_by_role("button", name="被引用").press("Enter")
+            expect(dialog).to_contain_text("当前范围没有被引用记录")
+            dialog.get_by_role("button", name="引用检查").press("Enter")
+            expect(dialog).to_contain_text("已检查 1 项")
+            expect(dialog).to_contain_text("本次检查未发现需处理的引用")
+            page.keyboard.press("Escape")
+            expect(opener).to_be_focused()
+            source = r"""😀 [定义式][id] 和 [转义](a\(b\).md)。
+原样 <a title="href='ignored.md'" href="a&amp;b.md">完整链接</a>。
+未闭合 <a href='open.md'>文字
+
+[id]: <a&amp;b.md>
+
+文中脚注[^n]。
+[^n]: [完整脚注文档](doc.md)
+
+[^unused]: [隐藏](unused.md)
+"""
+            actual = page.evaluate("""s => Array.from(window.VksReaderMarkdown.documentLinkPositions(s),
+                ([start, row]) => [s.slice(start, row.end), row.href, row.rawHref])""", source)
+            assert sorted(actual) == sorted([
+                ["[完整脚注文档](doc.md)", "doc.md", "doc.md"],
+                ["[定义式][id]", "a&b.md", "a&amp;b.md"],
+                [r"[转义](a\(b\).md)", "a(b).md", r"a\(b\).md"],
+                ['''<a title="href='ignored.md'" href="a&amp;b.md">完整链接</a>''', "a&b.md", "a&amp;b.md"],
+                ["<a href='open.md'>", "open.md", "open.md"],
+            ])
+        finally:
+            browser.close()
+
+
+def test_connector_checks_exact_source_links_once_per_document(tmp_path, indexed_library, monkeypatch):
+    from vks_connect import library_references
+
+    source = indexed_library["documents"][0]
+    extension = indexed_library["document_references"]
+    raw = "doc.md?a=1&amp;b=2"
+    href = "doc.md?a=1&b=2"
+    expressions = ["[规范][说明]", f'<a href="{raw}">HTML</a>', "[旧版][说明]"]
+    markdown = "😀\r\n\r\n" + "\r\n\r\n".join(expressions) + f"\r\n\r\n[说明]: {raw}\r\n\r\n`[示例][说明]`"
+    source["markdown"] = source["sections"][0]["content"] = markdown
+    original = extension["references"][0]
+    rows = []
+    for index, expression in enumerate(expressions):
+        row = deepcopy(original)
+        row.update(id=f"ref-{index}", occurrence_key=f"occ-{index}", raw_href=raw, href=href)
+        if index == 2:
+            row.pop("href")
+            row["raw_href"] = href  # Pre-upgrade frozen destination.
+        row["source"]["content_sha256"] = digest(markdown)
+        start = markdown.index(expression)
+        row["source_range"].update(start_offset=start, end_offset=start + len(expression))
+        rows.append(row)
+    extension["references"] = rows
+
+    parsed = []
+    source_occurrences = library_references.SourceOccurrences
+
+    def observed(content, path):
+        parsed.append(path)
+        return source_occurrences(content, path)
+
+    monkeypatch.setattr(library_references, "SourceOccurrences", observed)
+    library = Library(tmp_path / "exact.html", "revision", indexed_library)
+    assert library.references.state == "ready" and parsed == [source["path"]]
+    first = library.references.read(document_revision_id=source["id"])["items"][0]
+    assert (first["raw_href"], first["href"]) == (raw, href)
+
+    literal = markdown.index("[示例]")
+    alterations = [
+        {"source_range": {**rows[0]["source_range"], "start_offset": literal, "end_offset": literal + len("[示例][说明]")}},
+        {"source_range": {**rows[0]["source_range"], "end_offset": rows[0]["source_range"]["end_offset"] - 1}},
+        {"source_range": rows[1]["source_range"]},  # Different IDs claim the very same occurrence.
+        {"raw_href": href},
+        {"href": "other.md"},
+        {"href": None},
+    ]
+    for index, change in enumerate(alterations):
+        extension["references"] = [{**rows[0], **change}, *rows[1:]]
+        rejected = Library(tmp_path / f"broken-{index}.html", "revision", indexed_library)
+        assert rejected.references.error == "VKS_REFERENCE_INDEX_INVALID", change
+        assert rejected.read("section-0", 0, 500)["content"] == markdown
+
+
+def test_partial_export_hides_removed_reference_definition_and_sidecar_destination(tmp_path, indexed_library):
+    source = indexed_library["documents"][0]
+    visible = "[正文引用][定义]"
+    hidden = "\n\n[定义]: 私有文档.md"
+    source["partial"] = True
+    source["markdown"] = source["sections"][0]["content"] = visible
+    extension = indexed_library["document_references"]
+    declared, sidecar = extension["references"][:2]
+    declared.update(origin="markdown", raw_href="私有文档.md")
+    declared["source_range"].update(start_offset=0, end_offset=len(visible))
+    sidecar.update(raw_href="私有侧车&amp;目标.md", href="私有侧车&目标.md")
+    sidecar["target"]["document_stable_key"] = "私有侧车目标"
+    extension["references"] = [declared, sidecar]
+    projected = project_references(extension, [source], {
+        source["id"]: (None, SimpleNamespace(content=visible + hidden)),
+        source["sections"][0]["id"]: (None, SimpleNamespace(locator={"startLine": 1})),
+    })
+    assert projected["index_state"] == "partial"
+    assert [row["id"] for row in projected["references"]] == [sidecar["id"]]
+    assert projected["references"][0]["resolution_status"] == "out_of_scope"
+    assert "私有" not in json.dumps(projected, ensure_ascii=False)
+    assert any(w["code"] == "SOURCE_LOCATOR_UNAVAILABLE" for w in projected["warnings"])
+    library = Library(tmp_path / "partial.html", "revision", {
+        **indexed_library, "documents": [source], "document_references": projected,
+    })
+    assert library.references.state == "partial"
+
+
+def test_converted_native_character_references_open_their_exact_repaired_targets(tmp_path, indexed_library):
+    source = indexed_library["documents"][0]
+    # Native href="C&amp;amp;D.md" becomes canonical Markdown containing C&amp;D.md,
+    # then its rendered anchor has C&D.md. Two occurrences still have distinct repaired targets.
+    declarations = [
+        ("命名实体", "C&amp;amp;D.md", "C&amp;D.md", "C&amp;D.md", "html"),
+        ("数字实体", "C&#38;amp;D.md", "C&amp;D.md", "C&amp;D.md", "explicit_binding"),
+        ("属性歧义", "doc.md?a=1&copy=2&a=3", None, "doc.md?a=1©=2&a=3", "html"),
+    ]
+    expressions = [f"[{label}]({canonical})" for label, _, _, canonical, _ in declarations]
+    markdown = "😀 " + " 与 ".join(expressions)
+    source["markdown"] = source["sections"][0]["content"] = markdown
+    extension = indexed_library["document_references"]
+    rows = [extension["references"][i] for i in (0, 6, 7)]
+    extension["references"] = rows
+    for row, (_, raw, href, _, origin), expression in zip(rows, declarations, expressions, strict=True):
+        start = markdown.index(expression)
+        row.update(origin=origin, raw_href=raw, source_range={
+            "basis": "document_markdown_unicode_codepoints", "start_offset": start, "end_offset": start + len(expression),
+        })
+        if href is not None:
+            row["href"] = href
+        row["source"]["content_sha256"] = digest(markdown)
+
+    file = tmp_path / "实体.html"
+    assert Library(file, "revision", indexed_library).references.state == "ready"
+    file.write_bytes(html_library(indexed_library))
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chromium_path(p), headless=True)
+        try:
+            page = browser.new_page()
+            page.goto(file.as_uri() + "#doc=document-0")
+            for row, (label, *_) in zip(rows, declarations, strict=True):
+                link = page.get_by_role("link", name=label, exact=True)
+                expect(link).to_have_attribute("href", "#section=" + row["target"]["section_revision_id"])
+                link.click()
+                preview = page.get_by_role("dialog", name="引用原文")
+                section = row["target"]["section_revision_id"].removeprefix("section-")
+                expect(preview).to_contain_text(f"已冻结的目标正文 {section}")
+                page.keyboard.press("Escape")
+        finally:
+            browser.close()
+
+
+def test_source_html_links_match_offline_reader_and_connector_across_blocks(tmp_path, indexed_library):
+    from packages.analyzers.document_references import extract
+
+    source = indexed_library["documents"][0]
+    markdown = (
+        '<div>\n<a href="doc.md?a=1&copy=2&a=3">\n\nOne\n\nTwo\n\n</a>\n</div>'
+        "\n\nA second <a href='doc.md?a=1\r\nx=2'>newline</a>."
+    )
+    source["markdown"] = source["sections"][0]["content"] = markdown
+    declarations, _ = extract(markdown, source["path"])
+    extension = indexed_library["document_references"]
+    rows = [extension["references"][i] for i in (0, 6)]
+    extension["references"] = rows
+    for row, declaration in zip(rows, declarations, strict=True):
+        row.update(origin="html", raw_href=declaration["raw_href"], source_range=declaration["source_range"])
+        if declaration["raw_href"] != declaration["href"]:
+            row["href"] = declaration["href"]
+        row["source"]["content_sha256"] = digest(markdown)
+    assert rows[0]["raw_href"] == "doc.md?a=1&copy=2&a=3"
+    assert rows[1]["raw_href"] == "doc.md?a=1\r\nx=2" and rows[1]["href"] == "doc.md?a=1\nx=2"
+    file = tmp_path / "raw-links.html"
+    assert Library(file, "revision", indexed_library).references.state == "ready"
+    file.write_bytes(html_library(indexed_library))
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chromium_path(p), headless=True)
+        try:
+            page = browser.new_page()
+            page.goto(file.as_uri() + "#doc=document-0")
+            for row, label in zip(rows, ("One Two", "newline"), strict=True):
+                link = page.get_by_role("link", name=label, exact=True)
+                expect(link).to_have_attribute("href", "#section=" + row["target"]["section_revision_id"])
+                link.click()
+                expect(page.get_by_role("dialog", name="引用原文")).to_be_visible()
+                page.keyboard.press("Escape")
         finally:
             browser.close()

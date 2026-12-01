@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ReferenceComparison,
   ReferenceMarkdownDiff,
@@ -60,7 +60,7 @@ function useSaveDocument(
   const request = useRef<{ body: string; key: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [conflict, setConflict] = useState(false);
+  const [conflict, setConflict] = useState<{ markdown: string }>();
   async function save(
     document: ReferenceDocumentDetail,
     markdown: string,
@@ -78,7 +78,7 @@ function useSaveDocument(
       return;
     setSaving(true);
     setError("");
-    setConflict(false);
+    setConflict(undefined);
     const body = JSON.stringify({
       ...context.scope,
       document_id: document.id,
@@ -103,7 +103,7 @@ function useSaveDocument(
     } catch (failure) {
       const changed =
         failure instanceof ApiError && [409, 412].includes(failure.status);
-      setConflict(changed);
+      setConflict(changed ? { markdown } : undefined);
       setError(
         changed
           ? "文档或草稿已被更新，请查看最新内容后重新选择。当前输入已保留。"
@@ -113,9 +113,22 @@ function useSaveDocument(
       setSaving(false);
     }
   }
-  return { save, saving, error, conflict };
+  return {
+    save,
+    saving,
+    error,
+    conflict,
+    clearConflict: () => {
+      setConflict(undefined);
+      setError("");
+    },
+  };
 }
 
+type DraftBaseline = {
+  context: ReferenceContext;
+  document: ReferenceDocumentDetail;
+};
 type SharedProps = {
   context: ReferenceContext;
   documents: ReferenceDocument[];
@@ -123,47 +136,135 @@ type SharedProps = {
   load: LoadReferenceDocument;
   onSaved: (result: ReferenceSaveResult, undo?: ReferenceUndo) => void;
   onClose: () => void;
-  onRefresh: () => void;
+  onRefresh: (
+    documentId: string,
+    signal: AbortSignal,
+  ) => Promise<DraftBaseline>;
 };
 
 function ConflictPreview({
-  latest,
   before,
-  load,
+  item,
+  mergeEdited,
   onRefresh,
+  onRebase,
 }: {
-  latest?: string;
-  before?: ReferenceDocumentDetail;
-  load: LoadReferenceDocument;
-  onRefresh: () => void;
+  before: ReferenceDocumentDetail;
+  item?: DocumentReference;
+  mergeEdited?: boolean;
+  onRefresh: SharedProps["onRefresh"];
+  onRebase: (latest: DraftBaseline, current?: DocumentReference) => void;
 }) {
-  const changed = latest && latest !== before?.revision_id;
-  const read = useReferenceDocument(changed ? latest : undefined, load);
+  const [latest, setLatest] = useState<
+    DraftBaseline & { reference?: DocumentReference }
+  >();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  async function refresh() {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setLoading(true);
+    setLatest(undefined);
+    setError("");
+    try {
+      const fresh = await onRefresh(before.id, controller.signal);
+      let reference: DocumentReference | undefined;
+      if (item) {
+        const page = await referenceQuery(
+          fresh.context,
+          "check",
+          {
+            document_ids: [before.id],
+            reference_id: item.reference_id,
+            resolution_status: Object.keys(referenceStatus),
+            include_excluded: true,
+          },
+          controller.signal,
+        );
+        if (page.scope?.selection_version !== fresh.context.version)
+          throw new Error("读取期间草稿再次更新，请刷新工作区。");
+        reference = page.items.find(
+          (row) =>
+            row.reference_id === item.reference_id &&
+            row.source_document_revision_id === fresh.document.revision_id &&
+            row.source_document_id === before.id,
+        );
+        if (
+          !reference ||
+          !(reference.source_declaration_sha256 || reference.declaration_sha256)
+        )
+          throw new Error(
+            "最新草稿中找不到同一处引用。请在引用检查中重新选择。",
+          );
+      }
+      if (!controller.signal.aborted) setLatest({ ...fresh, reference });
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(errorMessage(failure));
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }
+  const bodyChanged = latest && latest.document.content !== before.content;
   return (
     <section aria-label="保存冲突" className="reference-excerpt">
-      <button type="button" onClick={onRefresh}>
-        刷新工作区
+      <button type="button" disabled={loading} onClick={() => void refresh()}>
+        {loading ? "正在刷新…" : "刷新工作区"}
       </button>
-      {read?.error && <p role="alert">{read.error}</p>}
-      {before?.content !== undefined &&
-        read?.document?.content !== undefined && (
-          <details open>
-            <summary>查看源文档差异</summary>
-            <ReferenceMarkdownDiff
-              before={before.content}
-              after={read.document.content}
-              beforeLabel="编辑时的正文"
-              afterLabel="最新正文"
-            />
-          </details>
-        )}
+      {error && <p role="alert">{error}</p>}
+      {latest && (
+        <>
+          {bodyChanged ? (
+            <details open>
+              <summary>查看源文档差异</summary>
+              <ReferenceMarkdownDiff
+                before={before.content || ""}
+                after={latest.document.content || ""}
+                beforeLabel="编辑时的正文"
+                afterLabel="最新正文"
+              />
+            </details>
+          ) : (
+            <p role="status">源文档正文与编辑时一致。</p>
+          )}
+          {latest.reference && (
+            <>
+              <p>
+                最新引用 ·{" "}
+                {latest.reference.excluded
+                  ? "已排除"
+                  : referenceStatus[latest.reference.resolution_status]}
+                {latest.reference.target_document_title &&
+                  ` · ${[latest.reference.target_document_title, latest.reference.target_section_title].filter(Boolean).join(" / ")}`}
+              </p>
+              <ReferenceExcerpt item={latest.reference} />
+            </>
+          )}
+          {bodyChanged && !item && (
+            <p>
+              请在上方 Markdown 正文中合并两个窗口的修改，再确认使用最新版本。
+            </p>
+          )}
+          <button
+            type="button"
+            disabled={!!bodyChanged && mergeEdited === false}
+            onClick={() => onRebase(latest, latest.reference)}
+          >
+            {bodyChanged && !item
+              ? "确认合并并使用最新版本"
+              : "确认使用最新版本"}
+          </button>
+        </>
+      )}
     </section>
   );
 }
 
 export function DraftDocumentEditor({
-  document,
-  context,
+  document: initialDocument,
+  context: initialContext,
   documents,
   packages,
   load,
@@ -171,6 +272,10 @@ export function DraftDocumentEditor({
   onClose,
   onRefresh,
 }: SharedProps & { document: ReferenceDocumentDetail }) {
+  const [{ document, context }, setBaseline] = useState({
+    document: initialDocument,
+    context: initialContext,
+  });
   const [markdown, setMarkdown] = useState(document.content || "");
   const [choosing, setChoosing] = useState(false);
   const [value, setValue] = useState<ReferenceChoice>();
@@ -181,7 +286,10 @@ export function DraftDocumentEditor({
     (!identity || identity.incomplete || identity.markdown !== markdown);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const selection = useRef([0, 0]);
-  const { save, saving, error, conflict } = useSaveDocument(context, onSaved);
+  const { save, saving, error, conflict, clearConflict } = useSaveDocument(
+    context,
+    onSaved,
+  );
   const insert = () => {
     if (!value) return;
     const link = markdownReference(value.label, value.href);
@@ -258,22 +366,25 @@ export function DraftDocumentEditor({
       </button>
       {mapping && (
         <SectionIdentityEditor
+          key={document.revision_id + ":" + context.version}
           context={context}
           document={document}
           markdown={markdown}
-          disabled={saving || conflict}
+          disabled={saving || !!conflict}
           onPlan={setIdentity}
         />
       )}
       {error && <p role="alert">{error}</p>}
       {conflict && (
         <ConflictPreview
-          latest={
-            documents.find((item) => item.id === document.id)?.revision_id
-          }
           before={document}
-          load={load}
           onRefresh={onRefresh}
+          mergeEdited={markdown !== conflict.markdown}
+          onRebase={(latest) => {
+            setBaseline(latest);
+            setIdentity(undefined);
+            clearConflict();
+          }}
         />
       )}
       <div className="reference-actions">
@@ -283,7 +394,7 @@ export function DraftDocumentEditor({
           disabled={
             saving ||
             (markdown === document.content && !identity?.mappings.length) ||
-            conflict ||
+            !!conflict ||
             invalidMapping
           }
           onClick={() =>
@@ -304,8 +415,8 @@ export function DraftDocumentEditor({
 }
 
 export function RepairReference({
-  context,
-  item,
+  context: initialContext,
+  item: initialItem,
   documents,
   packages,
   load,
@@ -313,19 +424,28 @@ export function RepairReference({
   onClose,
   onRefresh,
 }: SharedProps & { item: DocumentReference }) {
+  const [baseline, setBaseline] = useState<{
+    context: ReferenceContext;
+    item: DocumentReference;
+    document?: ReferenceDocumentDetail;
+  }>({ context: initialContext, item: initialItem });
+  const { context, item } = baseline;
+  const [pickerVersion, setPickerVersion] = useState(0);
+  const [notice, setNotice] = useState("");
   const [value, setValue] = useState<ReferenceChoice>();
   const [retry, setRetry] = useState(0);
   const read = useReferenceDocument(
-    item.source_document_revision_id,
+    baseline.document ? undefined : item.source_document_revision_id,
     load,
     retry,
   );
   const undo = useRef<ReferenceUndo | undefined>(undefined);
-  const { save, saving, error, conflict } = useSaveDocument(context, (result) =>
-    onSaved(result, undo.current),
+  const { save, saving, error, conflict, clearConflict } = useSaveDocument(
+    context,
+    (result) => onSaved(result, undo.current),
   );
   const declaration = item.source_declaration_sha256 ?? item.declaration_sha256;
-  const source = read?.document;
+  const source = baseline.document || read?.document;
   const canSave = !!(
     source &&
     source.content !== undefined &&
@@ -389,7 +509,7 @@ export function RepairReference({
     >
       <p className="reference-scope">{context.label}</p>
       <ReferenceExcerpt item={item} />
-      {!read && <p role="status">正在读取源文档…</p>}
+      {!source && !read && <p role="status">正在读取源文档…</p>}
       {read?.error && (
         <p role="alert">
           {read.error}{" "}
@@ -413,6 +533,7 @@ export function RepairReference({
         <ReferenceTargetPicker
           documents={documents}
           packages={packages}
+          key={pickerVersion}
           candidates={item.candidates || undefined}
           load={load}
           value={value}
@@ -420,16 +541,36 @@ export function RepairReference({
         />
       )}
       {error && <p role="alert">{error}</p>}
-      {conflict && (
+      {notice && <p role="status">{notice}</p>}
+      {conflict && source && (
         <ConflictPreview
-          latest={
-            documents.find(
-              (document) => document.id === item.source_document_id,
-            )?.revision_id
-          }
           before={source}
-          load={load}
+          item={item}
           onRefresh={onRefresh}
+          onRebase={(latest, current) => {
+            if (!current) return;
+            const changed =
+              (current.source_declaration_sha256 ||
+                current.declaration_sha256) !== declaration ||
+              current.target_document_revision_id !==
+                item.target_document_revision_id ||
+              current.target_section_revision_id !==
+                item.target_section_revision_id;
+            const targetStale =
+              value &&
+              !documents.some(
+                (doc) => doc.revision_id === value.document_revision_id,
+              );
+            if (changed || targetStale) {
+              setValue(undefined);
+              setPickerVersion((version) => version + 1);
+              setNotice(
+                "引用声明或目标已有变化。请核对最新引用，重新选择要绑定的目标。",
+              );
+            }
+            setBaseline({ ...latest, item: current });
+            clearConflict();
+          }}
         />
       )}
       <div className="reference-actions">

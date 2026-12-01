@@ -311,6 +311,9 @@ async def test_changed_reference_compares_only_verified_historical_target(paired
         },
         previous["row_version"],
     )
+    # The only saved version with the verified original text is older than the latest 24.
+    for ordinal in range(24):
+        manager.checkpoint(owner, pid, aid, f"Intervening {ordinal}", str(uuid4()))
     now = manager.checkpoint(owner, pid, aid, "Changed", str(uuid4()))
     assert now["id"] != old["id"]
     token = service.create_token(owner, pid, {"name": "comparison reader", "scopes": ["knowledge:read"]})["token"]

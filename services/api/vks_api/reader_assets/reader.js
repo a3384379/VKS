@@ -1178,9 +1178,11 @@
   }
 
   function emptyReferenceIndex(reason = "当前成品库未包含文档引用索引。") {
-    return { reason, records: [], outgoing: new Map(), incoming: new Map(), positions: new Map(), hrefs: new Map() };
+    return { reason, records: [], outgoing: new Map(), incoming: new Map(), positions: new Map(), excerpts: new WeakMap(), hrefs: new Map() };
   }
   const referenceId = (value) => typeof value === "string" && /^[A-Za-z0-9_.:-]{1,96}$/.test(value);
+  const validReferenceHref = (value) => typeof value === "string" && value.length > 0 &&
+    (value.length <= 4096 || value.length <= 8192 && Array.from(value).length <= 4096);
   const referenceDigest = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
   const referenceStatuses = {
     resolved: "可定位",
@@ -1251,7 +1253,7 @@
           !["content", "navigation"].includes(row.role) || !["section", "document"].includes(row.target_kind) ||
           !Object.hasOwn(referenceStatuses, row.resolution_status) ||
           !["unchanged", "changed", "unknown"].includes(row.content_status) || typeof row.excluded !== "boolean" ||
-          typeof row.raw_href !== "string" || !row.raw_href.length || row.raw_href.length > 8192 ||
+          !validReferenceHref(row.raw_href) || (row.href !== undefined && !validReferenceHref(row.href)) ||
           source.content_sha256 !== await digest("document:" + doc.id, doc.markdown)
         ) throw new Error();
         ids.add(row.id);
@@ -1288,26 +1290,34 @@
         if (tid) indexRow(stored.incoming, tid, row);
         indexRow(stored.outgoing, doc.id, row);
         if (!stored.hrefs.has(doc.id)) stored.hrefs.set(doc.id, new Map());
-        indexRow(stored.hrefs.get(doc.id), hrefKey(row.raw_href), row);
+        indexRow(stored.hrefs.get(doc.id), hrefKey(row.href ?? row.raw_href), row);
       }
       for (const [did, rows] of ranges) {
-        const offsets = [...new Set(rows.flatMap((row) => [row.source_range.start_offset, row.source_range.end_offset]))]
-          .sort((a, b) => a - b);
+        const markdown = docs.get(did).markdown;
+        const links = window.VksReaderMarkdown.documentLinkPositions(markdown);
+        const excerptStart = (range) => Math.max(0, range.start_offset - 140);
+        const excerptEnd = (range) => Math.min(range.end_offset + 140, excerptStart(range) + 800);
+        const offsets = [...new Set(rows.flatMap(({ source_range: range }) =>
+          [range.start_offset, range.end_offset, excerptStart(range), excerptEnd(range)]
+        ))].sort((a, b) => a - b);
         const codeUnits = new Map();
         let cursor = 0, codepoints = 0, position = 0;
-        for (const char of docs.get(did).markdown) {
+        for (const char of markdown) {
           if (offsets[cursor] === codepoints) codeUnits.set(offsets[cursor++], position);
           if (cursor === offsets.length) break;
           position += char.length;
           codepoints++;
         }
-        if (offsets[cursor] === codepoints) codeUnits.set(offsets[cursor++], position);
-        if (cursor !== offsets.length) throw new Error();
+        if (offsets[cursor] === codepoints) codeUnits.set(offsets[cursor], position);
         const exact = new Map();
         for (const row of rows) {
-          const start = codeUnits.get(row.source_range.start_offset), end = codeUnits.get(row.source_range.end_offset);
-          if (exact.has(start)) throw new Error();
-          exact.set(start, { row, end });
+          const range = row.source_range;
+          const start = codeUnits.get(range.start_offset), end = codeUnits.get(range.end_offset);
+          const declaration = links.get(start);
+          if (!declaration || end !== declaration.end || exact.has(start) ||
+              !matchesSourceHref(row, declaration, markdown[start] === "[")) throw new Error();
+          exact.set(start, { row, end, renderedHref: declaration.href });
+          stored.excerpts.set(row, [codeUnits.get(excerptStart(range)), codeUnits.get(excerptEnd(range)) ?? markdown.length]);
         }
         stored.positions.set(did, exact);
       }
@@ -1322,18 +1332,31 @@
     }
   }
 
+  function matchesSourceHref(row, declaration, markdownLink) {
+    const href = row.href ?? row.raw_href;
+    if (declaration.href === href && (row.href === undefined || declaration.rawHref === row.raw_href)) return true;
+    if (!markdownLink || !["html", "explicit_binding"].includes(row.origin)) return false;
+    // Native links use HTML attribute decoding. The original Markdown converter instead
+    // used HTML text decoding, which differs for ambiguous ampersands such as "&copy=2".
+    // The fixed inert element receives only escaped attribute and text content.
+    const text = row.raw_href.replaceAll("<", "&lt;");
+    const template = document.createElement("template");
+    template.innerHTML = '<span data-href="' + text.replaceAll('"', "&quot;") + '">' + text + "</span>";
+    const native = template.content.firstElementChild;
+    return native.getAttribute("data-href") === href && native.textContent === declaration.rawHref;
+  }
   function hrefKey(value) {
     try { return decodeURI(value); } catch { return value; }
   }
   function referenceLink(doc, href, position) {
     const match = frozenReferences.positions.get(doc.id)?.get(position?.start?.offset);
     const key = hrefKey(href);
-    if (!match || position?.end?.offset !== match.end || key !== hrefKey(match.row.raw_href)) {
+    if (!match || position?.end?.offset !== match.end || key !== hrefKey(match.renderedHref)) {
       const candidates = frozenReferences.hrefs.get(doc.id)?.get(key);
       return candidates?.length ? { choose: () => showReferenceChoices(candidates) } : null;
     }
     const row = match.row;
-    if (row.excluded || row.resolution_status !== "resolved") return { blocked: true, referenceId: row.id };
+    if (row.excluded || row.resolution_status !== "resolved") return { choose: () => showReferencePreview(row, "outgoing"), referenceId: row.id };
     const { document_revision_id, section_revision_id } = row.target;
     return { document: document_revision_id, section: section_revision_id, referenceId: row.id,
       activate: () => showReferencePreview(row, "outgoing") };
@@ -1356,12 +1379,8 @@
       let excerpt;
       if (incoming && row.source_range) {
         const markdown = documentMap.get(endpoint.document_revision_id).markdown;
-        const entry = [...frozenReferences.positions.get(endpoint.document_revision_id).entries()]
-          .find(([, item]) => item.row === row);
-        if (entry) {
-          const start = Math.max(0, entry[0] - 140);
-          excerpt = markdown.slice(start, Math.min(start + 800, entry[1] + 140));
-        }
+        const range = frozenReferences.excerpts.get(row);
+        if (range) excerpt = markdown.slice(range[0], range[1]);
       }
       excerpt ??= location.content?.slice(0, 800) ||
         (sectionsByDocument.get(endpoint.document_revision_id) || []).slice(0, 10).map((section) => section.title).join("\n");
@@ -1385,10 +1404,34 @@
       row.content_status === "changed" && "目标内容已变化，引用含义待复核"].filter(Boolean).join(" · ");
   }
   function referenceDialog(title) {
-    $(".reader-reference-dialog[open]")?.close();
+    const previous = $(".reader-reference-dialog[open]");
+    const opener = previous?.referenceOpener || document.activeElement;
+    previous?.close();
+    if (!history.state?.vksReferenceDialog) {
+      history.pushState({ ...history.state, vksReferenceDialog: true }, "");
+    }
     const dialog = el("dialog", { class: "reader-reference-dialog", "aria-label": title });
-    dialog.append(el("header", {}, el("h2", {}, title), button("关闭", () => dialog.close())));
-    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    dialog.referenceOpener = opener;
+    let closing = false;
+    const dismiss = () => {
+      if (closing) return;
+      closing = true;
+      if (history.state?.vksReferenceDialog) history.back();
+      else dialog.close();
+    };
+    const onBack = () => {
+      if (dialog.open && !history.state?.vksReferenceDialog) {
+        dialog.close();
+        if (opener?.isConnected) opener.focus({ preventScroll: true });
+      }
+    };
+    dialog.append(el("header", {}, el("h2", {}, title), button("关闭", dismiss)));
+    dialog.addEventListener("cancel", (event) => { event.preventDefault(); dismiss(); });
+    window.addEventListener("popstate", onBack);
+    dialog.addEventListener("close", () => {
+      window.removeEventListener("popstate", onBack);
+      dialog.remove();
+    }, { once: true });
     document.body.append(dialog);
     return dialog;
   }
@@ -1397,6 +1440,13 @@
       button("上一页", () => select(page - 1), "", { disabled: page === 0 }),
       button("下一页", () => select(page + 1), "", { disabled: (page + 1) * 20 >= count }),
     ) : null;
+  }
+  function referenceListItem(row, title, description, direction) {
+    const status = el("small", { id: "reference-status-" + row.id }, description);
+    return el("li", {}, button(
+      [el("strong", {}, title), status], () => showReferencePreview(row, direction), "",
+      { "aria-label": title, "aria-describedby": status.id }
+    ));
   }
   function showReferenceChoices(rows) {
     // Native page layout and scroll are independent of the reader's selected chapter.
@@ -1419,9 +1469,8 @@
       const items = choices.slice(page * 20, (page + 1) * 20).map((row) => {
         const source = referenceLabel(row.source), target = referenceLabel(row.target) || row.raw_href;
         const documentTitle = documentMap.get(row.source.document_revision_id)?.title;
-        return el("li", {}, button(`${source} → ${target}`, () => showReferencePreview(row, "outgoing")),
-          el("small", {}, [documentTitle !== source && documentTitle, referenceMessage(row)].filter(Boolean).join(" · ")),
-        );
+        return referenceListItem(row, `${source} → ${target}`,
+          [documentTitle !== source && documentTitle, referenceMessage(row)].filter(Boolean).join(" · "), "outgoing");
       });
       replace(body, el("ul", {}, items), referencePagination(choices.length, page, render));
     }
@@ -1459,11 +1508,10 @@
       const pageRows = matching.slice(page * 20, (page + 1) * 20);
       const list = pageRows.length ? el("ul", {}, pageRows.map((row) => {
         const endpoint = mode === "incoming" ? row.source : row.target;
-        return el("li", {},
-          button(referenceLabel(endpoint) || row.raw_href, () => showReferencePreview(row, mode)),
-          el("small", {}, referenceMessage(row))
-        );
-      })) : frozenReferences.generation ? el("p", {}, "当前范围无引用记录。") : null;
+        return referenceListItem(row, referenceLabel(endpoint) || row.raw_href, referenceMessage(row), mode);
+      })) : frozenReferences.generation ? el("p", { role: "status" },
+        mode === "check" && rows.length ? "本次检查未发现需处理的引用。" :
+        mode === "incoming" ? "当前范围没有被引用记录。" : "当前范围无引用记录。") : null;
       const pagination = referencePagination(matching.length, page, (next) => { page = next; render(); });
       replace(body, reason ? el("p", { role: "status" }, reason) : null, stats, list, pagination);
     }

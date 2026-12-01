@@ -569,3 +569,410 @@ def test_exact_selected_revision_fragments_become_stable_chapter_bindings(worksp
     assert [edge["reference_id"] for edge in renamed] == [edge["reference_id"] for edge in result]
     assert all(edge["target_section_title"] == "Renamed" for edge in renamed)
     assert all(edge["target_section_revision_id"] != chapter_revision for edge in renamed)
+
+
+def edit_source(workspace, document, key, markdown=None, **options):
+    service, actor, pid, _, _ = workspace
+    return ProjectTools(service).save_document(actor, pid, write_doc(workspace, document, markdown, **options), key)
+
+
+def patch_for(row, op, **extra):
+    return dict(
+        op=op, reference_id=row["reference_id"], expected_source_declaration_sha256=row["declaration_sha256"], **extra
+    )
+
+
+@pytest.mark.parametrize("separator", [" ", "\n\n"])
+def test_duplicate_append_and_truncate_preserve_only_the_surviving_occurrences(workspace, separator):
+    link = "[rule](rules.md)"
+    body = f"# Source\n\n{link}{separator}{link}"
+    install(workspace, {"source.md": body, "rules.md": "# Rules", "other.md": "# Other"})
+    active = documents(workspace)
+    source = active["Source"]
+
+    def ordered():
+        items = reference_query(workspace, documents(workspace)["Source"], direction="outgoing", include_excluded=True)[
+            "items"
+        ]
+        return sorted(items, key=lambda row: row["source_range"]["start_offset"])
+
+    first, second = ordered()
+    edit_source(
+        workspace,
+        source,
+        "review",
+        reference_patches=[
+            patch_for(first, "bind", target={"document_revision_id": active["Other"]["entity_revision_id"]}),
+            patch_for(second, "exclude"),
+        ],
+    )
+    for body_after, size in [(body + separator + link, 3), (body, 2)]:
+        edit_source(workspace, documents(workspace)["Source"], "resize-" + str(size), body_after)
+        rows = ordered()
+        assert len({row["reference_id"] for row in rows}) == len({row["occurrence_key"] for row in rows}) == size
+        assert [(row["reference_id"], row["occurrence_key"]) for row in rows[:2]] == [
+            (row["reference_id"], row["occurrence_key"]) for row in (first, second)
+        ]
+        assert rows[0]["target_document_title"] == "Other" and rows[0]["binding_origin"] == "explicit"
+        assert rows[1]["excluded"]
+        if size == 3:
+            assert rows[2]["target_document_title"] == "Rules" and not rows[2]["excluded"]
+
+
+def test_inferred_unbind_retains_basis_and_target_after_rename(workspace):
+    install(
+        workspace, {"source.md": "# Source\n\n[rule](rules.md#Detail)", "rules.md": "# Rules\n\n## Detail\n\nOld body."}
+    )
+    source, target = (documents(workspace)[name] for name in ("Source", "Rules"))
+    before = reference_query(workspace, source)["items"][0]
+    edit_source(workspace, target, "rename", "# Rules\n\n## Replacement\n\nOld body.")
+    renamed = reference_query(workspace, source)["items"][0]
+    assert renamed["content_status"] == "changed"
+    edit_source(workspace, source, "already-inferred", reference_patches=[patch_for(renamed, "unbind")])
+    current = reference_query(workspace, documents(workspace)["Source"])["items"][0]
+    assert current["binding_origin"] == "inferred" and current["resolution_status"] == "resolved"
+    assert current["target_section_revision_id"] == renamed["target_section_revision_id"]
+    assert current["reference_id"] == before["reference_id"]
+    assert current["basis_target_content_sha256"] == before["basis_target_content_sha256"]
+    assert current["content_status"] == "changed"
+
+
+@pytest.mark.parametrize("op", ["exclude", "restore", "unbind"])
+def test_optional_target_precondition_rejects_whole_source_edit(workspace, op):
+    service, actor, _, aid, _ = workspace
+    markdown = "# Source\n\n[one](rules.md#Rule) and [two](rules.md#Rule)"
+    install(workspace, {"source.md": markdown, "rules.md": "# Rules\n\n## Rule\n\nOriginal body."})
+    active = documents(workspace)
+    source = active["Source"]
+    one, two = reference_query(workspace, source)["items"]
+    stale = {
+        "document_revision_id": two["target_document_revision_id"],
+        "section_revision_id": two["target_section_revision_id"],
+    }
+    edit_source(workspace, active["Rules"], "retitle", "# Rules\n\n## Updated\n\nOriginal body.")
+    current = reference_query(workspace, source)["items"]
+    with service.db() as s:
+        version = s.get(Analysis, aid).selection_version
+    with pytest.raises(DomainError) as conflict:
+        edit_source(
+            workspace,
+            source,
+            "guarded-" + op,
+            markdown + "\n\nNew content.",
+            reference_patches=[patch_for(one, "exclude"), patch_for(two, op, expect_target=stale)],
+        )
+    assert conflict.value.status == 412 and conflict.value.code == "VKS_VERSION_CONFLICT"
+    assert documents(workspace)["Source"]["entity_revision_id"] == source["entity_revision_id"]
+    assert reference_query(workspace, source, include_excluded=True)["items"] == current
+    with service.db() as s:
+        assert s.get(Analysis, aid).selection_version == version
+    assert service.get_document(actor, source["entity_id"], source["entity_revision_id"])["markdown"] == markdown
+
+
+def test_native_anchor_and_individual_roles_survive_body_edit_and_identity_map(workspace):
+    service, actor, _, _, _ = workspace
+    install(
+        workspace,
+        {
+            "docs.html": (
+                '<h1>Guide</h1><h2 id="native-id">Chapter</h2>'
+                '<pre><code><a href="#native-id">skipped</a></code></pre>'
+                '<nav><a href="#native-id">same</a></nav>'
+                '<p>See <a href="#native-id">same</a>.</p>'
+            ),
+        },
+    )
+
+    def outgoing():
+        source = documents(workspace)["Guide"]
+        return sorted(
+            reference_query(workspace, source, direction="outgoing")["items"],
+            key=lambda item: item["source_range"]["start_offset"],
+        )
+
+    def content(doc):
+        return service.get_document(actor, doc["entity_id"], doc["entity_revision_id"])
+
+    before = outgoing()
+    assert [(r["role"], r["origin"]) for r in before] == [("navigation", "html"), ("content", "html")]
+    source = documents(workspace)["Guide"]
+    detail = content(source)
+    chapter = detail["sections"][1]
+    edit_source(
+        workspace,
+        source,
+        "map",
+        detail["markdown"],
+        section_identity_map=[
+            {
+                "new_heading_ordinal": 1,
+                "section_key": chapter["stable_key"],
+                "expected_section_revision_id": chapter["revision_id"],
+                "new_section_content_sha256": digest(parse_sections(detail["markdown"], "Guide")[1]["content"]),
+            }
+        ],
+    )
+    markdown = detail["markdown"] + "\n\nSee [again](#native-id)."
+    edit_source(workspace, documents(workspace)["Guide"], "append-native", markdown)
+    rows = outgoing()
+    assert [r["reference_id"] for r in rows[:2]] == [r["reference_id"] for r in before]
+    assert [(r["role"], r["origin"]) for r in rows] == [
+        ("navigation", "html"),
+        ("content", "html"),
+        ("content", "markdown"),
+    ]
+    assert all(r["target_section_stable_key"] == chapter["stable_key"] for r in rows)
+    # A subsequent edit has no original HTML artifact at its current revision.
+    edit_source(workspace, documents(workspace)["Guide"], "remove-chapter", "# Guide\n\n[removed](#native-id)")
+    assert outgoing()[0]["resolution_status"] == "missing_section"
+
+
+def test_comparison_recovers_frozen_basis_after_live_map_loss_and_respects_current_access(workspace):
+    from vks_api.document_reference_comparison import compare
+    from vks_api.materials import MaterialTrash
+
+    service, actor, pid, aid, manager = workspace
+    install(workspace, {"source.md": "# Source\n\n[rule](rules.md#Detail)", "rules.md": "# Rules\n\n## Detail\n\nOld."})
+    source, target = (documents(workspace)[name] for name in ("Source", "Rules"))
+    old = manager.checkpoint(actor, pid, aid, "Old content", "history-before")
+    [original] = reference_query(workspace, source)["items"]
+    edit_source(workspace, target, "change-rule", "# Rules\n\n## Detail\n\nUpdated.")
+    now = manager.checkpoint(actor, pid, aid, "Changed content", "history-now")
+    token = service.create_token(actor, pid, {"name": "reader", "scopes": ["knowledge:read"]})["token"]
+    viewer = service.authenticate(token)
+    form = {
+        "release_id": now["id"],
+        "document_id": source["entity_id"],
+        "revision_id": source["entity_revision_id"],
+        "reference_id": original["reference_id"],
+    }
+    with service.db() as s:
+        s.execute(delete(Selection).where(Selection.analysis_set_id == old["analysis_set_id"]))
+        # Old revisions can predate the indexed semantic digest.
+        s.get(Revision, original["target_section_revision_id"]).semantic_content_sha256 = ""
+    result = compare(service, viewer, pid, form)
+    assert result["before"]["revision_id"] == original["target_section_revision_id"]
+    assert "Updated." in result["after"]["content"]
+    with service.db() as s:
+        s.add(MaterialTrash(project_id=pid, kind="version", target_id=old["id"], deleted_by=actor.id))
+    assert compare(service, viewer, pid, form)["before"] is None
+    with service.db() as s:
+        s.delete(s.get(MaterialTrash, (pid, "version", old["id"])))
+        current = s.get(Revision, result["after"]["revision_id"])
+        s.get(Artifact, current.artifact_id).sensitivity = "confidential"
+    with pytest.raises(DomainError) as denied:
+        compare(service, viewer, pid, form)
+    assert denied.value.code == "VKS_TARGET_UNAVAILABLE"
+
+
+def test_native_html_href_spelling_resolves_and_round_trips_without_rewriting_markdown(workspace):
+    from packages.analyzers.vks_ingest import parse_bundle
+
+    service, actor, pid, aid, manager = workspace
+    html = (
+        '<h1>Guide</h1>🪶\r\n<nav><a title="href=fake.md" HREF="A&amp;B.md">same</a></nav>'
+        "<p><a href='A&#38;B.md'>same</a></p>"
+        '<p><a href="C&amp;amp;D.md">double</a></p>'
+        '<p><a href="A&amp;B.md?a=1&copy=2&a=3">query</a></p>'
+    )
+    install(workspace, {"guide.html": html, "A&B.md": "# First", "C&amp;D.md": "# Double"})
+    guide = documents(workspace)["Guide"]
+    markdown = service.get_document(actor, guide["entity_id"], guide["entity_revision_id"])["markdown"]
+    assert markdown.count("[same](A&B.md") == 2 and "[double](C&amp;D.md)" in markdown
+    assert "[query](A&B.md?a=1©=2&a=3)" in markdown
+    expected = ["A&amp;B.md", "A&#38;B.md", "C&amp;amp;D.md", "A&amp;B.md?a=1&copy=2&a=3"]
+    with service.db() as s:
+        native = s.get(Revision, guide["entity_revision_id"]).metadata_json["reference_native_source"]
+        assert [html[start:end] for start, end in (link["original_href_range"] for link in native["links"])] == expected
+
+    before = reference_query(workspace, guide)["items"]
+    assert [r["raw_href"] for r in before] == expected
+    assert [r["role"] for r in before] == ["navigation", "content", "content", "content"]
+    assert [r["target_document_title"] for r in before] == ["First", "First", "Double", "First"]
+    assert before[-1]["href"] == "A&B.md?a=1&copy=2&a=3"
+
+    edit_source(workspace, guide, "append", markdown + "\n\nAdditional notes.")
+    rows = reference_query(workspace, documents(workspace)["Guide"])["items"]
+    assert [(r["raw_href"], r["reference_id"]) for r in rows] == [(r["raw_href"], r["reference_id"]) for r in before]
+    release = manager.checkpoint(actor, pid, aid, "Native links", "native-links")
+    job = service.export(actor, pid, {"release_id": release["id"], "format": "vksbundle"}, "export-native")
+    service.process_job(job["id"])
+    raw, _ = service.download_export(actor, pid, job["id"])
+    parsed = parse_bundle(raw, "docrefs")
+    document = next(r for r in parsed.entities if r["type"] == "document" and r["display_name"] == "Guide")
+    assert [r["raw_href"] for r in document["metadata"]["reference_sidecar"]["declarations"]] == expected
+
+
+def test_rendered_gfm_footnote_links_have_exact_source_offsets():
+    source = "文中脚注[^n]。\n\n[^n]: [完整脚注文档](doc.md)\n\n[^unused]: [隐藏](unused.md)"
+    [row], _ = extract(source, "guide.md")
+    span = row["source_range"]
+    assert source[span["start_offset"]:span["end_offset"]] == "[完整脚注文档](doc.md)"
+    assert (row["href"], row["link_text"], row["line"]) == ("doc.md", "完整脚注文档", 3)
+
+
+def test_html_link_crosses_markdown_blocks_with_attribute_context_decoding():
+    markdown = '<div>\n<a href="doc.md?a=1&copy=2&a=3">\n\nOne\n\nTwo\n\n</a>\n</div>'
+    [row], _ = extract(markdown, "index.md")
+    start, end = row["source_range"]["start_offset"], row["source_range"]["end_offset"]
+    assert markdown[start:end] == markdown[6 : markdown.index("</a>") + 4]
+    assert row["href"] == row["raw_href"] == "doc.md?a=1&copy=2&a=3"
+    assert row["link_text"].split() == ["One", "Two"]
+
+
+def test_markdown_html_id_is_reread_on_each_document_save(workspace):
+    original = '# Guide\n\n## Section\n\nParagraph.\n\n<div id="spot"></div>'
+    install(workspace, {"guide.md": original})
+    edit_source(workspace, documents(workspace)["Guide"], "add-link", original + "\n\n[added](#spot)")
+    [added] = reference_query(workspace, documents(workspace)["Guide"])["items"]
+    assert added["resolution_status"] == "resolved" and added["target_section_title"] == "Section"
+
+    edit_source(
+        workspace,
+        documents(workspace)["Guide"],
+        "remove-id",
+        '# Guide\n\n## Section\n\nParagraph.\n\n[new occurrence](#spot)',
+    )
+    [later] = reference_query(workspace, documents(workspace)["Guide"])["items"]
+    assert later["resolution_status"] == "missing_section"
+
+
+def test_markdown_toc_recomputes_role_when_link_moves_out(workspace):
+    body = "# Source\n\n<!-- vks:toc:start -->\n\n[item](rule.md)\n\n<!-- vks:toc:end -->"
+    install(workspace, {"source.md": body, "rule.md": "# Rule"})
+    source = documents(workspace)["Source"]
+    [before] = reference_query(workspace, source)["items"]
+    assert before["role"] == "navigation"
+    edit_source(
+        workspace, source, "move", "# Source\n\n<!-- vks:toc:start -->\n\n<!-- vks:toc:end -->\n\n[item](rule.md)"
+    )
+    [after] = reference_query(workspace, documents(workspace)["Source"])["items"]
+    assert after["reference_id"] == before["reference_id"] and after["role"] == "content"
+
+
+def test_sidecar_only_reference_tracks_its_exact_section_on_edit_and_reimport(workspace):
+    import json
+
+    from packages.analyzers.vks_ingest import canonical_json, parse_bundle
+    from tests.ingest.test_bundles import pack, simple_bundle, synchronize
+    from tests.prototype.test_v3_workflow import _upload
+
+    service, actor, pid, _, _ = workspace
+    path = "docs/readme.md"
+    original = "# Guide\n\n## Owner\n\nOriginal text.\n\n## Other\n\nOther text."
+
+    def upload(body, baseline, *, declare=False):
+        files = simple_bundle(body.encode())
+        manifest = json.loads(files["manifest.json"])
+        manifest.update(project_key="docrefs", baseline_key=baseline)
+        files["manifest.json"] = canonical_json(manifest)
+        if declare:
+            parsed = parse_bundle(pack(files), "docrefs")
+            document = next(item["stable_key"] for item in parsed.entities if item["type"] == "document")
+            owner = next(item["stable_key"] for item in parsed.entities if item["display_name"] == "Owner")
+            row = {
+                "id": "ref-sidecar",
+                "occurrence_key": "occ-sidecar",
+                "source_section_key": owner,
+                "href": "manual.md",
+                "raw_href": "manual.md",
+                "link_text": "Manual attachment",
+                "source_range": None,
+                "definition_range": None,
+                "role": "content",
+                "origin": "explicit_binding",
+                "anchor_text": digest("manual"),
+                "binding": {"document_key": document, "section_key": None},
+                "binding_origin": "explicit",
+                "basis_target_content_sha256": digest(body),
+                "excluded": True,
+            }
+            data = canonical_json(
+                {
+                    "schemaVersion": "1.0",
+                    "projectKey": "docrefs",
+                    "baselineKey": baseline,
+                    "documents": [
+                        {
+                            "documentKey": document,
+                            "artifactPath": path,
+                            "sidecar": {
+                                "version": 1,
+                                "artifact_sha256": digest(body),
+                                "markdown_sha256": digest(body),
+                                "declarations": [row],
+                            },
+                        }
+                    ],
+                }
+            )
+            ref_path = "docs/references.json"
+            files[ref_path] = data
+            manifest["documentReferencesManifest"] = {"path": ref_path, "sha256": digest(data)}
+            manifest["artifacts"].append(
+                dict(manifest["artifacts"][0], path=ref_path, kind="fixture", media_type="application/json")
+            )
+            files["manifest.json"] = canonical_json(manifest)
+            synchronize(files)
+        artifact = _upload(service, actor, pid, pack(files), "manual.vksbundle.zip")
+        job = service.import_bundle(actor, pid, {"kind": "bundle", "artifact_ids": [artifact]}, baseline)
+        service.process_job(job["id"])
+        result = service.get_job(actor, job["id"])
+        assert result["state"] == "succeeded", result.get("error")
+        return result["result"]["analysis_set_id"]
+
+    def read(aid):
+        return reference_query(
+            workspace, documents(workspace, aid)["Guide"], aid=aid, direction="outgoing", include_excluded=True
+        )["items"]
+
+    aid = upload(original, "with-sidecar", declare=True)
+    [before] = read(aid)
+    updated = original.replace("Other text.", "Updated elsewhere.")
+    edit_source(workspace, documents(workspace, aid)["Guide"], "unrelated", updated, aid=aid)
+    [edited] = read(aid)
+    new_aid = upload(updated + "\n\nExtra text.", "new-import")
+    [imported] = read(new_aid)
+    for row in (before, edited, imported):
+        assert row["reference_id"] == "ref-sidecar" and row["source_range"] is None
+        assert row["source_section_stable_key"] == before["source_section_stable_key"] and row["excluded"]
+        assert row["target_document_title"] == "Guide" and row["binding_origin"] == "explicit"
+    # Unbinding a declaration that has no authored occurrence removes its
+    # identity from the draft. The prior immutable selection remains readable.
+    guide = documents(workspace, aid)["Guide"]
+    manager = workspace[-1]
+    previous = manager.checkpoint(actor, pid, aid, "Manually bound", "manual-before")
+    edit_source(workspace, guide, "remove-binding", aid=aid, reference_patches=[patch_for(edited, "unbind")])
+    assert read(aid) == []
+    frozen = reference_query(workspace, guide, release=previous["id"], direction="outgoing", include_excluded=True)
+    assert frozen["items"][0]["reference_id"] == "ref-sidecar"
+    saved = manager.checkpoint(actor, pid, aid, "Removed binding", "manual-after")
+    job = service.export(actor, pid, {"release_id": saved["id"], "format": "vksbundle"}, "export-unbound")
+    service.process_job(job["id"])
+    raw, _ = service.download_export(actor, pid, job["id"])
+    parsed = parse_bundle(raw, "docrefs")
+    assert all(
+        not row["metadata"].get("reference_sidecar", {}).get("declarations")
+        for row in parsed.entities if row["type"] == "document"
+    )
+    edit_source(
+        workspace,
+        documents(workspace, new_aid)["Guide"],
+        "remove-owner",
+        "# Guide\n\n## Other\n\nOther text.",
+        aid=new_aid,
+    )
+    assert read(new_aid) == []
+
+
+def test_indistinguishable_interior_insert_never_moves_exclusion(workspace):
+    link = "[same](rules.md)"
+    body = f"# Source\n\nStart.\n\n{link}\n\n{link}\n\nEnd."
+    install(workspace, {"source.md": body, "rules.md": "# Rules"})
+    source = documents(workspace)["Source"]
+    old = reference_query(workspace, source)["items"]
+    edit_source(workspace, source, "exclude", reference_patches=[patch_for(old[0], "exclude")])
+    edit_source(workspace, documents(workspace)["Source"], "insert", body.replace("End.", link + "\n\nEnd."))
+    new = reference_query(workspace, documents(workspace)["Source"], include_excluded=True)["items"]
+    assert len(new) == 3 and not any(row["excluded"] for row in new)
+    assert {row["reference_id"] for row in new}.isdisjoint(row["reference_id"] for row in old)

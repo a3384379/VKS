@@ -7,10 +7,12 @@ from base64 import b64decode, urlsafe_b64encode
 from bisect import bisect_right
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
+from html import unescape
 from time import monotonic
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
+from markdown_it.common.utils import unescapeAll
 from sqlalchemy import and_, delete, func, insert, inspect, or_, select
 from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import set_committed_value
@@ -18,9 +20,11 @@ from sqlalchemy.orm.attributes import set_committed_value
 from packages.analyzers.cancellation import checkpoint
 from packages.analyzers.document_references import (
     MAX_REFERENCE_HREF_CHARS,
+    declarations_for_links,
     extract,
     heading_aliases,
     selector,
+    valid_binding,
     valid_reference_id,
 )
 
@@ -231,8 +235,10 @@ class Resolver:
             self.by_path[(document.namespace, document.path)].append(document)
 
     def resolve(self, source, declaration):
-        pick = selector(declaration["href"], source.path) or {"unsupported": True}
         binding = declaration["binding"]
+        if binding and "status" in binding:
+            return binding["status"], binding["target_kind"], None, None, []
+        pick = selector(declaration["href"], source.path) or {"unsupported": True}
         if binding or pick.get("document_key"):
             keys = binding or pick
             document = self.documents.get(keys["document_key"])
@@ -278,43 +284,24 @@ def _make_declarations(document):
     revision = document.revision
     markdown = revision.content
     native = revision.metadata_json.get("reference_native_source")
-    links, anchors = (
-        extract(
-            markdown,
-            document.path,
-            origin="html" if native else "markdown",
-        )
-        if "[" in markdown or "<a" in markdown.casefold()
-        else ([], {})
-    )
-    native_roles = defaultdict(deque)
-    for item in (native or {}).get("links", []):
-        native_roles[item["href"]].append(item["role"])
-    result = []
-    repeated = Counter()
+    links, anchors = extract(markdown, document.path) if "[" in markdown or "<" in markdown else ([], {})
+    native_links = {
+        (item["start_offset"], item.get("converted_href", item["href"])): item
+        for item in (native or {}).get("links", [])
+        if "start_offset" in item
+    }
     for link in links:
-        if native_roles.get(link["href"]):
-            link["role"] = native_roles[link["href"]].popleft()
-        source_key = document.section_key_at(link.pop("line"))
-        context = link.pop("context")
-        anchor = signature([source_key, link["href"], link["link_text"], context])
-        number = repeated[anchor]
-        repeated[anchor] += 1
-        occurrence = "occ-" + signature([document.entity.stable_key, anchor, number])[:40]
-        result.append(
-            {
-                **link,
-                "id": "ref-" + signature([document.entity.stable_key, occurrence])[:40],
-                "occurrence_key": occurrence,
-                "source_section_key": source_key,
-                "anchor_text": anchor,
-                "binding": None,
-                "binding_origin": None,
-                "basis_target_content_sha256": None,
-                "excluded": False,
-            }
-        )
-    return result, anchors
+        position = link.get("source_range")
+        if not position:
+            continue
+        start = position["start_offset"]
+        native_link = native_links.get((start, link["raw_href"])) or native_links.get((start, link["href"]))
+        if native_link:
+            role = native_link["role"]
+            link.update(role=role, origin="html", native_role=role)
+            if "raw_href" in native_link:
+                link.update(raw_href=native_link["raw_href"], href=native_link["href"])
+    return declarations_for_links(links, document.entity.stable_key, document.section_key_at), anchors
 
 
 def _declarations(document):
@@ -348,16 +335,13 @@ def _declarations(document):
             or not isinstance(row.get("raw_href"), str)
             or row.get("role") not in {"content", "navigation"}
             or row.get("origin") not in {"markdown", "html", "explicit_binding"}
+            or ("native_role" in row and (row["origin"] != "html" or row["native_role"] != row["role"]))
             or (row.get("source_section_key") is not None and row["source_section_key"] not in document.sections)
             or (
                 row.get("binding") is not None
                 and (
                     not isinstance(row["binding"], dict)
-                    or not isinstance(row["binding"].get("document_key"), str)
-                    or (
-                        row["binding"].get("section_key") is not None
-                        and not isinstance(row["binding"]["section_key"], str)
-                    )
+                    or not valid_binding(row["binding"], row.get("basis_target_content_sha256"))
                 )
             )
         ):
@@ -419,8 +403,10 @@ def _markdown_anchors(document, anchors):
 def _source_metadata(document, rows):
     if not rows and not document.revision.metadata_json.get("reference_sidecar"):
         return {}
+    prior = document.revision.metadata_json.get("reference_sidecar")
     sidecar = {
         "version": 1,
+        **({"parser_version": 2} if not prior or prior.get("parser_version") == 2 else {}),
         "artifact_sha256": document.artifact.sha256 if document.artifact else None,
         "markdown_sha256": body_hash(document.revision),
         "declarations": rows,
@@ -428,8 +414,15 @@ def _source_metadata(document, rows):
     return {"reference_sidecar": sidecar, "reference_sidecar_sha256": signature(sidecar)}
 
 
-def _migration_signature(row):
-    return (row.get("source_section_key"), row.get("href"), row.get("link_text"), row.get("origin"))
+def _migration_signature(row, markdown):
+    position = row.get("source_range")
+    origin = row["origin"]
+    href = row["href"]
+    if origin == "html" and position and markdown[position["start_offset"]] == "[":
+        # A converted HTML link has Markdown syntax in the canonical body.
+        origin = "markdown"
+        href = unescapeAll(unescape(row["raw_href"]))
+    return row["source_section_key"], href, row["link_text"], origin
 
 
 def _line_locations(markdown):
@@ -444,45 +437,51 @@ def _line_locations(markdown):
     return lines, starts, positions
 
 
-def _carry(old_rows, new_rows, old_markdown, new_markdown):
-    by_context, by_signature = defaultdict(list), defaultdict(list)
-    by_position, old_ids = {}, set()
+def _carry(old_rows, new_rows, previous, source, *, inherit_native=False):
+    if not old_rows:
+        return new_rows
+    old_markdown, new_markdown = previous.revision.content, source.revision.content
+    old_ids = {row["id"] for row in old_rows}
+    old_occurrences = {row["occurrence_key"] for row in old_rows}
+    by_context, by_signature, by_position = defaultdict(list), defaultdict(list), {}
+    sidecar_only = []
     for row in old_rows:
-        anchor = row.get("anchor_text")
-        by_context[anchor].append(row)
-        by_signature[_migration_signature(row)].append(row)
-        old_ids.add(row["id"])
-        if position := row.get("source_range"):
-            by_position[anchor, position["start_offset"], position["end_offset"]] = row
+        if row["origin"] == "explicit_binding" and row["source_range"] is None:
+            if row["source_section_key"] is None or row["source_section_key"] in source.sections:
+                sidecar_only.append(dict(row))
+            continue
+        key = _migration_signature(row, old_markdown)
+        by_context[key, row["anchor_text"]].append(row)
+        by_signature[key].append(row)
+        if position := row["source_range"]:
+            by_position[key, position["start_offset"], position["end_offset"]] = row
 
-    # A single text edit can move unchanged repeated links. An exact common
-    # prefix or suffix maps their positions without guessing across the edit.
     shared_length = min(len(old_markdown), len(new_markdown))
-    prefix = next(
-        (ordinal for ordinal, (old, new) in enumerate(zip(old_markdown, new_markdown)) if old != new), shared_length
-    )
+    prefix = next((n for n, pair in enumerate(zip(old_markdown, new_markdown)) if pair[0] != pair[1]), shared_length)
     suffix = next(
-        (
-            ordinal
-            for ordinal, (old, new) in enumerate(zip(reversed(old_markdown), reversed(new_markdown)))
-            if old != new or ordinal == shared_length - prefix
-        ),
-        shared_length - prefix,
+        (n for n, pair in enumerate(zip(reversed(old_markdown), reversed(new_markdown))) if pair[0] != pair[1]),
+        shared_length,
     )
     shift = len(old_markdown) - len(new_markdown)
     line_locations = None
 
-    def repeated_prior(anchor, row):
+    def prior_at_range(key, row):
         nonlocal line_locations
-        if not (position := row.get("source_range")):
+        if key not in by_signature or not (position := row["source_range"]):
             return None
         start, end = position["start_offset"], position["end_offset"]
-        if end <= prefix:
-            return by_position.get((anchor, start, end))
-        if start >= len(new_markdown) - suffix:
-            return by_position.get((anchor, start + shift, end + shift))
-        # For edits on both sides of a repeated link, match only a complete
-        # unchanged line that occurs exactly once in each document.
+        in_prefix = end <= prefix
+        in_suffix = start >= len(new_markdown) - suffix
+        # Appending/truncating the complete body keeps its existing offsets.
+        # For interior edits overlapping equal runs admit two alignments.
+        if prefix == shared_length:
+            return by_position.get((key, start, end)) if in_prefix else None
+        if suffix == shared_length:
+            return by_position.get((key, start + shift, end + shift)) if in_suffix else None
+        if in_prefix and (not shift or (not in_suffix and start < len(old_markdown) - suffix)):
+            return by_position.get((key, start, end))
+        if in_suffix and not in_prefix and end + shift > prefix:
+            return by_position.get((key, start + shift, end + shift))
         if line_locations is None:
             line_locations = _line_locations(old_markdown)[2], _line_locations(new_markdown)
         old_lines, (lines, starts, new_lines) = line_locations
@@ -493,23 +492,27 @@ def _carry(old_rows, new_rows, old_markdown, new_markdown):
         matches = old_lines.get(line, ())
         if end <= offset + len(line) and len(matches) == len(new_lines[line]) == 1:
             delta = matches[0] - offset
-            return by_position.get((anchor, start + delta, end + delta))
+            return by_position.get((key, start + delta, end + delta))
         return None
 
-    new_counts = Counter(_migration_signature(row) for row in new_rows)
-    context_counts = Counter(row.get("anchor_text") for row in new_rows)
-    used, result = set(), []
-    for row in new_rows:
-        key, anchor = _migration_signature(row), row.get("anchor_text")
-        exact, similar = by_context[anchor], by_signature[key]
-        prior = (
-            exact[0]
-            if len(exact) == context_counts[anchor] == 1
-            else (similar[0] if len(similar) == new_counts[key] == 1 else None)
-        )
-        if prior is None and len(exact) == context_counts[anchor] > 1:
-            prior = repeated_prior(anchor, row)
-        if prior and prior["id"] not in used:
+    keys = [_migration_signature(row, new_markdown) for row in new_rows]
+    contexts = [(key, row["anchor_text"]) for key, row in zip(keys, new_rows)]
+    new_counts, context_counts = Counter(keys), Counter(contexts)
+    matches = [prior_at_range(key, row) for key, row in zip(keys, new_rows)]
+    counts = Counter(row["id"] for row in matches if row)
+    used = {rid for rid, count in counts.items() if count == 1}
+    result = []
+    for row, key, context, prior in zip(new_rows, keys, contexts, matches):
+        if prior is None:
+            if len(by_context[context]) == context_counts[context] == 1:
+                prior = by_context[context][0]
+            elif len(by_signature[key]) == new_counts[key] == 1:
+                prior = by_signature[key][0]
+            if prior and prior["id"] in used:
+                prior = None
+        elif counts[prior["id"]] != 1:
+            prior = None
+        if prior:
             used.add(prior["id"])
             row = dict(
                 row,
@@ -525,14 +528,51 @@ def _carry(old_rows, new_rows, old_markdown, new_markdown):
                     )
                 },
             )
-        elif row["id"] in old_ids:
-            # An edit made repeated occurrences indistinguishable. Assign a new
-            # identity so an old patch cannot move to a nearby lookalike.
-            occurrence = (
-                "occ-" + signature([row["occurrence_key"], row["source_range"], sorted(x["id"] for x in similar)])[:40]
-            )
-            row = dict(row, occurrence_key=occurrence, id="ref-" + occurrence[4:])
+            # Legacy/portable sidecars may predate native_role. HTML provenance
+            # on an exact Markdown link identifies a converted occurrence.
+            if (
+                inherit_native
+                and key[-1] == "markdown"
+                and prior["origin"] == "html"
+                and (counts[prior["id"]] == 1 or prior["anchor_text"] == row["anchor_text"])
+            ):
+                row.update(origin="html", role=prior["role"], native_role=prior["role"])
+                if unescape(prior["raw_href"]) == row["raw_href"]:
+                    row.update(raw_href=prior["raw_href"], href=prior["href"])
+        else:
+            candidate = row
+            attempt = 0
+            while candidate["id"] in old_ids or candidate["occurrence_key"] in old_occurrences:
+                value = signature([row["occurrence_key"], row["source_range"], body_hash(source.revision), attempt])[
+                    :40
+                ]
+                candidate = dict(row, id="ref-" + value, occurrence_key="occ-" + value)
+                attempt += 1
+            row = candidate
+            old_ids.add(row["id"])
+            old_occurrences.add(row["occurrence_key"])
         result.append(row)
+    return result + sidecar_only
+
+
+def _edited_anchors(previous, source, anchors):
+    # Converted HTML IDs are absent from the Markdown. Their verified target
+    # remains the same logical chapter while that chapter survives. Ordinary
+    # Markdown anchor declarations are always re-read from the edited bytes.
+    old = previous.revision.metadata_json.get("reference_native_anchors", {})
+    old_authored = (
+        _markdown_anchors(previous, extract(previous.revision.content, previous.path)[1])
+        if old and "<" in previous.revision.content
+        else {}
+    )
+    result = _markdown_anchors(source, anchors)
+    for alias, keys in old.items():
+        authored = Counter(old_authored.get(alias, ()))
+        for key in keys:
+            if authored[key]:
+                authored[key] -= 1
+            elif key in source.sections:
+                result.setdefault(alias, []).append(key)
     return result
 
 
@@ -547,8 +587,8 @@ def prepare_edit(service, s, actor, analysis, source, previous, patches, *, unch
         anchor_meta = {}
     else:
         declarations, anchors = _make_declarations(source)
-        rows = _carry(old_rows, declarations, previous.revision.content, source.revision.content)
-        anchor_meta = {"reference_native_anchors": _markdown_anchors(source, anchors)}
+        rows = _carry(old_rows, declarations, previous, source, inherit_native=True)
+        anchor_meta = {"reference_native_anchors": _edited_anchors(previous, source, anchors)}
         source.revision.metadata_json = dict(source.revision.metadata_json, **anchor_meta)
     old_by_id = {row["id"]: row for row in old_rows}
     by_id = {row["id"]: row for row in rows}
@@ -562,14 +602,18 @@ def prepare_edit(service, s, actor, analysis, source, previous, patches, *, unch
         if not old or not current or signature(old) != patch["expected_source_declaration_sha256"]:
             fail("VKS_VERSION_CONFLICT", "源引用位置或声明已变化，请重新选择", 412)
         op = patch["op"]
+        if op in {"bind", "acknowledge_content"} or patch.get("expect_target") is not None:
+            target, section = _patch_target(service, s, actor, analysis, before, previous, old, patch)
         if op == "exclude":
             current["excluded"] = True
         elif op == "restore":
             current["excluded"] = False
         elif op == "unbind":
-            current.update(binding=None, binding_origin=None, basis_target_content_sha256=None)
+            if current["origin"] == "explicit_binding" and current["source_range"] is None:
+                del by_id[reference_id]
+            elif current["binding_origin"] == "explicit":
+                current.update(binding=None, binding_origin=None, basis_target_content_sha256=None)
         elif op in {"bind", "acknowledge_content"}:
-            target, section = _patch_target(service, s, actor, analysis, before, previous, old, patch)
             keys = _bind(target, section)
             post_target = after.documents.get(keys["document_key"])
             post_section = (
@@ -584,7 +628,7 @@ def prepare_edit(service, s, actor, analysis, source, previous, patches, *, unch
             current["basis_target_content_sha256"] = body_hash(section or target.revision)
         else:
             fail("VKS_INVALID_INPUT", "不支持的引用修复操作")
-    rows = [_infer(after, source, row) for row in rows]
+    rows = [_infer(after, source, row) for row in by_id.values()]
     return dict(_source_metadata(source, rows), **anchor_meta)
 
 
@@ -602,7 +646,7 @@ def _patch_target(service, s, actor, analysis, resolver, previous, declaration, 
     else:
         status, _, target, section, _ = resolver.resolve(previous, declaration)
         if status != "resolved":
-            fail("VKS_VERSION_CONFLICT", "引用目标当前无法定位，不能确认正文", 412)
+            fail("VKS_VERSION_CONFLICT", "引用目标当前无法定位，请重新核对", 412)
     if not all(
         service._visible_revision(s, actor, analysis.project_id, row)
         for row in (target.revision, *([section] if section else []))
@@ -663,9 +707,7 @@ def prepare_imported_documents(service, s, documents, *, extra_documents=(), pri
         checkpoint()
         key = document.entity.id
         if prior_by_entity and (previous := prior_by_entity.get(key)):
-            declarations = _carry(
-                _declarations(previous), declarations, previous.revision.content, document.revision.content
-            )
+            declarations = _carry(_declarations(previous), declarations, previous, document)
         rows = [_infer(resolver, document, item) for item in declarations]
         data = _source_metadata(document, rows)
         if native:
@@ -747,6 +789,7 @@ def _project(documents, warnings, *, affected=None, existing=()):
                 "content_status": content_state,
                 "excluded": declaration["excluded"],
                 "raw_href": declaration["raw_href"],
+                **({"href": declaration["href"]} if declaration["href"] != declaration["raw_href"] else {}),
                 "basis_target_content_sha256": basis,
                 "occurrence_key": declaration["occurrence_key"],
                 "declaration_sha256": signature(declaration),
@@ -1227,23 +1270,39 @@ def _endpoint_visible(endpoint, visible):
     )
 
 
+def _unavailable_sidecar(row):
+    return (
+        row["origin"] == "explicit_binding" and row["source_range"] is None
+        and row["resolution_status"] != "resolved"
+    )
+
+
+def project_unavailable_source(row):
+    """Keep only source text that an accessible occurrence can substantiate."""
+    if not _unavailable_sidecar(row):
+        return row
+    result = dict(row, raw_href="(unavailable)")
+    result.pop("href", None)
+    return result
+
+
 def _visible_reference(row, visible, detail=None):
     if not _endpoint_visible(row["source"], visible):
         return None
     if not _endpoint_visible(row["target"], visible) or any(
         not _endpoint_visible(candidate, visible) for candidate in (detail or {}).get("candidate_endpoints", [])
     ):
-        return dict(
+        row = dict(
             row,
             target=dict(EMPTY_TARGET),
             resolution_status="unavailable",
             content_status="unknown",
             basis_target_content_sha256=None,
         )
-    if row["resolution_status"] != "resolved":
+    elif row["resolution_status"] != "resolved":
         # A previously bound target may now lie outside the selected scope.
-        return dict(row, basis_target_content_sha256=None)
-    return row
+        row = dict(row, basis_target_content_sha256=None)
+    return project_unavailable_source(row)
 
 
 def reference_extension(service, s, actor, release):
@@ -1373,7 +1432,9 @@ def _item(service, scope, row, detail, visible, direction):
         "resolution_status": row["resolution_status"],
         "content_status": row["content_status"],
         "excluded": row["excluded"],
+        "target_kind": row["target_kind"],
         "raw_href": row["raw_href"],
+        **({"href": row["href"]} if "href" in row else {}),
         "role": row["role"],
         "origin": row["origin"],
         "occurrence_key": row["occurrence_key"],
@@ -1381,7 +1442,7 @@ def _item(service, scope, row, detail, visible, direction):
         "declaration_sha256": row["declaration_sha256"],
         "source_declaration_sha256": row["declaration_sha256"],
         "basis_target_content_sha256": row["basis_target_content_sha256"],
-        "link_text": (detail.get("link_text") or "")[:400],
+        "link_text": "" if _unavailable_sidecar(row) else (detail.get("link_text") or "")[:400],
         "diagnostic": {
             "missing_document": "未找到目标文档。",
             "missing_section": "目标文档缺少准确章节。",

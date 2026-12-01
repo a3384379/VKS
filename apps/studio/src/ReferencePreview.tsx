@@ -219,7 +219,10 @@ export function ReferencePreview({
       <p className="reference-scope">{context.label}</p>
       {pending && <p role="status">正在查找准确引用…</p>}
       {error && <p role="alert">{error}</p>}
-      {item?.content_status === "changed" && (
+      {item?.excluded && (
+        <p role="status">已排除 · 此引用已从当前版本的引用结果中排除。</p>
+      )}
+      {!item?.excluded && item?.content_status === "changed" && (
         <p className="reference-warning" role="status">
           目标内容已变化，引用含义待复核。
         </p>
@@ -253,7 +256,9 @@ export function ReferencePreview({
           </>
         )
       )}
-      {item && <ReferenceComparison context={context} item={item} />}
+      {item && !item.excluded && (
+        <ReferenceComparison context={context} item={item} />
+      )}
       <div className="reference-actions">
         {location && readable && (
           <button

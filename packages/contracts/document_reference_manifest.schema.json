@@ -116,6 +116,9 @@
           "items": {
             "$ref": "#/$defs/declaration"
           }
+        },
+        "parser_version": {
+          "const": 2
         }
       }
     },
@@ -232,6 +235,28 @@
             },
             {
               "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "status",
+                "target_kind"
+              ],
+              "properties": {
+                "status": {
+                  "enum": [
+                    "out_of_scope",
+                    "unavailable"
+                  ]
+                },
+                "target_kind": {
+                  "enum": [
+                    "document",
+                    "section"
+                  ]
+                }
+              }
             }
           ]
         },
@@ -254,8 +279,60 @@
         },
         "excluded": {
           "type": "boolean"
+        },
+        "native_role": {
+          "enum": [
+            "content",
+            "navigation"
+          ]
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "native_role"
+            ],
+            "properties": {
+              "native_role": {
+                "const": "content"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "origin": {
+                "const": "html"
+              },
+              "role": {
+                "const": "content"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "native_role"
+            ],
+            "properties": {
+              "native_role": {
+                "const": "navigation"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "origin": {
+                "const": "html"
+              },
+              "role": {
+                "const": "navigation"
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }
