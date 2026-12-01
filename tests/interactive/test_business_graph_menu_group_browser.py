@@ -8,7 +8,6 @@ from tests.interactive import test_materials
 from tests.interactive.test_native_documents_browser import native_studio
 from tests.ui.test_frontend_browser import chromium_path
 
-
 materials = test_materials.materials
 
 

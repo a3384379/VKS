@@ -1,11 +1,11 @@
 """An exported, single-file Studio graph works without an application server."""
 
 import base64
-from copy import deepcopy
 import gzip
 import json
-from pathlib import Path
 import re
+from copy import deepcopy
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import numpy as np

@@ -4,12 +4,13 @@ import json
 
 import pytest
 from sqlalchemy import select
-
-from tests.interactive.test_business_graphs import configure_graph_model, graph_model_response
-from tests.interactive.test_business_graphs import materials as materials
-from tests.interactive.test_business_graphs import pilot as pilot
 from vks_api import ai_gateway
 from vks_api.ai_gateway import ModelUsage
+
+from tests.interactive import test_business_graphs as graph_fixtures
+
+materials = graph_fixtures.materials
+pilot = graph_fixtures.pilot
 
 
 @pytest.mark.parametrize(
@@ -23,14 +24,14 @@ from vks_api.ai_gateway import ModelUsage
     ],
 )
 def test_generation_reports_invalid_provider_output(pilot, monkeypatch, reason, message, reports_usage):
-    headers = configure_graph_model(pilot)
+    headers = graph_fixtures.configure_graph_model(pilot)
     original = pilot["path"].read_bytes()
     call_count = 0
 
     def model(_config, body):
         nonlocal call_count
         call_count += 1
-        response = graph_model_response(body)
+        response = graph_fixtures.graph_model_response(body)
         if not reports_usage:
             response["usage"] = None
         output = response["output"][0]["content"][0]
