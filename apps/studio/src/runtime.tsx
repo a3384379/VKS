@@ -2,8 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { apiResponse } from "../../web/src/api";
 import runtimeShell from "../../runtime/index.html?raw";
 import runtimeBridge from "../../runtime/bridge.js?raw";
-import { hostedStudio, prototypeCacheKey, prototypeCacheName } from "./prototypeCache";
-export { hostedStudio } from "./prototypeCache";
+import { hostedStudio, prototypeCacheKey, prototypeCacheName, storePrototype } from "./prototypeCache";
 export type Target = {
   route: string;
   frame_path: string[];
@@ -95,19 +94,26 @@ function prototypeFrameUrl(instance: string) {
 }
 
 async function verifiedMaterial(
-  url: string, digest: string, signal: AbortSignal, compressed = false, accountId?: string,
+  url: string, digest: string, signal: AbortSignal, compressed = false,
+  accountId?: string, priority?: RequestPriority, readCache = true,
 ) {
   const cache = accountId && "caches" in window
     ? await caches.open(prototypeCacheName).catch(() => undefined)
     : undefined;
-  const key = accountId ? prototypeCacheKey(accountId) : "";
+  const key = accountId ? prototypeCacheKey(accountId, digest) : "";
   const tag = 'W/"' + digest + '"';
-  const candidate = await cache?.match(key, { ignoreVary: true }).catch(() => undefined);
+  let cachedKey = key;
+  let candidate = readCache ? await cache?.match(key).catch(() => undefined) : undefined;
+  if (readCache && cache && accountId && !candidate) {
+    cachedKey = prototypeCacheKey(accountId);
+    candidate = await cache.match(cachedKey, { ignoreVary: true }).catch(() => undefined);
+  }
   const cached = candidate?.headers.get("etag") === tag ? candidate : undefined;
   const network = await apiResponse(url, {
     signal,
     redirect: "error",
     cache: "no-store",
+    priority,
     ...(compressed ? { headers: {
       "X-VKS-Prototype-Cache": "revalidate",
       ...(typeof DecompressionStream === "function" ? { "X-VKS-Prototype-Encoding": "gzip" } : {}),
@@ -115,11 +121,9 @@ async function verifiedMaterial(
     } } : {}),
   }, { acceptNotModified: !!cached });
   const response = network.status === 304 && cached ? cached : network;
-  const save = cache && network.status === 200 &&
+  const save = network.status === 200 &&
     network.headers.get("x-vks-prototype-cache") === "revalidate" &&
-    network.headers.get("etag") === tag
-    ? network.clone()
-    : undefined;
+    network.headers.get("etag") === tag;
   const body = response.headers.get("X-VKS-Prototype-Encoding") === "gzip" && response.body
     ? new Response(response.body.pipeThrough(new DecompressionStream("gzip")))
     : response;
@@ -133,22 +137,21 @@ async function verifiedMaterial(
     if (signal.aborted) throw new DOMException("Aborted", "AbortError");
     if (hash !== digest) throw new Error("资料摘要校验失败");
   } catch (error) {
-    void save?.body?.cancel().catch(() => {});
     if (!signal.aborted && network.status === 304 && cache) {
-      await cache.delete(key, { ignoreVary: true }).catch(() => {});
-      return verifiedMaterial(url, digest, signal, compressed);
+      await cache.delete(cachedKey, { ignoreVary: true }).catch(() => {});
+      return verifiedMaterial(url, digest, signal, compressed, accountId, priority, false);
     }
     throw error;
   }
-  // Keep one verified package per account on this device. A later viewer
-  // always checks the original URL and current grant before using these bytes.
-  if (save && cache) void cache.put(key, save).then(async () => {
-    if (signal.aborted) {
-      const entry = await cache.match(key, { ignoreVary: true });
-      if (entry?.headers.get("etag") === tag)
-        await cache.delete(key, { ignoreVary: true });
-    }
-  }).catch(() => {});
+  const upgradeCache = cachedKey !== key && network.status === 304;
+  if (accountId && cache && (save || upgradeCache)) {
+    void storePrototype(cache, accountId, key, tag, bytes, signal)
+      .then(() => {
+        if (upgradeCache && !signal.aborted)
+          return cache.delete(cachedKey, { ignoreVary: true });
+      })
+      .catch(() => {});
+  }
   return bytes;
 }
 
@@ -158,8 +161,8 @@ export class PrototypeMaterial {
   private controller = new AbortController();
   private pending?: Promise<ArrayBuffer>;
   constructor(private url: string, private digest: string, private accountId: string) {}
-  load() {
-    return (this.pending ??= verifiedMaterial(this.url, this.digest, this.controller.signal, true, this.accountId)
+  load(priority?: RequestPriority) {
+    return (this.pending ??= verifiedMaterial(this.url, this.digest, this.controller.signal, true, this.accountId, priority)
       .catch((error) => {
         this.pending = undefined;
         throw error;

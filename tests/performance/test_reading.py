@@ -4,9 +4,10 @@ import pytest
 from sqlalchemy import event, select
 from vks_api.documents import DocumentService
 from vks_api.knowledge import KnowledgeService
-from vks_api.models import Analysis, Artifact, Entity, Job, Revision, Selection
-from vks_api.reading import ReadingService
-from vks_api.service import DomainError, Service
+from vks_api.models import Analysis, Artifact, Entity, Evidence, Job, Relation, Revision, Selection
+from vks_api.reading import PUBLIC_FIELDS, UNKNOWN, ReadingService, explanation_relation, project_prototype_metadata
+from vks_api.reading import relation_is_visible, relation_policy
+from vks_api.service import DomainError, Service, uid
 
 
 @pytest.fixture
@@ -301,3 +302,190 @@ def test_permission_cache_does_not_survive_reused_session_transaction(ctx):
         service.revoke_token(owner, project["id"], token["id"])
         with session.begin():
             assert not service._can(session, reader, project["id"], "source:read")
+
+
+def eager_graph(reader, s, actor, pid, eid, aid, rid, depth, max_nodes, kinds, extended, policy=None):
+    """Reference expands every eligible neighbor before applying the node cap."""
+    analysis, release = reader.baseline(s, actor, pid, aid, rid)
+    choices, index = reader.selections(s, analysis, release)
+    visible = reader.visible_ids(s, actor, pid, choices)
+    allowed = set(visible.values())
+    evidence = reader.visible_evidence(s, actor, pid, analysis.id, index.evidence_ids if index else None)
+    source, trace = reader.permissions(s, actor, pid)
+    frontier = selected = {visible.get(eid, eid)}
+    truncated = False
+
+    def usable(edge):
+        return (
+            (not kinds or edge["relation_type"] in kinds)
+            and (policy is None or explanation_relation(edge, policy))
+            and relation_is_visible(edge, allowed, evidence, s=s, source_allowed=source, trace_allowed=trace)
+        )
+
+    for _ in range(depth):
+        neighbors = {
+            target
+            for edge in reader.edge_rows(s, analysis.id, index, frontier=frontier) if usable(edge)
+            for target in (edge["from_revision_id"], edge["to_revision_id"])
+        } - selected
+        available = max_nodes - len(selected)
+        truncated |= len(neighbors) > available
+        frontier = set(sorted(neighbors)[:available])
+        selected |= frontier
+        if not frontier:
+            break
+    nodes = project_prototype_metadata(s, pid, [
+        reader.service.entity_dto(s, row, True) for row in reader.revision_rows(s, selected)
+    ])
+    if not extended:
+        nodes = [{key: node[key] for key in PUBLIC_FIELDS} for node in nodes]
+    edges = [
+        dict(edge, evidence_ids=[key for key in edge["evidence_ids"] if key in evidence])
+        for edge in reader.edge_rows(s, analysis.id, index, selected=selected) if usable(edge)
+    ]
+    return dict(
+        nodes=sorted(nodes, key=lambda row: row["entity_revision_id"]),
+        edges=sorted(edges, key=lambda row: row["id"]),
+        truncated=truncated, unknowns=list(UNKNOWN),
+    ), analysis, release
+
+
+def test_bounded_graph_and_search_match_eager_permission_filtered_reads(ctx, monkeypatch):
+    from vks_api.workbench_v2 import explanation
+
+    service, owner, project, workspace, _ = ctx
+    pid, aid = project["id"], workspace["selected_analysis_set"]["id"]
+    action = next(row for row in workspace["actions"] if row["name"] == "确认开票")
+    action_id, revision_id = action["entity_id"], action["entity_revision_id"]
+    with service.db() as s:
+        technical = s.scalar(select(Relation).where(
+            Relation.from_revision_id == revision_id, Relation.relation_type == "may_call"
+        ))
+        original = s.get(Evidence, technical.evidence_ids[0])
+        artifact = s.get(Artifact, original.artifact_id)
+        for path in ("model-relations/test.json", "test-model-input.txt"):
+            s.add(Artifact(
+                id=uid(), project_id=pid, snapshot_id=artifact.snapshot_id, relative_path=path,
+                sha256=artifact.sha256, size_bytes=artifact.size_bytes, kind="fixture",
+                media_type=artifact.media_type, sensitivity="internal", object_key=artifact.object_key,
+                metadata_json={},
+            ))
+        s.flush()
+        root, dependency = [s.scalar(select(Artifact).where(Artifact.relative_path == name)) for name in (
+            "model-relations/test.json", "test-model-input.txt"
+        )]
+        source_evidence = Evidence(
+            id=uid(), project_id=pid, analysis_set_id=aid, artifact_id=dependency.id,
+            stable_key="test.policy.dependency", evidence_kind="manual", content_sha256=dependency.sha256,
+        )
+        s.add(source_evidence)
+        root.metadata_json = {"input_provenance": [{
+            "artifact_id": dependency.id, "evidence_id": source_evidence.id, "sha256": dependency.sha256,
+            "requires_source_read": False, "requires_trace_read": False,
+        }]}
+        technical.metadata_json = {"generation_kind": "model", "model_provenance_artifact_ids": [root.id]}
+        technical.evidence_ids = [*technical.evidence_ids, original.id, source_evidence.id]
+        target = technical.to_revision_id
+        source_id, generated_id = dependency.id, technical.id
+        s.add_all([
+            Relation(project_id=pid, analysis_set_id=aid, from_revision_id=revision_id, to_revision_id=target,
+                     relation_type="depends_on", evidence_ids=[original.id], validity_status="stale"),
+            Relation(project_id=pid, analysis_set_id=aid, from_revision_id=target, to_revision_id=revision_id,
+                     relation_type="depends_on", evidence_ids=[original.id], excluded=True),
+            Relation(project_id=pid, analysis_set_id=aid, from_revision_id=revision_id, to_revision_id=target,
+                     relation_type="observed_during", evidence_ids=[original.id], reason="AI 语义候选：legacy input"),
+        ])
+
+    def reference_policy(reader, s, pid, aid, ids, source, trace):
+        return {
+            key for key in ids
+            if reader.policy_visible("knowledge", "internal", relation_policy(s, {"id": key}), source, trace)
+        }
+
+    def reads(actor, baseline):
+        return {
+            "graph": [service.graph(actor, pid, action_id, depth=3, max_nodes=limit, **baseline)
+                      for limit in (1, 2, 5, 100)],
+            "may_call_only": service.graph(actor, pid, action_id, max_nodes=1, relation_types=["may_call"], **baseline),
+            "context": [service.action_context(actor, pid, action_id, depth=3, max_nodes=2,
+                                               relation_policy=policy, **baseline)
+                        for policy in ("valid", "outdated", "all")],
+            "explanation": explanation(service, actor, pid, action_id, **baseline),
+            "search": service.search(actor, pid, {"query": "开票", **baseline}),
+        }
+
+    def compare(actor, baseline):
+        actual = reads(actor, baseline)
+        with monkeypatch.context() as patch:
+            patch.setattr(ReadingService, "_graph", eager_graph)
+            patch.setattr(ReadingService, "_visible_relation_ids", reference_policy)
+            assert actual == reads(actor, baseline)
+        return actual
+
+    readers = []
+    for scopes in ([], ["source:read"], ["trace:read"], ["source:read", "trace:read"]):
+        issued = service.create_token(owner, pid, {
+            "name": str(scopes), "scopes": ["knowledge:read", "knowledge:edit", *scopes],
+        })
+        readers.append((service.authenticate(issued["token"], "token"), issued["id"], scopes))
+    for actor, _, _ in readers:
+        compare(actor, {"analysis_set_id": aid})
+    release = service.save_snapshot(owner, pid, {"analysis_set_id": aid}, "comparison")
+    baseline = {"release_id": release["id"]}
+    for actor, _, scopes in readers:
+        before = compare(actor, baseline)
+        assert generated_id in {edge["id"] for edge in before["graph"][-1]["edges"]}
+        assert before["may_call_only"]["truncated"]
+    with service.db() as s:
+        dependency = s.get(Artifact, source_id)
+        dependency.sensitivity = "confidential"
+        dependency.kind = "trace"
+    for actor, token_id, scopes in readers:
+        after = compare(actor, baseline)
+        assert (generated_id in {edge["id"] for edge in after["graph"][-1]["edges"]}) == (len(scopes) == 2)
+        assert after["may_call_only"]["truncated"] == (len(scopes) == 2)
+        service.revoke_token(owner, pid, token_id)
+        with pytest.raises(DomainError) as exc:
+            reads(actor, baseline)
+        assert exc.value.status == 401
+
+
+def test_50k_saved_graph_context_and_search_use_batched_policy_and_bounded_neighbors(tmp_path, monkeypatch):
+    from scripts.benchmark_reads import seed
+    from vks_api.workbench_v2 import explanation
+
+    monkeypatch.setenv("VKS_TASK_MODE", "external")
+    service = Service(tmp_path / "store", database_url=f"sqlite:///{tmp_path / 'synthetic.db'}")
+    try:
+        owner, pid, rid, action = seed(service)
+        limited = service.create_token(owner, pid, {"name": "Policy budget reader", "scopes": ["knowledge:read"]})
+        reader = service.authenticate(limited["token"], "token")
+        with ReadingService(service).db() as s:
+            _, release = ReadingService(service).baseline(s, reader, pid, release_id=rid)
+            ReadingService(service).index(s, release)
+
+        queries = []
+        touched = []
+        original = ReadingService._visible_relation_ids
+
+        def measured(reader, s, pid, aid, ids, source, trace):
+            ids = list(ids)
+            touched.extend(ids)
+            return original(reader, s, pid, aid, ids, source, trace)
+
+        monkeypatch.setattr(ReadingService, "_visible_relation_ids", measured)
+        event.listen(service.engine, "before_cursor_execute", lambda *args: queries.append(args[2].lower()))
+        for operation in (
+            lambda: service.action_context(reader, pid, action, release_id=rid),
+            lambda: explanation(service, reader, pid, action, release_id=rid),
+            lambda: service.search(reader, pid, {"query": "action-1", "release_id": rid}),
+        ):
+            queries.clear()
+            touched.clear()
+            assert operation()
+            assert len(queries) <= 150
+            assert all("where relation.id =" not in statement for statement in queries)
+            assert len(touched) < 4_000  # 50,000 stored edges, including high-degree shared APIs.
+    finally:
+        service.stop_worker()
+        service.engine.dispose()

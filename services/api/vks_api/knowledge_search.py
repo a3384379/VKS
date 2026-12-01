@@ -166,7 +166,7 @@ def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=Fal
     analysis, release, choices, index, visible, endpoints = view
     kinds = payload.get("kinds", ())
     project_documents = not legacy and "document" in kinds and "section" not in kinds
-    rows, sections, points = {}, set(), set()
+    rows, sections, points = {}, {}, set()
     for item in reader._search_rows(s, pid, visible, payload, query if legacy else None, check=control.check):
         rid, eid, name, content, digest, semantic, schema, metadata, locator, stable, kind, path = item
         if legacy and release and kind == "document":
@@ -190,7 +190,7 @@ def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=Fal
             match,
         )
         if kind == "section":
-            sections.add(rid)
+            sections[rid] = (metadata.get("document_key"), name, digest)
         elif kind == "document":
             rows[rid].source_kind = "authored_knowledge"
             rows[rid].document_result = project_documents
@@ -243,19 +243,21 @@ def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=Fal
             for chapter in chapters:
                 if chapter.id not in endpoints:
                     continue
-                sections.add(chapter.id)
+                sections[chapter.id] = (
+                    chapter.metadata_json.get("document_key"), chapter.name, chapter.content_sha256,
+                )
                 match = query in chapter.content.casefold() or query in chapter.name.casefold()
                 rows[chapter.id] = SearchRow(
                     rows[document.id].entity, chapter.content, "fulltext" if match else None, document_result=True
                 )
     if not sections:
         return rows, []
-    chapters = reader.revision_rows(s, sections)
-    documents = links._selected_citation_documents(s, actor, pid, choices, chapters)
+    documents = links._selected_citation_documents_for_keys(
+        s, actor, pid, choices, {rid: document_key for rid, (document_key, _, _) in sections.items()}
+    )
     corpus = []
-    for chapter in sorted(chapters, key=lambda row: row.id):
+    for rid, (_, name, digest) in sorted(sections.items()):
         control.check()
-        rid = chapter.id
         if rid not in documents:
             del rows[rid]
             continue
@@ -264,9 +266,9 @@ def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=Fal
         rows[rid].source_kind = "original_section"
         corpus.append({
             "revision_id": rid,
-            "revision_sha256": chapter.content_sha256,
-            "name": chapter.name,
-            "content": chapter.content,
+            "revision_sha256": digest,
+            "name": name,
+            "content": rows[rid].content,
             "document_revision_id": document.id,
             "document_name": document.name,
         })

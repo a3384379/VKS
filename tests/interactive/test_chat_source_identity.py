@@ -87,3 +87,66 @@ def test_source_fingerprint_filters_permissions_before_hashing_and_loads_no_chap
         finally:
             event.remove(service.engine, "before_cursor_execute", capture)
     assert statements and not any(re.search(r"\bentity_revision\.content\b", statement) for statement in statements)
+
+
+def test_saved_catalog_batches_members_and_rechecks_source_and_trace_policies(materials):
+    _, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    entries = [
+        (
+            f"{name}.md",
+            f"# {name}\n\nIntroduction.\n\n" + "".join(f"## Rule {i}\n\nSection {i} content.\n\n" for i in range(39)),
+        )
+        for name in ("Public", "Source", "Trace")
+    ]
+    package = test_materials.stage(
+        service,
+        owner,
+        manager,
+        pid,
+        aid,
+        "documents",
+        zip_docs(entries),
+        name="Policy test package",
+        filename="permissions.zip",
+    )
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    release = manager.checkpoint(owner, pid, aid, "Fixed catalog", "catalog-query-budget")["id"]
+    links = InteractiveKnowledgeService(service)
+    reader = replace(owner, scopes=frozenset({"knowledge:read"}))
+    statements = []
+
+    def capture(_conn, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    event.listen(service.engine, "before_cursor_execute", capture)
+    try:
+        initial = links.catalog(reader, pid, release_id=release)
+    finally:
+        event.remove(service.engine, "before_cursor_execute", capture)
+    assert len(statements) < 60
+    assert initial == links.catalog(owner, pid, release_id=release)
+    assert len(initial["packages"]) == 1
+    documents = {row["name"]: row["revision_id"] for row in initial["documents"]}
+    with service.db() as db:
+        source = db.get(Artifact, db.get(Revision, documents["Source"]).artifact_id)
+        source.sensitivity = "confidential"
+        trace = db.get(Artifact, db.get(Revision, documents["Trace"]).artifact_id)
+        trace.metadata_json = {**trace.metadata_json, "requires_trace_read": True}
+    for capabilities, names in [
+        (set(), ["Public"]),
+        ({"source:read"}, ["Public", "Source"]),
+        ({"trace:read"}, ["Public", "Trace"]),
+        ({"source:read", "trace:read"}, ["Public", "Source", "Trace"]),
+    ]:
+        actor = replace(reader, scopes=reader.scopes | capabilities)
+        catalog = links.catalog(actor, pid, release_id=release)
+        nav = catalog["navigation"]["packages"]
+        assert [row["name"] for row in catalog["documents"]] == names
+        assert [row["name"] for row in nav[0]["categories"][0]["children"]] == names
+        if len(capabilities) < 2:
+            assert catalog["packages"] == []
+            assert nav[0]["name"] == "项目文档"
+            assert catalog["source_fingerprint"] != initial["source_fingerprint"]
+        else:
+            assert catalog == initial

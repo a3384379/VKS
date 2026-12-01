@@ -85,6 +85,29 @@ def responses_body(body):
     }
 
 
+def response_lines(reply, check, deadline):
+    # Check the byte budget even when a large or interrupted event has no newline.
+    pending = bytearray()
+    carriage_return = b""
+    size = 0
+    for chunk in reply.iter_bytes():
+        check()
+        size += len(chunk)
+        if size > MAX_RESPONSE or time.monotonic() > deadline:
+            raise PlanError("VKS_CHATGPT_REQUEST", "回答超出读取上限，请缩小提问范围。")
+        chunk = carriage_return + chunk
+        carriage_return = b"\r" if chunk.endswith(b"\r") else b""
+        if carriage_return:
+            chunk = chunk[:-1]
+        for line in chunk.splitlines(keepends=True):
+            pending.extend(line)
+            if line.endswith((b"\n", b"\r")):
+                yield pending.rstrip(b"\r\n").decode("utf-8-sig")
+                pending.clear()
+    if pending or carriage_return:
+        yield pending.decode("utf-8-sig")
+
+
 class CallbackHandler(BaseHTTPRequestHandler):
     timeout = 10
 
@@ -306,9 +329,9 @@ class PlanSession:
                 return self.access[1]
             storage = self.credentials()
             token = storage.get(self.ref(profile))
-            if not token:
-                raise PlanError("VKS_CHATGPT_RECONNECT", "未找到 ChatGPT 授权，请重新登录。", 401)
             try:
+                if not token:
+                    raise PlanError("VKS_CHATGPT_RECONNECT", "未找到 ChatGPT 授权，请重新登录。", 401)
                 data = self.token_request(
                     grant_type="refresh_token", client_id=profile["client_id"], refresh_token=token,
                 )
@@ -321,7 +344,8 @@ class PlanSession:
             except PlanError as exc:
                 if exc.code != "VKS_CHATGPT_RECONNECT":
                     raise
-                storage.remove(self.ref(profile))
+                if token:
+                    storage.remove(self.ref(profile))
                 self.write(db, self.profile_key, {**profile, "connected": False})
                 self.access = None
                 reconnect = exc
@@ -366,9 +390,14 @@ class PlanSession:
             raise PlanError("VKS_CHATGPT_NETWORK", "无法读取当前账号的 ChatGPT 模型。", 503) from exc
 
     def generate(self, profile_id, body, *, check=lambda: None, preview=None):
-        token = self.bearer(profile_id)
+        check()
+        try:
+            token = self.bearer(profile_id)
+        except CredentialError as exc:
+            raise PlanError("VKS_CHATGPT_RECONNECT", "无法读取本机 ChatGPT 授权，请检查本机连接。", 409) from exc
+        check()
         headers = {"Authorization": "Bearer " + token, "Accept": "text/event-stream"}
-        size, events, parts = 0, [], []
+        events, parts = [], []
         deadline = time.monotonic() + 120
         try:
             with self.http.stream("POST", RESOURCE + "/responses", headers=headers, json=responses_body(body)) as reply:
@@ -391,11 +420,8 @@ class PlanSession:
                         f"ChatGPT 没有返回流式回复。（HTTP {reply.status_code}，{reported_type}{receipt}）",
                         503,
                     )
-                for line in reply.iter_lines():
+                for line in response_lines(reply, check, deadline):
                     check()
-                    size += len(line) + 1
-                    if size > MAX_RESPONSE or time.monotonic() > deadline:
-                        raise PlanError("VKS_CHATGPT_REQUEST", "回答超出读取上限，请缩小提问范围。")
                     if line.startswith("data:"):
                         events.append(line[5:].lstrip())
                         continue

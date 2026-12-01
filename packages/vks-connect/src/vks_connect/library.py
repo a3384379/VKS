@@ -191,6 +191,7 @@ class Library:
             "file_url": self.url(),
             "section_count": len(self.sections),
             "binding_count": len(self.bindings),
+            "can_analyze": bool(self.plan_sections),
             "vector_index": self.vectors.info() if self.vectors else None,
             "local_vector_index": self.local_vectors.info() if self.local_vectors else None,
             "capabilities": self.references.capabilities(),

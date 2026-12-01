@@ -6,6 +6,7 @@ import {
   lazy,
   memo,
   Suspense,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -23,10 +24,8 @@ import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
 import remarkCjkFriendlyGfmStrikethrough from "remark-cjk-friendly-gfm-strikethrough/parseOnly";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
-import rehypeKatex from "rehype-katex";
-import "katex/dist/katex.min.css";
 import type { Root, RootContent, Definition, FootnoteDefinition } from "mdast";
-import type { Processor } from "unified";
+import type { PluggableList, Processor } from "unified";
 import { parseDocument } from "htmlparser2";
 import { isTag, type AnyNode } from "domhandler";
 import { DiagramBlock } from "./DiagramBlock";
@@ -38,6 +37,20 @@ import { attachmentUrl, MarkdownAttachment } from "./MarkdownAttachment";
 import { stripCitationRevisionIds } from "./citationRevisionIds";
 
 const CodeHighlight = lazy(() => import("./CodeHighlight"));
+
+function MathSource({
+  className,
+  children,
+  requestMath,
+}: {
+  className?: string;
+  children?: ReactNode;
+  requestMath: () => void;
+}) {
+  useEffect(requestMath, [requestMath]);
+  return <code className={className}>{children}</code>;
+}
+
 export type MarkdownDocument = {
   id: string;
   revision_id: string;
@@ -45,6 +58,7 @@ export type MarkdownDocument = {
   path: string;
   namespace?: string;
   package_id?: string | null;
+  native_package_id?: string | null;
 };
 export type MarkdownReference = {
   revision_id: string;
@@ -89,9 +103,45 @@ export type ReadingContext = {
   selectionVersion?: number;
   documents: MarkdownDocument[];
   onDocument?: (document: MarkdownDocument, fragment: string, signal?: AbortSignal) => void;
+  previewDocumentLinks?: boolean;
   onSection?: (reference: MarkdownReference) => void;
+  onAttachment?: (link: MarkdownAttachmentLink) => void;
+  checkAttachment?: (url: string) => Promise<boolean>;
   loadDocument?: (revisionId: string, signal: AbortSignal) => Promise<string>;
 };
+export type MarkdownAttachmentLink = { url: string; source: string };
+
+function CheckedAttachmentLink({ link, id, check, onOpen, children }: {
+  link: MarkdownAttachmentLink;
+  id?: string;
+  check: NonNullable<ReadingContext["checkAttachment"]>;
+  onOpen: NonNullable<ReadingContext["onAttachment"]>;
+  children: ReactNode;
+}) {
+  const [available, setAvailable] = useState<{ url: string; check: typeof check }>();
+  useEffect(() => {
+    let current = true;
+    void check(link.url).then((ok) => {
+      if (current && ok) setAvailable({ url: link.url, check });
+    });
+    return () => { current = false; };
+  }, [check, link.url]);
+  if (available?.url !== link.url || available.check !== check)
+    return <span id={id}>{children}</span>;
+  return (
+    <button id={id} type="button" className="markdown-attachment-link"
+      aria-haspopup="dialog" onClick={() => onOpen(link)}>
+      {children}
+    </button>
+  );
+}
+
+export function findMarkdownAnchor(root: HTMLElement | null, fragment: string) {
+  if (!root) return undefined;
+  return [fragment, "user-content-" + fragment, "vks-source-" + fragment]
+    .map((id) => root.querySelector<HTMLElement>("#" + CSS.escape(id)))
+    .find((node) => node !== null);
+}
 export const MarkdownReadingContext = createContext<ReadingContext>({
   documents: [],
 });
@@ -191,6 +241,16 @@ export const RichMarkdown = memo(function RichMarkdown({
 }) {
   const reading = useContext(MarkdownReadingContext);
   const root = useRef<HTMLDivElement>(null);
+  const [renderMath, setRenderMath] = useState<typeof import("./katexPlugin").default>();
+  const requestedMath = useRef(false);
+  const requestMath = useCallback(() => {
+    if (requestedMath.current) return;
+    requestedMath.current = true;
+    void import("./katexPlugin").then(
+      ({ default: plugin }) => setRenderMath(() => plugin),
+      () => { /* The original expression stays readable if the renderer is unavailable. */ },
+    );
+  }, []);
   const referenceIds = [
     ...new Set(references.map((reference) => reference.document_revision_id)),
   ].sort();
@@ -545,6 +605,15 @@ export const RichMarkdown = memo(function RichMarkdown({
         );
       },
       code: ({ children, className }) => {
+        if (className?.split(/\s+/).some((name) =>
+          ["language-math", "math-inline", "math-display"].includes(name),
+        )) {
+          return (
+            <MathSource className={className} requestMath={requestMath}>
+              {children}
+            </MathSource>
+          );
+        }
         const language = /^language-([a-zA-Z0-9_+-]+)$/.exec(
           className || "",
         )?.[1];
@@ -621,9 +690,12 @@ export const RichMarkdown = memo(function RichMarkdown({
           </span>
         );
       },
-      a: ({ href, children, node }) => {
+      a: ({ href, id, node, children }) => {
         const { reading, references, onReferenceLink } = latest.current;
         const source = href || "";
+        const name = node?.properties.name;
+        const anchor = id || (typeof name === "string" ? name : undefined);
+        if (anchor && !source) return <span id={anchor}>{children}</span>;
         const doc = sourceDocument();
         const canonical = canonicalReference.test(source);
         const ordinaryRelative = !!source && !/^(?:[a-z][a-z\d+.-]*:|\/)/i.test(source);
@@ -634,9 +706,13 @@ export const RichMarkdown = memo(function RichMarkdown({
           try {
             const target = new URL(source, "https://document.invalid/" + origin.path);
             const path = decodeURIComponent(target.pathname).replace(/^\//, "");
-            const candidates = reading.documents.filter((item) =>
-              item.path === path && (!origin.namespace || item.namespace === origin.namespace)
+            const pathMatches = reading.documents.filter((item) => item.path === path);
+            const namespaceMatches = pathMatches.filter(
+              (item) => !origin.namespace || item.namespace === origin.namespace,
             );
+            const candidates = namespaceMatches.length || !origin.native_package_id
+              ? namespaceMatches
+              : pathMatches.filter((item) => item.native_package_id === origin.native_package_id);
             const match = source.startsWith("#") ? origin : candidates.length === 1 ? candidates[0] : undefined;
             if (match) return { match, fragment: decodeURIComponent(target.hash.slice(1)) };
           } catch {
@@ -654,7 +730,7 @@ export const RichMarkdown = memo(function RichMarkdown({
           /\.(?:md|markdown|txt|html?)$/i.test(documentPath);
         const generatedFootnote = node?.properties?.dataFootnoteRef != null || node?.properties?.dataFootnoteBackref != null;
         if (doc && onReferenceLink && possibleReference && !generatedFootnote) return (
-          <a href={canonical ? "#" : source} onClick={(event) => {
+          <a id={anchor} href={canonical ? "#" : source} onClick={(event) => {
             event.preventDefault();
             onReferenceLink({
               href: source, line: node?.position?.start.line, offset: node?.position?.start.offset,
@@ -677,15 +753,10 @@ export const RichMarkdown = memo(function RichMarkdown({
           if (fragment)
             return (
               <a
+                id={anchor}
                 href={source}
                 onClick={(event) => {
-                  const target = [
-                    fragment,
-                    "user-content-" + fragment,
-                    "vks-source-" + fragment,
-                  ]
-                    .map((id) => root.current?.ownerDocument.getElementById(id))
-                    .find((node) => node && root.current?.contains(node));
+                  const target = findMarkdownAnchor(root.current, fragment);
                   if (target) {
                     event.preventDefault();
                     target.scrollIntoView({
@@ -713,6 +784,7 @@ export const RichMarkdown = memo(function RichMarkdown({
           if (reference && open)
             return (
               <button
+                id={anchor}
                 type="button"
                 className="markdown-reference"
                 aria-label={`原文引用 ${source.slice(1)}`}
@@ -731,10 +803,17 @@ export const RichMarkdown = memo(function RichMarkdown({
           const destination = legacyTarget();
           if (destination && reading.onDocument)
             return (
-              <a href={"#" + destination.match.revision_id} onClick={(event) => {
-                event.preventDefault();
-                reading.onDocument?.(destination.match, destination.fragment);
-              }}>{children}</a>
+              <a
+                id={anchor}
+                href={"#" + destination.match.revision_id}
+                aria-haspopup={reading.previewDocumentLinks && destination.match.revision_id !== doc.revision_id ? "dialog" : undefined}
+                onClick={(event) => {
+                  event.preventDefault();
+                  reading.onDocument?.(destination.match, destination.fragment);
+                }}
+              >
+                {children}
+              </a>
             );
           const target = attachmentUrl(
             doc.id,
@@ -742,24 +821,43 @@ export const RichMarkdown = memo(function RichMarkdown({
             source,
             reading,
           );
+          if (target && reading.onAttachment && reading.checkAttachment)
+            return (
+              <CheckedAttachmentLink id={anchor} link={{ url: target, source }}
+                check={reading.checkAttachment} onOpen={reading.onAttachment}>
+                {children}
+              </CheckedAttachmentLink>
+            );
+          if (target && reading.onAttachment)
+            return (
+              <button
+                id={anchor}
+                type="button"
+                className="markdown-attachment-link"
+                aria-haspopup="dialog"
+                onClick={() => reading.onAttachment?.({ url: target, source })}
+              >
+                {children}
+              </button>
+            );
           if (target)
             return (
-              <a href={target} download rel="noreferrer">
+              <a id={anchor} href={target} download rel="noreferrer">
                 {children}
               </a>
             );
         }
         const safe = defaultUrlTransform(source);
         return safe && /^(https?:|mailto:)/i.test(safe) ? (
-          <a href={safe} target="_blank" rel="noopener noreferrer">
+          <a id={anchor} href={safe} target="_blank" rel="noopener noreferrer">
             {children}
           </a>
         ) : (
-          <span>{children}</span>
+          <span id={anchor}>{children}</span>
         );
       },
     };
-  }, []);
+  }, [requestMath]);
   const citationPlugin = useMemo(
     () => () => (tree: AstNode) => {
       const { onReference, reading, references, hideCitationRevisionIds } =
@@ -809,6 +907,9 @@ export const RichMarkdown = memo(function RichMarkdown({
     [],
   );
   const content = children;
+  const mathPlugins: PluggableList = renderMath
+    ? [[renderMath, { trust: false, strict: "ignore", maxSize: 20, maxExpand: 1000 }]]
+    : [];
   return (
     <div className="markdown" ref={root}>
       <ReactMarkdown
@@ -825,10 +926,7 @@ export const RichMarkdown = memo(function RichMarkdown({
           [rehypeSanitize, schema],
           citationPlugin,
           rehypeMathQuota,
-          [
-            rehypeKatex,
-            { trust: false, strict: "ignore", maxSize: 20, maxExpand: 1000 },
-          ],
+          ...mathPlugins,
           chapterPlugin,
         ]}
         urlTransform={(url, key) => (key === "href" && onReferenceLink && canonicalReference.test(url) ? url : inlineRaster(url) || defaultUrlTransform(url))}

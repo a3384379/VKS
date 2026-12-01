@@ -256,6 +256,8 @@ def run(args):
         raise SystemExit("Use a dedicated synthetic benchmark directory")
     root = Path(__file__).resolve().parents[1]
     source_names = (
+        "services/api/vks_api/app.py",
+        "services/api/vks_api/knowledge_search.py",
         "services/api/vks_api/reading.py",
         "services/api/vks_api/service.py",
         "services/api/vks_api/identity.py",
@@ -275,16 +277,18 @@ def run(args):
     process, client, server_log = None, None, None
     resources = []
     stopped = Event()
-    if args.http:
+    scopes = ["knowledge:read"]
+    if not args.limited_reader:
+        scopes.extend(("source:read", "trace:read"))
+    if args.http or args.limited_reader:
         token = service.create_token(
             actor,
             pid,
-            {
-                "name": "Synthetic benchmark reader",
-                "scopes": ["knowledge:read", "source:read", "trace:read"],
-                "expires_in_days": 1,
-            },
-        )
+            {"name": "Synthetic benchmark reader", "scopes": scopes, "expires_in_days": 1},
+        )["token"]
+        if args.limited_reader and not args.http:
+            actor = service.authenticate(token)
+    if args.http:
         with socket.socket() as allocation:
             allocation.bind(("127.0.0.1", 0))
             port = allocation.getsockname()[1]
@@ -309,7 +313,8 @@ def run(args):
         )
         client = httpx.Client(
             base_url=f"http://127.0.0.1:{port}",
-            headers={"Authorization": "Bearer " + token["token"]},
+            headers={"Authorization": "Bearer " + token},
+            trust_env=False,
             timeout=30,
             limits=httpx.Limits(
                 max_connections=max(20, args.concurrency), max_keepalive_connections=max(20, args.concurrency)
@@ -351,8 +356,9 @@ def run(args):
     def worker(index):
         samples = []
         iteration = 0
+        offset = index % 3 if args.stagger_mixed else 0
         while time.monotonic() < deadline or iteration == 0:
-            kind = ("action", "search", "graph")[iteration % 3] if args.operation == "mixed" else args.operation
+            kind = ("action", "search", "graph")[(iteration + offset) % 3] if args.operation == "mixed" else args.operation
             tick = time.monotonic()
             error, size = None, None
             try:
@@ -426,11 +432,16 @@ def run(args):
 
     def summary(selected):
         values = [row["seconds"] for row in selected]
+        successes = [row["seconds"] for row in selected if row["error"] is None]
         return {
             "requests": len(selected),
             "p50_ms": percentile(values, 0.5),
             "p95_ms": percentile(values, 0.95),
             "p99_ms": percentile(values, 0.99),
+            "successes": len(successes),
+            "success_p50_ms": percentile(successes, 0.5),
+            "success_p95_ms": percentile(successes, 0.95),
+            "success_p99_ms": percentile(successes, 0.99),
             "errors": dict(Counter(row["error"] for row in selected if row["error"])),
         }
 
@@ -462,6 +473,10 @@ def run(args):
             "memory_bytes": sysctl("hw.memsize"),
         },
         "dataset": {"relations": 50000, "actions": 1000, "documents": 200},
+        "database": service.engine.dialect.name,
+        "operation": args.operation,
+        "staggered_mixed_start": args.stagger_mixed,
+        "scopes": scopes if args.http or args.limited_reader else None,
         "concurrency": args.concurrency,
         "requested_seconds": args.seconds,
         "elapsed_seconds": round(elapsed, 3),
@@ -489,6 +504,8 @@ if __name__ == "__main__":
     parser.add_argument("--seconds", type=float, default=10)
     parser.add_argument("--concurrency", type=int, default=20)
     parser.add_argument("--operation", choices=["mixed", "action", "search", "graph", "workspace"], default="mixed")
+    parser.add_argument("--stagger-mixed", action="store_true", help="Start mixed readers on different operations")
+    parser.add_argument("--limited-reader", action="store_true", help="Use a token with only knowledge:read")
     parser.add_argument("--output", required=True)
     parser.add_argument(
         "--v2", action="store_true", help="Exercise the V2 action composer and 100-node knowledge map over HTTP"
@@ -497,6 +514,8 @@ if __name__ == "__main__":
         "--http", action="store_true", help="Start an isolated loopback API and include auth/serialization"
     )
     args = parser.parse_args()
+    if args.stagger_mixed and args.operation != "mixed":
+        parser.error("--stagger-mixed requires --operation mixed")
     if args.v2 and not args.http:
         parser.error("--v2 requires --http so its measured endpoints cannot fall back to legacy service calls")
     run(args)

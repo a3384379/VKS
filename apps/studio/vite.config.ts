@@ -78,6 +78,7 @@ export default defineConfig(({ mode }) => ({
   ],
   optimizeDeps: { include: ["lowlight", "mermaid", "@plantuml/core"] },
   build: {
+    manifest: true,
     rollupOptions: {
       input: {
         main: fileURLToPath(new URL("./index.html", import.meta.url)),

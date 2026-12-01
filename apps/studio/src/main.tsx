@@ -1,11 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowUpRight, BookOpen } from "lucide-react";
-import { RenderBoundary } from "../../../packages/markdown-runtime/src/RenderBoundary";
 import { ApiError, api, mutation, observeUnauthenticated, setCsrf } from "../../web/src/api";
+import { RenderBoundary } from "../../../packages/markdown-runtime/src/RenderBoundary";
 import { clearPrototypeCache } from "./prototypeCache";
 import { useStudioNavigation } from "./studioNavigation";
-import "./style.css";
+import "./entry.css";
 
 const Workspace = lazy(() => import("./Workspace"));
 
@@ -156,7 +156,14 @@ function App() {
   if (checkDestination) return <div className="splash">正在确认登录状态…</div>;
   if (accountId)
     return (
-      <RenderBoundary fallback={<div className="splash" role="alert">工作台加载失败，请刷新后重试。</div>}>
+      <RenderBoundary fallback={
+        <main className="login">
+          <section className="navigation-invalid" role="alert">
+            <h1>无法载入工作台</h1>
+            <button className="primary" onClick={() => location.reload()}>重新加载</button>
+          </section>
+        </main>
+      }>
         <Suspense fallback={<div className="splash">正在打开知境 Studio…</div>}>
           <Workspace
             key={sessionGeneration}

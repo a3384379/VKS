@@ -2,6 +2,10 @@
 
 2026-12-02，4.0 文档引用的合成回归、真实资料副本升级及各平台验证范围见[4.0 验证记录](upgrades/v4/VERIFICATION.md)。
 
+2026-11-29，菜单关联图谱一期使用 v24 隔离副本完成收费台「线下收款」和「扫码结果未知」阅读验收，详见[试点范围及验证记录](upgrades/v3/BUSINESS_GRAPH_PILOT.md)。
+
+2026-11-26，动作与图谱读取、Studio 首屏和私有站点更新的实施及验证见[性能优化实测](upgrades/v3/PERFORMANCE_2026-11-26.md)。
+
 2026-11-21 起：VKS 3.1 的隔离 SDK 和工程检查见[验证记录](upgrades/v3.1-plugin/VERIFICATION.md)。
 
 2026-11-11 起：3.0 首发工程及离线试点检查见[3.0 验证记录](upgrades/v3/VERIFICATION.md)。

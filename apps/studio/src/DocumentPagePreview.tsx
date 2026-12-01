@@ -1,0 +1,117 @@
+import { useEffect, useRef } from "react";
+import { X } from "lucide-react";
+import {
+  findMarkdownAnchor,
+  RichMarkdown,
+  type MarkdownSection,
+} from "./RichMarkdown";
+import "./DocumentPagePreview.css";
+
+export function scrollPreviewTo(body: HTMLElement, target: HTMLElement) {
+  body.scrollTo({
+    top:
+      body.scrollTop +
+      target.getBoundingClientRect().top -
+      body.getBoundingClientRect().top -
+      12,
+    behavior: "instant",
+  });
+}
+
+export function DocumentPagePreview({
+  title,
+  documentId,
+  revision,
+  content,
+  sections,
+  section,
+  fragment,
+  error,
+  onClose,
+  onOpen,
+}: {
+  title: string;
+  documentId: string;
+  revision: string;
+  content?: string;
+  sections?: MarkdownSection[];
+  section?: string;
+  fragment: string;
+  error?: string;
+  onClose: () => void;
+  onOpen?: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (dialog.current && !dialog.current.open) dialog.current.showModal();
+  }, []);
+  useEffect(() => {
+    if (content === undefined) return;
+    const frame = requestAnimationFrame(() => {
+      const container = body.current;
+      if (!container) return;
+      const target = section
+        ? container.querySelector<HTMLElement>(
+            "#" + CSS.escape("section-" + section),
+          )
+        : fragment
+          ? findMarkdownAnchor(container, fragment)
+          : null;
+      if (target) scrollPreviewTo(container, target);
+      else container.scrollTo({ top: 0, behavior: "instant" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [revision, content, section, fragment]);
+  return (
+    <dialog
+      ref={dialog}
+      className="chat-source-preview document-full-preview"
+      aria-label="文档预览"
+      onClose={onClose}
+    >
+      <header>
+        <strong>{title}</strong>
+        <button
+          type="button"
+          aria-label="关闭文档预览"
+          onClick={() => dialog.current?.close()}
+        >
+          <X size={18} />
+        </button>
+      </header>
+      <div
+        ref={body}
+        className="chat-source-preview-body"
+        tabIndex={0}
+        aria-label="文档预览正文"
+      >
+        {error && <p role="alert">{error}</p>}
+        {!error && content === undefined && (
+          <p role="status">正在读取文档预览…</p>
+        )}
+        {content !== undefined && (
+          <RichMarkdown
+            documentId={documentId}
+            revisionId={revision}
+            sections={sections}
+            selectedSection={section}
+            omitInitialTitle={title}
+          >
+            {content}
+          </RichMarkdown>
+        )}
+      </div>
+      <footer>
+        <button type="button" onClick={() => dialog.current?.close()}>
+          返回当前阅读
+        </button>
+        {onOpen && (
+          <button type="button" onClick={onOpen}>
+            打开文档原文
+          </button>
+        )}
+      </footer>
+    </dialog>
+  );
+}

@@ -147,7 +147,7 @@ def test_graph_gap_coverage_is_applied_only_with_the_exact_exported_supplement(p
     raw = pilot["raw"]
     graph, pending = test_business_graph_supplements.current_gap(pilot, "Visible question")
     register(pilot, raw)
-    answer = "审核通过后回写同一条原任务记录。"
+    answer = "审批通过后回写同一笔原实收单。"
     source = test_business_graph_supplements.supplement_release(pilot, {
         "answer.md": (
             test_business_graph_supplements.manifest(

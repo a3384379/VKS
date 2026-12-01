@@ -30,7 +30,7 @@ def conversation_response(request, tools, actor, pid, form, key):
         state.check()
 
     state = ModelStream(emit)
-    operation = None if CURRENT_PLAN.get() else intent(form.question)
+    operation = None if form.retrieval_mode == "local" or CURRENT_PLAN.get() else intent(form.question)
 
     def work():
         token = CURRENT_MODEL_STREAM.set(state) if not operation else None

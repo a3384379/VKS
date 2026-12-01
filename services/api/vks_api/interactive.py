@@ -5,7 +5,7 @@ P0 stores the immutable DOM locator in an Action revision, using the same knowle
 and citation records as the raster editor. No private material is served statically.
 """
 
-from collections import defaultdict
+import re
 from contextlib import nullcontext
 from typing import Annotated
 from urllib.parse import quote
@@ -40,6 +40,23 @@ from .prototype_edit import (
 from .prototype_read import PrototypeReader, missing, selected_id
 from .reading import artifact_policy, chunks
 from .service import Actor, DomainError, canonical, sha
+
+_ETAG_MEMBER = re.compile(r'[ \t]*(?:(?:W/)?"([!\x23-\x7e\x80-\xff]*)"[ \t]*)?(?:,|\Z)')
+
+
+def _matches_package_etag(value: str, digest: str) -> bool:
+    if value.strip(" \t") == "*":
+        return True
+    position = 0
+    matched = False
+    while position < len(value):
+        member = _ETAG_MEMBER.match(value, position)
+        if member is None:
+            return False
+        # If-None-Match uses weak comparison; the opaque tag may contain a comma.
+        matched = matched or member.group(1) == digest
+        position = member.end()
+    return matched
 
 
 class DOMTarget(Input):
@@ -406,8 +423,7 @@ class InteractiveKnowledgeService:
         return composition, snapshots
 
     def _source_fingerprint(self, s, actor, pid, choices, documents, packages):
-        """Chat source identity excludes binding counters and never reads chapter bodies."""
-        from .reading import chunks
+        """Hash selected chapter facts without reading chapter bodies."""
 
         mapped = {}
         legacy = set()
@@ -441,8 +457,12 @@ class InteractiveKnowledgeService:
                     )
             for rid, eid, artifact, digest, document_key in rows:
                 membership = (artifact, document_key)
-                if (choices.get(eid) == rid and (membership in legacy or membership in mapped.get(rid, ()))
-                        and readable_artifacts[artifact]):
+                if (
+                    choices.get(eid) == rid
+                    and isinstance(document_key, str)
+                    and (membership in legacy or membership in mapped.get(rid, ()))
+                    and readable_artifacts[artifact]
+                ):
                     chapters.append((rid, digest))
         return sha(
             canonical(
@@ -516,6 +536,10 @@ class InteractiveKnowledgeService:
             }
 
     def content(self, actor, pid, package_id, aid=None, release_id=None):
+        raw, _ = self.verified_content(actor, pid, package_id, aid, release_id)
+        return raw
+
+    def verified_content(self, actor, pid, package_id, aid=None, release_id=None):
         with self.service.db() as s:
             _, _, choices, _ = self.reader.scope(s, actor, pid, aid, release_id)
             if not any(
@@ -523,11 +547,14 @@ class InteractiveKnowledgeService:
             ):
                 raise missing()
             artifact = s.get(Artifact, package_id)
-            raw = (self.service.data_dir / "objects" / artifact.object_key).read_bytes()
+            try:
+                raw = (self.service.data_dir / "objects" / artifact.object_key).read_bytes()
+            except OSError as exc:
+                raise DomainError("VKS_INTEGRITY_ERROR", "原始资料完整性校验失败", 409) from exc
             if len(raw) != artifact.size_bytes or sha(raw) != artifact.sha256:
                 raise DomainError("VKS_INTEGRITY_ERROR", "原始资料完整性校验失败", 409)
             self.service.audit(s, actor, pid, "interactive.package.read", artifact.id)
-            return raw
+            return raw, artifact.sha256
 
     def document(self, actor, pid, rid, aid=None, release_id=None, *, native=True):
         with self.reader.reading.db() as s:
@@ -706,8 +733,13 @@ class InteractiveKnowledgeService:
         for edge in visible:
             if edge["relation_type"] == "supported_by_section" and not edge["excluded"]:
                 section_edges.setdefault(edge["from_revision_id"], []).append(edge)
-        cited = {edge["to_revision_id"] for edges in section_edges.values() for edge in edges}
-        documents = self._citation_documents(s, rows.values(), (rows[rid][1] for rid in cited if rid in rows))
+        section_keys = {
+            rid: rows[rid][1].metadata_json.get("document_key")
+            for edges in section_edges.values()
+            for edge in edges
+            if (rid := edge["to_revision_id"]) in rows
+        }
+        documents = self._citation_documents(s, rows.values(), section_keys)
         out = []
         for edge in visible:
             action = rows[edge["from_revision_id"]][1]
@@ -753,11 +785,16 @@ class InteractiveKnowledgeService:
             )
         return out
 
-    def _citation_documents(self, s, candidates, sections):
-        by_key = defaultdict(set)
-        for chapter in sections:
-            by_key[chapter.metadata_json.get("document_key")].add(chapter.id)
-        documents = [(e, r) for e, r in candidates if e.type == "document" and e.stable_key in by_key]
+    def _citation_documents(self, s, rows, section_keys):
+        by_key = {}
+        for rid, key in section_keys.items():
+            if isinstance(key, str):
+                by_key.setdefault(key, set()).add(rid)
+        documents = [
+            (entity, revision)
+            for entity, revision in rows
+            if entity.type == "document" and entity.stable_key in by_key
+        ]
         if len(documents) > 1:
             self.documents.prefetch_section_members(s, documents)
         result = {}
@@ -790,7 +827,11 @@ class InteractiveKnowledgeService:
         return ids
 
     def _selected_citation_documents(self, s, actor, pid, choices, sections):
-        keys = {row.metadata_json.get("document_key") for row in sections}
+        section_keys = {row.id: row.metadata_json.get("document_key") for row in sections}
+        return self._selected_citation_documents_for_keys(s, actor, pid, choices, section_keys)
+
+    def _selected_citation_documents_for_keys(self, s, actor, pid, choices, section_keys):
+        keys = {key for key in section_keys.values() if isinstance(key, str)}
         ids = self._document_selections(s, pid, choices, keys)
         cache = s.info.setdefault("vks_citation_document_rows", {})
         key = (actor, pid, frozenset(ids))
@@ -800,7 +841,7 @@ class InteractiveKnowledgeService:
             documents = {r.id: (e, r) for e, r in self._rows(s, actor, pid, choices, revision_ids=ids)}
             if scoped:
                 cache[key] = documents
-        return self._citation_documents(s, documents.values(), sections)
+        return self._citation_documents(s, documents.values(), section_keys)
 
     def save(self, actor, pid, form, expected, key, *, generation=None, validate=None):
         service = self.service
@@ -952,13 +993,22 @@ def install_interactive(app, service, actor, envelope):
 
     @app.get(prefix + "/packages/{package_id}/content", response_class=Response)
     def content(
-        pid: str, package_id: str, a: ActorDep, analysis_set_id: str | None = None, release_id: str | None = None
+        pid: str,
+        package_id: str,
+        request: Request,
+        a: ActorDep,
+        analysis_set_id: str | None = None,
+        release_id: str | None = None,
     ):
-        return Response(
-            shared.content(a, pid, package_id, analysis_set_id, release_id),
-            media_type="application/octet-stream",
-            headers={"Content-Security-Policy": "default-src 'none'; sandbox"},
-        )
+        raw, digest = shared.verified_content(a, pid, package_id, analysis_set_id, release_id)
+        headers = {
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "ETag": f'W/"{digest}"',
+        }
+        if _matches_package_etag(",".join(request.headers.getlist("if-none-match")), digest):
+            return Response(status_code=304, headers=headers)
+        return Response(raw, media_type="application/octet-stream", headers=headers)
 
     @app.get(prefix + "/documents/{rid}", response_model=PrototypeEnvelope[InteractiveDocument])
     def document(

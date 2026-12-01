@@ -141,6 +141,8 @@ def test_handbook_export_keeps_framework_markdown_exact_links_and_readonly(handb
             page.goto(handbook_file.as_uri())
             book = page.get_by_role("region", name="知识手册阅读模板")
             expect(book.get_by_role("heading", name="Synthetic Atlas 项目知识手册")).to_be_visible()
+            expect(book.locator(".hb-stats > div").filter(has_text="幅图表").locator("strong")).to_have_text("1")
+            expect(book.locator(".hb-stats > div")).to_have_count(3)
             expect(book.locator(".hb-sidebar .hb-brand")).to_have_count(0)
             expect(book.locator(".hb-sidebar > :first-child")).to_have_attribute("aria-label", "搜索全文")
             expect(book.get_by_text("Unselected category", exact=True)).to_have_count(0)

@@ -1,0 +1,30 @@
+.chat-source-preview.document-full-preview {
+  width: min(1080px, calc(100vw - 32px));
+  height: min(940px, calc(100dvh - 48px));
+}
+
+.document-full-preview > .chat-source-preview-body {
+  flex: 1;
+  padding-inline: clamp(16px, 4vw, 44px);
+}
+
+.document-full-preview header strong,
+.document-attachment-path {
+  overflow-wrap: anywhere;
+}
+
+.document-attachment-path {
+  font-size: 13px;
+}
+
+.document-full-preview .attachment-target-lines {
+  background: #dff1e8;
+  color: #1b4f3b;
+}
+
+.document-full-preview .attachment-file-content {
+  width: max-content;
+  min-width: 100%;
+  font-size: 13px;
+  line-height: 1.7;
+}

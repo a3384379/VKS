@@ -1508,6 +1508,17 @@ def install_rag(app, service, actor, envelope, assistant, AssistanceInput, Relat
 
     @app.post("/api/v3/projects/{pid}/interactive/semantic", response_model=PrototypeEnvelope[RelatedOutput])
     def semantic(pid: str, payload: AssistanceInput, a: ActorDep, request: Request):
+        from .chatgpt_plan import studio_plan_readiness
+
+        def local_result(available):
+            result = assistant.related(a, pid, payload, plan_available=available)
+            if result["excluded"]:
+                failure("VKS_STATE_CONFLICT", "此关联已移除", 409)
+            return envelope(request, result)
+
+        selected, available = studio_plan_readiness(service, request, a, pid)
+        if selected:
+            return local_result(available)
         started = time.perf_counter()
         with assistant.links.reader.reading.db() as session:
             state = assistant.prepare(a, pid, payload, session=session)
@@ -1522,6 +1533,10 @@ def install_rag(app, service, actor, envelope, assistant, AssistanceInput, Relat
                 request, assistant._related_result(a, pid, payload, state, current, started, vector_available=False)
             )
         lexical = assistant._index(state[2], state[1]).search(payload.target, payload.context, set())
+        # A provider switched while preparing the lookup must not start a Key-billed query embedding.
+        selected, available = studio_plan_readiness(service, request, a, pid)
+        if selected:
+            return local_result(available)
         sections = rag.hybrid(a, pid, payload, state[1], state[2], lexical)
         # Semantic retrieval may call the embedding service. Recheck inputs and
         # an explicit removal together in a fresh snapshot after that boundary.

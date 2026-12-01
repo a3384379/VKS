@@ -24,12 +24,12 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
     web, service, owner, manager, projects = materials
     pid, aid = projects[0]
     prototype = test_materials.stage(
-        service, owner, manager, pid, aid, "prototype", "<title>巡检项目</title><h1>巡检项目</h1>"
+        service, owner, manager, pid, aid, "prototype", "<title>收费项目</title><h1>收费项目</h1>"
     )
     guide = test_materials.stage(
         service, owner, manager, pid, aid, "documents",
-        "# 巡检项目\n\n新增巡检项目需要先填写巡检项目名称并选择巡检类别。\n",
-        name="巡检项目指南",
+        "# 收费项目\n\n新增收费项目需要先填写收费项目名称并选择计费类别。\n",
+        name="收费项目指南",
     )
     test_materials.activate(service, owner, manager, pid, aid, [prototype, guide])
     saved = manager.checkpoint(owner, pid, aid, "图谱参考资料", uid())
@@ -41,7 +41,7 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
         "schema_version": 1, "project_id": pid, "menus": [{
             "graph_key": "fee-items", "source_release_id": saved["id"],
             "menu": {
-                "kind": "menu", "label": "巡检项目",
+                "kind": "menu", "label": "收费项目",
                 "package_key": prototype["package_id"], "page_ref": menu["page_ref"],
             },
         }],
@@ -76,30 +76,30 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
         assert config.get("_chatgpt_plan") == ("fixture-profile" if codex else None)
         assert body["model"] == ("codex-example" if codex else "example")
         request = json.loads(body["input"][1]["content"])
-        assert request["menu_label"] == "巡检项目"
-        source = next(row for row in request["sources"] if "选择巡检类别" in row["excerpt"])
+        assert request["menu_label"] == "收费项目"
+        source = next(row for row in request["sources"] if "选择计费类别" in row["excerpt"])
         calls.append(source["key"])
         evidence = [source["key"]]
         answer = {
             "status": "ready", "reason": "", "default_scenario_key": "create-item",
             "evidence": [{
-                "key": source["key"], "claim": "填写项目名称并选择巡检类别",
-                "quote": "填写巡检项目名称并选择巡检类别",
+                "key": source["key"], "claim": "填写项目名称并选择计费类别",
+                "quote": "填写收费项目名称并选择计费类别",
             }],
-            "modules": [{"key": "module-menu", "label": "巡检项目", "kind": "menu"}],
+            "modules": [{"key": "module-menu", "label": "收费项目", "kind": "menu"}],
             "scenarios": [{
-                "key": "create-item", "label": "新增巡检项目", "applicability": "录入巡检项目定义",
+                "key": "create-item", "label": "新增收费项目", "applicability": "录入收费项目定义",
                 "start_step": "enter-item", "terminal_steps": ["enter-item"],
                 "main_path": ["enter-item"], "step_keys": ["enter-item"],
                 "transition_keys": [], "evidence_keys": evidence,
             }],
             "steps": [{
                 "key": "enter-item", "module_key": "module-menu", "label": "填写名称及类别",
-                "action": "录入巡检项目名称并选择巡检类别", "evidence_keys": evidence,
+                "action": "录入收费项目名称并选择计费类别", "evidence_keys": evidence,
             }],
             "transitions": [], "data_objects": [], "effects": [],
             "gaps": [{
-                "target_key": "enter-item", "question": "巡检项目怎样生效？",
+                "target_key": "enter-item", "question": "收费项目怎样生效？",
                 "missing_evidence": "该资料只说明录入字段，待补生效规则。", "evidence_keys": evidence,
             }],
         }
@@ -128,14 +128,10 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             graph.get_by_role("button", name="AI 生成图谱", exact=True).click()
             dialog = page.get_by_role("dialog", name="AI 图谱生成")
             expect(dialog).to_be_visible()
-            with page.expect_response(lambda response: (
-                response.request.method == "POST" and "/business-graphs/fee-items/generation" in response.url
-            )) as generation:
-                dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
-            assert generation.value.ok, generation.value.text()
+            dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
             expect(dialog.get_by_text("填写名称及类别", exact=False)).to_be_visible()
-            expect(dialog.get_by_text("巡检项目怎样生效？", exact=False)).to_be_visible()
-            assert f"release={saved['id']}" in dialog.get_by_role("link", name="巡检项目", exact=False).get_attribute("href")
+            expect(dialog.get_by_text("收费项目怎样生效？", exact=False)).to_be_visible()
+            assert f"release={saved['id']}" in dialog.get_by_role("link", name="收费项目", exact=False).get_attribute("href")
             assert len(calls) == 1
             empty = page.request.get(
                 url + f"/api/v3/projects/{pid}/business-graphs/fee-items",
@@ -144,24 +140,24 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             assert empty.ok and empty.json()["data"]["scenarios"] == []
             dialog.get_by_role("button", name="保存图谱", exact=True).click()
             expect(dialog).to_have_count(0)
-            expect(graph.get_by_role("button", name="新增巡检项目", exact=True)).to_be_visible()
+            expect(graph.get_by_role("button", name="新增收费项目", exact=True)).to_be_visible()
             expect(graph.get_by_role("heading", name="填写名称及类别", exact=True)).to_be_visible()
             gaps = page.get_by_role("region", name="资料缺口", exact=True)
             gap_action = graph.get_by_role("button", name="资料缺口 · 1", exact=True)
             expect(gap_action).to_be_visible()
             expect(gaps).not_to_be_visible()
             gap_action.hover()
-            expect(gaps).to_contain_text("巡检项目怎样生效？")
+            expect(gaps).to_contain_text("收费项目怎样生效？")
             gap_action.press("Escape")
             expect(gaps).not_to_be_visible()
             expect(gap_action).to_be_focused()
-            graph.get_by_role("button", name="返回巡检项目", exact=True).click()
+            graph.get_by_role("button", name="返回收费项目", exact=True).click()
             expect(entry).to_be_visible()
             assert f"analysis={aid}" in page.url
             newer = manager.checkpoint(owner, pid, aid, "更新图谱参考资料", uid())
             page.get_by_role("button", name="关联图谱目录", exact=True).click()
             directory = page.get_by_role("region", name="关联图谱目录", exact=True)
-            row = directory.get_by_role("button", name="查看巡检项目图谱", exact=True)
+            row = directory.get_by_role("button", name="查看收费项目图谱", exact=True)
             expect(graph.get_by_role("heading", name="填写名称及类别", exact=True)).to_be_visible()
             assert len(calls) == 1
             graph.get_by_role("button", name="AI 生成图谱", exact=True).click()

@@ -596,7 +596,7 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
     from .attachments import install_attachments
 
     install_modules(app, service, actor, envelope, API)
-    install_attachments(app, service, actor, API)
+    install_attachments(app, service, actor, envelope, API)
     from .hotspots import install_hotspots
 
     install_hotspots(app, service, actor, envelope, API)

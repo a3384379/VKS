@@ -398,3 +398,47 @@ def test_math_is_literal_and_repeated_autolinks_preview_the_exact_occurrence(mat
                 page.keyboard.press("Escape")
         finally:
             browser.close()
+
+
+def test_studio_old_snapshot_without_index_preserves_full_document_preview(materials, tmp_path, monkeypatch):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    package = test_materials.stage(
+        service, owner, manager, pid, aid, "documents", zip_docs([
+            ("source.md", "# 来源指南\n\n请看[旧版目标](target.md#关键规则)。"),
+            ("target.md", "# 目标手册\n\n## 上下文\n\n较前的完整资料。\n\n## 关键规则\n\n目标准确原文。"),
+        ]), name="旧版合成手册", filename="legacy.zip",
+    )
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    documents = InteractiveKnowledgeService(service).catalog(owner, pid, aid)["documents"]
+    source = next(doc for doc in documents if doc["name"] == "来源指南")
+    target = next(doc for doc in documents if doc["name"] == "目标手册")
+    detail = InteractiveKnowledgeService(service).document(owner, pid, target["revision_id"], aid)
+    section = next(row for row in detail["sections"] if row["name"] == "关键规则")
+    # The pre-4.0 shape retains its frozen materials without a reference extension.
+    with monkeypatch.context() as old_version:
+        old_version.setattr("vks_api.document_references.freeze_snapshot", lambda *args, **kwargs: (None, {}))
+        release = manager.checkpoint(owner, pid, aid, "旧版保存版", uid())["id"]
+
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chromium_path(p), headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 1280, "height": 900})
+            login(page, url, pid, aid, f"&doc={source['revision_id']}&reader=standard")
+            page.goto(url + f"/#project={pid}&release={release}&view=documents&doc={source['revision_id']}&reader=standard")
+            link = page.get_by_role("link", name="旧版目标", exact=True)
+            preview = page.get_by_role("dialog", name="文档预览")
+            link.click()
+            expect(preview).to_contain_text("较前的完整资料。")
+            expect(preview).to_contain_text("目标准确原文。")
+            expect(page.get_by_role("dialog", name="引用预览")).to_have_count(0)
+            page.go_back()
+            expect(preview).to_have_count(0)
+            expect(link).to_be_visible()
+            link.click()
+            preview.get_by_role("button", name="打开文档原文", exact=True).click()
+            expect(page.locator(".document-reader .chapter-selected")).to_have_attribute("id", "section-" + section["revision_id"])
+            page.get_by_role("button", name="返回引用", exact=True).click()
+            expect(link).to_be_visible()
+        finally:
+            browser.close()

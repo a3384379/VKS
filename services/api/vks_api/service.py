@@ -1566,7 +1566,9 @@ class Service:
         )
 
     def find_entity_project(self, actor, eid):
-        with self.db() as s:
+        from .reading import ReadingService
+
+        with ReadingService(self).db() as s:
             e = s.get(Entity, eid)
             if not e:
                 r = s.get(Revision, eid)

@@ -112,11 +112,17 @@ def test_numbered_and_card_sources_preview_before_navigation(assistant, tmp_path
             preview_stays_on_prototype()
             preview.get_by_role("button", name="关闭原文预览", exact=True).click()
             panel.locator("button.citation:visible").first.click()
+            add.evaluate("(button) => { button.dataset.readingReturnMarker = 'preserved'; }")
             preview_stays_on_prototype().get_by_role("button", name="打开文档原文", exact=True).click()
             expect(page.locator(".document-reader .chapter-selected")).to_be_visible()
             expect(page.locator(".document-reader .reverse-link")).to_have_count(0)
+            document_url = page.url
+            page.get_by_role("button", name="返回上一步", exact=True).click()
+            expect(page).to_have_url(original_url)
+            expect(add).to_be_visible()
+            expect(add).to_have_attribute("data-reading-return-marker", "preserved")
             # The same article also serves the handbook layout.
-            page.evaluate("() => {const hash=new URLSearchParams(location.hash.slice(1));hash.set('reader','handbook');location.hash=hash.toString()}")
+            page.evaluate("(target) => {const hash=new URLSearchParams(new URL(target).hash.slice(1));hash.set('reader','handbook');location.hash=hash.toString()}", document_url)
             expect(page.locator(".hb-article .document-reader")).to_be_visible()
             expect(page.locator(".hb-article .reverse-link")).to_have_count(0)
             assert len(calls) == (1 if tab == "AI 讲解" else 0)

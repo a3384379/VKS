@@ -1,4 +1,14 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { DetachedPortal, useDetachedAssistant } from "./DetachedAssistant";
 import {
   BookOpen,
@@ -18,6 +28,7 @@ import {
   Sparkles,
   MessageSquareText,
   LoaderCircle,
+  LayoutGrid,
   Settings2,
   Folders,
   Copy,
@@ -27,12 +38,14 @@ import {
 import {
   RichMarkdown as Markdown,
   MarkdownReadingContext,
+  findMarkdownAnchor,
+  type MarkdownAttachmentLink,
   type MarkdownSection,
   type MarkdownReferenceLink,
   type ReadingContext,
 } from "./RichMarkdown";
 import { ApiError, api, mutation } from "../../web/src/api";
-import { OriginalRuntime, PrototypeMaterial, hostedStudio, isTarget, samePage } from "./runtime";
+import { OriginalRuntime, PrototypeMaterial, isTarget, samePage } from "./runtime";
 import type {
   Target,
   RuntimeEvent,
@@ -53,9 +66,11 @@ import {
   type ReferenceLocation,
 } from "./referenceModel";
 import { useDocumentReferencePreview } from "./useDocumentReferencePreview";
-import { AISettings } from "./AISettings";
-import { Projects } from "./Projects";
+import { hostedStudio } from "./prototypeCache";
+import { RenderBoundary } from "../../../packages/markdown-runtime/src/RenderBoundary";
+import "./style.css";
 import { DocumentCache } from "./DocumentCache";
+import { AttachmentAvailability } from "./AttachmentAvailability";
 import {
   KnowledgeChat,
   SourcePreview,
@@ -63,38 +78,34 @@ import {
 } from "./KnowledgeChat";
 import { DocumentAssistant } from "./DocumentAssistant";
 import { chatSourceFingerprint } from "./chatSourceFingerprint";
-import { Materials } from "./Materials";
-import { BindingsManager } from "./BindingsManager";
-import { BatchAssociations } from "./BatchAssociations";
-import { ProjectTokenUsage } from "./ProjectTokenUsage";
 import { PrototypePreviewAction } from "./PrototypePreviewAction";
 import { useBusinessGraphEntry, type GraphMenu, type GraphReadPosition, type GraphScope, type SavedGraph } from "./businessGraph";
-import { RenderBoundary } from "../../../packages/markdown-runtime/src/RenderBoundary";
-import { AssociationReview, type ReviewTarget } from "./AssociationReview";
-import { BatchExplanations } from "./BatchExplanations";
-import {
-  DocumentAssociation,
-  type AssociationChapter,
-} from "./DocumentAssociation";
+import type { ReviewTarget } from "./AssociationReview";
+import type { AssociationChapter } from "./DocumentAssociation";
 import {
   DocumentPrototypeEntries,
   documentPrototypeEntries,
 } from "./DocumentPrototypeEntries";
-import { ReferenceDisclosure } from "./ReferenceDisclosure";
+import { InlineSourcePreview, ReferenceDisclosure } from "./ReferenceDisclosure";
 import {
   HandbookTemplate,
   type HandbookSearchResult,
 } from "./HandbookTemplate";
 import type { Presentation } from "./DocumentAppearance";
 import { useFloatingWindow, type ResizeDirection } from "./useFloatingWindow";
+import { startFloatingGesture } from "../../../packages/assistant-runtime/src/floating";
 import { useTransientNotice } from "./useTransientNotice";
 import { NativeDocumentPane, NativeNetworkSettings } from "./NativeDocument";
 import type { NativeDocument, NativeLocation } from "./NativeDocument";
 import {
   DocumentLibrary,
+  documentNeighbors,
   firstNavigationDocument,
   type DocumentNavigation,
 } from "./DocumentNavigation";
+import { DocumentBackToTop, DocumentReadingFooter } from "./DocumentReadingFooter";
+import { DocumentAttachmentPreview } from "./DocumentAttachmentPreview";
+import { DocumentPagePreview } from "./DocumentPagePreview";
 import {
   exactLocationUrl,
   getRoute,
@@ -102,6 +113,24 @@ import {
   type useStudioNavigation,
   type Route,
 } from "./studioNavigation";
+
+function AssistantBody({
+  chat,
+  children,
+}: {
+  chat: boolean;
+  children: ReactNode;
+}) {
+  const ready = useDeferredValue(true, false);
+  return (
+    <div
+      className={chat ? "knowledge-body chat-body" : "knowledge-body"}
+      aria-busy={!ready}
+    >
+      {ready && children}
+    </div>
+  );
+}
 
 type DocRef = {
   id: string;
@@ -132,6 +161,15 @@ type Document = DocRef & {
   row_version?: number;
   reference_href?: string;
 };
+function documentMarkdownSections(document: Document): MarkdownSection[] {
+  let line = 1;
+  return document.sections.map((section) => {
+    const render_start_line =
+      section.render_start_line ?? (document.content ? section.start_line : undefined) ?? line;
+    line += section.content.split(/\r\n?|\n/).length + 1;
+    return { ...section, render_start_line };
+  });
+}
 type Citation = {
   revision_id: string;
   name: string;
@@ -211,6 +249,11 @@ type Catalog = {
   primary_package_id?: string;
   documents: DocRef[];
 };
+type PreparedCatalog = {
+  scope: string;
+  selection: number;
+  result: Promise<Catalog | null>;
+};
 type RegisteredPage = Pick<Target, "route" | "frame_path"> & {
   package_artifact_id: string;
   page_ref: string;
@@ -223,6 +266,18 @@ type ReadingPosition = {
 };
 const documentScrollRoot = (reader: HTMLElement | null) =>
   reader?.closest<HTMLElement>(".hb-main") ?? reader;
+function readingPosition(reader: HTMLElement | null, chapterId = ""): ReadingPosition {
+  const container = documentScrollRoot(reader);
+  const chapter = chapterId && document.getElementById("section-" + chapterId);
+  return {
+    route: getRoute(),
+    top: container?.scrollTop ?? 0,
+    chapter: chapterId,
+    chapterOffset: container && chapter
+      ? chapter.getBoundingClientRect().top - container.getBoundingClientRect().top
+      : undefined,
+  };
+}
 const sameTarget = (a: Target, b: Target) =>
   samePage(a, b) &&
   a.selector === b.selector &&
@@ -249,13 +304,22 @@ function materialsWorkspaceRoute(analysis = ""): Partial<Route> {
   };
 }
 
+const AISettings = lazy(() => import("./AISettings").then(({ AISettings }) => ({ default: AISettings })));
+const Projects = lazy(() => import("./Projects").then(({ Projects }) => ({ default: Projects })));
+const Materials = lazy(() => import("./Materials").then(({ Materials }) => ({ default: Materials })));
+const BindingsManager = lazy(() => import("./BindingsManager").then(({ BindingsManager }) => ({ default: BindingsManager<Binding> })));
+const BatchAssociations = lazy(() => import("./BatchAssociations").then(({ BatchAssociations }) => ({ default: BatchAssociations })));
+const ProjectTokenUsage = lazy(() => import("./ProjectTokenUsage").then(({ ProjectTokenUsage }) => ({ default: ProjectTokenUsage })));
+const BatchExplanations = lazy(() => import("./BatchExplanations").then(({ BatchExplanations }) => ({ default: BatchExplanations })));
+const AssociationReview = lazy(() => import("./AssociationReview").then(({ AssociationReview }) => ({ default: AssociationReview })));
+const DocumentAssociation = lazy(() => import("./DocumentAssociation").then(({ DocumentAssociation }) => ({ default: DocumentAssociation })));
 const BusinessGraphView = lazy(() => import("./BusinessGraphView"));
 const BusinessGraphDirectory = lazy(() => import("./BusinessGraphDirectory"));
 const BusinessGraphSwitcher = lazy(() => import("./BusinessGraphSwitcher"));
 const BusinessGraphGapsPanel = lazy(() => import("./BusinessGraphGapsPanel"));
 const BusinessGraphImport = lazy(() => import("./BusinessGraphImport"));
 
-function GraphPanel({ children }: { children: React.ReactNode }) {
+function Panel({ children }: { children: React.ReactNode }) {
   return (
     <RenderBoundary fallback={<p role="alert" className="error">无法加载此面板，请刷新后重试。</p>}>
       <Suspense fallback={<p role="status">正在载入面板…</p>}>{children}</Suspense>
@@ -299,6 +363,7 @@ export default function Workspace({
     (inDocuments && !!route.doc);
   const [workspaceReady, setWorkspaceReady] = useState(""),
     openedOnCurrentNavigation = useRef(""),
+    preparedCatalog = useRef<PreparedCatalog | null>(null),
     [loadedCatalog, setCatalog] = useState<Catalog | null>(null),
     loadedScope = useRef(""),
     authorizedGeneration = useRef(-1),
@@ -330,7 +395,7 @@ export default function Workspace({
   const [applyingMaterials, setApplyingMaterials] = useState<Record<string, number>>({});
   const associationBlocked =
     migrationScope && (migratingScope === migrationScope || applyingMaterials[migrationScope])
-      ? "当前草稿正在迁移资料引用，可在资料管理查看进度。"
+      ? "正在迁移当前资料的引用，可在资料管理查看进度。"
       : "";
   useEffect(() => {
     if (!catalog || !migrationScope) return;
@@ -375,9 +440,13 @@ export default function Workspace({
   const prototypePackages =
     catalog?.packages.filter((p) => p.kind === "prototype") || [];
   const [resolvedPage, setResolvedPage] = useState<
-    { generation: number; page: RegisteredPage } | null
+    { generation: number; catalog: Catalog; page: RegisteredPage } | null
   >(null);
-  const page = resolvedPage?.generation === generation ? resolvedPage.page : null;
+  const page = resolvedPage && (
+    resolvedPage.generation === generation ||
+    history.state?.vksPrototypeInstance && resolvedPage.catalog === catalog &&
+      resolvedPage.page.page_ref === pageRef
+  ) ? resolvedPage.page : null;
   const linkedBinding = bindings.find(
     (binding) => binding.id === (route.binding || pageBinding) && !binding.excluded,
   );
@@ -415,8 +484,7 @@ export default function Workspace({
   useEffect(() => () => prototypeMaterial?.dispose(), [prototypeMaterial]);
   useEffect(() => {
     if (!prototypeMaterial || !inDocuments) return;
-    const timer = window.setTimeout(() => void prototypeMaterial.load().catch(() => {}), 900);
-    return () => window.clearTimeout(timer);
+    void prototypeMaterial.load("low").catch(() => {});
   }, [prototypeMaterial, inDocuments]);
   const documentCache = useMemo(
     () =>
@@ -427,6 +495,18 @@ export default function Workspace({
         ),
       ),
     [accountId, catalog, prefix, scope],
+  );
+  const attachmentAvailability = useMemo(
+    () => new AttachmentAvailability(),
+    [accountId, route.project, scope, catalog?.selection_version],
+  );
+  useEffect(() => () => attachmentAvailability.dispose(), [attachmentAvailability]);
+  const loadHandbookOverview = useCallback(
+    (signal: AbortSignal) => api<{ selection_version: number; diagram_count: number }>(
+      `/api/v3/projects/${route.project}/document-presentation/overview?${scope}`,
+      { signal },
+    ),
+    [route.project, scope],
   );
   useEffect(() => () => documentCache.dispose(), [documentCache]);
   const [notice, setNotice] = useTransientNotice(!!catalog);
@@ -533,7 +613,6 @@ export default function Workspace({
       return null;
     }
   });
-  const [launcherDragging, setLauncherDragging] = useState(false);
   const launcherMoved = useRef(false),
     launcherCleanup = useRef<(() => void) | null>(null);
   const detached = useDetachedAssistant(
@@ -567,9 +646,6 @@ export default function Workspace({
   const [runtimeRestart, setRuntimeRestart] = useState(0);
   const bindingPageOnly = !!pageBinding || bindingPageFallback === generation;
   const [prototypeChapter, setPrototypeChapter] = useState<string | null>(null);
-  const [documentOrigin, setDocumentOrigin] = useState<ReadingPosition | null>(
-    null,
-  );
   const [related, setRelated] = useState<Related | null>(null),
     [retrieving, setRetrieving] = useState(false);
   const [assistant, setAssistant] = useState<Assistance | null>(null),
@@ -729,6 +805,7 @@ export default function Workspace({
       : { analysis_set_id: route.analysis },
     chatPackage,
     chatContext,
+    knowledge,
     chatDocument,
     chatSources,
     async (operations) => {
@@ -773,14 +850,20 @@ export default function Workspace({
     setAssociationChapter(null);
     setPrototypeChapter(null);
   }, [route.project, scope, route.doc, route.view]);
-  const reload = useCallback(async (destinationGeneration?: number) => {
+  const reload = useCallback(async (destinationGeneration?: number, prepared?: PreparedCatalog) => {
     if (currentScope.current !== prefix + scope) return;
     const epoch = ++loadEpoch.current;
     if (destinationGeneration !== undefined)
       authorizingGeneration.current = destinationGeneration;
     setBindingsReady(false);
+    const readCatalog = () => api<Catalog>(`${prefix}/catalog?${scope}`);
+    const catalogRequest = prepared?.scope === prefix + scope
+      ? prepared.result.then((catalog) =>
+          catalog?.selection_version === prepared.selection ? catalog : readCatalog(),
+        )
+      : readCatalog();
     const [c, b] = await Promise.all([
-      api<Catalog>(`${prefix}/catalog?${scope}`).then((catalog) => {
+      catalogRequest.then((catalog) => {
         if (epoch === loadEpoch.current) {
           // The catalog can paint before links on initial load. During a
           // refresh retain the current links until their replacement arrives,
@@ -819,16 +902,27 @@ export default function Workspace({
       });
     async function openSelectedProject() {
       if (cancelled || !route.project || route.release || workspaceAlreadyOpened) return;
-      const workspace = await api<{ analysis_set_id: string }>(
+      // An explicit draft can be read concurrently. Opening may adopt legacy
+      // material, so only use the catalog if it matches the resulting selection.
+      const candidate = hostedStudio && route.analysis
+        ? api<Catalog>(`${prefix}/catalog?${scope}`, { signal: requests.signal }).catch(() => null)
+        : null;
+      const workspace = await api<{ analysis_set_id: string; selection_version: number }>(
         `/api/v3/projects/${route.project}/materials/open`,
         { ...mutation("POST", { analysis_set_id: route.analysis || null }), signal: requests.signal },
       );
       const current = getRoute();
       if (cancelled || !sameWorkspace(route, current)) return;
       const key = `${current.project}:${workspace.analysis_set_id}`;
+      if (candidate && workspace.analysis_set_id === current.analysis) {
+        preparedCatalog.current = {
+          scope: prefix + scope,
+          selection: workspace.selection_version,
+          result: candidate,
+        };
+      }
       setWorkspaceReady(key);
       if (!current.analysis) {
-        // Opening the default draft also authorizes the resolved destination.
         openedOnCurrentNavigation.current = key;
         navigate(
           {
@@ -905,7 +999,9 @@ export default function Workspace({
     setError("");
     setFailedScope("");
     let cancelled = false;
-    void reload(generation).catch((e) => {
+    const prepared = preparedCatalog.current;
+    preparedCatalog.current = null;
+    void reload(generation, prepared || undefined).catch((e) => {
       if (!cancelled) {
         setFailedScope(prefix + scope);
         setError(text(e));
@@ -1008,7 +1104,7 @@ export default function Workspace({
       if (!isCurrent(generation) || controller.signal.aborted) return;
       const match = items.length === 1 && items[0];
       if (match && match.page_ref === pageRef && match.package_artifact_id === packageChoice.id)
-        setResolvedPage({ generation, page: match });
+        setResolvedPage({ generation, catalog, page: match });
       else reportNavigation(generation, { phase: "failed", message: missingLocation });
     }).catch(() => {
       if (!controller.signal.aborted)
@@ -1031,6 +1127,12 @@ export default function Workspace({
     }
     if (bindingId && !bindingsReady) return;
     if (pendingReveal.current || settledReveal.current === generation || !p) return;
+    if (prototype.current && readyRuntime.current === prototype.current.instanceId &&
+        history.state?.vksPrototypeInstance === prototype.current.instanceId) {
+      settledReveal.current = generation;
+      reportNavigation(generation, { phase: "located", message: "已返回原型位置" });
+      return;
+    }
     if (bindingId && linkedBinding) {
       startReveal(p.id, linkedBinding.target, bindingPageOnly, linkedBinding);
       if (!bindingPageOnly && !history.state?.vksFromDocument &&
@@ -1114,19 +1216,23 @@ export default function Workspace({
         reportNavigation(generation, { phase: "located", message: "已恢复文档阅读位置" });
         return;
       }
+      const fragment = history.state?.vksDocumentFragment;
+      const fragmentRequested = fragment?.revision === route.doc && typeof fragment.anchor === "string";
+      const anchor = fragmentRequested ? findMarkdownAnchor(reader.current, fragment.anchor) : undefined;
       const position = route.section
         ? document.getElementById("section-" + route.section)
-        : reader.current?.querySelector(".document-title");
-      if (route.section && position && container?.contains(position)) {
+        : anchor || reader.current?.querySelector(".document-title");
+      if ((route.section || anchor) && position && container?.contains(position)) {
         const margin = Number.parseFloat(getComputedStyle(position).scrollMarginTop) || 0;
         container.scrollTo({
-          top: container.scrollTop + position.getBoundingClientRect().top -
-            container.getBoundingClientRect().top - container.clientTop - margin,
+          top: container.scrollTop + position.getBoundingClientRect().top
+            - container.getBoundingClientRect().top - container.clientTop - margin,
           behavior: "instant",
         });
-      } else if (!route.section) {
+      } else if (!(route.section || anchor)) {
         container?.scrollTo({ top: 0, behavior: "instant" });
       }
+      if (fragmentRequested && !anchor) setNotice("已打开文档，未找到链接指定的位置");
       if (position && window.IntersectionObserver) {
         observer = new IntersectionObserver(([entry]) => {
           if (!entry.isIntersecting) return;
@@ -1134,7 +1240,7 @@ export default function Workspace({
           clearTimeout(timeout);
           reportNavigation(generation, {
             phase: "located",
-            message: route.section ? "已定位到指定章节" : "已打开指定文档修订",
+            message: route.section ? "已定位到指定章节" : anchor ? "已定位到文档链接" : "已打开指定文档修订",
           });
         }, { root: container });
         observer.observe(position);
@@ -1152,7 +1258,6 @@ export default function Workspace({
   useEffect(() => {
     if (route.view !== "prototype") {
       documentReveal.current = false;
-      setDocumentOrigin(null);
     }
   }, [route.view, route.project, scope]);
   useEffect(() => {
@@ -1546,7 +1651,6 @@ export default function Workspace({
           `${prefix}/${mode === "explain" ? "explain" : "assist"}`,
           {
             ...modelRequest,
-            headers: modelRequest.headers,
             signal: controller.signal,
           },
         );
@@ -1972,7 +2076,8 @@ export default function Workspace({
       const relatedBinding = b && bindings.find((item) =>
         item.id === b.id && !item.excluded && item.package_id === p?.id,
       );
-      navigate({
+      const fromPrototype = !route.view || route.view === "prototype";
+      const location = {
         view: "documents",
         doc: c.document_revision_id,
         section: c.revision_id,
@@ -1982,11 +2087,19 @@ export default function Workspace({
           package: p.package_key || p.id,
           page_ref: "",
         }),
-      });
+      };
+      if (fromPrototype) {
+        jump(location, { vksPrototypeInstance: prototype.current?.instanceId });
+      } else if (route.view === "documents" && route.doc &&
+          route.doc !== c.document_revision_id && reader.current) {
+        jump(location, { vksReadingPosition: readingPosition(reader.current) });
+      } else {
+        navigate(location);
+      }
       setKnowledge(detached.open);
       if (detached.open) window.focus();
     },
-    [navigate, detached.open, bindings, p],
+    [navigate, jump, route.view, route.doc, detached.open, bindings, p],
   );
   function existingBindingStopsAutomatic(target: Target) {
     const existing = bindingForTarget(bindings, p?.id, target);
@@ -2014,7 +2127,7 @@ export default function Workspace({
     };
     sendPendingReveal();
   }
-  function reveal(b: Binding, fromDocument?: { pageOnly: boolean }) {
+  function reveal(b: Binding, fromDocument?: { pageOnly: boolean; position: ReadingPosition }) {
     const destination = prototypePackages.find(
       (pack) => pack.id === b.package_id,
     );
@@ -2023,15 +2136,20 @@ export default function Workspace({
     setKnowledge(!fromDocument);
     setAssistantOptions(false);
     const binding = fromDocument?.pageOnly ? "" : b.id;
-    navigate({
+    const location = {
       view: "prototype",
       binding,
       package: destination.package_key || destination.id,
       page_ref: "",
-    }, false, {
-      ...(fromDocument && { vksFromDocument: true }),
-      ...(fromDocument?.pageOnly && { vksPageBinding: b.id }),
-    });
+    };
+    if (fromDocument) {
+      jump(location, { vksReadingPosition: fromDocument.position }, {
+        vksFromDocument: true,
+        ...(fromDocument.pageOnly && { vksPageBinding: b.id }),
+      });
+    } else {
+      navigate(location);
+    }
     documentReveal.current = !!fromDocument;
   }
   function openPrototypeFromChapter(
@@ -2043,31 +2161,9 @@ export default function Workspace({
       setNotice("请先保存或取消当前编辑");
       return;
     }
-    const container = documentScrollRoot(reader.current);
-    const chapter = document.getElementById("section-" + chapterId);
-    const position = {
-      route: getRoute(),
-      top: container?.scrollTop ?? 0,
-      chapter: chapterId,
-      chapterOffset:
-        container && chapter
-          ? chapter.getBoundingClientRect().top -
-            container.getBoundingClientRect().top
-          : undefined,
-    };
-    history.replaceState(
-      { ...history.state, vksReadingPosition: position },
-      "",
-    );
-    setDocumentOrigin(position);
+    const position = readingPosition(reader.current, chapterId);
     setPrototypeChapter(null);
-    reveal(b, { pageOnly });
-  }
-  function returnToReading() {
-    if (!documentOrigin || !sameWorkspace(documentOrigin.route, route)) return;
-    navigate(documentOrigin.route, false, {
-      vksReadingPosition: documentOrigin,
-    });
+    reveal(b, { pageOnly, position });
   }
   function editBinding(b: Binding) {
     beginBindingEdit(b.package_id, b.target, b);
@@ -2204,58 +2300,16 @@ export default function Workspace({
     if (e.button !== 0 || !e.isPrimary) return;
     launcherCleanup.current?.();
     launcherMoved.current = false;
-    const button = e.currentTarget,
-      rect = button.getBoundingClientRect();
-    const x = e.clientX,
-      y = e.clientY,
-      pointer = e.pointerId;
-    let next = { left: rect.left, top: rect.top };
-    // Cover the prototype before the first move, including while its iframe
-    // is navigating. Keep a parent-document fallback if capture is unavailable.
-    const shield = document.createElement("div");
-    shield.className = "assistant-drag-shield";
-    shield.setAttribute("aria-hidden", "true");
-    document.body.append(shield);
-    try {
-      button.setPointerCapture(pointer);
-    } catch {
-      /* The shield and global listeners still receive the drag. */
-    }
-    const move = (event: PointerEvent) => {
-      if (
-        event.pointerId !== pointer ||
-        (Math.hypot(event.clientX - x, event.clientY - y) < 5 &&
-          !launcherMoved.current)
-      )
-        return;
-      event.preventDefault();
-      launcherMoved.current = true;
-      setLauncherDragging(true);
-      next = {
-        left: Math.max(
-          8,
-          Math.min(innerWidth - rect.width - 8, rect.left + event.clientX - x),
-        ),
-        top: Math.max(
-          8,
-          Math.min(innerHeight - rect.height - 8, rect.top + event.clientY - y),
-        ),
-      };
-      setLauncherPosition(next);
-    };
-    const cleanup = () => {
-      window.removeEventListener("pointermove", move, true);
-      window.removeEventListener("pointerup", end, true);
-      window.removeEventListener("pointercancel", end, true);
-      window.removeEventListener("blur", end);
-      shield.remove();
-      launcherCleanup.current = null;
-    };
-    const end = (event: Event) => {
-      if ("pointerId" in event && event.pointerId !== pointer) return;
-      cleanup();
-      setLauncherDragging(false);
-      if (launcherMoved.current) {
+    launcherCleanup.current = startFloatingGesture(e, {
+      node: e.currentTarget,
+      handle: e.currentTarget,
+      direction: "move",
+      minimum: { width: 0, height: 0 },
+      threshold: 5,
+      activeClass: "dragging",
+      onCommit: ({ left, top }) => {
+        const next = { left, top };
+        setLauncherPosition(next);
         try {
           localStorage.setItem(
             "vks.studio.assistant-launcher-position.v1",
@@ -2264,17 +2318,12 @@ export default function Workspace({
         } catch {
           /* Optional UI preference. */
         }
-      }
-      if (event.type === "pointercancel") launcherMoved.current = false;
-    };
-    launcherCleanup.current = cleanup;
-    window.addEventListener("pointermove", move, {
-      capture: true,
-      passive: false,
+      },
+      onEnd: (moved) => {
+        launcherMoved.current = moved;
+        launcherCleanup.current = null;
+      },
     });
-    window.addEventListener("pointerup", end, true);
-    window.addEventListener("pointercancel", end, true);
-    window.addEventListener("blur", end);
   }
   const workspaceReferenceKey = `${route.project}:${scope}`;
   const referenceContext = useMemo<ReferenceContext | null>(() => catalog ? {
@@ -2372,6 +2421,56 @@ export default function Workspace({
     }
   }
   const markdownLinkRequest = useRef(0);
+  const [documentLinkPreview, setDocumentLinkPreview] = useState<{
+    generation: number;
+    document: DocRef;
+    fragment: string;
+    fromIndexedPreview: boolean;
+    target?: { content: string; sections: MarkdownSection[]; section: string };
+    error?: string;
+  } | null>(null);
+  const linkPreview = documentLinkPreview?.generation === generation ? documentLinkPreview : null;
+  const linkPreviewOpen = !!linkPreview;
+  useEffect(() => {
+    if (!linkPreview?.fromIndexedPreview) return;
+    const onPop = () => {
+      if (!history.state?.vksReferencePreview) {
+        markdownLinkRequest.current++;
+        setDocumentLinkPreview(null);
+      }
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [linkPreview?.fromIndexedPreview]);
+  function closeDocumentLinkPreview(departing = false) {
+    markdownLinkRequest.current++;
+    setDocumentLinkPreview(null);
+    if (!departing && linkPreview?.fromIndexedPreview && history.state?.vksReferencePreview)
+      history.back();
+  }
+  const [attachmentPreview, setAttachmentPreview] = useState<{ generation: number; link: MarkdownAttachmentLink } | null>(null);
+  const openMarkdownDocument = useCallback((
+    document: DocRef, fragment: string, section: string, useFragment: boolean,
+    fromIndexedPreview = false,
+  ) => {
+    const location = {
+      view: "documents", doc: document.revision_id, section,
+      reader: handbookReader ? "handbook" : "standard",
+    };
+    const state = useFragment
+      ? { vksDocumentFragment: { revision: document.revision_id, anchor: fragment } }
+      : {};
+    if (fromIndexedPreview && history.state?.vksReferencePreview) {
+      navigate({ ...location, book: "" }, true, { ...state, vksReferenceOrigin: true });
+    } else if (route.doc !== document.revision_id) {
+      const origin = inPrototype
+        ? { vksPrototypeInstance: prototype.current?.instanceId }
+        : { vksReadingPosition: readingPosition(reader.current) };
+      jump(location, origin, state);
+    } else {
+      navigate(location, false, state);
+    }
+  }, [handbookReader, inPrototype, route.doc, jump, navigate]);
   const markdownReading = useMemo<ReadingContext>(
     () => ({
       projectId: route.project,
@@ -2379,31 +2478,50 @@ export default function Workspace({
       releaseId: route.release || undefined,
       selectionVersion: catalog?.selection_version,
       documents: catalog?.documents || [],
+      previewDocumentLinks: true,
+      checkAttachment: attachmentAvailability.check,
       onDocument: (document, fragment, signal) => {
         const request = ++markdownLinkRequest.current;
-        const show = (location?: ReferenceLocation, error?: string) => {
-          if (!signal?.aborted && request === markdownLinkRequest.current && isCurrent(generation))
-            referencePreview.show({ location, error });
-        };
-        const location = { document_revision_id: document.revision_id, document_title: document.name };
-        if (!fragment) { show(location); return; }
+        const fromIndexedPreview = !!signal;
+        const sameDocument = !fromIndexedPreview && !linkPreviewOpen &&
+          document.revision_id === viewDoc?.revision_id;
+        const destination = { generation, document, fragment, fromIndexedPreview };
+        if (!sameDocument) setDocumentLinkPreview(destination);
         const target = document.revision_id === viewDoc?.revision_id
           ? Promise.resolve(viewDoc) : documentCache.load(document.revision_id);
         void target.then((content) => {
+          if (signal?.aborted || request !== markdownLinkRequest.current || !isCurrent(generation)) return;
           const id = fragment.replace(/^section-/, "");
-          const exact = content.sections.find((section) => section.revision_id === id);
-          const headings = exact ? [] : content.sections.filter((section) =>
+          const exact = fragment && content.sections.find((section) => section.revision_id === id);
+          const headings = exact || !fragment ? [] : content.sections.filter((section) =>
             section.name.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, "")
               .replace(/\s+/g, "-") === fragment.toLowerCase(),
           );
-          const target = exact || (headings.length === 1 ? headings[0] : undefined);
-          if (target) show({ ...location, section_revision_id: target.revision_id, section_title: target.name });
-          else show(undefined, headings.length > 1 ? "目标章节不唯一。" : "找不到目标章节。");
+          const chapter = exact || (headings.length === 1 ? headings[0] : undefined);
+          if (sameDocument) {
+            openMarkdownDocument(document, fragment, chapter?.revision_id || "", !!fragment && !chapter);
+            return;
+          }
+          setDocumentLinkPreview({
+            ...destination,
+            target: {
+              content: content.content ?? content.sections.map((section) => section.content).join("\n\n"),
+              sections: documentMarkdownSections(content),
+              section: chapter?.revision_id || "",
+            },
+          });
         }).catch((error) => {
-          if (!(error instanceof DOMException && error.name === "AbortError")) show(undefined, text(error));
+          if (!(error instanceof DOMException && error.name === "AbortError") &&
+              !signal?.aborted && request === markdownLinkRequest.current && isCurrent(generation)) {
+            if (sameDocument) setNotice(text(error));
+            else setDocumentLinkPreview({ ...destination, error: text(error) });
+          }
         });
       },
       onSection: (reference) => openDoc(reference),
+      onAttachment: (link) => {
+        if (isCurrent(generation)) setAttachmentPreview({ generation, link });
+      },
       loadDocument: async (revision, signal) => {
         if (signal.aborted) throw new DOMException("Aborted", "AbortError");
         const document = await documentCache.load(revision);
@@ -2419,12 +2537,15 @@ export default function Workspace({
       route.release,
       catalog?.selection_version,
       catalog?.documents,
+      attachmentAvailability,
+      linkPreviewOpen,
       viewDoc,
       documentCache,
       generation,
       isCurrent,
-      referencePreview.show,
+      openMarkdownDocument,
       openDoc,
+      setNotice,
     ],
   );
   const chapterEntries = useMemo(
@@ -2494,10 +2615,20 @@ export default function Workspace({
       section.name === viewDoc.name &&
       (section.heading_level === 0 || /^ {0,3}#\s/.test(section.content)),
   );
+  const standardNeighbors = useMemo(
+    () => !handbookReader && catalog && route.doc
+      ? documentNeighbors(catalog.navigation, catalog.documents, route.doc)
+      : {},
+    [handbookReader, catalog, route.doc],
+  );
+  const openStandardDocument = useCallback(
+    (doc: string, section = "") => navigate({ view: "documents", doc, section, reader: "standard" }),
+    [navigate],
+  );
   const documentArticle = useMemo(
     () =>
       !originalBook && route.view === "documents" ? (
-        <article className="document-reader" ref={reader}>
+        <article className="document-reader" ref={reader} tabIndex={-1}>
           <div className="reader-label">
             工作区文档 <span>· 准确修订</span>
           </div>
@@ -2571,20 +2702,7 @@ export default function Workspace({
               documentId={viewDoc.id}
               revisionId={viewDoc.revision_id}
               omitInitialTitle={viewDoc.name}
-              sections={(() => {
-                let line = 1;
-                return viewDoc.sections.map((section) => {
-                  const current = {
-                    ...section,
-                    render_start_line:
-                      section.render_start_line ??
-                      (viewDoc.content ? section.start_line : undefined) ??
-                      line,
-                  };
-                  line += section.content.split(/\r\n?|\n/).length + 1;
-                  return current;
-                });
-              })()}
+              sections={documentMarkdownSections(viewDoc)}
               selectedSection={route.section}
               onReferenceLink={openMarkdownReference}
               sectionHeadingActions={chapterTools}
@@ -2600,10 +2718,19 @@ export default function Workspace({
                 viewDoc.sections.map((s) => s.content).join("\n\n")}
             </Markdown>
           )}
+          {viewDoc && !handbookReader && (
+            <>
+              <DocumentReadingFooter {...standardNeighbors} onOpen={openStandardDocument} />
+              <DocumentBackToTop scrollRoot={() => reader.current} />
+            </>
+          )}
         </article>
       ) : null,
     [
       originalBook,
+      handbookReader,
+      standardNeighbors,
+      openStandardDocument,
       route.view,
       viewDoc,
       documentRef?.name,
@@ -2699,6 +2826,10 @@ export default function Workspace({
   const currentView = route.view || "prototype";
   const referencePanelOpen = currentView === "documents" && referencePanel === workspaceReferenceKey && !!viewDoc && !!referenceContext;
   const associationTab = route.reference_tab || associationPreference || "prototype";
+  const [hasOpenedLinks, setHasOpenedLinks] = useState(false);
+  useEffect(() => {
+    if (currentView === "links" && associationTab === "prototype") setHasOpenedLinks(true);
+  }, [currentView, associationTab]);
   // A graph can point to an older saved version even when opened from current materials.
   const graphOrigin = inBusinessGraph && route.release &&
     previousRoute?.view === "prototype" && previousRoute.project === route.project &&
@@ -2963,9 +3094,8 @@ export default function Workspace({
   );
   const canReturnToReading =
     currentView === "prototype" &&
-    documentOrigin &&
-    sameWorkspace(documentOrigin.route, route);
-  const openedFromGraph = previousRoute?.view === "business-graph" || previousRoute?.view === "business-graphs";
+    previousRoute?.view === "documents" &&
+    history.state?.vksFromDocument === true;
   const selectedEntries =
     prototypeChapter && chapterEntries && chapterEntries.get(prototypeChapter);
   const selectedChapterName = viewDoc?.sections.find(
@@ -2973,7 +3103,10 @@ export default function Workspace({
   )?.name;
 
   const body = (
-    <div className="studio" data-graph-evidence-view={inDocuments && openedFromGraph ? "" : undefined}>
+    <div
+      className="studio"
+      data-document-view={currentView === "documents" ? "" : undefined}
+    >
       <header className="topbar">
         <div className="brand">
           <span className="brand-mark">
@@ -3038,7 +3171,7 @@ export default function Workspace({
                 if (v === "documents") {
                   setCitationChat(null);
                   if (canReturnToReading) {
-                    returnToReading();
+                    returnToPrevious();
                     return;
                   }
                 }
@@ -3086,23 +3219,21 @@ export default function Workspace({
           {currentView === "documents" && history.state?.vksReferenceOrigin && (
             <button type="button" className="reference-context-return" onClick={returnFromReference}>返回引用</button>
           )}
-          {!canReturnToReading && openedFromGraph &&
-            (inDocuments || inPrototype) && (
-              <button type="button" className="graph-return-action" disabled={editing} onClick={returnToPrevious}>
-                <ArrowLeft size={14} /> {previousRoute.view === "business-graphs" ? "返回图谱目录" : "返回关联图谱"}
-              </button>
-            )}
+          {!history.state?.vksReferenceOrigin && !canReturnToReading && previousRoute && (currentView === "documents" || currentView === "prototype") && (
+            <button type="button" className="document-overview-action" disabled={editing} onClick={returnToPrevious}>
+              <ArrowLeft size={14} /> {previousRoute.view === "business-graphs" ? "返回图谱目录"
+                : previousRoute.view === "business-graph" ? "返回关联图谱" : "返回上一步"}
+            </button>
+          )}
           {canReturnToReading && (
-            <button type="button" onClick={returnToReading}>
+            <button type="button" onClick={returnToPrevious}>
               <BookOpen size={14} /> 返回文档
             </button>
           )}
           <span className="context-badge">
             {currentView === "prototype"
               ? "原始交互"
-              : inBusinessGraph || inBusinessGraphDirectory
-                ? "关联图谱"
-                : currentView === "documents"
+              : inBusinessGraph || inBusinessGraphDirectory ? "关联图谱" : currentView === "documents"
                 ? "知识文档"
                 : currentView === "ai"
                   ? "AI 设置"
@@ -3116,9 +3247,7 @@ export default function Workspace({
           <span>
             {currentView === "prototype"
               ? target?.label || "在原页面操作，即可查看相关知识"
-              : inBusinessGraphDirectory || inBusinessGraph
-                ? inBusinessGraphDirectory ? "目录" : "业务知识"
-                : currentView === "documents"
+              : inBusinessGraph || inBusinessGraphDirectory ? inBusinessGraphDirectory ? "目录" : "业务知识" : currentView === "documents"
                 ? viewDoc?.name ||
                   (originalBook ? nativePackage?.name : "独立阅读与章节关联")
                 : currentView === "ai"
@@ -3133,6 +3262,20 @@ export default function Workspace({
           </span>
         </div>
         <div>
+          {currentView === "documents" && route.project && (
+            <button
+              type="button"
+              className="document-overview-action"
+              disabled={editing}
+              onClick={() => {
+                pendingNativeLocation.current = null;
+                setCitationChat(null);
+                navigate({ doc: "", section: "", reader: "handbook" });
+              }}
+            >
+              <LayoutGrid size={14} /> 总览
+            </button>
+          )}
           {currentView === "prototype" && prototypePackages.length > 1 && (
             <select
               aria-label="当前原型包"
@@ -3372,6 +3515,7 @@ export default function Workspace({
                   handle={prototype}
                   onEvent={onRuntime}
                   onFailure={(message) => {
+                    setPreviewPosition(null);
                     if (!trackingDestination || !isCurrent(generation)) return;
                     settledReveal.current = generation;
                     cancelPendingReveal();
@@ -3412,6 +3556,7 @@ export default function Workspace({
             currentDocument={viewDoc}
             scopeKey={route.project + ":" + scope}
             selectionVersion={catalog?.selection_version}
+            loadOverview={loadHandbookOverview}
             loadDocument={(revision) => documentCache.load(revision)}
             searchDocuments={(query, signal) =>
               api<HandbookSearchResult[]>(
@@ -3430,9 +3575,7 @@ export default function Workspace({
             onOpen={(doc, section = "") =>
               navigate({ view: "documents", doc, section, reader: "handbook" })
             }
-            onOverview={() =>
-              navigate({ doc: "", section: "", reader: "handbook" })
-            }
+            showOverviewAction={false}
             onAskAI={() => {
               if (editing) {
                 setNotice("请先保存或取消当前编辑");
@@ -3460,14 +3603,7 @@ export default function Workspace({
             selectionVersion={catalog?.selection_version}
             query={docQuery}
             onQuery={setDocQuery}
-            onOpen={(revision, section = "") => {
-              navigate({
-                view: "documents",
-                doc: revision,
-                section,
-                reader: "standard",
-              });
-            }}
+            onOpen={openStandardDocument}
             loadDocument={(revision) => documentCache.load(revision)}
             linkedDocuments={bindings
               .filter((binding) => !binding.excluded)
@@ -3508,7 +3644,7 @@ export default function Workspace({
         {referencePanelOpen && viewDoc && referenceContext && (
           <DocumentReferences context={referenceContext} document={viewDoc} section={route.section} drawer onClose={closeReferencePanel} onPreview={showReference} onCheck={inspectReference} onCopy={copyChapterReference} />
         )}
-        <GraphPanel>
+        <Panel key={currentView}>
           {inMaterials && !route.analysis && (
             <section className="materials-page" aria-label="资料管理">
               {scopeFailed ? (
@@ -3593,36 +3729,36 @@ export default function Workspace({
               />
             </div>
           )}
-        </GraphPanel>
-        {currentView === "projects" && (
-          <Projects onOpen={openProject} onUpdate={refreshProjects} />
-        )}
-        {currentView === "materials" && route.project && route.analysis && (
-          <Materials
-            key={route.project + route.analysis}
-            project={route.project}
-            analysis={route.analysis}
-            onChanged={materialsChanged}
-            onAI={() => navigate({ view: "ai" })}
-            onAssociations={() => navigate({ view: "links" })}
-            onApplying={(active) =>
-              setApplyingMaterials((scopes) => {
-                const { [migrationScope]: count = 0, ...others } = scopes;
-                if (active) return { ...others, [migrationScope]: count + 1 };
-                if (count > 1) return { ...others, [migrationScope]: count - 1 };
-                return others;
-              })
-            }
-          />
-        )}
-        {currentView === "ai" && (
-          <AISettings
-            key={route.project}
-            project={route.project}
-            analysis={route.analysis}
-            release={route.release}
-          />
-        )}
+          {currentView === "projects" && (
+            <Projects onOpen={openProject} onUpdate={refreshProjects} />
+          )}
+          {currentView === "materials" && route.project && route.analysis && (
+            <Materials
+              key={route.project + route.analysis}
+              project={route.project}
+              analysis={route.analysis}
+              onChanged={materialsChanged}
+              onAI={() => navigate({ view: "ai" })}
+              onAssociations={() => navigate({ view: "links" })}
+              onApplying={(active) =>
+                setApplyingMaterials((scopes) => {
+                  const { [migrationScope]: count = 0, ...others } = scopes;
+                  if (active) return { ...others, [migrationScope]: count + 1 };
+                  if (count > 1) return { ...others, [migrationScope]: count - 1 };
+                  return others;
+                })
+              }
+            />
+          )}
+          {currentView === "ai" && (
+            <AISettings
+              key={route.project}
+              project={route.project}
+              analysis={route.analysis}
+              release={route.release}
+            />
+          )}
+        </Panel>
         {currentView === "links" && (
           <nav className="reference-management-nav reference-segment" aria-label="关联管理分类">
             {[["prototype", "原型关联"], ["documents", "文档引用"], ["check", "引用检查"]].map(([key, label]) => (
@@ -3657,67 +3793,69 @@ export default function Workspace({
           hidden={currentView !== "links" || associationTab !== "prototype"}
           className="association-management-layout"
         >
-          {catalog && (
-            <div className="association-management-overview">
-              <BatchAssociations
-                key={"batch:" + route.project + scope}
-                project={route.project}
-                analysis={catalog.analysis_set_id}
-                accountId={accountId || ""}
-                visible={currentView === "links" && associationTab === "prototype"}
-                editable={!!catalog.editable && !route.release}
-                associationBlocked={associationBlocked}
-                onChanged={reload}
-                refreshVersion={catalog.selection_version}
-                onReview={(mode) =>
-                  setAssociationReviewTarget({ mode, prototype: false })
-                }
-              />
-              {currentView === "links" && route.project && (
-                <ProjectTokenUsage
-                  key={route.project}
-                  project={route.project}
-                  refreshVersion={catalog.selection_version}
-                />
-              )}
-            </div>
-          )}
-          {currentView === "links" && (
-            <BindingsManager
-              key={"bindings:" + route.project + scope}
-              bindings={bindings}
-              packages={catalog?.packages}
-              inventoryUrl={
-                !route.release && route.analysis
-                  ? `/api/v3/projects/${route.project}/associations/inventory?analysis_set_id=${encodeURIComponent(route.analysis)}`
-                  : undefined
-              }
-              ready={bindingsReady}
-              editable={!!catalog?.editable}
-              associationBlocked={associationBlocked}
-              canCreate={!!p}
-              onCreate={startPicker}
-              onReveal={reveal}
-              onEdit={editBinding}
-              onReview={(items) =>
-                setAssociationReviewTarget({ items, prototype: false })
-              }
-              renderBatchExplanation={catalog?.editable && !route.release ? (bindingIds) => (
-                <BatchExplanations
+          <Panel>
+            {catalog && ((currentView === "links" && associationTab === "prototype") || hasOpenedLinks) && (
+              <div className="association-management-overview">
+                <BatchAssociations
+                  key={"batch:" + route.project + scope}
                   project={route.project}
                   analysis={catalog.analysis_set_id}
-                  version={catalog.selection_version}
-                  bindingIds={bindingIds}
-                  blockedReason={associationBlocked}
+                  accountId={accountId || ""}
+                  visible={currentView === "links" && associationTab === "prototype"}
+                  editable={!!catalog.editable && !route.release}
+                  associationBlocked={associationBlocked}
+                  onChanged={reload}
+                  refreshVersion={catalog.selection_version}
+                  onReview={(mode) =>
+                    setAssociationReviewTarget({ mode, prototype: false })
+                  }
                 />
-              ) : undefined}
-              onToggle={(b) => void exclude(b)}
-              onSource={(b, i) => openDoc(b.sections[i], b)}
-              renderSummary={(b) => (
-                <Markdown references={b.sections} hideCitationRevisionIds>{b.summary}</Markdown>
-              )}
-            />
-          )}
+                {currentView === "links" && associationTab === "prototype" && route.project && (
+                  <ProjectTokenUsage
+                    key={route.project}
+                    project={route.project}
+                    refreshVersion={catalog.selection_version}
+                  />
+                )}
+              </div>
+            )}
+            {currentView === "links" && associationTab === "prototype" && (
+              <BindingsManager
+                key={"bindings:" + route.project + scope}
+                bindings={bindings}
+                packages={catalog?.packages}
+                inventoryUrl={
+                  !route.release && route.analysis
+                    ? `/api/v3/projects/${route.project}/associations/inventory?analysis_set_id=${encodeURIComponent(route.analysis)}`
+                    : undefined
+                }
+                ready={bindingsReady}
+                editable={!!catalog?.editable}
+                associationBlocked={associationBlocked}
+                canCreate={!!p}
+                onCreate={startPicker}
+                onReveal={reveal}
+                onEdit={editBinding}
+                onReview={(items) =>
+                  setAssociationReviewTarget({ items, prototype: false })
+                }
+                renderBatchExplanation={catalog?.editable && !route.release ? (bindingIds) => (
+                  <BatchExplanations
+                    project={route.project}
+                    analysis={catalog.analysis_set_id}
+                    version={catalog.selection_version}
+                    bindingIds={bindingIds}
+                    blockedReason={associationBlocked}
+                  />
+                ) : undefined}
+                onToggle={(b) => void exclude(b)}
+                onSource={(b, i) => openDoc(b.sections[i], b)}
+                renderSummary={(b) => (
+                  <Markdown references={b.sections} hideCitationRevisionIds>{b.summary}</Markdown>
+                )}
+              />
+            )}
+          </Panel>
         </div>
       </main>
       {referenceSearch === generation && currentView === "documents" && referenceContext && catalog && (
@@ -3838,8 +3976,7 @@ export default function Workspace({
             (currentView === "documents" && originalBook
               ? " native-reader-launcher"
               : "") +
-            (knowledge ? " expanded" : "") +
-            (launcherDragging ? " dragging" : "")
+            (knowledge ? " expanded" : "")
           }
           style={
             launcherPosition
@@ -4179,12 +4316,7 @@ export default function Workspace({
                     </button>
                   </div>
                 )}
-                <div
-                  className={
-                    "knowledge-body" +
-                    (assistantMode === "chat" && !editing ? " chat-body" : "")
-                  }
-                >
+                <AssistantBody chat={assistantMode === "chat" && !editing}>
                   {!editing &&
                     assistantMode === "chat" &&
                     (target || documentChat) && (
@@ -4307,12 +4439,13 @@ export default function Workspace({
                               key={`related:${JSON.stringify(target)}`}
                               count={related.sections.length}
                             >
-                              <details className="inline-preview">
-                                <summary>
-                                  {related.origin === "retrieval"
+                              <InlineSourcePreview
+                                label={
+                                  related.origin === "retrieval"
                                     ? "查看匹配片段"
-                                    : "在小窗查看原文"}
-                                </summary>
+                                    : undefined
+                                }
+                              >
                                 {related.sections.map((c) => (
                                   <div key={c.revision_id}>
                                     <h4>{c.name}</h4>
@@ -4330,7 +4463,7 @@ export default function Workspace({
                                     </Markdown>
                                   </div>
                                 ))}
-                              </details>
+                              </InlineSourcePreview>
                               {related.sections.map((c) => (
                                 <button
                                   key={c.revision_id}
@@ -4434,8 +4567,7 @@ export default function Workspace({
                             key={`explain:${JSON.stringify(target)}`}
                             count={assistant.sections.length}
                           >
-                            <details className="inline-preview">
-                              <summary>在小窗查看原文</summary>
+                            <InlineSourcePreview>
                               {assistant.sections.map((c) => (
                                 <div key={c.revision_id}>
                                   <h4>{c.name}</h4>
@@ -4453,7 +4585,7 @@ export default function Workspace({
                                   </Markdown>
                                 </div>
                               ))}
-                            </details>
+                            </InlineSourcePreview>
                             {assistant.sections.map((c) => (
                               <button
                                 key={c.revision_id}
@@ -4617,8 +4749,7 @@ export default function Workspace({
                           key={`saved:${active.id}:${active.point_revision_id}`}
                           count={active.sections.length}
                         >
-                          <details className="inline-preview">
-                            <summary>在小窗查看原文</summary>
+                          <InlineSourcePreview>
                             {active.sections.map((c) => (
                               <Markdown
                                 key={c.revision_id}
@@ -4633,7 +4764,7 @@ export default function Workspace({
                                 {c.content}
                               </Markdown>
                             ))}
-                          </details>
+                          </InlineSourcePreview>
                           {active.sections.map((c) => (
                             <button
                               key={c.revision_id}
@@ -4686,11 +4817,11 @@ export default function Workspace({
                       </div>
                     )}
                   </div>
-                </div>
+                </AssistantBody>
                 <footer className="knowledge-footer">
                   {editing ? (
                     <>
-                      <span>保存到当前草稿</span>
+                      <span>保存到当前资料</span>
                       <button disabled={saving} onClick={collapseAssistant}>
                         取消
                       </button>
@@ -4824,44 +4955,48 @@ export default function Workspace({
               : null
           }
         >
-          <AssociationReview
-            key={route.review || "new-review"}
-            project={route.project}
-            analysis={route.analysis}
-            items={associationReviewTarget?.items}
-            mode={associationReviewTarget?.mode}
-            resumeJobId={route.review || undefined}
-            blockedReason={associationBlocked}
-            addedChapter={associationReviewTarget?.addedChapter}
-            onClose={() => {
-              setAssociationReviewTarget(null);
-              if (route.review) navigate({ review: "" }, true);
-            }}
-            onSaved={associationSaved}
-          />
+          <Panel>
+            <AssociationReview
+              key={route.review || "new-review"}
+              project={route.project}
+              analysis={route.analysis}
+              items={associationReviewTarget?.items}
+              mode={associationReviewTarget?.mode}
+              resumeJobId={route.review || undefined}
+              blockedReason={associationBlocked}
+              addedChapter={associationReviewTarget?.addedChapter}
+              onClose={() => {
+                setAssociationReviewTarget(null);
+                if (route.review) navigate({ review: "" }, true);
+              }}
+              onSaved={associationSaved}
+            />
+          </Panel>
         </DetachedPortal>
       )}
       {associationChapter &&
         catalog?.editable &&
         route.view === "documents" && (
-          <DocumentAssociation
-            key={route.project + scope + route.doc}
-            project={route.project}
-            analysis={route.analysis}
-            chapter={associationChapter}
-            onClose={() => setAssociationChapter(null)}
-            onSelect={(target) => {
-              setAssociationReviewTarget({
-                prototype: false,
-                items: [target],
-                addedChapter: {
-                  name: associationChapter.name,
-                  document: associationChapter.document,
-                },
-              });
-              setAssociationChapter(null);
-            }}
-          />
+          <Panel>
+            <DocumentAssociation
+              key={route.project + scope + route.doc}
+              project={route.project}
+              analysis={route.analysis}
+              chapter={associationChapter}
+              onClose={() => setAssociationChapter(null)}
+              onSelect={(target) => {
+                setAssociationReviewTarget({
+                  prototype: false,
+                  items: [target],
+                  addedChapter: {
+                    name: associationChapter.name,
+                    document: associationChapter.document,
+                  },
+                });
+                setAssociationChapter(null);
+              }}
+            />
+          </Panel>
         )}
     </div>
   );
@@ -4869,7 +5004,7 @@ export default function Workspace({
     <MarkdownReadingContext.Provider value={markdownReading}>
       {body}
       {graphGapsAt === generation && (
-        <GraphPanel>
+        <Panel>
           <BusinessGraphGapsPanel
             project={route.project}
             projectName={projects.find((project) => project.id === route.project)?.name || "当前项目"}
@@ -4881,10 +5016,10 @@ export default function Workspace({
             onImport={() => openGraphImport("materials", true)}
             onNavigate={openGraphGapLocation}
           />
-        </GraphPanel>
+        </Panel>
       )}
       {graphImport?.at === generation && (
-        <GraphPanel>
+        <Panel>
           <BusinessGraphImport
             project={route.project}
             scope={route.release ? { release_id: route.release } : { analysis_set_id: route.analysis }}
@@ -4908,7 +5043,31 @@ export default function Workspace({
               navigate(materialsWorkspaceRoute(route.analysis), false, { vksReturnKey: undefined });
             }}
           />
-        </GraphPanel>
+        </Panel>
+      )}
+      {linkPreview && (
+        <DocumentPagePreview
+          title={linkPreview.document.name}
+          documentId={linkPreview.document.id}
+          revision={linkPreview.document.revision_id}
+          fragment={linkPreview.fragment}
+          section={linkPreview.target?.section}
+          content={linkPreview.target?.content}
+          sections={linkPreview.target?.sections}
+          error={linkPreview.error}
+          onClose={() => closeDocumentLinkPreview()}
+          onOpen={linkPreview.target && (() => {
+            const section = linkPreview.target?.section || "";
+            closeDocumentLinkPreview(true);
+            openMarkdownDocument(
+              linkPreview.document, linkPreview.fragment, section,
+              !!linkPreview.fragment && !section, linkPreview.fromIndexedPreview,
+            );
+          })}
+        />
+      )}
+      {attachmentPreview?.generation === generation && (
+        <DocumentAttachmentPreview link={attachmentPreview.link} onClose={() => setAttachmentPreview(null)} />
       )}
     </MarkdownReadingContext.Provider>
   );

@@ -384,9 +384,7 @@ class GraphGenerator:
             ),
             context=ControlContext(scope="module", page_title=label),
         )
-        config, chapters, corpus, fingerprint, _, _ = self.assistant.prepare(
-            actor, pid, form, session=s, allow_plan=True,
-        )
+        config, chapters, corpus, fingerprint, _, _ = self.assistant.prepare(actor, pid, form, session=s)
         supplements = GraphSupplements(self.graphs).generation_sections(s, actor, pid, key, target, chapters)
         fingerprint = sha(canonical([fingerprint, MODEL_INSTRUCTIONS, list(supplements.items())]))
         return form, config, chapters, corpus, fingerprint, supplements

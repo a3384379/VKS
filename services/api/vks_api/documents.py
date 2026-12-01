@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import nullcontext
 from hashlib import sha256
 
@@ -351,6 +351,41 @@ class DocumentService:
         return set(ids) & set(wanted)
 
     @classmethod
+    def _frozen_legacy_candidates(cls, s, document, revision):
+        """Reuse verified manifest membership within the current read snapshot."""
+        from .reading import ReadingService
+
+        cache = s.info.setdefault("vks_legacy_release_members", {}) if s.info.get("vks_read_only") else {}
+        project_id = document.project_id
+        if project_id not in cache:
+            releases = []
+            for release in s.scalars(select(Release).where(Release.project_id == project_id)):
+                ids = [choice["entity_revision_id"] for choice in release.manifest_json["selections"]]
+                releases.append((release, ids, set(ids)))
+            cache[project_id] = (releases, {})
+        releases, members = cache[project_id]
+        for release, ids, unique_ids in releases:
+            if revision.id not in unique_ids:
+                continue
+            if release.id not in members:
+                if digest(canonical(release.manifest_json)) != release.manifest_sha256:
+                    cls._section_gap("invalid_release_mapping")
+                rows = {row.id: row for row in ReadingService(None).revision_rows(s, ids)}
+                if len(rows) != len(unique_ids):
+                    cls._section_gap("invalid_release_mapping")
+                by_document = defaultdict(list)
+                for rid in ids:
+                    row = rows[rid]
+                    entity = s.get(Entity, row.entity_id)
+                    if entity is None:
+                        cls._section_gap("invalid_release_mapping")
+                    key = row.metadata_json.get("document_key")
+                    if entity.type == "section" and isinstance(key, str):
+                        by_document[key].append(row)
+                members[release.id] = by_document
+            yield members[release.id].get(document.stable_key, ())
+
+    @classmethod
     def _sections(cls, s, document, revision, aid=None):
         if "section_revision_ids" in revision.metadata_json:
             rows = cls._mapped_sections(
@@ -362,16 +397,9 @@ class DocumentService:
         # Frozen releases are authoritative for legacy revisions. All matching
         # releases must agree; neither newest nor earliest wins a conflict.
         frozen_sets = {}
-        for release in s.scalars(select(Release).where(Release.project_id == document.project_id)):
-            choices = release.manifest_json["selections"]
-            if any(choice["entity_revision_id"] == revision.id for choice in choices):
-                if digest(canonical(release.manifest_json)) != release.manifest_sha256:
-                    cls._section_gap("invalid_release_mapping")
-                rows = [s.get(Revision, choice["entity_revision_id"]) for choice in choices]
-                if any(row is None for row in rows):
-                    cls._section_gap("invalid_release_mapping")
-                rows = cls._legacy_sections(s, document, revision, rows)
-                frozen_sets[tuple(row.id for row in rows)] = rows
+        for candidates in cls._frozen_legacy_candidates(s, document, revision):
+            rows = cls._legacy_sections(s, document, revision, candidates)
+            frozen_sets[tuple(row.id for row in rows)] = rows
         if len(frozen_sets) > 1:
             cls._section_gap("conflicting_release_mappings")
         if frozen_sets:

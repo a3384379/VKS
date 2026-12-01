@@ -1838,6 +1838,26 @@
         ],
         "title": "AnalysisInput"
       },
+      "AttachmentAvailability": {
+        "properties": {
+          "paths": {
+            "items": {
+              "type": "string",
+              "maxLength": 2048,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 128,
+            "minItems": 1,
+            "title": "Paths"
+          }
+        },
+        "type": "object",
+        "required": [
+          "paths"
+        ],
+        "title": "AttachmentAvailability"
+      },
       "Binding": {
         "properties": {
           "entity_id": {

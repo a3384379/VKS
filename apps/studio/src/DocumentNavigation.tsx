@@ -20,6 +20,7 @@ import {
   PanelLeftOpen,
   Search,
 } from "lucide-react";
+import { handbookNeighbors } from "../../../packages/handbook-template/src";
 
 const compactDirectoryQuery = "(max-width: 700px)";
 
@@ -165,6 +166,14 @@ function visibleNavigation(
       ],
     });
   return { packages };
+}
+
+export function documentNeighbors(
+  navigation: DocumentNavigation | undefined,
+  documents: DocumentInfo[],
+  revision: string,
+) {
+  return handbookNeighbors(navigationEntries(visibleNavigation(navigation, documents)), revision);
 }
 
 type Heading = { section: NavigationSection; children: Heading[] };

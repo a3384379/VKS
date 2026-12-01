@@ -32,6 +32,7 @@ from .association_text import (
     formula_key,
     has_unmapped_citations,
     preserve_formulas,
+    reassociation_detail_loss,
 )
 from .interactive import DOMTarget, InteractiveBinding, InteractiveCitation, InteractiveKnowledgeService
 from .models import Analysis, Artifact, Idempotency, Job, Revision
@@ -339,6 +340,27 @@ def guided_candidates(index, form, *, limit=18, per_document=12):
     return focused
 
 
+def rebuilt_calculation_details(index, form):
+    """Recover formula sections from the current eligible corpus without the old draft."""
+    subject = set(tokens(form.target.label))
+    if len(subject) < 4:
+        return []
+    query = tokens(form.target.label + " 公式 计价 试算 计算 适用")
+    for row in index.rank(query, label=form.target.label)[:24]:
+        text = " ".join((row["document_name"], row["name"], row["content"]))
+        if 2 * len(subject.intersection(tokens(text))) < len(subject):
+            continue
+        if len(formula_anchors(row["content"])) >= 3:
+            return [
+                row,
+                *[
+                    sibling for sibling in chapter_siblings(index, row)
+                    if sibling["revision_id"] != row["revision_id"] and formula_anchors(sibling["content"])
+                ],
+            ][:8]
+    return []
+
+
 def merge_guided_candidates(focused, contextual, *, limit=24, per_document=12, protected=frozenset()):
     """Keep focused business chapters alongside page/contextual matches."""
     result, seen, documents = [], set(), Counter()
@@ -435,13 +457,10 @@ class InteractiveAssistant:
 
         self.rag = VectorRag(service, self)
 
-    def prepare(self, actor, pid, form, *, session=None, for_model=True, allow_plan=False):
+    def prepare(self, actor, pid, form, *, session=None, for_model=True):
         from .chatgpt_plan import current_selection
 
-        selected_plan = (
-            current_selection(actor, pid)
-            if allow_plan or isinstance(form, (InteractiveQuestionInput, ExplanationInput)) else None
-        )
+        selected_plan = current_selection(actor, pid) if for_model else None
         with nullcontext(session) if session is not None else self.links.reader.reading.db() as s:
             if for_model and type(form) is AssistanceInput and not selected_plan:
                 from .corpus_validation import template_state
@@ -696,12 +715,12 @@ class InteractiveAssistant:
         finally:
             CURRENT_BATCH.reset(token)
 
-    def related(self, actor, pid, form):
+    def related(self, actor, pid, form, *, plan_available=None):
         started = time.perf_counter()
         with self.links.reader.reading.db() as session:
             state = self.prepare(actor, pid, form, session=session, for_model=False)
             current = self._binding(actor, pid, form, session=session)
-        return self._related_result(actor, pid, form, state, current, started)
+        return self._related_result(actor, pid, form, state, current, started, plan_available=plan_available)
 
     @staticmethod
     def _has_current_binding(current):
@@ -709,8 +728,12 @@ class InteractiveAssistant:
             current and (current["excluded"] or (current["validity_status"] == "valid" and current["sections"]))
         )
 
-    def _related_result(self, actor, pid, form, state, current, started, *, vector_available=None):
+    def _related_result(self, actor, pid, form, state, current, started, *, vector_available=None, plan_available=None):
         config, chapters, corpus, _, version, _ = state
+        model_available = bool(config["enabled"] and config["allow_external"])
+        if plan_available is not None:
+            model_available = plan_available
+            vector_available = False
         bound = self._has_current_binding(current)
         # These are retrieval candidates, never model-confirmed relationships.
         sections = (
@@ -752,7 +775,7 @@ class InteractiveAssistant:
             "binding_id": current["id"] if current else None,
             "excluded": bool(current and current["excluded"]),
             "origin": "binding" if bound else "retrieval",
-            "model_available": bool(config["enabled"] and config["allow_external"]),
+            "model_available": model_available,
             "selection_version": version,
             "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
             "retrieval": "binding" if bound else "keyword",
@@ -1008,24 +1031,33 @@ class InteractiveAssistant:
             failure("VKS_INTEGRITY_ERROR", "预览内容校验失败，请重新生成", 409)
         return json.loads(raw)
 
+    def _preview_baseline(self, s, actor, pid, stored):
+        if "baseline" in stored["result"] or not stored["form"].get("point_revision_id"):
+            return stored["result"].get("baseline")
+        # The comparison is pinned to the exact old revision, including for
+        # previews generated before the baseline was included in their payload.
+        point = s.get(Revision, stored["form"]["point_revision_id"])
+        if not self.service._visible_revision(s, actor, pid, point):
+            raise missing()
+        return {
+            "title": point.name,
+            "explanation": point.content,
+            "sections": [],
+            "point_revision_id": point.id,
+            "binding_version": stored["form"]["binding_version"],
+        }
+
     def view_preview(self, actor, pid, preview_id):
         with self.links.reader.reading.db() as s:
             stored = self._read_reassociation_preview(s, actor, pid, preview_id)
             result = dict(stored["result"])
-            # Historical previews still point to an immutable saved revision.
-            # Never compare against a newer, possibly edited current binding.
-            if "baseline" not in result and stored["form"].get("point_revision_id"):
-                point = s.get(Revision, stored["form"]["point_revision_id"])
-                if not self.service._visible_revision(s, actor, pid, point):
-                    raise missing()
-                result["baseline"] = {
-                    "title": point.name,
-                    "explanation": point.content,
-                    "sections": [],
-                    "point_revision_id": point.id,
-                    "binding_version": stored["form"]["binding_version"],
-                }
-            return {**result, "preview_id": preview_id, "can_confirm": True}
+            baseline = self._preview_baseline(s, actor, pid, stored)
+            warning = reassociation_detail_loss(
+                (baseline or {}).get("explanation", ""), result["explanation"], stored["form"].get("instruction", "")
+            )
+            if warning:
+                result["unknowns"] = [warning, *result["unknowns"]]
+            return {**result, "baseline": baseline, "preview_id": preview_id, "can_confirm": warning is None}
 
     def confirm_reassociations(self, actor, pid, preview_ids, *, batch_id=None, edits=None):
         from .inference_pipeline import WRITE_SESSION
@@ -1089,13 +1121,16 @@ class InteractiveAssistant:
                         output = value["result"]
                         edit = edits.get(preview_id)
                         point = edit or PointText(title=output["title"], summary=output["explanation"])
+                        baseline = self._preview_baseline(s, actor, pid, value)
+                        baseline_text = (baseline or {}).get("explanation", "")
+                        if warning := reassociation_detail_loss(baseline_text, point.summary, form.instruction):
+                            failure("VKS_INVALID_EVIDENCE", warning)
                         if edit:
                             if has_unmapped_citations(edit.summary, len(output["sections"])):
                                 failure("VKS_INVALID_EVIDENCE", "编辑稿含有找不到原文的引用编号")
                             if preserve_formulas(form.instruction):
-                                baseline = (output.get("baseline") or {}).get("explanation", "")
                                 text = formula_key(edit.summary)
-                                if any(not contains_formula(text, part) for part in formula_anchors(baseline)):
+                                if any(not contains_formula(text, part) for part in formula_anchors(baseline_text)):
                                     failure("VKS_INVALID_EVIDENCE", "编辑稿遗漏了本次要求保留的旧稿公式")
                         payload = InteractiveBinding(
                             analysis_set_id=form.analysis_set_id,
@@ -1307,6 +1342,7 @@ class InteractiveAssistant:
         original_for_model = current
         required_sections = set()
         retained_formulas = None
+        recovered_details = []
         if guided:
             with self.links.reader.reading.db() as s:
                 if current:
@@ -1348,6 +1384,11 @@ class InteractiveAssistant:
                 limit=recall.candidate_limit,
                 per_document=recall.per_document_limit,
             )
+            recovered_details = (
+                rebuilt_calculation_details(index, retrieval_form)
+                if current and original_for_model is None and not form.instruction.strip()
+                else []
+            )
             required_sections = {
                 row["revision_id"] for row in focused if row.get("required_in_request")
             } | additional_ids | {row["revision_id"] for row in formula_rows}
@@ -1356,7 +1397,7 @@ class InteractiveAssistant:
             # Restore full authorized sections. Prefix/vector snippets can cut a
             # Markdown table or omit its formula/conditions further down.
             candidates = merge_guided_candidates(
-                [*formula_rows, *focused],
+                [*formula_rows, *recovered_details, *focused],
                 [
                     *[row for row in chapters if row["revision_id"] in additional_ids],
                     *candidates,
@@ -1395,6 +1436,11 @@ class InteractiveAssistant:
             },
             {"role": "user", "content": ""},
         ]
+        if recovered_details:
+            messages[0]["content"] += (
+                "\n当前原文提供多类计费公式。对适用于当前目标的公式，按类型整理编码、适用条件、"
+                "计算和取数口径，并引用具体规则章节。资料只提供部分条件时，标明缺口。"
+            )
 
         def body_for(rows):
             messages[1]["content"] = json.dumps(
@@ -1678,8 +1724,10 @@ class InteractiveAssistant:
                     retention_warning = f"本稿遗漏要求保留的公式（{len(omitted)} 项），例如 {'、'.join(omitted[:4])}。请重新生成或调整关联方向。"
                 elif prepared.rebuilt_from_current_sources:
                     retention_warning = "当前模型资料无法完整核对旧稿公式，暂不能用本稿替换原关联。"
-                if retention_warning:
-                    answer["unknowns"] = [retention_warning, *answer["unknowns"]]
+            if not retention_warning and guided and current:
+                retention_warning = reassociation_detail_loss(current["summary"], answer["explanation"], form.instruction)
+            if retention_warning:
+                answer["unknowns"] = [retention_warning, *answer["unknowns"]]
 
             def check_current(session=None):
                 nonlocal current, version
@@ -1688,7 +1736,9 @@ class InteractiveAssistant:
                 with nullcontext(session) if session is not None else self.links.reader.reading.db() as active:
                     from .corpus_validation import validated
 
-                    latest = None if explaining else validated(self, actor, pid, form, key, session=active)
+                    latest = None
+                    if not explaining and not config.get("_chatgpt_plan"):
+                        latest = validated(self, actor, pid, form, key, session=active)
                     if latest is None:
                         latest = self.prepare(actor, pid, form, session=active)
                     guarded = check_scope(active)
@@ -1874,9 +1924,12 @@ class InteractiveAssistant:
             failure("VKS_INVALID_INPUT", "模型未返回符合要求的讲解，请重试")
 
     def _unchanged(self, actor, pid, form, key, version, s):
+        from .chatgpt_plan import current_selection
         from .corpus_validation import validated
 
-        state = None if isinstance(form, ExplanationInput) else validated(self, actor, pid, form, key, session=s)
+        state = None
+        if not isinstance(form, ExplanationInput) and not current_selection(actor, pid):
+            state = validated(self, actor, pid, form, key, session=s)
         if state is None:
             state = self.prepare(actor, pid, form, session=s)
         if state[3] != key or (version is not None and state[4] != version):
@@ -1884,6 +1937,8 @@ class InteractiveAssistant:
 
 
 def install_interactive_ai(app, service, actor, envelope):
+    from .chatgpt_plan import studio_plan
+
     shared = InteractiveAssistant(service)
     service._search_assistant = shared
     from .vector_rag import install_rag
@@ -1913,7 +1968,10 @@ def install_interactive_ai(app, service, actor, envelope):
 
     @app.post("/api/v3/projects/{pid}/interactive/related", response_model=PrototypeEnvelope[RelatedOutput])
     def related(pid: str, payload: AssistanceInput, request: Request, a: Annotated[Actor, Depends(actor)]):
-        return envelope(request, shared.related(a, pid, payload))
+        from .chatgpt_plan import studio_plan_readiness
+
+        selected, available = studio_plan_readiness(service, request, a, pid)
+        return envelope(request, shared.related(a, pid, payload, plan_available=available if selected else None))
 
     def run_generation(a, pid, payload):
         def validate_scope(s):
@@ -1930,12 +1988,11 @@ def install_interactive_ai(app, service, actor, envelope):
 
     @app.post("/api/v3/projects/{pid}/interactive/assist", response_model=PrototypeEnvelope[AssistanceOutput])
     def assist(pid: str, payload: AssistanceInput, request: Request, a: Annotated[Actor, Depends(actor)]):
-        return envelope(request, run_generation(a, pid, payload))
+        with studio_plan(service, request, a, pid):
+            return envelope(request, run_generation(a, pid, payload))
 
     @app.post("/api/v3/projects/{pid}/interactive/explain", response_model=PrototypeEnvelope[AssistanceOutput])
     def explain(pid: str, payload: ExplanationInput, request: Request, a: Annotated[Actor, Depends(actor)]):
-        from .chatgpt_plan import studio_plan
-
         with studio_plan(service, request, a, pid):
             return envelope(request, run_generation(a, pid, payload))
 
@@ -1945,7 +2002,8 @@ def install_interactive_ai(app, service, actor, envelope):
             if pending_migration(s, pid, payload.analysis_set_id):
                 failure("VKS_STATE_CONFLICT", MIGRATION_BLOCKED, 409)
 
-        return envelope(request, shared.reassociate(a, pid, payload, preview=True, validate_scope=validate_scope))
+        with studio_plan(service, request, a, pid):
+            return envelope(request, shared.reassociate(a, pid, payload, preview=True, validate_scope=validate_scope))
 
     @app.get(
         "/api/v3/projects/{pid}/interactive/reassociate/previews/{preview_id}",
@@ -1965,7 +2023,7 @@ def install_interactive_ai(app, service, actor, envelope):
     @app.post("/api/v3/projects/{pid}/interactive/questions", response_model=PrototypeEnvelope[AssistanceOutput])
     def question(pid: str, payload: InteractiveQuestionInput, request: Request, a: Annotated[Actor, Depends(actor)]):
         # Answers are ephemeral: never write a conversation into a prototype binding.
-        from .chatgpt_plan import studio_plan
-
+        if payload.retrieval_mode == "local":
+            return envelope(request, shared.local_answer(a, pid, payload))
         with studio_plan(service, request, a, pid):
             return envelope(request, shared.run(a, pid, payload))

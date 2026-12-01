@@ -126,9 +126,15 @@ export function useDocumentReferencePreview(
           }
           if (
             page.index_state === "not_available" &&
+            !controller.signal.aborted &&
+            current.current === key &&
             link.legacyFallback?.(controller.signal)
-          )
+          ) {
+            // Keep the history entry so the full-document preview can use the
+            // same Back action and turn this entry into the final destination.
+            setState(undefined);
             return;
+          }
           if (!["ready", "partial"].includes(page.index_state)) {
             commit({ error: indexStatus[page.index_state] });
             return;

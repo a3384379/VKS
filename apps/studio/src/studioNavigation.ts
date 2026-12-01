@@ -130,12 +130,13 @@ function readLocation(generation: number) {
   const directory = history.state?.vksVersionDirectory === true;
   const external = history.state?.vksInternal !== true;
   const returnKey = history.state?.vksReturnKey || "";
+  const fragment = history.state?.vksDocumentFragment?.anchor || "";
   const pageBinding =
     !parsed.route.binding && !parsed.route.page_ref &&
     typeof storedBinding === "string" && reference.test(storedBinding)
       ? storedBinding
       : "";
-  return { ...parsed, hash, pageBinding, directory, external, returnKey, generation };
+  return { ...parsed, hash, pageBinding, directory, external, returnKey, fragment, generation };
 }
 
 export function useStudioNavigation() {
@@ -156,6 +157,7 @@ export function useStudioNavigation() {
         next.pageBinding === current.current.pageBinding &&
         next.directory === current.current.directory &&
         next.returnKey === current.current.returnKey &&
+        next.fragment === current.current.fragment &&
         next.external === current.current.external) return current.current.generation;
     current.current = next;
     setAttempt(next);

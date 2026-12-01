@@ -1,0 +1,1472 @@
+{
+  "date": "2026-11-26",
+  "base_commit": "9971cfcd0e39d568651d256fa2c43add93852b64",
+  "frozen_source": {
+    "inputs": 772,
+    "aggregate_sha256": "3dc59f8e2c87ceba481f463b4e25051d73b609219644f3e6cd558218360a6254",
+    "method": "SHA-256 of canonical JSON ordered file-name to SHA-256 mapping",
+    "followup_test_only": {
+      "path": "tests/interactive/test_document_assistant_browser.py",
+      "final_sha256": "c52b23f7e8d4aefecdf239f2586d18773d1beab155e863dc1577a78e0b281c6d"
+    }
+  },
+  "read_http": {
+    "final-pg-v2-soak": {
+      "transport": "HTTP loopback, machine-token auth and response serialization",
+      "api_profile": "v2 explanation/100-node map + shared search",
+      "hardware": {
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "cpu_count": "10",
+        "memory_bytes": "17179869184"
+      },
+      "dataset": {
+        "relations": 50000,
+        "actions": 1000,
+        "documents": 200
+      },
+      "database": "postgresql",
+      "operation": "mixed",
+      "staggered_mixed_start": false,
+      "scopes": [
+        "knowledge:read",
+        "source:read",
+        "trace:read"
+      ],
+      "concurrency": 20,
+      "requested_seconds": 600.0,
+      "elapsed_seconds": 600.457,
+      "sql_queries": null,
+      "operations": {
+        "action": {
+          "requests": 5881,
+          "p50_ms": 706.217,
+          "p95_ms": 1301.376,
+          "p99_ms": 1653.541,
+          "successes": 5881,
+          "success_p50_ms": 706.217,
+          "success_p95_ms": 1301.376,
+          "success_p99_ms": 1653.541,
+          "errors": {}
+        },
+        "graph": {
+          "requests": 5871,
+          "p50_ms": 607.795,
+          "p95_ms": 1134.879,
+          "p99_ms": 1428.371,
+          "successes": 5871,
+          "success_p50_ms": 607.795,
+          "success_p95_ms": 1134.879,
+          "success_p99_ms": 1428.371,
+          "errors": {}
+        },
+        "search": {
+          "requests": 5875,
+          "p50_ms": 570.497,
+          "p95_ms": 1044.916,
+          "p99_ms": 1281.437,
+          "successes": 5875,
+          "success_p50_ms": 570.497,
+          "success_p95_ms": 1044.916,
+          "success_p99_ms": 1281.437,
+          "errors": {}
+        }
+      },
+      "phases": {
+        "first_wave": {
+          "requests": 20,
+          "p50_ms": 2106.358,
+          "p95_ms": 2133.511,
+          "p99_ms": 2133.511,
+          "successes": 20,
+          "success_p50_ms": 2106.358,
+          "success_p95_ms": 2133.511,
+          "success_p99_ms": 2133.511,
+          "errors": {}
+        },
+        "warm": {
+          "requests": 17607,
+          "p50_ms": 626.303,
+          "p95_ms": 1159.84,
+          "p99_ms": 1455.274,
+          "successes": 17607,
+          "success_p50_ms": 626.303,
+          "success_p95_ms": 1159.84,
+          "success_p99_ms": 1455.274,
+          "errors": {}
+        }
+      },
+      "resources": [
+        {
+          "seconds": 0.009,
+          "rss_kib": 140000,
+          "cpu_percent": 90.5
+        },
+        {
+          "seconds": 10.02,
+          "rss_kib": 357008,
+          "cpu_percent": 100.6
+        },
+        {
+          "seconds": 20.036,
+          "rss_kib": 287712,
+          "cpu_percent": 95.1
+        },
+        {
+          "seconds": 30.053,
+          "rss_kib": 191600,
+          "cpu_percent": 87.1
+        },
+        {
+          "seconds": 40.072,
+          "rss_kib": 196592,
+          "cpu_percent": 83.6
+        },
+        {
+          "seconds": 50.088,
+          "rss_kib": 201296,
+          "cpu_percent": 95.7
+        },
+        {
+          "seconds": 60.116,
+          "rss_kib": 203040,
+          "cpu_percent": 95.6
+        },
+        {
+          "seconds": 70.136,
+          "rss_kib": 194848,
+          "cpu_percent": 92.2
+        },
+        {
+          "seconds": 80.154,
+          "rss_kib": 199504,
+          "cpu_percent": 101.5
+        },
+        {
+          "seconds": 90.18,
+          "rss_kib": 199504,
+          "cpu_percent": 99.2
+        },
+        {
+          "seconds": 100.201,
+          "rss_kib": 200240,
+          "cpu_percent": 101.6
+        },
+        {
+          "seconds": 110.217,
+          "rss_kib": 200176,
+          "cpu_percent": 101.4
+        },
+        {
+          "seconds": 120.233,
+          "rss_kib": 201168,
+          "cpu_percent": 99.8
+        },
+        {
+          "seconds": 130.248,
+          "rss_kib": 204464,
+          "cpu_percent": 98.7
+        },
+        {
+          "seconds": 140.262,
+          "rss_kib": 201328,
+          "cpu_percent": 104.5
+        },
+        {
+          "seconds": 150.273,
+          "rss_kib": 200016,
+          "cpu_percent": 103.2
+        },
+        {
+          "seconds": 160.29,
+          "rss_kib": 199216,
+          "cpu_percent": 106.2
+        },
+        {
+          "seconds": 170.304,
+          "rss_kib": 195920,
+          "cpu_percent": 108.9
+        },
+        {
+          "seconds": 180.316,
+          "rss_kib": 199152,
+          "cpu_percent": 100.6
+        },
+        {
+          "seconds": 190.325,
+          "rss_kib": 189696,
+          "cpu_percent": 101.2
+        },
+        {
+          "seconds": 200.343,
+          "rss_kib": 186112,
+          "cpu_percent": 101.0
+        },
+        {
+          "seconds": 210.36,
+          "rss_kib": 179440,
+          "cpu_percent": 85.6
+        },
+        {
+          "seconds": 220.367,
+          "rss_kib": 187936,
+          "cpu_percent": 103.4
+        },
+        {
+          "seconds": 230.397,
+          "rss_kib": 175024,
+          "cpu_percent": 63.3
+        },
+        {
+          "seconds": 240.41,
+          "rss_kib": 191584,
+          "cpu_percent": 100.7
+        },
+        {
+          "seconds": 250.423,
+          "rss_kib": 192880,
+          "cpu_percent": 103.0
+        },
+        {
+          "seconds": 260.434,
+          "rss_kib": 192064,
+          "cpu_percent": 104.3
+        },
+        {
+          "seconds": 270.449,
+          "rss_kib": 190096,
+          "cpu_percent": 106.9
+        },
+        {
+          "seconds": 280.46,
+          "rss_kib": 196128,
+          "cpu_percent": 100.0
+        },
+        {
+          "seconds": 290.476,
+          "rss_kib": 182880,
+          "cpu_percent": 91.2
+        },
+        {
+          "seconds": 300.492,
+          "rss_kib": 186176,
+          "cpu_percent": 93.5
+        },
+        {
+          "seconds": 310.509,
+          "rss_kib": 188048,
+          "cpu_percent": 76.1
+        },
+        {
+          "seconds": 320.526,
+          "rss_kib": 183968,
+          "cpu_percent": 56.5
+        },
+        {
+          "seconds": 330.534,
+          "rss_kib": 185680,
+          "cpu_percent": 105.9
+        },
+        {
+          "seconds": 340.546,
+          "rss_kib": 187840,
+          "cpu_percent": 81.3
+        },
+        {
+          "seconds": 350.555,
+          "rss_kib": 182624,
+          "cpu_percent": 104.5
+        },
+        {
+          "seconds": 360.562,
+          "rss_kib": 186272,
+          "cpu_percent": 106.7
+        },
+        {
+          "seconds": 370.569,
+          "rss_kib": 189168,
+          "cpu_percent": 101.1
+        },
+        {
+          "seconds": 380.585,
+          "rss_kib": 187392,
+          "cpu_percent": 76.5
+        },
+        {
+          "seconds": 390.6,
+          "rss_kib": 186272,
+          "cpu_percent": 99.6
+        },
+        {
+          "seconds": 400.617,
+          "rss_kib": 188784,
+          "cpu_percent": 101.8
+        },
+        {
+          "seconds": 410.628,
+          "rss_kib": 181680,
+          "cpu_percent": 97.0
+        },
+        {
+          "seconds": 420.637,
+          "rss_kib": 182784,
+          "cpu_percent": 106.8
+        },
+        {
+          "seconds": 430.646,
+          "rss_kib": 180272,
+          "cpu_percent": 90.9
+        },
+        {
+          "seconds": 440.656,
+          "rss_kib": 192000,
+          "cpu_percent": 105.4
+        },
+        {
+          "seconds": 450.666,
+          "rss_kib": 187168,
+          "cpu_percent": 98.9
+        },
+        {
+          "seconds": 460.7,
+          "rss_kib": 186848,
+          "cpu_percent": 72.8
+        },
+        {
+          "seconds": 470.713,
+          "rss_kib": 188112,
+          "cpu_percent": 103.5
+        },
+        {
+          "seconds": 480.722,
+          "rss_kib": 191168,
+          "cpu_percent": 95.9
+        },
+        {
+          "seconds": 490.734,
+          "rss_kib": 202448,
+          "cpu_percent": 103.2
+        },
+        {
+          "seconds": 500.747,
+          "rss_kib": 179008,
+          "cpu_percent": 88.4
+        },
+        {
+          "seconds": 510.767,
+          "rss_kib": 184416,
+          "cpu_percent": 37.1
+        },
+        {
+          "seconds": 520.78,
+          "rss_kib": 183248,
+          "cpu_percent": 95.5
+        },
+        {
+          "seconds": 530.789,
+          "rss_kib": 182608,
+          "cpu_percent": 100.5
+        },
+        {
+          "seconds": 540.802,
+          "rss_kib": 183744,
+          "cpu_percent": 99.6
+        },
+        {
+          "seconds": 550.831,
+          "rss_kib": 185248,
+          "cpu_percent": 73.7
+        },
+        {
+          "seconds": 560.85,
+          "rss_kib": 188080,
+          "cpu_percent": 100.2
+        },
+        {
+          "seconds": 570.872,
+          "rss_kib": 189328,
+          "cpu_percent": 100.2
+        },
+        {
+          "seconds": 580.885,
+          "rss_kib": 188368,
+          "cpu_percent": 95.9
+        },
+        {
+          "seconds": 590.899,
+          "rss_kib": 184272,
+          "cpu_percent": 100.9
+        }
+      ],
+      "external_model_calls": 0,
+      "cache": "server release-fact cache cold on start; first concurrent wave reported separately; no grants or policies cached across transactions",
+      "cache_counts": null,
+      "source_changed_during_run": false
+    },
+    "final-sqlite-v1": {
+      "transport": "HTTP loopback, machine-token auth and response serialization",
+      "api_profile": "legacy v1 context/50-node map + shared search",
+      "hardware": {
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "cpu_count": "10",
+        "memory_bytes": "17179869184"
+      },
+      "dataset": {
+        "relations": 50000,
+        "actions": 1000,
+        "documents": 200
+      },
+      "database": "sqlite",
+      "operation": "mixed",
+      "staggered_mixed_start": false,
+      "scopes": [
+        "knowledge:read",
+        "source:read",
+        "trace:read"
+      ],
+      "concurrency": 20,
+      "requested_seconds": 60.0,
+      "elapsed_seconds": 60.816,
+      "sql_queries": null,
+      "operations": {
+        "action": {
+          "requests": 652,
+          "p50_ms": 121.895,
+          "p95_ms": 373.956,
+          "p99_ms": 961.086,
+          "successes": 652,
+          "success_p50_ms": 121.895,
+          "success_p95_ms": 373.956,
+          "success_p99_ms": 961.086,
+          "errors": {}
+        },
+        "graph": {
+          "requests": 633,
+          "p50_ms": 120.455,
+          "p95_ms": 393.462,
+          "p99_ms": 583.083,
+          "successes": 633,
+          "success_p50_ms": 120.455,
+          "success_p95_ms": 393.462,
+          "success_p99_ms": 583.083,
+          "errors": {}
+        },
+        "search": {
+          "requests": 652,
+          "p50_ms": 1514.724,
+          "p95_ms": 2023.426,
+          "p99_ms": 2229.074,
+          "successes": 652,
+          "success_p50_ms": 1514.724,
+          "success_p95_ms": 2023.426,
+          "success_p99_ms": 2229.074,
+          "errors": {}
+        }
+      },
+      "phases": {
+        "first_wave": {
+          "requests": 20,
+          "p50_ms": 892.325,
+          "p95_ms": 1006.89,
+          "p99_ms": 1006.89,
+          "successes": 20,
+          "success_p50_ms": 892.325,
+          "success_p95_ms": 1006.89,
+          "success_p99_ms": 1006.89,
+          "errors": {}
+        },
+        "warm": {
+          "requests": 1917,
+          "p50_ms": 203.592,
+          "p95_ms": 1797.854,
+          "p99_ms": 2091.983,
+          "successes": 1917,
+          "success_p50_ms": 203.592,
+          "success_p95_ms": 1797.854,
+          "success_p99_ms": 2091.983,
+          "errors": {}
+        }
+      },
+      "resources": [
+        {
+          "seconds": 0.004,
+          "rss_kib": 131696,
+          "cpu_percent": 70.8
+        },
+        {
+          "seconds": 10.021,
+          "rss_kib": 323168,
+          "cpu_percent": 634.4
+        },
+        {
+          "seconds": 20.042,
+          "rss_kib": 323568,
+          "cpu_percent": 386.5
+        },
+        {
+          "seconds": 30.059,
+          "rss_kib": 222720,
+          "cpu_percent": 522.0
+        },
+        {
+          "seconds": 40.073,
+          "rss_kib": 222416,
+          "cpu_percent": 592.3
+        },
+        {
+          "seconds": 50.09,
+          "rss_kib": 221920,
+          "cpu_percent": 572.8
+        },
+        {
+          "seconds": 60.105,
+          "rss_kib": 220224,
+          "cpu_percent": 625.9
+        }
+      ],
+      "external_model_calls": 0,
+      "cache": "server release-fact cache cold on start; first concurrent wave reported separately; no grants or policies cached across transactions",
+      "cache_counts": null,
+      "source_changed_during_run": false
+    },
+    "final-sqlite-v2": {
+      "transport": "HTTP loopback, machine-token auth and response serialization",
+      "api_profile": "v2 explanation/100-node map + shared search",
+      "hardware": {
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "cpu_count": "10",
+        "memory_bytes": "17179869184"
+      },
+      "dataset": {
+        "relations": 50000,
+        "actions": 1000,
+        "documents": 200
+      },
+      "database": "sqlite",
+      "operation": "mixed",
+      "staggered_mixed_start": false,
+      "scopes": [
+        "knowledge:read",
+        "source:read",
+        "trace:read"
+      ],
+      "concurrency": 20,
+      "requested_seconds": 60.0,
+      "elapsed_seconds": 60.818,
+      "sql_queries": null,
+      "operations": {
+        "action": {
+          "requests": 430,
+          "p50_ms": 961.322,
+          "p95_ms": 1524.626,
+          "p99_ms": 2001.198,
+          "successes": 430,
+          "success_p50_ms": 961.322,
+          "success_p95_ms": 1524.626,
+          "success_p99_ms": 2001.198,
+          "errors": {}
+        },
+        "graph": {
+          "requests": 414,
+          "p50_ms": 870.68,
+          "p95_ms": 1582.145,
+          "p99_ms": 2000.36,
+          "successes": 414,
+          "success_p50_ms": 870.68,
+          "success_p95_ms": 1582.145,
+          "success_p99_ms": 2000.36,
+          "errors": {}
+        },
+        "search": {
+          "requests": 422,
+          "p50_ms": 903.558,
+          "p95_ms": 1573.554,
+          "p99_ms": 2041.884,
+          "successes": 422,
+          "success_p50_ms": 903.558,
+          "success_p95_ms": 1573.554,
+          "success_p99_ms": 2041.884,
+          "errors": {}
+        }
+      },
+      "phases": {
+        "first_wave": {
+          "requests": 20,
+          "p50_ms": 1375.16,
+          "p95_ms": 1464.278,
+          "p99_ms": 1464.278,
+          "successes": 20,
+          "success_p50_ms": 1375.16,
+          "success_p95_ms": 1464.278,
+          "success_p99_ms": 1464.278,
+          "errors": {}
+        },
+        "warm": {
+          "requests": 1246,
+          "p50_ms": 904.869,
+          "p95_ms": 1573.554,
+          "p99_ms": 2055.298,
+          "successes": 1246,
+          "success_p50_ms": 904.869,
+          "success_p95_ms": 1573.554,
+          "success_p99_ms": 2055.298,
+          "errors": {}
+        }
+      },
+      "resources": [
+        {
+          "seconds": 0.004,
+          "rss_kib": 131632,
+          "cpu_percent": 72.2
+        },
+        {
+          "seconds": 10.026,
+          "rss_kib": 238048,
+          "cpu_percent": 91.0
+        },
+        {
+          "seconds": 20.043,
+          "rss_kib": 218048,
+          "cpu_percent": 65.1
+        },
+        {
+          "seconds": 30.064,
+          "rss_kib": 240720,
+          "cpu_percent": 92.6
+        },
+        {
+          "seconds": 40.074,
+          "rss_kib": 234288,
+          "cpu_percent": 150.1
+        },
+        {
+          "seconds": 50.095,
+          "rss_kib": 231232,
+          "cpu_percent": 124.2
+        },
+        {
+          "seconds": 60.11,
+          "rss_kib": 238352,
+          "cpu_percent": 65.2
+        }
+      ],
+      "external_model_calls": 0,
+      "cache": "server release-fact cache cold on start; first concurrent wave reported separately; no grants or policies cached across transactions",
+      "cache_counts": null,
+      "source_changed_during_run": false
+    },
+    "final-sqlite-v2-limited": {
+      "transport": "HTTP loopback, machine-token auth and response serialization",
+      "api_profile": "v2 explanation/100-node map + shared search",
+      "hardware": {
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "cpu_count": "10",
+        "memory_bytes": "17179869184"
+      },
+      "dataset": {
+        "relations": 50000,
+        "actions": 1000,
+        "documents": 200
+      },
+      "database": "sqlite",
+      "operation": "mixed",
+      "staggered_mixed_start": true,
+      "scopes": [
+        "knowledge:read"
+      ],
+      "concurrency": 20,
+      "requested_seconds": 60.0,
+      "elapsed_seconds": 61.748,
+      "sql_queries": null,
+      "operations": {
+        "action": {
+          "requests": 139,
+          "p50_ms": 3887.074,
+          "p95_ms": 4731.6,
+          "p99_ms": 5074.448,
+          "successes": 139,
+          "success_p50_ms": 3887.074,
+          "success_p95_ms": 4731.6,
+          "success_p99_ms": 5074.448,
+          "errors": {}
+        },
+        "graph": {
+          "requests": 136,
+          "p50_ms": 3696.751,
+          "p95_ms": 4877.097,
+          "p99_ms": 5124.853,
+          "successes": 136,
+          "success_p50_ms": 3696.751,
+          "success_p95_ms": 4877.097,
+          "success_p99_ms": 5124.853,
+          "errors": {}
+        },
+        "search": {
+          "requests": 132,
+          "p50_ms": 1240.753,
+          "p95_ms": 2135.222,
+          "p99_ms": 2425.207,
+          "successes": 132,
+          "success_p50_ms": 1240.753,
+          "success_p95_ms": 2135.222,
+          "success_p99_ms": 2425.207,
+          "errors": {}
+        }
+      },
+      "phases": {
+        "first_wave": {
+          "requests": 20,
+          "p50_ms": 4037.267,
+          "p95_ms": 4777.082,
+          "p99_ms": 4777.082,
+          "successes": 20,
+          "success_p50_ms": 4037.267,
+          "success_p95_ms": 4777.082,
+          "success_p99_ms": 4777.082,
+          "errors": {}
+        },
+        "warm": {
+          "requests": 387,
+          "p50_ms": 3476.533,
+          "p95_ms": 4671.904,
+          "p99_ms": 5124.853,
+          "successes": 387,
+          "success_p50_ms": 3476.533,
+          "success_p95_ms": 4671.904,
+          "success_p99_ms": 5124.853,
+          "errors": {}
+        }
+      },
+      "resources": [
+        {
+          "seconds": 0.005,
+          "rss_kib": 130416,
+          "cpu_percent": 72.8
+        },
+        {
+          "seconds": 10.022,
+          "rss_kib": 286912,
+          "cpu_percent": 180.1
+        },
+        {
+          "seconds": 20.03,
+          "rss_kib": 305712,
+          "cpu_percent": 299.3
+        },
+        {
+          "seconds": 30.036,
+          "rss_kib": 305232,
+          "cpu_percent": 200.8
+        },
+        {
+          "seconds": 40.054,
+          "rss_kib": 305872,
+          "cpu_percent": 187.7
+        },
+        {
+          "seconds": 50.073,
+          "rss_kib": 299888,
+          "cpu_percent": 168.4
+        },
+        {
+          "seconds": 60.083,
+          "rss_kib": 295040,
+          "cpu_percent": 205.6
+        }
+      ],
+      "external_model_calls": 0,
+      "cache": "server release-fact cache cold on start; first concurrent wave reported separately; no grants or policies cached across transactions",
+      "cache_counts": null,
+      "source_changed_during_run": false
+    },
+    "final-pg-v1": {
+      "transport": "HTTP loopback, machine-token auth and response serialization",
+      "api_profile": "legacy v1 context/50-node map + shared search",
+      "hardware": {
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "cpu_count": "10",
+        "memory_bytes": "17179869184"
+      },
+      "dataset": {
+        "relations": 50000,
+        "actions": 1000,
+        "documents": 200
+      },
+      "database": "postgresql",
+      "operation": "mixed",
+      "staggered_mixed_start": false,
+      "scopes": [
+        "knowledge:read",
+        "source:read",
+        "trace:read"
+      ],
+      "concurrency": 20,
+      "requested_seconds": 60.0,
+      "elapsed_seconds": 60.408,
+      "sql_queries": null,
+      "operations": {
+        "action": {
+          "requests": 702,
+          "p50_ms": 522.818,
+          "p95_ms": 840.797,
+          "p99_ms": 1631.963,
+          "successes": 702,
+          "success_p50_ms": 522.818,
+          "success_p95_ms": 840.797,
+          "success_p99_ms": 1631.963,
+          "errors": {}
+        },
+        "graph": {
+          "requests": 691,
+          "p50_ms": 492.971,
+          "p95_ms": 730.731,
+          "p99_ms": 946.197,
+          "successes": 691,
+          "success_p50_ms": 492.971,
+          "success_p95_ms": 730.731,
+          "success_p99_ms": 946.197,
+          "errors": {}
+        },
+        "search": {
+          "requests": 693,
+          "p50_ms": 635.134,
+          "p95_ms": 1019.509,
+          "p99_ms": 1184.296,
+          "successes": 693,
+          "success_p50_ms": 635.134,
+          "success_p95_ms": 1019.509,
+          "success_p99_ms": 1184.296,
+          "errors": {}
+        }
+      },
+      "phases": {
+        "first_wave": {
+          "requests": 20,
+          "p50_ms": 1626.427,
+          "p95_ms": 1674.553,
+          "p99_ms": 1674.553,
+          "successes": 20,
+          "success_p50_ms": 1626.427,
+          "success_p95_ms": 1674.553,
+          "success_p99_ms": 1674.553,
+          "errors": {}
+        },
+        "warm": {
+          "requests": 2066,
+          "p50_ms": 546.792,
+          "p95_ms": 884.973,
+          "p99_ms": 1109.355,
+          "successes": 2066,
+          "success_p50_ms": 546.792,
+          "success_p95_ms": 884.973,
+          "success_p99_ms": 1109.355,
+          "errors": {}
+        }
+      },
+      "resources": [
+        {
+          "seconds": 0.008,
+          "rss_kib": 139952,
+          "cpu_percent": 56.5
+        },
+        {
+          "seconds": 10.018,
+          "rss_kib": 167248,
+          "cpu_percent": 74.8
+        },
+        {
+          "seconds": 20.03,
+          "rss_kib": 166528,
+          "cpu_percent": 82.7
+        },
+        {
+          "seconds": 30.051,
+          "rss_kib": 166576,
+          "cpu_percent": 92.5
+        },
+        {
+          "seconds": 40.065,
+          "rss_kib": 165744,
+          "cpu_percent": 91.0
+        },
+        {
+          "seconds": 50.073,
+          "rss_kib": 164960,
+          "cpu_percent": 70.0
+        },
+        {
+          "seconds": 60.085,
+          "rss_kib": 164560,
+          "cpu_percent": 95.1
+        }
+      ],
+      "external_model_calls": 0,
+      "cache": "server release-fact cache cold on start; first concurrent wave reported separately; no grants or policies cached across transactions",
+      "cache_counts": null,
+      "source_changed_during_run": false
+    },
+    "final-sqlite-v2-action": {
+      "transport": "HTTP loopback, machine-token auth and response serialization",
+      "api_profile": "v2 explanation/100-node map + shared search",
+      "hardware": {
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "cpu_count": "10",
+        "memory_bytes": "17179869184"
+      },
+      "dataset": {
+        "relations": 50000,
+        "actions": 1000,
+        "documents": 200
+      },
+      "database": "sqlite",
+      "operation": "action",
+      "staggered_mixed_start": false,
+      "scopes": [
+        "knowledge:read",
+        "source:read",
+        "trace:read"
+      ],
+      "concurrency": 20,
+      "requested_seconds": 15.0,
+      "elapsed_seconds": 15.941,
+      "sql_queries": null,
+      "operations": {
+        "action": {
+          "requests": 294,
+          "p50_ms": 1025.092,
+          "p95_ms": 1722.317,
+          "p99_ms": 1960.234,
+          "successes": 294,
+          "success_p50_ms": 1025.092,
+          "success_p95_ms": 1722.317,
+          "success_p99_ms": 1960.234,
+          "errors": {}
+        }
+      },
+      "phases": {
+        "first_wave": {
+          "requests": 20,
+          "p50_ms": 1640.087,
+          "p95_ms": 1923.747,
+          "p99_ms": 1923.747,
+          "successes": 20,
+          "success_p50_ms": 1640.087,
+          "success_p95_ms": 1923.747,
+          "success_p99_ms": 1923.747,
+          "errors": {}
+        },
+        "warm": {
+          "requests": 274,
+          "p50_ms": 1002.016,
+          "p95_ms": 1633.243,
+          "p99_ms": 1893.393,
+          "successes": 274,
+          "success_p50_ms": 1002.016,
+          "success_p95_ms": 1633.243,
+          "success_p99_ms": 1893.393,
+          "errors": {}
+        }
+      },
+      "resources": [
+        {
+          "seconds": 0.008,
+          "rss_kib": 125536,
+          "cpu_percent": 79.6
+        },
+        {
+          "seconds": 10.022,
+          "rss_kib": 234432,
+          "cpu_percent": 138.1
+        }
+      ],
+      "external_model_calls": 0,
+      "cache": "server release-fact cache cold on start; first concurrent wave reported separately; no grants or policies cached across transactions",
+      "cache_counts": null,
+      "source_changed_during_run": false
+    },
+    "final-sqlite-v2-graph": {
+      "transport": "HTTP loopback, machine-token auth and response serialization",
+      "api_profile": "v2 explanation/100-node map + shared search",
+      "hardware": {
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "cpu_count": "10",
+        "memory_bytes": "17179869184"
+      },
+      "dataset": {
+        "relations": 50000,
+        "actions": 1000,
+        "documents": 200
+      },
+      "database": "sqlite",
+      "operation": "graph",
+      "staggered_mixed_start": false,
+      "scopes": [
+        "knowledge:read",
+        "source:read",
+        "trace:read"
+      ],
+      "concurrency": 20,
+      "requested_seconds": 15.0,
+      "elapsed_seconds": 16.406,
+      "sql_queries": null,
+      "operations": {
+        "graph": {
+          "requests": 246,
+          "p50_ms": 1191.198,
+          "p95_ms": 2168.665,
+          "p99_ms": 2616.921,
+          "successes": 246,
+          "success_p50_ms": 1191.198,
+          "success_p95_ms": 2168.665,
+          "success_p99_ms": 2616.921,
+          "errors": {}
+        }
+      },
+      "phases": {
+        "first_wave": {
+          "requests": 20,
+          "p50_ms": 1619.138,
+          "p95_ms": 2168.665,
+          "p99_ms": 2168.665,
+          "successes": 20,
+          "success_p50_ms": 1619.138,
+          "success_p95_ms": 2168.665,
+          "success_p99_ms": 2168.665,
+          "errors": {}
+        },
+        "warm": {
+          "requests": 226,
+          "p50_ms": 1142.129,
+          "p95_ms": 2157.764,
+          "p99_ms": 2616.921,
+          "successes": 226,
+          "success_p50_ms": 1142.129,
+          "success_p95_ms": 2157.764,
+          "success_p99_ms": 2616.921,
+          "errors": {}
+        }
+      },
+      "resources": [
+        {
+          "seconds": 0.01,
+          "rss_kib": 126400,
+          "cpu_percent": 72.1
+        },
+        {
+          "seconds": 10.025,
+          "rss_kib": 246144,
+          "cpu_percent": 137.8
+        }
+      ],
+      "external_model_calls": 0,
+      "cache": "server release-fact cache cold on start; first concurrent wave reported separately; no grants or policies cached across transactions",
+      "cache_counts": null,
+      "source_changed_during_run": false
+    },
+    "final-sqlite-v2-search": {
+      "transport": "HTTP loopback, machine-token auth and response serialization",
+      "api_profile": "v2 explanation/100-node map + shared search",
+      "hardware": {
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "cpu_count": "10",
+        "memory_bytes": "17179869184"
+      },
+      "dataset": {
+        "relations": 50000,
+        "actions": 1000,
+        "documents": 200
+      },
+      "database": "sqlite",
+      "operation": "search",
+      "staggered_mixed_start": false,
+      "scopes": [
+        "knowledge:read",
+        "source:read",
+        "trace:read"
+      ],
+      "concurrency": 20,
+      "requested_seconds": 15.0,
+      "elapsed_seconds": 15.685,
+      "sql_queries": null,
+      "operations": {
+        "search": {
+          "requests": 461,
+          "p50_ms": 607.756,
+          "p95_ms": 1269.254,
+          "p99_ms": 1422.032,
+          "successes": 461,
+          "success_p50_ms": 607.756,
+          "success_p95_ms": 1269.254,
+          "success_p99_ms": 1422.032,
+          "errors": {}
+        }
+      },
+      "phases": {
+        "first_wave": {
+          "requests": 20,
+          "p50_ms": 1234.278,
+          "p95_ms": 1409.215,
+          "p99_ms": 1409.215,
+          "successes": 20,
+          "success_p50_ms": 1234.278,
+          "success_p95_ms": 1409.215,
+          "success_p99_ms": 1409.215,
+          "errors": {}
+        },
+        "warm": {
+          "requests": 441,
+          "p50_ms": 601.834,
+          "p95_ms": 1163.653,
+          "p99_ms": 1404.376,
+          "successes": 441,
+          "success_p50_ms": 601.834,
+          "success_p95_ms": 1163.653,
+          "success_p99_ms": 1404.376,
+          "errors": {}
+        }
+      },
+      "resources": [
+        {
+          "seconds": 0.009,
+          "rss_kib": 121376,
+          "cpu_percent": 56.9
+        },
+        {
+          "seconds": 10.024,
+          "rss_kib": 327168,
+          "cpu_percent": 196.3
+        }
+      ],
+      "external_model_calls": 0,
+      "cache": "server release-fact cache cold on start; first concurrent wave reported separately; no grants or policies cached across transactions",
+      "cache_counts": null,
+      "source_changed_during_run": false
+    }
+  },
+  "service_sql_samples": {
+    "action1": {
+      "3": {
+        "service_ms": 10.35,
+        "sql": 13,
+        "raw_result_bytes": 54961
+      },
+      "1": {
+        "service_ms": 45.88,
+        "sql": 19,
+        "raw_result_bytes": 54961
+      }
+    },
+    "action2": {
+      "3": {
+        "service_ms": 50.13,
+        "sql": 17,
+        "raw_result_bytes": 89225
+      },
+      "1": {
+        "service_ms": 510.42,
+        "sql": 28,
+        "raw_result_bytes": 89225
+      }
+    },
+    "graph2": {
+      "3": {
+        "service_ms": 21.52,
+        "sql": 12,
+        "raw_result_bytes": 1225417
+      },
+      "1": {
+        "service_ms": 192.25,
+        "sql": 23,
+        "raw_result_bytes": 1225417
+      }
+    },
+    "legacy": {
+      "3": {
+        "service_ms": 16.86,
+        "sql": 12,
+        "raw_result_bytes": 4904
+      },
+      "1": {
+        "service_ms": 40.95,
+        "sql": 17,
+        "raw_result_bytes": 4904
+      }
+    },
+    "legacy-broad": {
+      "3": {
+        "service_ms": 606.24,
+        "sql": 22,
+        "raw_result_bytes": 4930
+      },
+      "1": {
+        "service_ms": 389.55,
+        "sql": 26,
+        "raw_result_bytes": 4930
+      }
+    }
+  },
+  "large_keyword": {
+    "reader": {
+      "count": 31,
+      "first_ms": 719.036,
+      "warm_p50_ms": 407.329,
+      "warm_p95_ms": 611.783,
+      "samples_ms": [
+        426.596,
+        483.062,
+        377.726,
+        416.064,
+        362.107,
+        611.783,
+        727.198,
+        406.275,
+        585.571,
+        529.728,
+        562.253,
+        555.545,
+        347.698,
+        405.755,
+        383.341,
+        409.266,
+        387.655,
+        408.383,
+        433.247,
+        478.794,
+        469.886,
+        394.067,
+        452.481,
+        404.647,
+        352.288,
+        307.49,
+        353.467,
+        372.992,
+        363.22,
+        313.046
+      ]
+    },
+    "full": {
+      "count": 31,
+      "first_ms": 296.232,
+      "warm_p50_ms": 415.584,
+      "warm_p95_ms": 706.602,
+      "samples_ms": [
+        253.357,
+        331.53,
+        327.739,
+        265.417,
+        283.486,
+        255.225,
+        574.572,
+        359.37,
+        518.739,
+        381.389,
+        524.813,
+        397.662,
+        468.555,
+        392.437,
+        522.74,
+        379.673,
+        371.617,
+        384.657,
+        602.511,
+        544.847,
+        723.411,
+        433.507,
+        390.922,
+        371.277,
+        527.442,
+        592.954,
+        706.602,
+        578.574,
+        511.969,
+        497.459
+      ]
+    }
+  },
+  "offline_stdio": [
+    {
+      "chunks": 5000,
+      "html_bytes": 14049422,
+      "select_and_sdk_startup_ms": 526.462,
+      "first_query_ms": 292.959,
+      "warm_p95_ms": 54.404,
+      "warm_samples_ms": [
+        30.019,
+        36.041,
+        39.187,
+        33.362,
+        76.794,
+        42.476,
+        45.225,
+        42.511,
+        38.024,
+        36.972,
+        42.106,
+        37.879,
+        34.225,
+        33.662,
+        39.194,
+        51.877,
+        41.17,
+        34.133,
+        34.662,
+        39.708,
+        53.567,
+        43.433,
+        37.106,
+        41.994,
+        49.603,
+        55.089,
+        45.617,
+        38.233,
+        39.24,
+        42.327
+      ]
+    },
+    {
+      "chunks": 20000,
+      "html_bytes": 56196542,
+      "select_and_sdk_startup_ms": 1389.382,
+      "first_query_ms": 186.835,
+      "warm_p95_ms": 142.92,
+      "warm_samples_ms": [
+        111.743,
+        98.38,
+        137.028,
+        96.528,
+        130.968,
+        136.754,
+        174.234,
+        147.741,
+        126.863,
+        132.866,
+        110.328,
+        107.272,
+        134.195,
+        128.008,
+        98.93,
+        93.48,
+        97.387,
+        100.393,
+        114.799,
+        117.536,
+        110.717,
+        116.45,
+        103.318,
+        96.388,
+        95.215,
+        94.022,
+        122.703,
+        104.837,
+        99.338,
+        94.066
+      ]
+    }
+  ],
+  "studio_login": {
+    "login_assets": {
+      "assets/main-CVw2ORiw.css": {
+        "bytes": 1965,
+        "gzip6_bytes": 903
+      },
+      "assets/main-CxYJbvJh.js": {
+        "bytes": 203270,
+        "gzip6_bytes": 65000
+      },
+      "assets/preload-helper-DD1OZmLC.js": {
+        "bytes": 1820,
+        "gzip6_bytes": 935
+      }
+    },
+    "gzip6_bytes": 66838,
+    "bytes": 207055
+  },
+  "deployment": {
+    "sites_version": 8,
+    "status": "succeeded",
+    "site_source_commit": "d31391bf6448880158d630c0b377d2db643e5997",
+    "site_archive_sha256": "c035962b470d290e63ee00d591fc655355cdfbb5d391daadfc2907189a894385",
+    "hosted_browser": {
+      "live_login_visible": true,
+      "same_mac_instance_and_launch": true,
+      "exact_login_asset_set": true,
+      "protected_unauthenticated_http_status": 401
+    },
+    "mac_api": {
+      "authenticated_project_count": 2,
+      "focused_check": {
+        "saved_document_visible": true,
+        "prototype_conditional_reads": [
+          {
+            "status": 304,
+            "body_bytes": 0,
+            "elapsed_ms": 20.98
+          },
+          {
+            "status": 304,
+            "body_bytes": 0,
+            "elapsed_ms": 13.804
+          },
+          {
+            "status": 304,
+            "body_bytes": 0,
+            "elapsed_ms": 16.931
+          }
+        ]
+      },
+      "verification_session_revoked": true
+    },
+    "mac_activation": {
+      "ready": true,
+      "same_instance": true,
+      "built_entry_sha256": "fc016a318afb56d4e90fc5ec7dea6ebbe828f3cd8f5b4d1e4ba4761b13f99db6",
+      "backup_paths": [
+        "vks.db",
+        "rag-vectors.sqlite"
+      ],
+      "job_and_reservation_counts": [
+        0,
+        0
+      ]
+    },
+    "preservation_verified_counts": {
+      "entity_revision": 23138,
+      "project": 2,
+      "knowledge_release": 34,
+      "artifact": 3755,
+      "analysis_set_entity": 239745,
+      "job": 117
+    }
+  },
+  "checks": {
+    "python_suite": {
+      "collected": 1685,
+      "passed_after_replay": 1667,
+      "skipped": 18,
+      "initial_serial_interrupted_after_tests": 1109,
+      "initial_failure": "iframe reset assertion sampled layout before postMessage handling",
+      "assertion_fix_replay_passed": 2,
+      "serial_prefix_cases_for_merge": 830,
+      "suffix_runs": [
+        {
+          "selected": 285,
+          "passed": 283,
+          "skipped": 2
+        },
+        {
+          "selected": 285,
+          "passed": 283,
+          "skipped": 2
+        },
+        {
+          "selected": 285,
+          "passed": 282,
+          "skipped": 3
+        }
+      ]
+    },
+    "frontend_passed": 88,
+    "production_builds_passed": true,
+    "postgres_pytest_passed": 7,
+    "sites_node_passed": 8
+  }
+}
