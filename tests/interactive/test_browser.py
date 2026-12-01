@@ -177,7 +177,7 @@ def test_original_interaction_links_refresh_and_runtime_isolation(interactive, w
                         expect(key_field).to_be_visible()
                         page.get_by_label("回答模型", exact=True).select_option("gpt-6.1-terra")
                         key_field.fill("synthetic-browser-credential-not-a-real-key")
-                        page.get_by_role("button", name="保存并使用", exact=True).click()
+                        page.get_by_role("button", name="保存配置", exact=True).click()
                         expect(page.get_by_text("已保留密钥", exact=True)).to_be_visible()
                         expect(key_field).to_have_value("")
                         assert "synthetic-browser-credential" not in page.locator("body").inner_text()
@@ -188,7 +188,7 @@ def test_original_interaction_links_refresh_and_runtime_isolation(interactive, w
                             page.locator('#ai-model-select optgroup option')
                         ).to_have_text(["gpt-6.1-terra"])
                         page.locator(".ai-provider-pills").get_by_role("button", name="DeepSeek", exact=True).click()
-                        expect(page.get_by_role("button", name="保存并使用", exact=True)).to_be_disabled()
+                        expect(page.get_by_role("button", name="保存配置", exact=True)).to_be_disabled()
                         expect(key_field).to_have_value("")
                         # A real application transaction, with only the external model
                         # substituted: module links coexist with the authored Add link.

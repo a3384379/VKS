@@ -172,9 +172,9 @@ class PlanSession:
                 self.write(db, key, value)
             return self.read(db, key, {})
 
-    def merge_setting(self, key, values):
+    def merge_setting(self, key, values, *, defaults=None):
         with self.database(write=True) as db:
-            merged = {**self.read(db, key, {}), **values}
+            merged = {**(defaults or {}), **self.read(db, key, {}), **values}
             self.write(db, key, merged)
             return merged
 

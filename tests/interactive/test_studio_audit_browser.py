@@ -65,7 +65,7 @@ def test_model_save_freezes_edited_fields_until_server_result(assistant, tmp_pat
                     route.continue_()
 
             page.route("**/api/v1/projects/" + pid + "/model-connections", hold_save)
-            page.get_by_role("button", name="保存并使用", exact=True).click()
+            page.get_by_role("button", name="保存配置", exact=True).click()
             expect(page.get_by_role("button", name="正在保存…", exact=True)).to_be_visible()
             expect(key).to_be_disabled(timeout=2000)
             expect(page.get_by_label("回答模型", exact=True)).to_be_disabled()

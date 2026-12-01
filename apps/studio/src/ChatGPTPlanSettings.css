@@ -24,10 +24,6 @@
   white-space: nowrap;
 }
 
-.ai-redesign .ai-layout[hidden] {
-  display: none;
-}
-
 .ai-model-source-options,
 .codex-plan-actions {
   display: flex;
@@ -58,12 +54,6 @@
 .ai-model-source-error {
   color: #a74029;
   overflow-wrap: anywhere;
-}
-
-.ai-key-readiness {
-  margin: 0 0 12px;
-  color: #52715e;
-  font-size: 13px;
 }
 
 @media (max-width: 760px) {
