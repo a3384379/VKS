@@ -87,6 +87,7 @@ def test_source_fingerprint_filters_permissions_before_hashing_and_loads_no_chap
         finally:
             event.remove(service.engine, "before_cursor_execute", capture)
     assert statements and not any(re.search(r"\bentity_revision\.content\b", statement) for statement in statements)
+    assert not any(re.search(r"\bartifact\.metadata_json\b", statement) for statement in statements)
 
 
 def test_saved_catalog_batches_members_and_rechecks_source_and_trace_policies(materials):

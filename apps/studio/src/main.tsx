@@ -3,11 +3,21 @@ import { createRoot } from "react-dom/client";
 import { ArrowUpRight, BookOpen } from "lucide-react";
 import { ApiError, api, mutation, observeUnauthenticated, setCsrf } from "../../web/src/api";
 import { RenderBoundary } from "../../../packages/markdown-runtime/src/RenderBoundary";
-import { clearPrototypeCache } from "./prototypeCache";
-import { useStudioNavigation } from "./studioNavigation";
+import { clearPrototypeCache, hostedStudio } from "./prototypeCache";
+import { parseStudioRoute, useStudioNavigation } from "./studioNavigation";
 import "./entry.css";
 
-const Workspace = lazy(() => import("./Workspace"));
+const loadWorkspace = () => import("./Workspace");
+const Workspace = lazy(loadWorkspace);
+
+if (hostedStudio) {
+  const { route, invalid } = parseStudioRoute(location.hash);
+  if (!invalid && route.project && (!route.view || route.view === "prototype")) {
+    // The static workspace can travel while the Mac checks the session.
+    // Only the authenticated app below mounts it and requests project data.
+    void loadWorkspace().catch(() => {});
+  }
+}
 
 function App() {
   const navigation = useStudioNavigation();

@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useEffect,
   useId,
   useRef,
@@ -6,7 +8,7 @@ import {
   useContext,
   type ReactNode,
 } from "react";
-import { ReferenceComparison } from "./ReferenceComparison";
+import { RenderBoundary } from "../../../packages/markdown-runtime/src/RenderBoundary";
 import { X } from "lucide-react";
 import { MarkdownReadingContext, RichMarkdown } from "./RichMarkdown";
 import {
@@ -20,6 +22,10 @@ import {
   type ReferenceDocumentDetail,
   type ReferenceLocation,
 } from "./referenceModel";
+
+const ReferenceComparison = lazy(() =>
+  import("./ReferenceComparison").then(({ ReferenceComparison }) => ({ default: ReferenceComparison })),
+);
 
 export function ReferenceDialog({
   title,
@@ -256,9 +262,14 @@ export function ReferencePreview({
           </>
         )
       )}
-      {item && !item.excluded && (
-        <ReferenceComparison context={context} item={item} />
-      )}
+      {item && !item.excluded && item.content_status === "changed" &&
+        item.resolution_status === "resolved" && !!item.source_document_id && (
+          <RenderBoundary fallback={<p role="alert">无法加载原文对比，请刷新后重试。</p>}>
+            <Suspense fallback={<p role="status">正在载入原文对比…</p>}>
+              <ReferenceComparison context={context} item={item} />
+            </Suspense>
+          </RenderBoundary>
+        )}
       <div className="reference-actions">
         {location && readable && (
           <button

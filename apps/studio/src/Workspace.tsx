@@ -54,10 +54,8 @@ import type {
   RevealResult,
 } from "./runtime";
 import "./document-references.css";
-import { DocumentReferences, type OpenReference } from "./DocumentReferences";
-import { DocumentSearch } from "./DocumentSearch";
-import { DraftDocumentEditor, RepairReference, UndoReference, type ReferenceSaveResult, type ReferenceUndo } from "./ReferenceEdit";
-import { ReferenceManagement } from "./ReferenceManagement";
+import type { OpenReference } from "./DocumentReferences";
+import type { ReferenceSaveResult, ReferenceUndo } from "./ReferenceEdit";
 import { ReferencePreview } from "./ReferencePreview";
 import {
   markdownReference,
@@ -313,6 +311,12 @@ const ProjectTokenUsage = lazy(() => import("./ProjectTokenUsage").then(({ Proje
 const BatchExplanations = lazy(() => import("./BatchExplanations").then(({ BatchExplanations }) => ({ default: BatchExplanations })));
 const AssociationReview = lazy(() => import("./AssociationReview").then(({ AssociationReview }) => ({ default: AssociationReview })));
 const DocumentAssociation = lazy(() => import("./DocumentAssociation").then(({ DocumentAssociation }) => ({ default: DocumentAssociation })));
+const DocumentReferences = lazy(() => import("./DocumentReferences").then(({ DocumentReferences }) => ({ default: DocumentReferences })));
+const DocumentSearch = lazy(() => import("./DocumentSearch").then(({ DocumentSearch }) => ({ default: DocumentSearch })));
+const ReferenceManagement = lazy(() => import("./ReferenceManagement").then(({ ReferenceManagement }) => ({ default: ReferenceManagement })));
+const DraftDocumentEditor = lazy(() => import("./ReferenceEdit").then(({ DraftDocumentEditor }) => ({ default: DraftDocumentEditor })));
+const RepairReference = lazy(() => import("./ReferenceEdit").then(({ RepairReference }) => ({ default: RepairReference })));
+const UndoReference = lazy(() => import("./ReferenceEdit").then(({ UndoReference }) => ({ default: UndoReference })));
 const BusinessGraphView = lazy(() => import("./BusinessGraphView"));
 const BusinessGraphDirectory = lazy(() => import("./BusinessGraphDirectory"));
 const BusinessGraphSwitcher = lazy(() => import("./BusinessGraphSwitcher"));
@@ -3642,7 +3646,9 @@ export default function Workspace({
             />
           )}
         {referencePanelOpen && viewDoc && referenceContext && (
-          <DocumentReferences context={referenceContext} document={viewDoc} section={route.section} drawer onClose={closeReferencePanel} onPreview={showReference} onCheck={inspectReference} onCopy={copyChapterReference} />
+          <Panel>
+            <DocumentReferences context={referenceContext} document={viewDoc} section={route.section} drawer onClose={closeReferencePanel} onPreview={showReference} onCheck={inspectReference} onCopy={copyChapterReference} />
+          </Panel>
         )}
         <Panel key={currentView}>
           {inMaterials && !route.analysis && (
@@ -3770,22 +3776,26 @@ export default function Workspace({
           </nav>
         )}
         {currentView === "links" && associationTab !== "prototype" && referenceContext && catalog && (
-          <ReferenceManagement
-            key={`${workspaceReferenceKey}:${associationTab}:${route.reference_document}:${route.reference_problem}`}
-            context={referenceContext} documents={catalog.documents} packages={catalog.packages}
-            load={(revision) => documentCache.load(revision)}
-            initialDocument={route.reference_document} highlighted={route.reference_problem}
-            check={associationTab === "check"} editable={!!catalog.editable && !route.release && !associationBlocked}
-            onPreview={showReference} onRepair={(item) => setReferenceRepair({ workspace: workspaceReferenceKey, item, context: referenceContext })}
-            onRefresh={refreshReferenceWorkspace} onReturn={history.state?.vksReferenceOrigin ? returnFromReference : undefined}
-          />
+          <Panel>
+            <ReferenceManagement
+              key={`${workspaceReferenceKey}:${associationTab}:${route.reference_document}:${route.reference_problem}`}
+              context={referenceContext} documents={catalog.documents} packages={catalog.packages}
+              load={(revision) => documentCache.load(revision)}
+              initialDocument={route.reference_document} highlighted={route.reference_problem}
+              check={associationTab === "check"} editable={!!catalog.editable && !route.release && !associationBlocked}
+              onPreview={showReference} onRepair={(item) => setReferenceRepair({ workspace: workspaceReferenceKey, item, context: referenceContext })}
+              onRefresh={refreshReferenceWorkspace} onReturn={history.state?.vksReferenceOrigin ? returnFromReference : undefined}
+            />
+          </Panel>
         )}
         {currentView === "links" && associationTab === "check" && referenceSaved?.workspace === workspaceReferenceKey && (
           <div className="reference-save-result">
             <span role="status">已保存修改</span>
             <button type="button" onClick={() => openReferenceLocation({ document_revision_id: referenceSaved.result.entity_revision_id })}>查看修改</button>
             {referenceSaved.undo && referenceContext && catalog?.editable && !associationBlocked && catalog.documents.some((item) => item.revision_id === referenceSaved.result.entity_revision_id) && (
-              <UndoReference key={referenceSaved.result.entity_revision_id} context={referenceContext} result={referenceSaved.result} undo={referenceSaved.undo} load={(revision) => documentCache.load(revision)} onSaved={(result) => void referenceChanged(result)} />
+              <Panel>
+                <UndoReference key={referenceSaved.result.entity_revision_id} context={referenceContext} result={referenceSaved.result} undo={referenceSaved.undo} load={(revision) => documentCache.load(revision)} onSaved={(result) => void referenceChanged(result)} />
+              </Panel>
             )}
           </div>
         )}
@@ -3859,13 +3869,19 @@ export default function Workspace({
         </div>
       </main>
       {referenceSearch === generation && currentView === "documents" && referenceContext && catalog && (
-        <DocumentSearch context={referenceContext} documents={catalog.documents} onClose={() => setReferenceSearch(null)} onOpen={openReferenceLocation} />
+        <Panel>
+          <DocumentSearch context={referenceContext} documents={catalog.documents} onClose={() => setReferenceSearch(null)} onOpen={openReferenceLocation} />
+        </Panel>
       )}
       {catalog && documentEditor?.workspace === workspaceReferenceKey && currentView === "documents" && (
-        <DraftDocumentEditor document={documentEditor.document} context={documentEditor.context} documents={catalog.documents} packages={catalog.packages} load={(revision) => documentCache.load(revision)} onClose={() => setDocumentEditor(undefined)} onSaved={(result) => void referenceChanged(result)} onRefresh={refreshDraftDocument} />
+        <Panel>
+          <DraftDocumentEditor document={documentEditor.document} context={documentEditor.context} documents={catalog.documents} packages={catalog.packages} load={(revision) => documentCache.load(revision)} onClose={() => setDocumentEditor(undefined)} onSaved={(result) => void referenceChanged(result)} onRefresh={refreshDraftDocument} />
+        </Panel>
       )}
       {catalog && referenceRepair?.workspace === workspaceReferenceKey && currentView === "links" && (
-        <RepairReference item={referenceRepair.item} context={referenceRepair.context} documents={catalog.documents} packages={catalog.packages} load={(revision) => documentCache.load(revision)} onClose={() => setReferenceRepair(undefined)} onSaved={(result, undo) => void referenceChanged(result, undo)} onRefresh={refreshDraftDocument} />
+        <Panel>
+          <RepairReference item={referenceRepair.item} context={referenceRepair.context} documents={catalog.documents} packages={catalog.packages} load={(revision) => documentCache.load(revision)} onClose={() => setReferenceRepair(undefined)} onSaved={(result, undo) => void referenceChanged(result, undo)} onRefresh={refreshDraftDocument} />
+        </Panel>
       )}
       {referencePreview.preview && referenceContext && (
         <ReferencePreview {...referencePreview.preview} context={referenceContext} load={(revision) => documentCache.load(revision)} onClose={referencePreview.close} onOpen={openReferenceLocation} onCheck={inspectReference} />
