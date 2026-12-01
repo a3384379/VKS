@@ -193,6 +193,8 @@ def test_guided_preflight_keeps_full_formula_family_tables_and_original_draft(as
     rows = [*formulas, old]
     current = {
         "id": "existing",
+        "binding_version": 3,
+        "point_revision_id": "existing-point",
         "title": "收费标准说明",
         "summary": "原有完整底稿\n\n|参数|含义|\n|---|---|\n|月数|完整期间|",
         "sections": [old],
@@ -216,6 +218,9 @@ def test_guided_preflight_keeps_full_formula_family_tables_and_original_draft(as
         {
             **body,
             "analysis_set_id": aid,
+            "binding_id": current["id"],
+            "binding_version": current["binding_version"],
+            "point_revision_id": current["point_revision_id"],
             "instruction": "在现在的基础上补充每种类型具体的计费公式，比如周期类就有很多种具体的计费公式",
         }
     )

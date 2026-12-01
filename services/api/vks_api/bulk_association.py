@@ -360,13 +360,14 @@ class BulkAssociationService:
                 s, actor, pid, "associations.inventory", key, {**form.model_dump(), "expected": expected}, save
             )
 
-    def scan(self, s, actor, pid, aid, *, target_keys=None):
+    def scan(self, s, actor, pid, aid, *, target_keys=None, bindings=None):
         analysis, _release, choices, _ = self.links.reader.scope(s, actor, pid, aid, None)
         packages = self.links._packages(s, actor, pid, choices, kind="prototype")
         digest = composition(s, pid, analysis.id)
         observations = self._observations(s, pid, analysis.id, digest, packages)
         by_artifact = {r.artifact_id: r for r in roots(s, pid, choices)}
-        bindings = self.links.bindings(actor, pid, aid, session=s)
+        if bindings is None:
+            bindings = self.links.bindings(actor, pid, aid, session=s)
         bound = {target_id(b["package_id"], b["target"]): b for b in bindings}
         items, groups, limitations, page_titles = {}, {}, [], {}
         truncated, pages, dynamic = 0, 0, False
@@ -498,7 +499,7 @@ class BulkAssociationService:
             and not dynamic
             and not any(r.report["status"] == "failed" or r.report.get("unverified_frames") for r in observations),
         }
-        return analysis, composition(s, pid, aid), values, list(groups.values()), coverage
+        return analysis, digest, values, list(groups.values()), coverage
 
     def status(self, actor, pid, aid):
         with ReadingService(self.service).db() as s:

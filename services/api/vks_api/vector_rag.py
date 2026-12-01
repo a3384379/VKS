@@ -88,8 +88,6 @@ class VectorStore:
     def __init__(self, data_dir):
         self.path = data_dir / "rag-vectors.sqlite"
         self.lock = threading.RLock()
-        if self.path.is_symlink():
-            failure("VKS_INVALID_INPUT", "向量库路径不能是符号链接")
         with self.db() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript("""
@@ -112,6 +110,8 @@ class VectorStore:
     def db(self):
         # Connection.__exit__ commits/rolls back but does not close the SQLite
         # connection. Explicit closing keeps frequent lookups from retaining FDs.
+        if self.path.is_symlink():
+            failure("VKS_INVALID_INPUT", "向量库路径不能是符号链接")
         with closing(sqlite3.connect(self.path, timeout=30)) as db, db:
             yield db
 
@@ -346,17 +346,21 @@ def fusion_scores(lexical_ids, semantic_ids):
 class VectorRag:
     def __init__(self, service, assistant):
         self.service, self.assistant = service, assistant
-        self.store = VectorStore(service.data_dir)
-        # Each page job creates its own assistant. Share only synchronization
-        # facts on the Service, never authorization, source data or results.
+        # Every page job has its own assistant. The store opens connections
+        # per operation, so its schema only needs initializing once per Service.
         with service.lock:
+            if not hasattr(service, "_rag_vector_store"):
+                service._rag_vector_store = VectorStore(service.data_dir)
+            self.store = service._rag_vector_store
             shared = getattr(service, "_rag_index_sync", None)
             if shared is None:
                 shared = (threading.RLock(), weakref.WeakValueDictionary())
                 service._rag_index_sync = shared
             from .vector_search import ExactVectorSearch
 
-            self.vector_search = service.__dict__.setdefault("_rag_vector_search", ExactVectorSearch())
+            if not hasattr(service, "_rag_vector_search"):
+                service._rag_vector_search = ExactVectorSearch()
+            self.vector_search = service._rag_vector_search
         self.lock, self.export_locks = shared
         self.running = {}
         self.query_locks = weakref.WeakValueDictionary()

@@ -22,6 +22,9 @@ def corpus_rows(assistant, s, actor, pid, choices, *, analysis_id=None):
     complete = assistant.service._can(s, actor, pid, "source:read") and assistant.service._can(
         s, actor, pid, "trace:read"
     )
+    # Writers also validate bindings and package policy in this transaction.
+    # Keep their real ORM identities alive for Session.get during those checks.
+    project_identities = complete and s.info.get("vks_read_only")
     selected = []
     # These identities are refreshed on every preparation. Fully authorized
     # corpus readers only need current ownership, type and stable keys; avoid
@@ -32,7 +35,7 @@ def corpus_rows(assistant, s, actor, pid, choices, *, analysis_id=None):
             Entity.project_id == pid,
             Entity.type.in_(("document", "section")),
         )
-        if complete:
+        if project_identities:
             selected.extend(
                 (SimpleNamespace(id=eid, project_id=project, type=kind, stable_key=stable), rid)
                 for eid, project, kind, stable, rid in s.execute(
@@ -55,7 +58,7 @@ def corpus_rows(assistant, s, actor, pid, choices, *, analysis_id=None):
     else:
         for batch in chunks(choices):
             conditions = (Entity.id.in_(batch), Entity.project_id == pid, Entity.type.in_(("document", "section")))
-            if complete:
+            if project_identities:
                 selected.extend(
                     (SimpleNamespace(id=eid, project_id=project, type=kind, stable_key=stable), choices[eid])
                     for eid, project, kind, stable in s.execute(

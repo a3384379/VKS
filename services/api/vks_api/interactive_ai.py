@@ -34,7 +34,7 @@ from .association_text import (
     preserve_formulas,
 )
 from .interactive import DOMTarget, InteractiveBinding, InteractiveCitation, InteractiveKnowledgeService
-from .models import Artifact, Idempotency, Job, Revision
+from .models import Analysis, Artifact, Idempotency, Job, Revision
 from .project_token_usage import ProjectTokenUsage, TokenPeriodUsage, project_period_usage, project_token_usage, prototype_target
 from .prototype_contracts import PrototypeEnvelope
 from .prototype_edit import Input, PointText, Ref
@@ -473,7 +473,7 @@ class InteractiveAssistant:
             package = next(
                 (
                     p
-                    for p in self.links._packages(s, actor, pid, choices, kind="prototype")
+                    for p in self.links._packages(s, actor, pid, choices, kind="prototype", package_id=form.package_id)
                     if p["id"] == form.package_id and p["kind"] == "prototype"
                 ),
                 None,
@@ -589,17 +589,19 @@ class InteractiveAssistant:
                 bool(not release and analysis.state != "frozen" and self.service._can(s, actor, pid, "knowledge:edit")),
             )
 
-            from .corpus_validation import remember
+            # Lecture fences rebuild the binding-specific key in every fresh snapshot.
+            if not isinstance(form, ExplanationInput):
+                from .corpus_validation import remember
 
-            remember(
-                self,
-                s,
-                actor,
-                pid,
-                form,
-                state,
-                key_fields=key_fields if for_model and type(form) is AssistanceInput else None,
-            )
+                remember(
+                    self,
+                    s,
+                    actor,
+                    pid,
+                    form,
+                    state,
+                    key_fields=key_fields if for_model and type(form) is AssistanceInput else None,
+                )
             return state
 
     def _index(self, corpus, chapters, *, check=None):
@@ -638,9 +640,11 @@ class InteractiveAssistant:
         if isinstance(form, InteractiveQuestionInput) and not form.package_id:
             return None
         cache, cache_key = None, None
-        if session is not None and (session.info.get("vks_completion_batch") or session.info.get("vks_read_batch")):
-            from .models import Analysis
-
+        if session is not None and (
+            session.info.get("vks_read_only")
+            or session.info.get("vks_completion_batch")
+            or session.info.get("vks_read_batch")
+        ):
             analysis = session.get(Analysis, form.analysis_set_id) if form.analysis_set_id else None
             cache_key = (
                 actor,
@@ -815,6 +819,16 @@ class InteractiveAssistant:
         }
 
     def _reassociation_guard(self, s, actor, pid, form):
+        from .prototype_edit import _require_mutable, draft
+
+        if s.info.get("vks_read_only"):
+            self.service.require(s, actor, pid, "knowledge:edit")
+            analysis = s.get(Analysis, form.analysis_set_id)
+            if not analysis or analysis.project_id != pid:
+                raise missing()
+            _require_mutable(analysis)
+        else:
+            draft(s, self.service, actor, pid, form.analysis_set_id)
         if form.base_preview_id:
             prior = self._read_reassociation_preview(s, actor, pid, form.base_preview_id)
             for field in (
@@ -862,7 +876,6 @@ class InteractiveAssistant:
                     field, [] if field == "additional_section_revision_ids" else None
                 ):
                     failure("VKS_VERSION_CONFLICT", "批次目标已变化，请重新开始预览", 412)
-        self.service.require(s, actor, pid, "knowledge:edit")
         current = self._binding(actor, pid, form, session=s)
         expected = (form.binding_id, form.binding_version, form.point_revision_id)
         actual = tuple(current[k] for k in ("id", "binding_version", "point_revision_id")) if current else (None,) * 3
@@ -870,9 +883,7 @@ class InteractiveAssistant:
             failure("VKS_VERSION_CONFLICT", "关联已变化，请重新预览后再确认", 412)
         if current and current["excluded"]:
             failure("VKS_STATE_CONFLICT", "此关联已移除，请先恢复关联", 409)
-        from .prototype_edit import draft
-
-        draft(s, self.service, actor, pid, form.analysis_set_id)
+        return current
 
     def reassociate(self, actor, pid, form, *, preview=False, validate_scope=None, record_preview=None):
         # Existing explicit application/MCP writes retain their contract. The
@@ -880,14 +891,7 @@ class InteractiveAssistant:
         if form.release_id or not form.analysis_set_id:
             failure("VKS_STATE_CONFLICT", "请选择可编辑的草稿重新关联", 409)
 
-        def guard(s):
-            self._reassociation_guard(s, actor, pid, form)
-            if validate_scope:
-                validate_scope(s)
-
-        with self.service.db() as s:
-            guard(s)
-        result = self.run(actor, pid, form, validate_scope=guard, preview=preview, record_preview=record_preview)
+        result = self.run(actor, pid, form, validate_scope=validate_scope, preview=preview, record_preview=record_preview)
         return (
             {
                 **result,
@@ -907,12 +911,11 @@ class InteractiveAssistant:
         from .reading import revision_policy
 
         with self.service.db() as s:
-            self._reassociation_guard(s, actor, pid, form)
+            current = self._reassociation_guard(s, actor, pid, form)
             if validate_scope:
                 validate_scope(s)
             self._unchanged(actor, pid, form, key, result["selection_version"], s)
             original = s.get(Artifact, form.package_id)
-            current = self._binding(actor, pid, form, session=s)
             inherited = [row["revision_id"] for row in current["sections"]] if current else []
             if form.point_revision_id:
                 prior_point = s.get(Revision, form.point_revision_id)
@@ -1059,28 +1062,24 @@ class InteractiveAssistant:
             # Reauthorize every original input even on a replay. Never return a
             # saved receipt after someone has replaced or excluded its result.
             for preview_id, form, value in forms:
-                self._unchanged(
-                    actor,
-                    pid,
-                    form,
-                    value["request_key"],
-                    None if previous else value["result"]["selection_version"],
-                    s,
-                )
-                if previous:
-                    current = self._binding(actor, pid, form, session=s)
-                    point = s.get(Revision, current["point_revision_id"]) if current else None
-                    artifact = s.get(Artifact, point.artifact_id) if point else None
-                    if (
-                        not current
-                        or current["excluded"]
-                        or current["origin"] != ("manual" if preview_id in edits else "model")
-                        or not artifact
-                        or artifact.metadata_json.get("interactive_generation", {}).get("preview_id") != preview_id
-                    ):
-                        failure("VKS_VERSION_CONFLICT", "确认后的关联已变化，请重新预览", 412)
-                else:
-                    self._reassociation_guard(s, actor, pid, form)
+                if not previous:
+                    # All selected previews must start at the locked draft
+                    # version. Check each exact input when its write runs.
+                    if value["result"]["selection_version"] != analysis.selection_version:
+                        failure("VKS_VERSION_CONFLICT", "资料或模型配置已变化，请重试", 412)
+                    continue
+                self._unchanged(actor, pid, form, value["request_key"], None, s)
+                current = self._binding(actor, pid, form, session=s)
+                point = s.get(Revision, current["point_revision_id"]) if current else None
+                artifact = s.get(Artifact, point.artifact_id) if point else None
+                if (
+                    not current
+                    or current["excluded"]
+                    or current["origin"] != ("manual" if preview_id in edits else "model")
+                    or not artifact
+                    or artifact.metadata_json.get("interactive_generation", {}).get("preview_id") != preview_id
+                ):
+                    failure("VKS_VERSION_CONFLICT", "确认后的关联已变化，请重新预览", 412)
 
             def apply():
                 token = WRITE_SESSION.set((self.service, s))
@@ -1108,6 +1107,14 @@ class InteractiveAssistant:
                             binding_version=form.binding_version,
                             point_revision_id=form.point_revision_id,
                         )
+                        checked = False
+
+                        def validate(active, _analysis, _choices, form=form, key=value["request_key"]):
+                            nonlocal checked
+                            self._reassociation_guard(active, actor, pid, form)
+                            self._unchanged(actor, pid, form, key, None, active)
+                            checked = True
+
                         result = self.links.save(
                             actor,
                             pid,
@@ -1118,11 +1125,11 @@ class InteractiveAssistant:
                                 **value["generation"], "preview_id": preview_id,
                                 **({"origin": "manual"} if edit else {}),
                             },
-                            validate=lambda active, _a, _c, form=form, value=value: (
-                                self._reassociation_guard(active, actor, pid, form),
-                                self._unchanged(actor, pid, form, value["request_key"], None, active),
-                            ),
+                            validate=validate,
                         )
+                        # Replayed individual writes skip their mutation callback.
+                        if not checked:
+                            validate(s, analysis, None)
                         bindings.append(result["binding_id"])
                     return {
                         "saved": True,
@@ -1157,15 +1164,30 @@ class InteractiveAssistant:
 
         def state():
             with self.links.reader.reading.db() as session:
+                if explaining and not form.refresh:
+                    from .explanation_batches import read_explanation
+
+                    if saved := read_explanation(self, session, actor, pid, form):
+                        return saved
+                if (guided or explaining) and validate_scope:
+                    validate_scope(session)
+                # Build the corpus invariant before loading generated point
+                # artifacts. The target gate still precedes retrieval and usage.
                 prepared = self.prepare(actor, pid, form, session=session)
-                current = self._binding(actor, pid, form, session=session)
+                current = (
+                    self._reassociation_guard(session, actor, pid, form)
+                    if guided else self._binding(actor, pid, form, session=session)
+                )
                 return prepared, current
 
-        prepared, current = (
+        initial = (
             pipeline.read(state, priority=True, binding=(pid, form.analysis_set_id, form.package_id, form.target))
             if pipeline
             else state()
         )
+        if isinstance(initial, dict):
+            return initial
+        prepared, current = initial
         config, chapters, corpus, key, version, editable = prepared
         additional_ids = set(form.additional_section_revision_ids) if guided else set()
         if additional_ids - {row["revision_id"] for row in chapters}:
@@ -1253,18 +1275,17 @@ class InteractiveAssistant:
                 }
             )
         fixed_sections = explaining and current and current["validity_status"] == "valid"
-        candidates = (
-            [row for row in chapters if row["revision_id"] in {c["revision_id"] for c in current["sections"]}]
-            if fixed_sections
-            else self._index(corpus, chapters).search(
+        if fixed_sections:
+            bound_ids = {c["revision_id"] for c in current["sections"]}
+            candidates = [row for row in chapters if row["revision_id"] in bound_ids]
+        else:
+            candidates = self._index(corpus, chapters).search(
                 retrieval_form.target,
                 retrieval_form.context,
                 {c["revision_id"] for c in current["sections"]}
-                if current and not current["excluded"] and not guided
-                else set(),
+                if current and not current["excluded"] and not guided else set(),
                 **({"limit": 12, "excerpt": 1800} if question else {}),
             )
-        )
         if (
             not fixed_sections
             and not config.get("_chatgpt_plan")
@@ -1496,7 +1517,9 @@ class InteractiveAssistant:
         pipeline = CURRENT_PIPELINE.get()
 
         def prepare():
-            return self._prepare_inference(actor, pid, form, migrate_manual=migrate_manual, preview=preview)
+            return self._prepare_inference(
+                actor, pid, form, migrate_manual=migrate_manual, validate_scope=validate_scope, preview=preview
+            )
 
         prepared = pipeline.prepare(prepare) if pipeline else prepare()
         if not isinstance(prepared, PreparedInference):
@@ -1541,17 +1564,22 @@ class InteractiveAssistant:
                 batch is not None and batch.actor == actor and batch.pid == pid and not question and not explaining
             )
 
+            def check_scope(session):
+                current_binding = self._reassociation_guard(session, actor, pid, form) if guided else None
+                if validate_scope:
+                    validate_scope(session)
+                return current_binding
+
+            def revalidate():
+                with self.links.reader.reading.db() as session:
+                    self._unchanged(actor, pid, form, key, None, session)
+                    check_scope(session)
+
             def request():
                 if batched:
 
                     def preflight():
-                        def check():
-                            self._unchanged(actor, pid, form, key, None, None)
-                            if validate_scope:
-                                with self.links.reader.reading.db() as session:
-                                    validate_scope(session)
-
-                        return pipeline.read(check, priority=True) if pipeline else check()
+                        return pipeline.read(revalidate, priority=True) if pipeline else revalidate()
 
                     return batch.request(
                         config,
@@ -1567,12 +1595,6 @@ class InteractiveAssistant:
                         ],
                     )
                 else:
-                    def revalidate():
-                        self._unchanged(actor, pid, form, key, None, None)
-                        if validate_scope:
-                            with self.links.reader.reading.db() as session:
-                                validate_scope(session)
-
                     revalidate()
                     if question:
                         from .model_stream import CURRENT_MODEL_STREAM
@@ -1670,12 +1692,8 @@ class InteractiveAssistant:
                     latest = None if explaining else validated(self, actor, pid, form, key, session=active)
                     if latest is None:
                         latest = self.prepare(actor, pid, form, session=active)
-                    current = self._binding(actor, pid, form, session=active)
-                    if session is not None and validate_scope:
-                        validate_scope(active)
-                if session is None and validate_scope:
-                    with self.service.db() if guided else self.links.reader.reading.db() as active:
-                        validate_scope(active)
+                    guarded = check_scope(active)
+                    current = guarded if guided else self._binding(actor, pid, form, session=active)
                 if latest[3] != key:
                     failure("VKS_VERSION_CONFLICT", "请求期间资料、权限或模型设置已变化，请重试", 412)
                 if set(sent_inputs) - {c["revision_id"] for c in latest[1]}:
@@ -1745,7 +1763,7 @@ class InteractiveAssistant:
                         generation=generation,
                         validate=lambda s, _a, _c: (
                             self._unchanged(actor, pid, form, key, None, s),
-                            validate_scope(s) if validate_scope else None,
+                            check_scope(s),
                         ),
                     )
                     version = result["selection_version"]
@@ -1903,14 +1921,12 @@ def install_interactive_ai(app, service, actor, envelope):
             if payload.analysis_set_id and not payload.release_id and pending_migration(s, pid, payload.analysis_set_id):
                 failure("VKS_STATE_CONFLICT", MIGRATION_BLOCKED, 409)
 
-        with shared.links.reader.reading.db() as s:
-            service.require(s, a, pid, "knowledge:read")
-            if isinstance(payload, ExplanationInput) and not payload.refresh:
-                from .explanation_batches import read_explanation
-
-                if saved := read_explanation(shared, s, a, pid, payload):
-                    return saved
-            validate_scope(s)
+        # A lecture checks its saved text, target and migration status inside
+        # the same initial read snapshot. Automatic linking checks here.
+        if not isinstance(payload, ExplanationInput):
+            with shared.links.reader.reading.db() as s:
+                service.require(s, a, pid, "knowledge:read")
+                validate_scope(s)
         return shared.run(a, pid, payload, validate_scope=validate_scope)
 
     @app.post("/api/v3/projects/{pid}/interactive/assist", response_model=PrototypeEnvelope[AssistanceOutput])

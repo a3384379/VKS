@@ -156,20 +156,20 @@ class ReassociationBatchService:
     def targets(self, actor, pid, aid, module_only=True, offset=0, limit=200, mode="all", q=""):
         with ReadingService(self.service).db() as s:
             self.service.require(s, actor, pid, "knowledge:edit")
-            _, _, inventory, _, _ = self.inventory.scan(s, actor, pid, aid)
-            bindings = {
-                target_id(b["package_id"], b["target"]): b
-                for b in self.engine.links.bindings(actor, pid, aid, session=s)
-            }
+            current = self.engine.links.bindings(actor, pid, aid, session=s)
+            _, _, inventory, _, _ = self.inventory.scan(s, actor, pid, aid, bindings=current)
+            bindings = {target_id(b["package_id"], b["target"]): b for b in current}
             rows = []
+            total = 0
+            needle = q.strip().casefold()
             for row in inventory:
                 if (
                     row["state"] == "excluded"
                     or (module_only and row["target"]["selector"] != "body")
                     or (mode == "missing" and row["state"] != "pending")
                     or (
-                        q.strip()
-                        and q.strip().casefold()
+                        needle
+                        and needle
                         not in " ".join(
                             [
                                 row["target"]["label"],
@@ -179,6 +179,9 @@ class ReassociationBatchService:
                         ).casefold()
                     )
                 ):
+                    continue
+                total += 1
+                if total <= offset or len(rows) == limit:
                     continue
                 existing = bindings.get(row["id"])
                 form = ReassociationInput(
@@ -200,22 +203,36 @@ class ReassociationBatchService:
                     }
                 )
             return {
-                "total": len(rows),
-                "items": rows[offset : offset + limit],
-                "next_offset": offset + limit if offset + limit < len(rows) else None,
+                "total": total,
+                "items": rows,
+                "next_offset": offset + limit if offset + limit < total else None,
             }
 
     def enqueue(self, actor, pid, form, expected=None, key=None, *, before_enqueue=None):
         with self.service.db() as s:
+            self.service.require(s, actor, pid, "knowledge:edit")
+            s.scalar(select(Project.id).where(Project.id == pid).with_for_update())
             analysis = MaterialService(self.service)._draft(s, actor, pid, form.analysis_set_id)
             if expected is not None:
                 version(analysis.selection_version, expected)
             # Source inventory and binding projection are permission-filtered in
             # this transaction; no caller-provided title/count bypasses them.
             current = self.engine.links.bindings(actor, pid, analysis.id, session=s)
-            bindings = {target_id(b["package_id"], b["target"]): b for b in current}
+            bindings = {}
+            ambiguous = set()
+            legacy_targets = False
+            for binding in current:
+                raw_target = binding["target"]
+                identity = target_id(binding["package_id"], raw_target)
+                if identity in bindings:
+                    ambiguous.add(identity)
+                bindings[identity] = binding
+                # Older stored locators may omit model defaults which are
+                # present in the incoming normalized request.
+                if not {"route", "frame_path", "selector", "label", "state"} <= raw_target.keys():
+                    legacy_targets = True
             if form.items is None:
-                _, _, inventory, _, _ = self.inventory.scan(s, actor, pid, analysis.id)
+                _, _, inventory, _, _ = self.inventory.scan(s, actor, pid, analysis.id, bindings=current)
                 candidates = [
                     ReassociationInput(
                         analysis_set_id=analysis.id,
@@ -263,7 +280,11 @@ class ReassociationBatchService:
                         "item_id": None,
                     }
                 )
-                self.engine._reassociation_guard(s, actor, pid, value)
+                # The locked draft and projected bindings above supply the exact
+                # baseline for every ordinary target. A prior preview also has
+                # its own immutable identity and permissions to verify.
+                if legacy_targets or identity in ambiguous or value.base_preview_id:
+                    self.engine._reassociation_guard(s, actor, pid, value)
                 items.append({"item_id": identity, "form": value.model_dump()})
             if not items:
                 raise DomainError("VKS_INVALID_INPUT", "当前范围没有可预览的关联目标", 422)
@@ -300,16 +321,14 @@ class ReassociationBatchService:
         aid = job.input_json["analysis_set_id"]
         _, _, choices, _ = self.engine.links.reader.scope(s, actor, pid, aid, None)
         packages = {p["id"] for p in self.engine.links._packages(s, actor, pid, choices, kind="prototype")}
-        visible = []
-        for item in job.input_json["items"]:
-            form = item["form"]
-            if form["package_id"] not in packages:
-                continue
-            point = form.get("point_revision_id")
-            if point and not self.service._visible_revision(s, actor, pid, s.get(Revision, point)):
-                continue
-            visible.append(item)
-        return visible
+        candidates = [item for item in job.input_json["items"] if item["form"]["package_id"] in packages]
+        point_ids = {rid for item in candidates if (rid := item["form"].get("point_revision_id"))}
+        points = self.engine.links.reader.reading.revision_rows(s, point_ids)
+        visible_ids = {row.id for row in points if self.service._visible_revision(s, actor, pid, row)}
+        return [
+            item for item in candidates
+            if not (point := item["form"].get("point_revision_id")) or point in visible_ids
+        ]
 
     def listing(self, actor, pid, jid, offset=0, limit=50, *, filters=None):
         if offset < 0 or not 1 <= limit <= 200:
