@@ -15,6 +15,11 @@ const marker = resolve(checkout, ".openai/hosting.json");
 const hosting = JSON.parse(await readFile(marker, "utf8"));
 if (!hosting.project_id || hosting.static) throw new Error("需要已登记的 Worker Sites 目录");
 
+if (!(hosting.capabilities ?? []).includes("mcp")) {
+  hosting.capabilities = [...(hosting.capabilities ?? []), "mcp"];
+  await writeFile(marker, JSON.stringify(hosting, null, 2) + "\n");
+}
+
 const built = new URL("../../apps/studio/dist/", import.meta.url);
 const html = await readFile(new URL("index.html", built), "utf8");
 const mermaid = await readFile(new URL("../../packages/handbook-template/standalone/mermaid.js", import.meta.url));

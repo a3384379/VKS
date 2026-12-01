@@ -612,6 +612,11 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
     from .prototype_previews import install_prototype_previews
 
     install_prototype_previews(app, service, actor, envelope)
+    from .business_graphs import install_business_graphs
+    from .site_mcp import install_site_mcp
+
+    install_business_graphs(app, service, actor, envelope)
+    install_site_mcp(app)
     from .materials import install_materials
 
     install_materials(app, service, actor, envelope)

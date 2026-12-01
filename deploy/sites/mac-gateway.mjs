@@ -1,11 +1,12 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import { constants, openSync, readFileSync, fstatSync, closeSync } from "node:fs";
 import { createServer, request as requestLocal } from "node:http";
 import { createInterface } from "node:readline";
 import { pipeline } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import { promisify } from "node:util";
 import { createGzip, gzip } from "node:zlib";
-import { isPrototypeContent, isStudioApi, isStudioAsset } from "./worker.mjs";
+import { internalMcpPath, isPrototypeContent, isStudioApi, isStudioAsset, siteMcpPath } from "./worker.mjs";
 
 let secret = process.env.VKS_SITES_GATEWAY_TOKEN;
 if (!secret) {
@@ -28,6 +29,29 @@ const forwarded = ["accept", "content-length", "content-type", "cookie", "idempo
 const responseHeaders = ["accept-ranges", "cache-control", "content-disposition", "content-length", "content-range", "content-security-policy", "content-type", "referrer-policy", "set-cookie", "x-content-type-options", "x-frame-options", "x-request-id", "x-vks-instance-id"];
 const compress = promisify(gzip);
 const MAX_REVALIDATED_BYTES = 24 * 1024 * 1024;
+
+const mcpOwnerEmail = process.env.VKS_SITES_MCP_OWNER_EMAIL?.trim().toLowerCase();
+const mcpTokenFile = process.env.VKS_SITES_MCP_TOKEN_FILE;
+const bearer = /^Bearer [A-Za-z0-9_.-]{16,8192}$/;
+
+function siteMcpAuthorization(request) {
+  const supplied = request.headers.authorization;
+  if (supplied && bearer.test(supplied)) return supplied;
+  const email = request.headers["x-vks-site-mcp-email"]?.toLowerCase();
+  if (!mcpTokenFile || !mcpOwnerEmail || email !== mcpOwnerEmail) return undefined;
+  const fd = openSync(mcpTokenFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.uid !== process.getuid() || (stat.mode & 0o077) || stat.size > 1024) {
+      throw new Error("VKS MCP 凭据文件权限无效");
+    }
+    const value = "Bearer " + readFileSync(fd, "utf8").trim();
+    if (!bearer.test(value)) throw new Error("VKS MCP 凭据格式无效");
+    return value;
+  } finally {
+    closeSync(fd);
+  }
+}
 
 function fail(response, status, message) {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
@@ -77,18 +101,28 @@ createServer((request, response) => {
   }
   const reading = request.method === "GET" || request.method === "HEAD";
   const api = isStudioApi(route.pathname, request.method);
-  if (!api && !(reading && isStudioAsset(route.pathname))) {
+  const mcp = request.method === "POST" && route.pathname === siteMcpPath;
+  if (!mcp && !api && !(reading && isStudioAsset(route.pathname))) {
     return fail(response, 404, "未找到此页面或接口");
   }
 
   const headers = { Host: new URL(localOrigin).host };
-  for (const name of forwarded) {
+  for (const name of mcp ? ["accept", "content-length", "content-type", "mcp-protocol-version"] : forwarded) {
     if (request.headers[name] != null) headers[name] = request.headers[name];
+  }
+  if (api) headers["X-VKS-Studio-Proxy"] = "sites";
+  if (mcp) {
+    try {
+      const authorization = siteMcpAuthorization(request);
+      if (authorization) headers.Authorization = authorization;
+    } catch {
+      return fail(response, 503, "Mac 上的 Sites MCP 凭据不可用");
+    }
   }
   if (!reading) headers.Origin = localOrigin;
   if (!api) delete headers.cookie;
   const upstream = requestLocal(
-    new URL(route.pathname + route.search, localOrigin),
+    new URL(mcp ? internalMcpPath : route.pathname + route.search, localOrigin),
     { method: request.method, headers },
     (result) => {
       const outgoing = {};
@@ -134,6 +168,6 @@ createServer((request, response) => {
     if (!response.writableEnded) upstream.destroy();
   });
   request.pipe(upstream);
-}).listen(gatewayPort, "127.0.0.1", () => {
-  console.log("VKS Sites Mac gateway · http://127.0.0.1:" + gatewayPort);
+}).listen(gatewayPort, "127.0.0.1", function () {
+  console.log("VKS Sites Mac gateway · http://127.0.0.1:" + this.address().port);
 });

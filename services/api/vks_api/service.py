@@ -1,5 +1,5 @@
 from __future__ import annotations
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -1971,12 +1971,12 @@ class Service:
         self._check_snapshot_access(s, actor, release.project_id, manifest)
         return dict(self.release_dto(release), manifest=manifest)
 
-    def save_snapshot(self, actor, pid, payload, key):
+    def save_snapshot(self, actor, pid, payload, key, *, session=None):
         """Save the current knowledge selection as an immutable version."""
         from .document_references import freeze_snapshot
         from .prototype_read import validate_snapshot_prototypes
 
-        with self.db() as s:
+        with nullcontext(session) if session is not None else self.db() as s:
             project = self.require(s, actor, pid, "knowledge:edit")
             s.refresh(project, with_for_update=True)
             analysis = s.scalar(select(Analysis).where(Analysis.id == payload["analysis_set_id"]).with_for_update())
@@ -2020,6 +2020,9 @@ class Service:
             return self.idem(s, actor, pid, "snapshot.save", key, payload, save)
 
     def export(self, actor, pid, payload, key):
+        # Keep existing idempotency fingerprints when the optional field is omitted.
+        if payload.get("include_linked_graphs") is False:
+            payload = {field: value for field, value in payload.items() if field != "include_linked_graphs"}
         with self.db() as s:
             self.require(s, actor, pid, "knowledge:export")
             r = s.get(Release, payload["release_id"])
@@ -2029,6 +2032,8 @@ class Service:
                 raise DomainError("VKS_INVALID_INPUT", "不支持的导出格式")
             if payload.get("document_mode", "project") not in {"project", "original"}:
                 raise DomainError("VKS_INVALID_INPUT", "不支持的文档导出方式")
+            if payload.get("include_linked_graphs") and payload["format"] != "readonly_html":
+                raise DomainError("VKS_INVALID_INPUT", "关联图谱仅支持单文件 HTML 成品库")
             if payload.get("local_vectors") and payload["format"] != "readonly_html":
                 raise DomainError("VKS_INVALID_INPUT", "本地向量仅支持单文件 HTML 成品库")
             if payload.get("include_source"):

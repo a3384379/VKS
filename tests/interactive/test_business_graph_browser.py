@@ -1,0 +1,841 @@
+"""Click through the versioned business graph using an isolated real Studio."""
+
+import re
+from io import BytesIO
+from urllib.parse import parse_qs, urlencode, urlsplit
+from zipfile import ZipFile
+
+from playwright.sync_api import expect, sync_playwright
+from vks_api.business_graph_contracts import BusinessGraphInput
+from vks_api.business_graph_generation import StoredGraphProposal, generated_graph_path
+from vks_api.interactive import InteractiveKnowledgeService
+from vks_api.models import Revision, uid
+from vks_api.prototype_previews import PrototypePreviews
+
+from packages.private_files import write_private_file
+from tests.interactive import test_materials
+from tests.interactive.test_native_documents_browser import native_studio
+from tests.ui.test_frontend_browser import chromium_path
+
+materials = test_materials.materials
+
+
+def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_path, monkeypatch):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    title = (
+        '<title>试点菜单</title><main><h1>试点菜单</h1>'
+        '<button onclick="detail.showModal()">打开收款弹窗</button>'
+        '<dialog id="detail" aria-label="收款弹窗"><button onclick="detail.close()">关闭弹窗</button></dialog></main>'
+    )
+    archive = BytesIO()
+    with ZipFile(archive, "w") as bundle:
+        bundle.writestr("index.html", title)
+        bundle.writestr("detail.html", "<title>收款详情</title><h1>收款详情</h1>")
+        bundle.writestr("another.html", "<title>另一菜单</title><h1>另一菜单</h1>")
+    menu = test_materials.stage(
+        service, owner, manager, pid, aid, "prototype", archive.getvalue(), name="菜单包", filename="site.zip",
+    )
+    other = test_materials.stage(
+        service, owner, manager, pid, aid, "prototype", title + "<p>另一原型</p>", name="同名页面"
+    )
+    doc = test_materials.stage(
+        service, owner, manager, pid, aid, "documents",
+        "# 测试业务手册\n\n" + "阅读定位之前的段落。\n\n" * 90 + "## 原单核对\n\n按原本次订单核对处理结果。",
+    )
+    test_materials.activate(service, owner, manager, pid, aid, [menu, other, doc])
+    reader = InteractiveKnowledgeService(service)
+    published = manager.checkpoint(owner, pid, aid, "试点图谱版", uid())
+    release_id = published["id"]
+    catalog = reader.catalog(owner, pid, release_id=release_id)
+    document_id = catalog["documents"][0]["revision_id"]
+    section_id = next(s["revision_id"] for s in reader.document(owner, pid, document_id, release_id=release_id)["sections"]
+                      if s["name"] == "原单核对")
+    preview = PrototypePreviews(service)
+    with reader.reader.reading.db() as db:
+        _, release, choices, _ = reader.reader.scope(db, owner, pid, None, release_id)
+        pages = {(row.package["id"], row.page["route"]): row for row in preview._html_pages(db, owner, pid, choices)}
+        exact = pages[menu["artifact_id"], "/index.html"]
+        detail = pages[menu["artifact_id"], "/detail.html"]
+        unpopulated = pages[menu["artifact_id"], "/another.html"]
+        same_name = pages[other["artifact_id"], "/"]
+        manifest_hash = release.manifest_sha256
+        section_hash = db.get(Revision, section_id).content_sha256
+
+    long_step = "查原订单，按渠道流水核对原交易与逐明细缴费记录"
+    long_condition = "提交后断网、关闭窗口或暂时无法查询处理结果时回查原记录"
+    graph = {
+        "schema_version": 1, "project_id": pid, "release_id": release_id, "manifest_sha256": manifest_hash,
+        "graph_key": "browser-pilot", "title": "测试菜单关联图谱", "default_scenario_key": "first",
+        "evidence_keys": ["handbook"],
+        "menu": {"kind": "menu", "label": "试点菜单", "package_key": exact.package["package_key"],
+                 "page_ref": exact.page["page_ref"]},
+        "modules": [{"key": "desk", "kind": "menu", "label": "试点菜单", "prototype_refs": [
+            {"label": "打开详情原型", "package_key": detail.package["package_key"], "page_ref": detail.page["page_ref"]}
+        ]}],
+        "scenarios": [
+            {"key": "first", "label": "初始场景", "applicability": "适用于合成测试",
+             "start_step": "initial", "main_path": ["initial"], "step_keys": ["initial"],
+             "terminal_steps": ["initial"], "transition_keys": [], "evidence_keys": ["handbook"]},
+            {"key": "second", "label": "批量提交", "applicability": "适用于合成测试",
+             "start_step": "check", "main_path": ["check", "initial"], "step_keys": ["check", "initial", "pending"],
+             "terminal_steps": ["initial", "pending"], "transition_keys": ["checked", "check-unclear"],
+             "evidence_keys": ["handbook"]},
+        ],
+        "steps": [
+            {"key": key, "module_key": "desk", "label": label, "action": "以原单为据核对结果",
+             "evidence_keys": ["handbook"]}
+            for key, label in (("initial", "办理收款"), ("check", long_step), ("pending", "收款待确认"))
+        ],
+        "transitions": [
+            {"key": "checked", "from_step": "check", "to_step": "initial", "kind": "conditional",
+             "condition": "核对完成", "outcome": "恢复办理收款", "evidence_keys": ["handbook"]},
+            {"key": "check-unclear", "from_step": "check", "to_step": "pending", "kind": "conditional",
+             "condition": long_condition, "outcome": "回查原订单", "evidence_keys": ["handbook"]},
+        ],
+        "data_objects": [{"key": "order", "label": "原订单", "evidence_keys": ["handbook"]}],
+        "effects": [{"key": "read-order", "step_key": "pending", "object_key": "order", "operation": "read",
+                     "timing": "回查时", "condition": "结果未知", "before": "待确认",
+                     "after": "读取原订单状态", "evidence_keys": ["handbook"]}],
+        "gaps": [{
+            "target_key": "check", "question": "退款时如何核对原单？",
+            "missing_evidence": "缺少已归档的退款规则。", "evidence_keys": ["handbook"],
+        }],
+        "evidence": [{"key": "handbook", "claim": "读原单规则", "document_revision_id": document_id,
+                      "section_revision_id": section_id, "content_sha256": section_hash}],
+    }
+    graph_dir = service.data_dir / "business-graphs"
+    graph_dir.mkdir(mode=0o700)
+    write_private_file(graph_dir / f"{release_id}.json", BusinessGraphInput.model_validate(graph).model_dump_json().encode())
+    from vks_api.business_graph_contracts import WorkspaceGraphMenus
+
+    projects_dir = graph_dir / "projects"
+    projects_dir.mkdir(mode=0o700)
+    registrations = WorkspaceGraphMenus.model_validate({
+        "schema_version": 1, "project_id": pid, "menus": [
+            {"graph_key": "browser-pilot", "menu": graph["menu"], "source_release_id": release_id},
+            {"graph_key": "another-menu", "menu": {"kind": "menu", "label": "另一菜单",
+             "package_key": unpopulated.package["package_key"], "page_ref": unpopulated.page["page_ref"]}},
+        ],
+    })
+    write_private_file(projects_dir / f"{pid}.json", registrations.model_dump_json().encode())
+
+    next_release = manager.checkpoint(owner, pid, aid, "后续图谱版", uid())
+    new_release_id = next_release["id"]
+    generated_graph = BusinessGraphInput.model_validate({
+        **graph, "release_id": new_release_id, "manifest_sha256": next_release["manifest_sha256"],
+    })
+    generated_record = StoredGraphProposal(
+        preview_id=uid(), created_by=owner.id, analysis_set_id=aid, graph=generated_graph,
+        inputs=generated_graph.evidence, input_fingerprint="0" * 64, existing_version="0" * 64,
+    )
+    generation_reads = []
+    generated = []
+    replacements = []
+
+    def generation_response(route):
+        method = route.request.method
+        if method == "GET":
+            query = parse_qs(urlsplit(route.request.url).query)
+            generation_reads.append(query)
+            candidate = next_release if "analysis_set_id" in query else published
+            status = {"can_generate": True, "release_id": candidate["id"],
+                      "release_no": candidate["release_no"], "has_existing_graph": True}
+            route.fulfill(json={"data": status})
+            return
+        body = route.request.post_data_json
+        candidate = next_release if "analysis_set_id" in body else published
+        if urlsplit(route.request.url).path.endswith("/confirm"):
+            replacements.append(body)
+            if candidate == next_release:
+                path = generated_graph_path(graph_dir, new_release_id, generated_graph.graph_key)
+                path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+                write_private_file(path, generated_record.model_dump_json().encode())
+            route.fulfill(json={"data": {"graph_key": "browser-pilot",
+                                        "release_id": candidate["id"], "release_no": candidate["release_no"]}})
+            return
+        generated.append(body)
+        if body["instruction"] == "资料不足":
+            route.fulfill(status=422, json={"error": {"message": "现有章节不足以生成图谱"}})
+            return
+        initial = graph["steps"][0]
+        route.fulfill(json={"data": {
+            "preview_id": "preview-1", "title": "批量校验预览",
+            "release_id": candidate["id"], "release_no": candidate["release_no"],
+            "scenarios": [{"key": "first", "label": "初始场景", "main_path": [initial["label"]]}],
+            "detail": [{
+                "key": "first", "label": "初始场景", "applicability": "测试当前材料",
+                "main_path": [initial["key"]], "steps": [initial], "modules": graph["modules"],
+                "transitions": [], "data_objects": [], "effects": [], "evidence": [],
+            }],
+            "step_count": 1,
+            "gaps": [{"question": "退款条件？", "missing_evidence": "缺少已核验的退款规则"}],
+            "has_existing_graph": True,
+        }})
+
+    def location(url, target, *, saved=False):
+        scope = {"release": release_id} if saved else {"analysis": aid}
+        return url + "/#" + urlencode({
+            "project": pid, **scope, "view": "prototype",
+            "package": target.package["package_key"], "page_ref": target.page["page_ref"],
+        })
+
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chromium_path(p))
+        page = browser.new_page(viewport={"width": 1330, "height": 840})
+        page.route("**/business-graphs/browser-pilot/generation*", generation_response)
+        page.route("**/business-graphs/browser-pilot/generation/confirm", generation_response)
+        page.add_init_script("localStorage.setItem('vks.studio.auto-associate','off')")
+        page_errors = []
+        page.on("pageerror", lambda error: page_errors.append(str(error)))
+        try:
+            page.goto(location(url, exact))
+            page.get_by_label("密码", exact=True).fill("owner")
+            page.get_by_role("button", name="打开交互工作台", exact=True).click()
+            entry = page.get_by_role("button", name="关联图谱", exact=True)
+            expect(entry).to_be_visible()
+            expect(page.locator("header.topbar")).to_contain_text("当前资料")
+            top_directory = page.get_by_role("button", name="关联图谱目录", exact=True)
+            graph_directory = page.get_by_role("region", name="关联图谱目录", exact=True)
+            module_list = page.get_by_role("complementary", name="图谱模块", exact=True)
+            module_search = module_list.get_by_role("searchbox", name="搜索图谱模块", exact=True)
+            pilot_module = module_list.get_by_role("button", name=re.compile("试点菜单"))
+            pending_module = module_list.get_by_role("button", name=re.compile("另一菜单"))
+            prototype_location = parse_qs(urlsplit(page.url).fragment)
+            with page.expect_response(lambda response: "/gaps/overview?" in response.url) as directory_read:
+                top_directory.click()
+            assert parse_qs(urlsplit(directory_read.value.url).query) == {"analysis_set_id": [aid]}
+            expect(pilot_module).to_have_attribute("aria-current", "page")
+            expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
+            assert module_list.bounding_box()["width"] >= 235
+            opened = parse_qs(urlsplit(page.url).fragment)
+            assert opened["view"] == ["business-graph"] and opened["graph"] == ["browser-pilot"]
+            assert opened["release"] == [release_id] and "analysis" not in opened
+
+            # Hold the real graph requests so a short response cannot hide a page reset.
+            modules = module_list.get_by_role("list", name="可选图谱模块", exact=True)
+            module_search.fill("菜单")
+            scroll = modules.evaluate("""list => {
+                list.style.maxHeight = "60px";
+                list.scrollTop = list.scrollHeight;
+                return list.scrollTop;
+            }""")
+            assert scroll > 0
+            shell = [
+                "header.topbar", ".business-graph-workspace", ".business-graph-switcher",
+                ".business-graph-switcher input", ".business-graph-switcher ul",
+                ".business-graph", ".business-graph-frame",
+            ]
+            scene_shell = [
+                ".business-graph-layout", ".business-graph-content", ".business-graph-details",
+                ".business-graph-scenarios", ".business-graph-tabs",
+            ]
+            layout = page.locator(".business-graph-layout")
+            graph_loading = layout.get_by_role("status")
+            graph_canvas = page.get_by_role("region", name="业务流程节点画布", exact=True)
+            scene_controls = page.get_by_role("group", name="业务场景", exact=True)
+            first_scene = scene_controls.get_by_role("button", name="初始场景", exact=True)
+            second_scene = scene_controls.get_by_role("button", name="批量提交", exact=True)
+            expect(graph_canvas.get_by_text("办理收款", exact=True)).to_be_visible()
+            expect(page.get_by_role("button", name="AI 生成图谱", exact=True)).to_be_visible()
+            layout_height = layout.bounding_box()["height"]
+            page.evaluate("""selectors => {
+                window.vksGraphShell = Object.fromEntries(
+                    selectors.map(selector => [selector, document.querySelector(selector)])
+                );
+            }""", shell + scene_shell)
+
+            def assert_shell_preserved(selectors):
+                replaced = page.evaluate("""selectors => selectors.filter(selector =>
+                    !window.vksGraphShell?.[selector] ||
+                    window.vksGraphShell[selector] !== document.querySelector(selector)
+                )""", selectors)
+                assert not replaced, f"Remounted graph regions: {replaced}"
+                expect(module_search).to_have_value("菜单")
+                assert modules.evaluate("list => list.scrollTop") == scroll
+
+            graph_reads = []
+
+            def remember_graph_read(request):
+                prefix = f"/api/v3/projects/{pid}/business-graphs/"
+                path = urlsplit(request.url).path
+                if request.method == "GET" and path.startswith(prefix):
+                    graph_reads.append(path.removeprefix(prefix))
+
+            page.on("request", remember_graph_read)
+            held = []
+            second_scene_path = "**/business-graphs/browser-pilot/scenarios/second?*"
+            page.route(second_scene_path, lambda route: held.append(route))
+            try:
+                with page.expect_request(second_scene_path):
+                    second_scene.click()
+                expect(second_scene).to_have_attribute("aria-pressed", "true")
+                expect(graph_loading).to_contain_text("正在读取业务场景…")
+                expect(graph_canvas).to_have_count(0)
+                assert_shell_preserved(shell + scene_shell)
+                assert layout.bounding_box()["height"] >= layout_height - 1
+                assert graph_reads == ["browser-pilot/scenarios/second"]
+            finally:
+                for held_route in held:
+                    held_route.continue_()
+                held.clear()
+                page.unroute(second_scene_path)
+            expect(graph_canvas.get_by_text(long_step, exact=True)).to_be_visible()
+            assert_shell_preserved(shell + scene_shell)
+            layout_height = layout.bounding_box()["height"]
+
+            pending_graph_path = "**/business-graphs/another-menu?*"
+            page.route(pending_graph_path, lambda route: held.append(route))
+            graph_reads.clear()
+            try:
+                with page.expect_request(pending_graph_path):
+                    pending_module.click()
+                expect(pending_module).to_have_attribute("aria-current", "page")
+                expect(graph_loading).to_contain_text("正在读取关联图谱…")
+                expect(graph_canvas).to_have_count(0)
+                assert_shell_preserved(shell + scene_shell)
+                assert layout.bounding_box()["height"] >= layout_height - 1
+                assert "gaps/overview" not in graph_reads
+            finally:
+                for held_route in held:
+                    held_route.continue_()
+                page.unroute(pending_graph_path)
+            expect(page.get_by_role("heading", name="另一菜单", exact=True)).to_be_visible()
+            expect(graph_canvas).to_have_count(0)
+            assert_shell_preserved(shell)
+            assert "gaps/overview" not in graph_reads
+            page.remove_listener("request", remember_graph_read)
+
+            page.go_back()
+            expect(first_scene).to_have_attribute("aria-pressed", "true")
+            expect(graph_canvas.get_by_text("办理收款", exact=True)).to_be_visible()
+            page.go_forward()
+            expect(pending_module).to_have_attribute("aria-current", "page")
+            expect(page.get_by_role("heading", name="另一菜单", exact=True)).to_be_visible()
+            page.go_back()
+            expect(first_scene).to_have_attribute("aria-pressed", "true")
+            page.go_back()
+            expect(entry).to_be_visible()
+            assert parse_qs(urlsplit(page.url).fragment) == prototype_location
+            top_directory.click()
+            page.get_by_role("button", name="返回图谱目录", exact=True).click()
+            directory_location = {"project": [pid], "analysis": [aid], "view": ["business-graphs"]}
+            assert parse_qs(urlsplit(page.url).fragment) == directory_location
+            directory_search = graph_directory.get_by_role("searchbox", name="搜索关联图谱", exact=True)
+            directory_search.fill("批量提交")
+            expect(graph_directory.get_by_role("button", name="打开另一菜单图谱入口", exact=True)).to_have_count(0)
+            graph_directory.get_by_role("button", name="查看试点菜单图谱", exact=True).click()
+            expect(top_directory).to_have_attribute("aria-current", "page")
+            searched_location = parse_qs(urlsplit(page.url).fragment)
+            assert searched_location["release"] == [release_id] and searched_location["scenario"] == ["second"]
+            expect(pilot_module).to_have_attribute("aria-current", "page")
+            module_search.fill("另一菜单")
+            expect(pilot_module).to_have_count(0)
+            pending_module.click()
+            expect(page.get_by_role("heading", name="另一菜单", exact=True)).to_be_visible()
+            expect(pending_module).to_have_attribute("aria-current", "page")
+            switched_location = parse_qs(urlsplit(page.url).fragment)
+            assert switched_location["analysis"] == [aid] and switched_location["graph"] == ["another-menu"]
+            assert {"release", "scenario", "step", "edge"}.isdisjoint(switched_location)
+            page.get_by_role("button", name="返回图谱目录", exact=True).click()
+            expect(graph_directory.get_by_role("heading", name="关联图谱", exact=True)).to_be_visible()
+            assert parse_qs(urlsplit(page.url).fragment) == directory_location
+            expect(directory_search).to_have_value("批量提交")
+            graph_directory.get_by_role("button", name="查看试点菜单图谱", exact=True).click()
+            expect(page.get_by_role("button", name="返回图谱目录", exact=True)).to_be_visible()
+            scenario_picker = page.get_by_role("group", name="业务场景")
+            scenario_picker.get_by_role("button", name="初始场景", exact=True).click()
+            pending_module.click()
+            expect(page.get_by_role("heading", name="另一菜单", exact=True)).to_be_visible()
+            page.go_back()
+            expect(scenario_picker.get_by_role("button", name="批量提交", exact=True)).to_have_attribute("aria-pressed", "true")
+            expect(page.get_by_role("button", name="返回图谱目录", exact=True)).to_be_visible()
+            page.go_back()
+            expect(directory_search).to_have_value("批量提交")
+            graph_directory.get_by_role("button", name="图谱资料缺口", exact=True).click()
+            page.get_by_role("dialog", name="图谱资料缺口", exact=True).get_by_role(
+                "button", name=f"查看批量提交 · {long_step}", exact=True,
+            ).click()
+            expect(page.get_by_role("button", name="返回图谱目录", exact=True)).to_be_visible()
+            gap_directory_location = parse_qs(urlsplit(page.url).fragment)
+            assert gap_directory_location["release"] == [release_id] and gap_directory_location["step"] == ["check"]
+            top_directory.click()
+            expect(graph_directory.get_by_role("heading", name="关联图谱", exact=True)).to_be_visible()
+            assert parse_qs(urlsplit(page.url).fragment) == directory_location
+            expect(directory_search).to_have_value("批量提交")
+            graph_directory.get_by_role("button", name="查看试点菜单图谱", exact=True).click()
+            expect(page.get_by_role("button", name="返回图谱目录", exact=True)).to_be_visible()
+            page.get_by_role("button", name="资料管理", exact=True).click()
+            expect(page.get_by_role("heading", name="资料包", exact=True)).to_be_visible()
+            assert parse_qs(urlsplit(page.url).fragment) == {"project": [pid], "analysis": [aid], "view": ["materials"]}
+            page.goto(location(url, exact))
+            expect(entry).to_be_visible()
+            expect(page.get_by_role("button", name="图谱资料缺口", exact=True)).to_have_count(0)
+            prototype = page.frame_locator('iframe[title="原 HTML 原型"]').frame_locator("#material").frame_locator("#actualPage")
+            prototype.get_by_role("button", name="打开收款弹窗").click()
+            expect(prototype.get_by_role("dialog", name="收款弹窗")).to_be_visible()
+            expect(entry).to_have_count(0)
+            prototype.get_by_role("button", name="关闭弹窗").click()
+            expect(entry).to_be_visible()
+            entry.click()
+            expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
+            more = page.locator(".business-graph-more > summary")
+            expect(page.get_by_role("button", name="复制链接", exact=True)).to_have_count(0)
+            gap_button = page.get_by_role("button", name="图谱资料缺口", exact=True)
+            gap_dialog = page.get_by_role("dialog", name="图谱资料缺口", exact=True)
+            with page.expect_response(lambda response: "/gaps/overview?" in response.url) as current_gaps:
+                more.click()
+                gap_button.click()
+            assert parse_qs(urlsplit(current_gaps.value.url).query) == {"analysis_set_id": [aid]}
+            expect(gap_dialog.get_by_text("2 个模块 · 1 张图谱", exact=True)).to_be_visible()
+            expect(gap_dialog.get_by_text("1 处资料缺口", exact=True)).to_be_visible()
+            gap_dialog.get_by_role("button", name="打开另一菜单图谱入口", exact=True).click()
+            expect(page.get_by_role("status").filter(has_text="该模块暂无可查看的图谱资料")).to_be_visible()
+            assert parse_qs(urlsplit(page.url).fragment)["analysis"] == [aid]
+            page.get_by_role("button", name="返回来源图谱", exact=True).click()
+            expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
+            assert parse_qs(urlsplit(page.url).fragment)["release"] == [release_id]
+            more.click()
+            gap_button.click()
+            expect(gap_dialog.get_by_role("textbox", name="全部补齐提示词", exact=True)).to_have_count(0)
+            gap_dialog.get_by_role("searchbox", name="搜索图谱资料缺口", exact=True).fill("退款")
+            gap_dialog.get_by_role("combobox", name="筛选模块状态", exact=True).select_option("gaps")
+            expect(gap_dialog.get_by_text("当前显示 1 个模块 · 1 处缺口", exact=True)).to_be_visible()
+            expect(gap_dialog.get_by_role("heading", name="另一菜单", exact=True)).to_have_count(0)
+            gap_dialog.get_by_text("查看补齐提示词", exact=True).click()
+            assert "另一菜单" in gap_dialog.get_by_role("textbox", name="全部补齐提示词", exact=True).input_value()
+            gap_dialog.get_by_role("button", name=f"查看批量提交 · {long_step}", exact=True).click()
+            expect(gap_dialog).to_have_count(0)
+            gap_hash = parse_qs(urlsplit(page.url).fragment)
+            assert gap_hash["scenario"] == ["second"] and gap_hash["step"] == ["check"]
+            expect(pilot_module).to_contain_text(published["release_no"])
+            generation_button = page.get_by_role("button", name="AI 生成图谱", exact=True)
+            dialog = page.get_by_role("dialog", name="AI 图谱生成", exact=True)
+            generation_button.click()
+            expect(dialog.get_by_text(
+                f"生成依据 {next_release['release_no']} · 当前查看 {published['release_no']}", exact=True,
+            )).to_be_visible()
+            assert generation_reads[-1] == {"analysis_set_id": [aid]}
+            direction = dialog.get_by_role("textbox", name="生成方向（可选）", exact=True)
+            direction.fill("资料不足")
+            dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
+            expect(dialog.get_by_role("alert")).to_have_text("现有章节不足以生成图谱")
+            expect(dialog.get_by_role("button", name="替换图谱", exact=True)).to_have_count(0)
+            direction.fill("核对退款条件")
+            dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
+            expect(dialog.get_by_role("region", name="图谱预览", exact=True)).to_contain_text("缺少已核验的退款规则")
+            expect(dialog.get_by_role("button", name="替换图谱", exact=True)).to_be_disabled()
+            page.set_viewport_size({"width": 390, "height": 720})
+            assert dialog.evaluate("""dialog => {
+                const { left, right, height } = dialog.getBoundingClientRect();
+                return left >= 0 && right <= innerWidth && height <= innerHeight &&
+                    dialog.scrollWidth <= dialog.clientWidth &&
+                    dialog.querySelector('header h2').scrollWidth <= dialog.querySelector('header h2').clientWidth;
+            }""")
+            dialog.get_by_role("button", name="关闭", exact=True).click()
+            page.set_viewport_size({"width": 1330, "height": 840})
+            assert not replacements
+            expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
+            generation_button.click()
+            dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
+            dialog.get_by_role("checkbox", name="确认替换此版本的已有图谱", exact=True).check()
+            dialog.get_by_role("button", name="替换图谱", exact=True).click()
+            expect(dialog).to_have_count(0)
+            assert replacements == [{"analysis_set_id": aid, "preview_id": "preview-1", "replace_existing": True}]
+            assert generated[1] == {"analysis_set_id": aid, "instruction": "核对退款条件"}
+            expect(pilot_module).to_contain_text(next_release["release_no"])
+            scenarios = page.get_by_role("group", name="业务场景")
+            other_scenario = scenarios.get_by_role("button", name="初始场景", exact=True)
+            scan_scenario = scenarios.get_by_role("button", name="批量提交", exact=True)
+            scan_scenario.click()
+            expect(scan_scenario).to_have_attribute("aria-pressed", "true")
+            expect(other_scenario).to_have_attribute("aria-pressed", "false")
+            details = page.get_by_role("complementary", name="选中项详情")
+            canvas = page.get_by_role("region", name="业务流程节点画布", exact=True)
+            all_nodes_fit = """() => {
+                const pane = document.querySelector('.business-graph-canvas-pane');
+                const nodes = pane?.querySelectorAll('.business-graph-canvas-node');
+                if (!nodes?.length) return false;
+                const bounds = pane.getBoundingClientRect();
+                return [...nodes].every(node => {
+                    const box = node.getBoundingClientRect();
+                    return box.width > 0 && box.left >= bounds.left + 2 && box.top >= bounds.top + 2 &&
+                        box.right <= bounds.right - 2 && box.bottom <= bounds.bottom - 2;
+                });
+            }"""
+            branch = canvas.locator('[data-node-id="step:pending"]')
+            expect(branch).to_be_visible()
+            page.wait_for_function(all_nodes_fit)
+            long_node = canvas.locator('[data-node-id="step:check"]')
+            expect(long_node.locator("strong")).to_have_text(long_step)
+            assert long_node.evaluate("""node => {
+                const title = node.querySelector('strong');
+                return title.scrollWidth <= title.clientWidth + 1 &&
+                    title.getBoundingClientRect().bottom <= node.getBoundingClientRect().bottom &&
+                    node.scrollHeight <= node.clientHeight + 1;
+            }""")
+            caption = canvas.locator(".business-graph-canvas-edge-label").filter(has_text=long_condition)
+            expect(caption).to_be_visible()
+            assert caption.evaluate("""button => {
+                const label = button.getBoundingClientRect();
+                const canvas = button.closest('.business-graph-canvas-pane');
+                const pane = canvas.getBoundingClientRect();
+                if (label.left < pane.left || label.top < pane.top || label.right > pane.right || label.bottom > pane.bottom)
+                    return false;
+                return [...canvas.querySelectorAll('.business-graph-canvas-node')].every(node => {
+                    const box = node.getBoundingClientRect();
+                    return label.right <= box.left || label.left >= box.right ||
+                        label.bottom <= box.top || label.top >= box.bottom;
+                });
+            }""")
+            viewport = canvas.locator(".react-flow__viewport")
+            original_transform = viewport.evaluate("element => element.style.transform")
+            branch.click()
+            expect(branch).to_have_attribute("aria-pressed", "true")
+            expect(details.get_by_role("heading", name="收款待确认", exact=True)).to_be_visible()
+            assert viewport.evaluate("element => element.style.transform") == original_transform
+            pane = canvas.locator(".business-graph-canvas-pane")
+            box = pane.bounding_box()
+            assert box is not None
+            cursor = [box["x"] + box["width"] * 0.4, box["y"] + box["height"] * 0.45]
+            wheel_view = """([x, y]) => {
+                const view = document.querySelector('.react-flow__viewport');
+                const scale = new DOMMatrixReadOnly(getComputedStyle(view).transform).a;
+                const bounds = view.getBoundingClientRect();
+                return {
+                    zoom: scale,
+                    x: (x - bounds.left) / scale,
+                    y: (y - bounds.top) / scale,
+                    scroll: [window.scrollY, view.closest('.business-graph').scrollTop],
+                };
+            }"""
+            selected_url = page.url
+            page.mouse.move(*cursor)
+            before_wheel = page.evaluate(wheel_view, cursor)
+            page.mouse.wheel(0, -120)
+            page.wait_for_function(
+                "zoom => new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.react-flow__viewport')).transform).a > zoom",
+                arg=before_wheel["zoom"],
+                timeout=5000,
+            )
+            zoomed_in = page.evaluate(wheel_view, cursor)
+            page.mouse.wheel(0, 120)
+            page.wait_for_function(
+                "zoom => new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.react-flow__viewport')).transform).a < zoom",
+                arg=zoomed_in["zoom"],
+                timeout=5000,
+            )
+            zoomed_out = page.evaluate(wheel_view, cursor)
+            for position in (zoomed_in, zoomed_out):
+                assert abs(position["x"] - before_wheel["x"]) < 1
+                assert abs(position["y"] - before_wheel["y"]) < 1
+                assert position["scroll"] == before_wheel["scroll"]
+            assert abs(zoomed_out["zoom"] - before_wheel["zoom"]) < 0.01
+            page.mouse.wheel(0, 120)
+            page.wait_for_function(
+                "zoom => new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.react-flow__viewport')).transform).a < zoom",
+                arg=before_wheel["zoom"] * 0.95,
+                timeout=5000,
+            )
+            for _ in range(3):
+                page.mouse.wheel(0, 1200)
+            next_frame = "() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))"
+            page.evaluate(next_frame)
+            clamped = page.evaluate(wheel_view, cursor)
+            assert before_wheel["zoom"] * 0.50 <= clamped["zoom"] < before_wheel["zoom"] * 0.75
+            page.mouse.wheel(0, 1200)
+            page.evaluate(next_frame)
+            assert abs(page.evaluate(wheel_view, cursor)["zoom"] - clamped["zoom"]) < 0.01
+            assert clamped["scroll"] == before_wheel["scroll"]
+            for _ in range(3):
+                page.mouse.wheel(0, -1200)
+            page.wait_for_function(
+                "zoom => new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.react-flow__viewport')).transform).a > zoom",
+                arg=clamped["zoom"],
+            )
+            assert page.evaluate(wheel_view, cursor)["zoom"] <= 1.81
+            canvas.get_by_role("button", name="显示完整画布", exact=True).click()
+            page.wait_for_function(all_nodes_fit)
+            assert abs(page.evaluate(wheel_view, cursor)["zoom"] - before_wheel["zoom"]) < 0.01
+            assert page.url == selected_url
+            expect(branch).to_have_attribute("aria-pressed", "true")
+            expect(details.get_by_role("heading", name="收款待确认", exact=True)).to_be_visible()
+            flow_tab = page.get_by_role("button", name="业务流程", exact=True)
+            impact_tab = page.get_by_role("button", name="影响范围", exact=True)
+            effect_node = canvas.locator('[data-node-id="effect:read-order"]')
+            expect(page.get_by_role("button", name="数据与下游影响", exact=True)).to_have_count(0)
+            expect(effect_node).to_have_count(0)
+            flow_transform = viewport.evaluate("element => element.style.transform")
+            impact_tab.click()
+            expect(impact_tab).to_have_attribute("aria-current", "page")
+            expect(effect_node).to_be_visible()
+            expect(page.locator(".business-graph-impact")).to_have_count(0)
+            page.wait_for_function(all_nodes_fit)
+            overview_transform = viewport.evaluate("element => element.style.transform")
+            canvas.get_by_role("button", name="显示完整画布", exact=True).click()
+            page.wait_for_function(
+                "transform => document.querySelector('.react-flow__viewport').style.transform === transform",
+                arg=overview_transform,
+            )
+            effect_node.click()
+            expect(details.get_by_role("heading", name="原订单", exact=True)).to_be_visible()
+            expect(details).to_contain_text("读取原订单状态")
+            effect_route = parse_qs(urlsplit(page.url).fragment)
+            assert effect_route["effect"] == ["read-order"] and effect_route["panel"] == ["impact"]
+            before_export = viewport.evaluate("element => element.style.transform")
+            export_url = page.url
+            more.click()
+            with page.expect_download(timeout=10000) as export:
+                page.get_by_role("button", name="导出 PNG", exact=True).click()
+            image = export.value
+            assert image.suggested_filename.endswith(".png")
+            assert "测试菜单关联图谱" in image.suggested_filename and "批量提交" in image.suggested_filename
+            png = image.path().read_bytes()
+            assert png.startswith(b"\x89PNG\r\n\x1a\n") and png[12:16] == b"IHDR"
+            assert int.from_bytes(png[16:20], "big") > 200 and int.from_bytes(png[20:24], "big") > 100
+            assert viewport.evaluate("element => element.style.transform") == before_export
+            assert page.url == export_url
+            expect(details.get_by_role("heading", name="原订单", exact=True)).to_be_visible()
+
+            legacy_hash = urlencode({**effect_route, "panel": ["flow"]}, doseq=True)
+            page.evaluate("hash => { location.hash = hash; }", legacy_hash)
+            expect(page).to_have_url(re.compile(r"panel=flow"))
+            expect(impact_tab).to_have_attribute("aria-current", "page")
+            expect(effect_node).to_have_attribute("aria-pressed", "true")
+            page.go_back()
+            expect(page).to_have_url(export_url)
+            flow_tab.click()
+            expect(flow_tab).to_have_attribute("aria-current", "page")
+            expect(effect_node).to_have_count(0)
+            expect(details.get_by_role("heading", name="收款待确认", exact=True)).to_be_visible()
+            page.wait_for_function(
+                "transform => document.querySelector('.react-flow__viewport')?.style.transform === transform",
+                arg=flow_transform,
+            )
+            details.get_by_role("button", name="读取 原订单", exact=True).click()
+            expect(impact_tab).to_have_attribute("aria-current", "page")
+            expect(effect_node).to_have_attribute("aria-pressed", "true")
+            assert parse_qs(urlsplit(page.url).fragment)["panel"] == ["impact"]
+            flow_tab.click()
+            page.get_by_role("button", name="切换为列表", exact=True).click()
+            node = page.get_by_role("button", name=f"试点菜单 {long_step}", exact=True)
+            expect(node).to_be_visible()
+            assert node.evaluate("(node) => node.scrollWidth <= node.clientWidth")
+            documents = details.get_by_role("region", name="关联文档")
+            prototypes = details.get_by_role("region", name="关联原型")
+            edge = page.get_by_role("button", name="查看连线", exact=False)
+            for width in (1330, 390):
+                page.set_viewport_size({"width": width, "height": 840})
+                first_button = other_scenario.bounding_box()
+                second_button = scan_scenario.bounding_box()
+                for dimension in ("y", "width", "height"):
+                    assert first_button[dimension] == second_button[dimension]
+                assert edge.evaluate("""(edge, vertical) => {
+                    const source = edge.parentElement.previousElementSibling.lastElementChild.getBoundingClientRect();
+                    const target = edge.nextElementSibling.getBoundingClientRect();
+                    const control = edge.getBoundingClientRect();
+                    const icon = edge.querySelector('svg').getBoundingClientRect();
+                    const label = edge.querySelector('small').getBoundingClientRect();
+                    const before = vertical ? 'top' : 'left';
+                    const after = vertical ? 'bottom' : 'right';
+                    const midpoint = (source[after] + target[before]) / 2;
+                    return control[before] > source[after] && control[after] < target[before] &&
+                        [control, icon, label].every(rect =>
+                            Math.abs((rect[before] + rect[after]) / 2 - midpoint) <= 1
+                        );
+                }""", width == 390)
+            page.set_viewport_size({"width": 1330, "height": 840})
+            edge.click()
+            expect(edge).to_have_attribute("aria-pressed", "true")
+            expect(documents.get_by_role("button", name="原单核对", exact=False)).to_be_visible()
+            expect(prototypes).to_have_count(0)
+            expect(scenarios.get_by_role("button", name="收款待确认")).to_have_count(0)
+            main_path = page.get_by_role("list", name="主路径", exact=True)
+            expect(main_path.get_by_text("收款待确认", exact=True)).to_have_count(0)
+            branch_summary = page.locator(".business-graph-branches summary")
+            expect(branch_summary).to_contain_text("收款待确认")
+            branch_summary.click()
+            page.get_by_role("button", name="查看目标步骤 收款待确认", exact=True).click()
+            expect(details.get_by_role("heading", name="收款待确认", exact=True)).to_be_visible()
+            page.get_by_role("button", name="数据变化", exact=True).click()
+            expect(page.get_by_role("region", name="数据变化表")).to_contain_text("收款待确认 · 分支")
+            page.get_by_role("button", name="业务流程", exact=True).click()
+            node.click()
+            expect(details.get_by_role("region", name="此步骤的分支").get_by_role(
+                "button", name="收款待确认", exact=False,
+            )).to_be_visible()
+            expect(prototypes.get_by_role("button", name="打开详情原型", exact=True)).to_be_visible()
+            expect(documents.get_by_role("button")).to_have_count(1)
+            expect(prototypes.get_by_role("button")).to_have_count(1)
+            page.get_by_role("button", name="影响范围", exact=True).click()
+            graph_hash = parse_qs(urlsplit(page.url).fragment)
+            assert graph_hash["release"] == [new_release_id] and graph_hash["step"] == ["check"]
+            documents.get_by_role("button", name="原单核对", exact=False).click()
+            expect(page.locator("#section-" + section_id)).to_be_in_viewport()
+            expect(page.get_by_role("status").filter(has_text="已定位到指定章节")).to_be_visible()
+            assert page.locator("header.topbar").bounding_box()["y"] == 0
+            assert page.evaluate("window.scrollY") == 0
+            page.get_by_role("button", name="返回关联图谱", exact=True).click()
+            expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
+            assert parse_qs(urlsplit(page.url).fragment) == graph_hash
+            prototypes.get_by_role("button", name="打开详情原型", exact=True).click()
+            expect(prototype.get_by_role("heading", name="收款详情", exact=True)).to_be_visible()
+            expect(page.get_by_role("status").filter(has_text="已打开原型页面")).to_be_visible()
+            expect(entry).to_have_count(0)
+            page.get_by_role("button", name="返回关联图谱", exact=True).click()
+            expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
+            assert parse_qs(urlsplit(page.url).fragment) == graph_hash
+            page.get_by_role("button", name="返回试点菜单", exact=True).click()
+            expect(entry).to_be_visible(timeout=10000)
+            assert parse_qs(urlsplit(page.url).fragment)["analysis"] == [aid]
+            page.goto(location(url, unpopulated))
+            entry.click()
+            expect(page.get_by_role("status").filter(has_text="该模块暂无可查看的图谱资料")).to_be_visible()
+            page.goto(location(url, same_name))
+            expect(page.get_by_role("combobox", name="当前原型包")).to_have_value(same_name.package["package_key"])
+            expect(page.get_by_role("status").filter(has_text="已打开原型页面")).to_be_visible()
+            expect(entry).to_have_count(0)
+            page.goto(location(url, exact, saved=True))
+            expect(entry).to_be_visible()
+            saved_prototype_location = parse_qs(urlsplit(page.url).fragment)
+            with page.expect_response(lambda response: "/gaps/overview?" in response.url) as saved_first:
+                top_directory.click()
+            assert parse_qs(urlsplit(saved_first.value.url).query) == {"release_id": [release_id]}
+            expect(pilot_module).to_have_attribute("aria-current", "page")
+            expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
+            saved_opened = parse_qs(urlsplit(page.url).fragment)
+            assert saved_opened["view"] == ["business-graph"] and saved_opened["graph"] == ["browser-pilot"]
+            assert saved_opened["release"] == [release_id] and "analysis" not in saved_opened
+            page.go_back()
+            expect(entry).to_be_visible()
+            assert parse_qs(urlsplit(page.url).fragment) == saved_prototype_location
+            entry.click()
+            with page.expect_response(lambda response: "/gaps/overview?" in response.url) as saved_gaps:
+                more.click()
+                gap_button.click()
+            assert parse_qs(urlsplit(saved_gaps.value.url).query) == {"release_id": [release_id]}
+            gap_dialog.get_by_role("button", name="关闭图谱资料缺口", exact=True).click()
+            generation_button.click()
+            assert generation_reads[-1] == {"release_id": [release_id]}
+            dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
+            expect(dialog.get_by_role("region", name="图谱预览", exact=True)).to_be_visible()
+            assert generated[-1] == {"release_id": release_id, "instruction": ""}
+            dialog.get_by_role("button", name="关闭", exact=True).click()
+            with page.expect_response(lambda response: "/gaps/overview?" in response.url) as saved_directory:
+                top_directory.click()
+            assert parse_qs(urlsplit(saved_directory.value.url).query) == {"release_id": [release_id]}
+            saved_directory_location = {"project": [pid], "release": [release_id], "view": ["business-graphs"]}
+            assert parse_qs(urlsplit(page.url).fragment) == saved_directory_location
+            graph_directory.get_by_role("button", name="查看试点菜单图谱", exact=True).click()
+            expect(page.get_by_role("button", name="返回图谱目录", exact=True)).to_be_visible()
+            expect(generation_button).to_be_visible()
+            assert generation_reads[-1] == {"release_id": [release_id]}
+            page.get_by_role("button", name="返回图谱目录", exact=True).click()
+            expect(graph_directory.get_by_role("heading", name="关联图谱", exact=True)).to_be_visible()
+            assert parse_qs(urlsplit(page.url).fragment) == saved_directory_location
+            for width in (320, 390, 790):
+                page.set_viewport_size({"width": width, "height": 840})
+                assert page.evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth")
+            page.goto(url + "/?directory=saved#" + urlencode(saved_directory_location, doseq=True))
+            expect(graph_directory.get_by_role("button", name="查看试点菜单图谱", exact=True)).to_be_visible()
+            assert parse_qs(urlsplit(page.url).fragment) == saved_directory_location
+
+            page.set_viewport_size({"width": 1330, "height": 840})
+            page.goto(location(url, exact))
+            entry.click()
+            expect(pending_module).to_be_visible()
+            prototype_graph = parse_qs(urlsplit(page.url).fragment)
+            pending_module.click()
+            expect(page.get_by_role("heading", name="另一菜单", exact=True)).to_be_visible()
+            expect(page.get_by_role("button", name="返回图谱目录", exact=True)).to_be_visible()
+            page.go_back()
+            expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
+            expect(page.get_by_role("button", name="返回试点菜单", exact=True)).to_be_visible()
+            assert parse_qs(urlsplit(page.url).fragment) == prototype_graph
+
+            page.set_viewport_size({"width": 390, "height": 840})
+            direct_saved_graph = {
+                "project": pid, "release": release_id, "view": "business-graph", "graph": "browser-pilot",
+                "scenario": "second", "step": "check",
+            }
+            page.goto(url + "/?switcher=saved#" + urlencode(direct_saved_graph))
+            expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
+            mobile_switch = page.get_by_role("button", name="切换图谱模块", exact=True)
+            expect(mobile_switch).to_have_attribute("aria-expanded", "false")
+            expect(module_search).to_be_hidden()
+            mobile_switch.click()
+            expect(mobile_switch).to_have_attribute("aria-expanded", "true")
+            expect(module_search).to_be_visible()
+            pending_module.click()
+            expect(page.get_by_role("heading", name="另一菜单", exact=True)).to_be_visible()
+            expect(mobile_switch).to_have_attribute("aria-expanded", "false")
+            historical_location = parse_qs(urlsplit(page.url).fragment)
+            assert historical_location["release"] == [release_id] and historical_location["graph"] == ["another-menu"]
+            assert {"analysis", "scenario", "step", "edge"}.isdisjoint(historical_location)
+            assert page.evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth")
+            page.get_by_role("button", name="返回图谱目录", exact=True).click()
+            expect(graph_directory.get_by_role("heading", name="关联图谱", exact=True)).to_be_visible()
+            assert parse_qs(urlsplit(page.url).fragment) == saved_directory_location
+
+            page.goto(url + "/?version=saved#" + urlencode({**direct_saved_graph, "panel": "data"}))
+            detail_version = module_list.get_by_role("combobox", name="图谱版本", exact=True)
+            expect(mobile_switch).to_have_attribute("aria-expanded", "false")
+            expect(detail_version).to_be_visible()
+            expect(detail_version).to_have_value(release_id)
+            expect(detail_version.locator(f"option[value='{new_release_id}']")).to_have_text(next_release["release_no"])
+            detail_version.select_option(new_release_id)
+            expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
+            expect(detail_version).to_have_value(new_release_id)
+            switched = parse_qs(urlsplit(page.url).fragment)
+            assert switched["view"] == ["business-graph"] and switched["release"] == [new_release_id]
+            assert switched["graph"] == ["browser-pilot"] and switched["scenario"] == ["second"]
+            assert switched["panel"] == ["data"] and "step" not in switched
+            detail_version.select_option("")
+            expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
+            expect(detail_version).to_have_value("")
+            page.get_by_role("button", name="返回图谱目录", exact=True).click()
+            expect(graph_directory.get_by_role("heading", name="关联图谱", exact=True)).to_be_visible()
+            directory_version = graph_directory.get_by_role("combobox", name="图谱版本", exact=True)
+            expect(directory_version).to_have_value("")
+            assert parse_qs(urlsplit(page.url).fragment) == directory_location
+
+            directory_version.select_option(release_id)
+            expect(graph_directory.get_by_role("button", name="查看试点菜单图谱", exact=True)).to_be_visible()
+            expect(directory_version).to_have_value(release_id)
+            assert parse_qs(urlsplit(page.url).fragment) == saved_directory_location
+            page.goto(url + "/?version=empty#" + urlencode({**direct_saved_graph, "graph": "another-menu"}))
+            expect(page.get_by_role("heading", name="另一菜单", exact=True)).to_be_visible()
+            detail_version.select_option(new_release_id)
+            expect(graph_directory.get_by_role("status")).to_have_text("所选版本暂无该模块的可读图谱。")
+            expect(directory_version).to_have_value(new_release_id)
+            assert parse_qs(urlsplit(page.url).fragment) == {**saved_directory_location, "release": [new_release_id]}
+            assert page.evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth")
+
+            page.set_viewport_size({"width": 1330, "height": 840})
+            page.goto(location(url, exact))
+            expect(entry).to_be_visible()
+            overview_pattern = "**/gaps/overview?*"
+
+            def pending_first_overview(request):
+                response = request.fetch()
+                overview = response.json()
+                overview["data"]["modules"].reverse()
+                request.fulfill(response=response, json=overview)
+
+            page.route(overview_pattern, pending_first_overview)
+            top_directory.click()
+            expect(pending_module).to_have_attribute("aria-current", "page")
+            expect(page.get_by_role("heading", name="另一菜单", exact=True)).to_be_visible()
+            assert parse_qs(urlsplit(page.url).fragment)["analysis"] == [aid]
+            page.go_back()
+            expect(entry).to_be_visible()
+            page.unroute(overview_pattern, pending_first_overview)
+            page.route(overview_pattern, lambda request: request.fulfill(json={"data": {
+                "analysis_set_id": aid, "module_count": 0, "available_count": 0, "gap_count": 0, "modules": [],
+            }}))
+            top_directory.click()
+            expect(graph_directory.get_by_role("status")).to_have_text("当前范围没有可查看的图谱入口。")
+            assert parse_qs(urlsplit(page.url).fragment) == directory_location
+            assert not page_errors
+        finally:
+            browser.close()

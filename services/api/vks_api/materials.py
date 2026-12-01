@@ -6,12 +6,13 @@ snapshot. No package can supply server-side executable adapters.
 """
 
 from collections import defaultdict
+from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import PurePosixPath
 from typing import Annotated, ClassVar, Literal
 
 from fastapi import Depends, Header, Request
-from pydantic import Field
+from pydantic import Field, field_validator
 from sqlalchemy import ForeignKey, select
 from sqlalchemy.orm import Mapped, load_only, mapped_column
 
@@ -86,13 +87,16 @@ class MigrateMaterials(Input):
     resume_job_id: Ref | None = None
 
 
-class PrepareMaterial(Input):
+class MaterialSource(Input):
     analysis_set_id: Ref
     kind: Literal["prototype", "documents"]
     name: str = Field(min_length=1, max_length=160)
-    artifact_ids: list[Ref] = Field(min_length=1, max_length=100)
     package_id: Ref | None = None
     entry: str = Field(default="", max_length=1000)
+
+
+class PrepareMaterial(MaterialSource):
+    artifact_ids: list[Ref] = Field(min_length=1, max_length=100)
 
 
 class ActivateMaterials(Input):
@@ -105,9 +109,23 @@ class ActivateMaterials(Input):
     prepared: bool = False
 
 
+class ExpectedDocumentRevision(Input):
+    document_id: Ref
+    revision_id: Ref
+
+
 class SaveMaterialVersion(Input):
     analysis_set_id: Ref
     name: str = Field(min_length=1, max_length=160)
+    expected_selection_version: int | None = Field(default=None, ge=1)
+    expected_documents: list[ExpectedDocumentRevision] = Field(default_factory=list, max_length=100)
+
+    @field_validator("expected_documents")
+    @classmethod
+    def unique_documents(cls, values):
+        if len({item.document_id for item in values}) != len(values):
+            raise ValueError("文档预期修订不能重复")
+        return values
 
 
 class RestoreMaterialVersion(Input):
@@ -448,7 +466,8 @@ class MaterialService:
                 )
                 s.add(analysis)
                 s.flush()
-            if analysis.state != "frozen" and self.service._can(s, actor, pid, "knowledge:edit"):
+            editable = analysis.state != "frozen" and self.service._can(s, actor, pid, "knowledge:edit")
+            if editable:
                 self._complete_access(s, actor, pid, analysis)
                 self._adopt(s, actor, pid, analysis)
                 if not state:
@@ -459,7 +478,7 @@ class MaterialService:
             return {
                 "analysis_set_id": analysis.id,
                 "selection_version": analysis.selection_version,
-                "editable": analysis.state != "frozen",
+                "editable": editable,
             }
 
     def _versions(self, s, actor, pid, trash):
@@ -1093,12 +1112,33 @@ class MaterialService:
                     {"package_id": package.entity_id, "name": package.name},
                 )
 
-    def checkpoint(self, actor, pid, aid, name, key):
+    def stage_inline_documents(self, s, actor, pid, analysis, name, files):
+        """Store validated request Markdown using the normal immutable material records."""
+        from .material_parser import parse
+
+        form = MaterialSource(analysis_set_id=analysis.id, kind="documents", name=name)
+        self._prepare_access(s, actor, pid, analysis, form)
+        return self._prepare(s, actor, pid, analysis, form, parse(form.kind, files), files)
+
+    def checkpoint(
+        self, actor, pid, aid, name, key, *, expected_selection_version=None, expected_documents=None, session=None,
+    ):
         # Copy first, so saving a version never freezes the live editable workspace.
-        cloned = KnowledgeService(self.service).clone(actor, pid, aid, name, "material-copy." + key)
-        return self.service.save_snapshot(
-            actor, pid, {"analysis_set_id": cloned["id"], "change_note": name}, "material-snapshot." + key
-        )
+        guarded = expected_selection_version is not None or bool(expected_documents)
+        with self.service.db() if guarded and session is None else nullcontext(session) as s:
+            if s is not None:
+                project = self.service.require(s, actor, pid, "knowledge:edit")
+                s.refresh(project, with_for_update=True)
+            cloned = KnowledgeService(self.service).clone(
+                actor, pid, aid, name, "material-copy." + key,
+                expected_selection_version=expected_selection_version,
+                expected_documents=expected_documents,
+                session=s,
+            )
+            return self.service.save_snapshot(
+                actor, pid, {"analysis_set_id": cloned["id"], "change_note": name}, "material-snapshot." + key,
+                session=s,
+            )
 
     def activate(self, actor, pid, form, expected, key):
         # The checkpoint is independently idempotent; a stale apply leaves the old workspace intact.
@@ -1956,7 +1996,11 @@ def install_materials(app, service, actor, envelope):
         request: Request,
         idempotency_key: str = Header(..., max_length=80),
     ):
-        return envelope(request, shared.checkpoint(a, pid, payload.analysis_set_id, payload.name, idempotency_key))
+        return envelope(request, shared.checkpoint(
+            a, pid, payload.analysis_set_id, payload.name, idempotency_key,
+            expected_selection_version=payload.expected_selection_version,
+            expected_documents={item.document_id: item.revision_id for item in payload.expected_documents},
+        ))
 
     @app.post(prefix + "/restore", response_model=PrototypeEnvelope[dict])
     def restore(

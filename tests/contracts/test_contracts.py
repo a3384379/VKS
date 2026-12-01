@@ -54,8 +54,13 @@ def test_mcp_contracts_are_self_contained_and_do_not_approve():
     original = json.loads((ROOT / "packages/contracts/mcp_tools.json").read_text())
     assert len(original["tools"]) == 18
     assert {t["name"] for t in original["tools"]} <= {t["name"] for t in catalog["tools"]}
-    assert len(catalog["tools"]) == 33
-    assert len({t["name"] for t in catalog["tools"]}) == 33
+    tools = {t["name"]: t for t in catalog["tools"]}
+    assert len(catalog["tools"]) == len(tools) == 40
+    assert {
+        "open_workspace", "list_workspace_documents", "save_workspace_snapshot",
+        "list_business_graphs", "get_business_graph_authoring", "save_business_graph",
+        "import_business_graph_supplements", "get_document_references", "check_document_references",
+    } <= tools.keys()
     for tool in catalog["tools"]:
         Draft202012Validator.check_schema(tool["inputSchema"])
         Draft202012Validator.check_schema(tool["outputSchema"])
@@ -69,6 +74,23 @@ def test_mcp_contracts_are_self_contained_and_do_not_approve():
     baseline = {
         "project_id": "10000000-0000-4000-8000-000000000001",
         "release_id": "20000000-0000-4000-8000-000000000002",
+    }
+    graph_overview = Draft202012Validator(tools["list_business_graphs"]["inputSchema"]).is_valid
+    current = {"project_id": baseline["project_id"], "analysis_set_id": baseline["release_id"]}
+    assert graph_overview(baseline) and graph_overview(current)
+    assert not graph_overview({"project_id": baseline["project_id"]})
+    assert not graph_overview({**baseline, **current})
+    inline = Draft202012Validator(tools["import_business_graph_supplements"]["inputSchema"]).is_valid
+    batch = {
+        **current, "idempotency_key": "synthetic-batch", "expected_selection_version": 1,
+        "documents": [{"filename": "example.md", "markdown": "# Example\n\nSynthetic material."}],
+    }
+    assert inline(batch)
+    assert not inline({**batch, "documents": []})
+    assert not inline({**batch, "documents": [{"filename": "example.md"}]})
+    assert not inline({**batch, "documents": [{"filename": "example.md", "markdown": "# Example", "path": "/tmp/example.md"}]})
+    assert tools["import_business_graph_supplements"]["annotations"] == {
+        "readOnlyHint": False, "openWorldHint": False, "idempotentHint": True,
     }
     assert validate_search({**baseline, "query": "字" * 1500, "limit": 50})
     for mode in ("keyword", "hybrid", "auto"):

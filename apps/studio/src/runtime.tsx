@@ -2,9 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { apiResponse } from "../../web/src/api";
 import runtimeShell from "../../runtime/index.html?raw";
 import runtimeBridge from "../../runtime/bridge.js?raw";
-export const hostedStudio =
-  typeof document !== "undefined" &&
-  document.querySelector('meta[name="vks-hosted-studio"]') !== null;
+import { hostedStudio, prototypeCacheKey, prototypeCacheName } from "./prototypeCache";
+export { hostedStudio } from "./prototypeCache";
 export type Target = {
   route: string;
   frame_path: string[];
@@ -93,18 +92,6 @@ function prototypeFrameUrl(instance: string) {
       "<script>" + runtimeBridge.replace(/<\/script/gi, "<\\/script") + "</script>",
     );
   return "data:text/html;charset=utf-8," + encodeURIComponent(html);
-}
-
-const prototypeCacheName = "vks-private-prototype-v1";
-
-function prototypeCacheKey(accountId: string) {
-  return location.origin + "/__vks_private_prototype?account=" + encodeURIComponent(accountId);
-}
-
-export async function clearPrototypeCache(accountId: string) {
-  if (!hostedStudio || !("caches" in window)) return;
-  const cache = await caches.open(prototypeCacheName).catch(() => undefined);
-  await cache?.delete(prototypeCacheKey(accountId), { ignoreVary: true }).catch(() => {});
 }
 
 async function verifiedMaterial(

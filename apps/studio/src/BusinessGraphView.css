@@ -1,0 +1,982 @@
+.business-graph-workspace {
+  display: grid;
+  grid-template-columns: clamp(216px, 18vw, 300px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+}
+
+.business-graph {
+  --graph-ink: #20372b;
+  --graph-muted: #567164;
+  --graph-line: #dce7df;
+  --graph-accent: #176752;
+  --graph-selected: #e6f3eb;
+  color: var(--graph-ink);
+  background: #f4f7f5;
+  height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.business-graph-frame {
+  max-width: 1680px;
+  margin-inline: auto;
+  padding: clamp(14px, 1.8vw, 28px);
+  container-type: inline-size;
+}
+
+.business-graph :is(h1, h2, h3, h4, p) {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.business-graph-frame > p[role] {
+  margin-top: 16px;
+}
+.business-graph button {
+  overflow-wrap: anywhere;
+}
+.business-graph button svg {
+  flex: none;
+}
+.business-graph :is(button, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--graph-accent);
+  outline-offset: 2px;
+}
+
+.business-graph-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 12px 18px;
+  margin-bottom: 20px;
+}
+
+.business-graph-header h1 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: clamp(21px, 3vw, 30px);
+  line-height: 1.2;
+}
+
+.business-graph-header h1 svg {
+  flex: none;
+  color: var(--graph-accent);
+}
+.business-graph-header .business-graph-back {
+  border: 0;
+  background: transparent;
+  color: var(--graph-accent);
+  padding: 4px 0;
+  margin-bottom: 8px;
+}
+
+.business-graph-title,
+.business-graph-top-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.business-graph-title > span,
+.business-graph-export-status {
+  color: var(--graph-muted);
+  font-size: 12px;
+}
+
+.business-graph-export-status {
+  flex-basis: 100%;
+  text-align: right;
+}
+
+.business-graph-more {
+  position: relative;
+}
+
+.business-graph-more summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 10px;
+  list-style: none;
+  border: 1px solid var(--graph-line);
+  border-radius: 7px;
+  background: white;
+  cursor: pointer;
+}
+
+.business-graph-more summary::-webkit-details-marker {
+  display: none;
+}
+
+.business-graph-more[open] summary,
+.business-graph-more summary:hover {
+  background: var(--graph-selected);
+}
+
+.business-graph-more > div {
+  position: absolute;
+  z-index: 20;
+  inset: calc(100% + 6px) 0 auto auto;
+  display: grid;
+  gap: 2px;
+  width: max-content;
+  padding: 5px;
+  border: 1px solid var(--graph-line);
+  border-radius: 9px;
+  background: white;
+  box-shadow: 0 8px 22px rgb(31 55 44 / 12%);
+}
+
+.business-graph-more > div button {
+  justify-content: start;
+  width: 100%;
+  border: 0;
+  background: transparent;
+}
+
+.business-graph-more > div button:hover:not(:disabled) {
+  background: var(--graph-selected);
+}
+
+.business-graph-generation-unavailable {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--graph-muted);
+  font-size: 13px;
+}
+
+.business-graph-generation {
+  width: min(760px, calc(100vw - 28px));
+  max-height: min(820px, calc(100dvh - 28px));
+  padding: 0;
+  border: 1px solid var(--graph-line);
+  border-radius: 12px;
+  background: white;
+  color: var(--graph-ink);
+}
+
+.business-graph-generation::backdrop {
+  background: rgb(17 34 27 / 48%);
+}
+
+.business-graph-generation > :is(header, form, section, footer) {
+  padding: 16px clamp(14px, 3vw, 24px);
+}
+
+.business-graph-generation > header,
+.business-graph-generation > footer {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+  background: #f8faf9;
+}
+
+.business-graph-generation > header {
+  border-bottom: 1px solid var(--graph-line);
+}
+
+.business-graph-generation > header h2 {
+  font-size: 20px;
+}
+
+.business-graph-generation > header p {
+  margin-top: 4px;
+  color: var(--graph-muted);
+  font-size: 13px;
+}
+
+.business-graph-generation > footer {
+  position: sticky;
+  z-index: 1;
+  bottom: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--graph-line);
+}
+
+.business-graph-generation-instruction {
+  display: grid;
+  gap: 6px;
+  font-weight: 650;
+}
+
+.business-graph-generation-instruction textarea {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+  font-weight: normal;
+}
+
+.business-graph-generation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.business-graph-generation form > .business-graph-generation-actions {
+  margin-top: 10px;
+}
+
+.business-graph-generation footer .business-graph-generation-actions {
+  margin-inline-start: auto;
+}
+
+.business-graph-generation footer > label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.business-graph-generation-actions .task-timing {
+  display: block;
+  color: var(--graph-muted);
+}
+
+.business-graph-generation p.business-graph-generation-error {
+  margin-top: 10px;
+  color: #9d2828;
+}
+
+.business-graph-generation footer > .business-graph-generation-error {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.business-graph-generation-preview {
+  border-top: 1px solid var(--graph-line);
+}
+
+.business-graph-generation-preview > p {
+  margin-top: 4px;
+  color: var(--graph-muted);
+  font-size: 13px;
+}
+
+.business-graph-generation-scenario {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--graph-line);
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+}
+
+.business-graph-generation-scenario summary {
+  cursor: pointer;
+  color: var(--graph-accent);
+  font-weight: 650;
+}
+
+.business-graph-generation-scenario > :is(p, h4) {
+  margin-top: 10px;
+}
+
+.business-graph-generation-scenario :is(ul, ol) {
+  margin: 4px 0 0;
+  padding-inline-start: 24px;
+}
+
+.business-graph-generation-scenario li + li {
+  margin-top: 6px;
+}
+
+.business-graph-generation-scenario small {
+  display: block;
+  color: var(--graph-muted);
+}
+
+.business-graph-generation-scenario a {
+  color: var(--graph-accent);
+}
+
+.business-graph-scenarios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  padding: 3px;
+  border: 1px solid var(--graph-line);
+  border-radius: 10px;
+  background: #eaf1ed;
+}
+
+.business-graph-scenario-placeholder {
+  width: 132px;
+  height: 38px;
+}
+
+.business-graph-scenarios > button {
+  flex: 1 0 132px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  min-block-size: 38px;
+  padding: 7px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--graph-muted);
+  font-weight: 600;
+  text-align: center;
+  white-space: normal;
+}
+
+.business-graph-scenarios > button:hover {
+  background: #f7faf8;
+  color: var(--graph-ink);
+}
+
+.business-graph button[aria-pressed="true"] {
+  background: var(--graph-selected);
+  border-color: var(--graph-accent);
+  color: var(--graph-ink);
+}
+
+.business-graph-scenarios > button[aria-pressed="true"] {
+  background: var(--graph-accent);
+  color: #fff;
+}
+
+.business-graph-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+  border-bottom: 1px solid var(--graph-line);
+}
+
+.business-graph-tabs button {
+  border: 0;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--graph-muted);
+  padding: 10px 9px;
+}
+
+.business-graph-tabs button[aria-current="page"] {
+  border-color: var(--graph-accent);
+  color: var(--graph-accent);
+  font-weight: 650;
+}
+
+.business-graph-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(236px, 24%, 292px);
+  align-items: start;
+  gap: 14px;
+  margin-top: 16px;
+}
+
+.business-graph-layout[hidden] {
+  display: none;
+}
+
+.business-graph-loading {
+  display: grid;
+  place-items: center;
+  min-block-size: 125px;
+  margin-top: 12px;
+  border-radius: 10px;
+  background: #f5f8f6;
+  color: var(--graph-muted);
+  font-size: 13px;
+}
+
+.business-graph-loading[data-canvas="true"] {
+  min-block-size: clamp(380px, calc(43vh + 62px), 550px);
+}
+
+.business-graph-loading[data-canvas="true"][data-impact="true"] {
+  min-block-size: clamp(405px, calc(51vh + 62px), 600px);
+}
+
+.business-graph-content,
+.business-graph-details {
+  min-width: 0;
+  border: 1px solid var(--graph-line);
+  border-radius: 10px;
+  padding: clamp(12px, 1.8vw, 20px);
+  background: white;
+}
+
+.business-graph-content h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+}
+
+.business-graph-content h2 svg {
+  color: var(--graph-accent);
+}
+
+.business-graph-content-heading,
+.business-graph-canvas-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.business-graph-content-heading {
+  justify-content: space-between;
+  margin-bottom: 7px;
+}
+
+.business-graph-canvas-actions button {
+  padding: 5px 8px;
+  min-height: 32px;
+  font-size: 12px;
+}
+
+.business-graph-gap-trigger {
+  position: relative;
+}
+
+.business-graph-gap-trigger > button.icon {
+  min-width: 34px;
+  color: #785621;
+  border-color: #e2d2ad;
+  background: #fff9eb;
+}
+
+.business-graph-gap-trigger > button[aria-expanded="true"],
+.business-graph-gap-trigger > button:hover {
+  border-color: #bc9c61;
+  background: #f8ebcd;
+}
+
+.business-graph-gap-popup {
+  position: absolute;
+  z-index: 20;
+  inset: 100% 0 auto auto;
+  width: min(398px, 80vw);
+  padding-top: 7px;
+}
+
+.business-graph-content .business-graph-muted {
+  color: var(--graph-muted);
+  margin: 5px 0 14px;
+}
+
+.business-graph-flow {
+  --graph-card-min: 120px;
+  --graph-card-max: 248px;
+  --graph-connector-width: 58px;
+  --graph-connector-inset: 4px;
+  list-style: none;
+  margin: 0;
+  padding: 11px;
+  border: 1px solid var(--graph-line);
+  border-radius: 9px;
+  background: #f5f8f6;
+  display: flex;
+  overflow-x: auto;
+}
+
+.business-graph-flow li {
+  display: flex;
+  flex: 1 0 var(--graph-card-min);
+  max-inline-size: var(--graph-card-max);
+}
+
+.business-graph-flow li + li {
+  flex-basis: calc(var(--graph-card-min) + var(--graph-connector-width));
+  max-inline-size: calc(var(--graph-card-max) + var(--graph-connector-width));
+}
+
+.business-graph-node {
+  flex: 1;
+  min-inline-size: 0;
+  min-block-size: 80px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 10px 11px;
+  text-align: left;
+  white-space: normal;
+}
+
+.business-graph-node[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px var(--graph-accent);
+}
+
+.business-graph-node > span {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  min-inline-size: 0;
+  color: var(--graph-muted);
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.business-graph-node > b {
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.business-graph .business-graph-arrow {
+  flex: 0 0 calc(var(--graph-connector-width) - 2 * var(--graph-connector-inset));
+  margin-inline: var(--graph-connector-inset);
+  min-inline-size: 0;
+  align-self: center;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 16px 22px 16px;
+  align-items: center;
+  justify-items: center;
+  gap: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--graph-accent);
+  padding: 0 2px;
+}
+
+.business-graph-arrow svg {
+  grid-row: 2;
+}
+
+.business-graph-arrow small {
+  grid-row: 3;
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.business-graph-arrow[data-kind="async"] svg {
+  stroke-dasharray: 2 3;
+}
+
+.business-graph .business-graph-arrow:hover {
+  background: #edf5ef;
+}
+
+.business-graph .business-graph-arrow[aria-pressed="true"] {
+  background: var(--graph-selected);
+  border-color: var(--graph-accent);
+}
+
+.business-graph-branches {
+  border: 1px solid var(--graph-line);
+  border-radius: 8px;
+  margin-top: 14px;
+  padding: 7px 10px;
+}
+
+.business-graph-branches summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 4px 0;
+  color: var(--graph-accent);
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.business-graph-branches summary::after {
+  content: "";
+  display: block;
+  flex: none;
+  height: 7px;
+  width: 7px;
+  margin-left: auto;
+  border: solid var(--graph-accent);
+  border-width: 0 1px 1px 0;
+  transform: rotate(45deg);
+}
+
+.business-graph-branch-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+  min-width: 0;
+}
+
+.business-graph-branch-tag {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #f8eed7;
+  color: #624e28;
+  font-size: 11px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.business-graph-branches[open] summary::after {
+  transform: rotate(225deg);
+}
+.business-graph-branches ul,
+.business-graph-impact {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.business-graph-branches li {
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  border-top: 1px solid var(--graph-line);
+  padding-block: 7px;
+}
+
+.business-graph-branch-edge {
+  display: flex;
+  flex: 1;
+  min-inline-size: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  text-align: left;
+  white-space: normal;
+}
+
+.business-graph-branch-edge > span {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+
+.business-graph-details {
+  display: grid;
+  gap: 9px;
+}
+.business-graph-details h3 {
+  font-size: 19px;
+}
+.business-graph-details .business-graph-kicker {
+  color: var(--graph-accent);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.business-graph-details dl {
+  margin: 0;
+}
+.business-graph-details dt {
+  font-size: 12px;
+  color: var(--graph-muted);
+}
+.business-graph-details dd {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+}
+.business-graph-details dd + dt {
+  margin-top: 9px;
+}
+.business-graph-details .business-graph-link {
+  border: 0;
+  background: transparent;
+  color: var(--graph-accent);
+  text-decoration: underline;
+  padding: 2px 0;
+  white-space: normal;
+  text-align: left;
+}
+.business-graph-detail-branch {
+  display: grid;
+  justify-items: start;
+  gap: 2px;
+  margin-bottom: 7px;
+}
+.business-graph-detail-branch .business-graph-link {
+  margin-inline-start: 8px;
+}
+.business-graph-impact-status {
+  justify-self: start;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: var(--graph-selected);
+  color: var(--graph-accent);
+  font-size: 12px;
+  font-weight: 650;
+}
+.business-graph-impact-status[data-pending="true"],
+.business-graph-metric-gap {
+  background: #fff3db;
+  color: #614b25;
+}
+.business-graph-metric-gap {
+  padding: 8px;
+  border-radius: 6px;
+}
+.business-graph-open-impact {
+  justify-self: start;
+  white-space: normal;
+  text-align: left;
+}
+.business-graph-influence-list {
+  display: grid;
+  gap: 10px;
+  margin-block: 14px;
+}
+.business-graph-influence-list section {
+  border: 1px solid var(--graph-line);
+  border-radius: 8px;
+  padding: 10px;
+}
+.business-graph-influence-list ul {
+  display: grid;
+  gap: 5px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.business-graph-influence-list button {
+  display: flex;
+  align-items: start;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  text-align: start;
+  white-space: normal;
+}
+.business-graph-influence-list small {
+  color: var(--graph-muted);
+}
+.business-graph-detail-group {
+  border-top: 1px solid var(--graph-line);
+  padding-top: 10px;
+}
+.business-graph-detail-group h4 {
+  margin-bottom: 6px;
+}
+.business-graph-detail-group ul {
+  margin: 0;
+  padding-inline-start: 17px;
+}
+.business-graph-detail-group li + li {
+  margin-top: 6px;
+}
+.business-graph-detail-group li small,
+.business-graph-table td small,
+.business-graph-table th small {
+  display: block;
+  color: var(--graph-muted);
+  font-weight: 400;
+  margin-top: 3px;
+}
+
+.business-graph-source {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  justify-items: start;
+  align-items: start;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  white-space: normal;
+  margin-top: 6px;
+}
+
+.business-graph-source > span {
+  min-width: 0;
+}
+
+.business-graph-source small,
+.business-graph-impact small {
+  display: block;
+  color: var(--graph-muted);
+}
+
+.business-graph-source small {
+  margin-top: 3px;
+}
+.business-graph-impact li + li {
+  margin-top: 14px;
+}
+.business-graph-impact h3 {
+  font-size: 15px;
+}
+.business-graph-impact h3 small {
+  display: inline;
+  font-weight: 400;
+  margin-left: 4px;
+}
+
+.business-graph-impact button {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px 14px;
+  align-items: flex-start;
+  justify-content: space-between;
+  min-height: 44px;
+  width: 100%;
+  text-align: left;
+  white-space: normal;
+  margin-top: 6px;
+}
+
+.business-graph-impact .business-graph-branch-tag {
+  margin-inline-start: 6px;
+}
+
+.business-graph-impact button > span:first-child {
+  flex: 2 1 240px;
+}
+.business-graph-impact button > span:last-child:not(:first-child) {
+  flex: 1 1 100px;
+  color: var(--graph-muted);
+  font-size: 12px;
+}
+
+.business-graph-table-wrap {
+  overflow-x: auto;
+}
+.business-graph-table {
+  min-width: 540px;
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.business-graph-table :is(th, td) {
+  border-bottom: 1px solid var(--graph-line);
+  padding: 8px 6px;
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.business-graph-table thead th {
+  color: var(--graph-muted);
+}
+.business-graph-table th:nth-child(2) {
+  width: 44px;
+}
+
+.business-graph-table .business-graph-link {
+  border: 0;
+  background: transparent;
+  color: var(--graph-accent);
+  text-decoration: underline;
+  padding: 2px 0 4px;
+  white-space: normal;
+  text-align: left;
+}
+
+.business-graph-gaps {
+  max-height: min(390px, 50dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px 15px;
+  border: 1px solid #e2d2ad;
+  border-radius: 9px;
+  background: #fffef9;
+  box-shadow: 0 8px 26px rgb(49 40 22 / 14%);
+  color: var(--graph-ink);
+  line-height: 1.5;
+}
+
+.business-graph-gaps h3 {
+  color: #6a4f20;
+  font-size: 14px;
+}
+
+.business-graph-gaps ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.business-graph-gaps li {
+  padding-top: 9px;
+  font-size: 13px;
+}
+
+.business-graph-gaps li + li {
+  margin-top: 9px;
+  border-top: 1px solid #eee5d1;
+}
+
+.business-graph-gaps li :is(b, span, small) {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.business-graph-gaps li :is(span, small) {
+  color: var(--graph-muted);
+}
+
+.business-graph-gaps li small {
+  margin-bottom: 2px;
+  font-size: 11px;
+}
+
+@container (max-width: 940px) {
+  .business-graph-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 1099px) {
+  .business-graph-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 759px) {
+  .business-graph-flow {
+    flex-direction: column;
+    overflow: visible;
+  }
+  .business-graph-flow li,
+  .business-graph-flow li + li {
+    flex-direction: column;
+    flex-basis: auto;
+    max-inline-size: none;
+  }
+  .business-graph-node {
+    min-block-size: 62px;
+  }
+  .business-graph .business-graph-arrow {
+    flex-basis: auto;
+    margin: 3px 0;
+    inline-size: min(100%, 164px);
+    grid-template-columns: minmax(0, 1fr) 22px minmax(0, 1fr);
+    grid-template-rows: 42px;
+    column-gap: 7px;
+  }
+  .business-graph-arrow svg {
+    grid-row: 1;
+    grid-column: 2;
+    transform: rotate(90deg);
+  }
+  .business-graph-arrow small {
+    grid-row: 1;
+    grid-column: 3;
+    justify-self: start;
+  }
+}
+
+@media (max-width: 639px) {
+  .business-graph-branches li {
+    flex-wrap: wrap;
+  }
+  .business-graph-branch-edge {
+    flex-basis: 100%;
+  }
+}
+
+@media (pointer: coarse) {
+  .business-graph :is(button, summary) {
+    min-height: 44px;
+  }
+}
