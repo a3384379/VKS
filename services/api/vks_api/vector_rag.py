@@ -609,7 +609,8 @@ class VectorRag:
                 pid,
                 analysis_set_id=analysis_set_id,
                 permission="knowledge:edit",
-                validate_scope=unchanged,
+                validate_scope=validate_scope,
+                expected=(baseline, settings, config, space),
                 progress=progress,
             )
             if form:
@@ -649,6 +650,7 @@ class VectorRag:
         ensure=True,
         permission,
         validate_scope=None,
+        expected=None,
         progress=None,
     ):
         if validate_scope:
@@ -661,13 +663,18 @@ class VectorRag:
         }
         chapters, baseline, provenance = self.document_scope(actor, pid, **scope)
         chunks = list(split(chapters))
-        settings = self.store.settings(pid)
         embeddings, space, config, claim_check = {}, None, None, None
         try:
             settings, config, space = self.config(actor, pid)
         except DomainError:
             if ensure and chunks:
                 raise
+            settings = self.store.settings(pid)
+        # The owning job can inspect coverage before delegating this build.
+        # Pin the same initial inputs, then run one fresh corpus/config check
+        # plus the job's separate cancellation fence at each I/O boundary.
+        if expected is not None and (baseline, settings, config, space) != expected:
+            failure("VKS_VERSION_CONFLICT", "文档建库期间版本、权限或配置已变化", 412)
         if ensure and chunks and not settings.enabled:
             failure("VKS_STATE_CONFLICT", "请先启用向量检索，再导出含向量库的成品", 409)
 
@@ -952,7 +959,12 @@ class VectorRag:
             return False
 
     def prefetch_queries(self, actor, pid, keys):
-        settings, _config, space = self.config(actor, pid)
+        try:
+            settings, _config, space = self.config(actor, pid)
+        except DomainError:
+            # Individual readers decide whether a missing connection is an
+            # error or a lexical fallback. Other queued reads remain usable.
+            return
         if settings.enabled:
             self.store.query_vectors(pid, space, keys)
 
@@ -1319,7 +1331,7 @@ class VectorRag:
                         )
         validate_scope()
 
-    def hybrid(self, actor, pid, form, chapters, corpus, lexical):
+    def hybrid(self, actor, pid, form, chapters, corpus, lexical, *, optional_config=False):
         text = (
             "模块：" + form.target.label.split(" · ")[0]
             if form.context.scope == "module"
@@ -1354,8 +1366,15 @@ class VectorRag:
             key += ":" + sha(text)
 
         def inputs():
-            settings, config, space = self.config(actor, pid)
+            try:
+                settings, config, space = self.config(actor, pid)
+            except DomainError:
+                if optional_config:
+                    return None
+                raise
             scope = {chapter["revision_id"] for chapter in chapters}
+            # An index build may already have many text rows but no vectors.
+            # Keep that case a bounded existence probe before loading a matrix.
             if not settings.enabled or not self.store.has_vectors(pid, space, scope):
                 return None
             snapshot = self.vector_search.snapshot(self.store, pid, space, scope, settings.dimensions)

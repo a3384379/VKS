@@ -74,7 +74,10 @@ class ExactVectorSearch:
             normal = valid & np.isfinite(matrix).all(axis=1) & (np.linalg.norm(matrix, axis=1) <= 1.001)
             cached = (rows, matrix, valid, normal, rejected)
             size = matrix.nbytes + sum(len(r[4]) if isinstance(r[4], bytes) else 0 for r in rows)
-            if size <= self.max_bytes:
+            # Empty scopes may be probed while an index is building. Keep
+            # their results in this read batch only; zero-byte global entries
+            # would never reach the LRU byte budget.
+            if 0 < size <= self.max_bytes:
                 while self.cache and self.bytes + size > self.max_bytes:
                     _key, (_snapshot, previous_size) = self.cache.popitem(last=False)
                     self.bytes -= previous_size

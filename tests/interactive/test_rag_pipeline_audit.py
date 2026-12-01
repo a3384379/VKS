@@ -14,6 +14,22 @@ workspace = test_rag_export.workspace
 vectors = test_rag_export.vectors
 
 
+def test_changed_index_settings_after_coverage_check_prevent_embedding(vectors, monkeypatch):
+    _service, actor, pid, aid, rag, calls = vectors
+    inspect = rag._export_vectors
+
+    def change_after_read(*args, **kwargs):
+        result = inspect(*args, **kwargs)
+        rag.save(actor, pid, rag.store.settings(pid).model_copy(update={"dimensions": 128}))
+        return result
+
+    monkeypatch.setattr(rag, "_export_vectors", change_after_read)
+    with pytest.raises(DomainError) as error:
+        rag.build_documents(actor, pid, analysis_set_id=aid)
+    assert error.value.code == "VKS_VERSION_CONFLICT"
+    assert not calls
+
+
 def test_three_independent_assistants_do_not_embed_the_same_cold_chunks_three_times(vectors, monkeypatch):
     service, actor, pid, aid, first, calls = vectors
     rags = [first, InteractiveAssistant(service).rag, InteractiveAssistant(service).rag]

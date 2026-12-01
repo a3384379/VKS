@@ -1290,10 +1290,9 @@ class InteractiveAssistant:
             not fixed_sections
             and not config.get("_chatgpt_plan")
             and (not question or form.retrieval_mode != "keyword")
-            and self.rag.available(actor, pid, chapters)
         ):
             try:
-                candidates = self.rag.hybrid(actor, pid, retrieval_form, chapters, corpus, candidates)
+                candidates = self.rag.hybrid(actor, pid, retrieval_form, chapters, corpus, candidates, optional_config=True)
             except DomainError as e:
                 if e.code not in {"VKS_DEPENDENCY_UNAVAILABLE", "VKS_LIMIT_EXCEEDED"}:
                     raise

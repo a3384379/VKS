@@ -11,8 +11,25 @@ def prefetch(service, session, completions, *, action_seeds=None):
 
     usage_ids = {item.usage_id for item in completions if item.usage_id}
     if usage_ids:
-        usages = list(session.scalars(select(ModelUsage).where(ModelUsage.id.in_(usage_ids))))
-        list(session.scalars(select(ModelLedger).where(ModelLedger.id.in_({row.ledger_id for row in usages}))))
+        # Reservations identify both their budget row and the actor-scoped
+        # idempotency key for a model write. Load present and absent receipts
+        # alongside those rows in the current transaction.
+        receipts = session.info.setdefault("vks_ready_idempotency", {})
+        usage_rows = (
+            select(ModelUsage, ModelLedger, Idempotency)
+            .join(ModelLedger, ModelLedger.id == ModelUsage.ledger_id)
+            .outerjoin(
+                Idempotency,
+                (Idempotency.project_id == ModelUsage.project_id)
+                & (Idempotency.actor_id == ModelUsage.actor_id)
+                & (Idempotency.operation == "interactive.binding.save")
+                & (Idempotency.key == "assistant." + ModelUsage.id),
+            )
+            .where(ModelUsage.id.in_(usage_ids))
+        )
+        for usage, ledger, receipt in session.execute(usage_rows):
+            session.info.setdefault("vks_ledgers", {})[(ledger.project_id, ledger.day)] = ledger
+            receipts[(usage.project_id, usage.actor_id, "interactive.binding.save", "assistant." + usage.id)] = receipt
     wanted = {rid for item in completions for rid in item.revision_ids}
     if not wanted:
         return
@@ -58,36 +75,17 @@ def prefetch(service, session, completions, *, action_seeds=None):
                 else ()
             ):
                 identities[(pid, row.type, row.stable_key)] = row
-    replay = session.info.setdefault("vks_ready_idempotency", {})
-    replay_keys = {"assistant." + key for key in usage_ids}
-    for usage in usages if usage_ids else ():
-        replay[(usage.project_id, usage.actor_id, "interactive.binding.save", "assistant." + usage.id)] = None
-    for row in (
-        session.scalars(
-            select(Idempotency).where(
-                Idempotency.operation == "interactive.binding.save",
-                Idempotency.key.in_(replay_keys),
-            )
-        )
-        if replay_keys
-        else ()
-    ):
-        replay[(row.project_id, row.actor_id, row.operation, row.key)] = row
-    # Discover graph endpoints without separately hydrating each frontier and
-    # its artifact/provenance closure. Hydrate their union together below.
-    kinds = (
-        dict.fromkeys(action_seeds, "action")
-        if action_seeds is not None
-        else dict(
-            session.execute(
-                select(Revision.id, Entity.type)
-                .join(Entity, Entity.id == Revision.entity_id)
-                .where(Revision.id.in_(wanted))
-            ).all()
-        )
-    )
-    points = {rid for rid, kind in kinds.items() if kind == "business_point"}
-    actions = {rid for rid, kind in kinds.items() if kind == "action"}
+    # Completion payloads already need these exact revision rows. Use their
+    # joined entities to discover endpoint types. Anchor prefetch knows its
+    # action IDs up front and can hydrate the whole graph in a single pass.
+    rows = []
+    if action_seeds is None:
+        rows = reader.revision_rows(session, wanted)
+        kinds = {row.id: entity.type for row in rows if (entity := session.get(Entity, row.entity_id))}
+        points = {rid for rid, kind in kinds.items() if kind == "business_point"}
+        actions = {rid for rid, kind in kinds.items() if kind == "action"}
+    else:
+        points, actions = set(), set(action_seeds)
     seeds = points | actions
     bindings = (
         select(Relation.from_revision_id.label("action"), Relation.to_revision_id.label("point"))
@@ -134,7 +132,9 @@ def prefetch(service, session, completions, *, action_seeds=None):
                 if edge.analysis_set_id == aid and rid in (edge.from_revision_id, edge.to_revision_id)
             ]
     related = {rid for edge in edges for rid in (edge.from_revision_id, edge.to_revision_id)}
-    rows = reader.revision_rows(session, wanted | related)
+    loaded = {row.id for row in rows}
+    if remaining := (wanted | related) - loaded:
+        rows.extend(reader.revision_rows(session, remaining))
     # Citations in one ready batch may span many documents. Resolve all of
     # their selected document revisions together, then validate the complete
     # chapter maps once in this snapshot, rather than one query per document.

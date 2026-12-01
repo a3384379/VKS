@@ -84,3 +84,6 @@ def test_memory_bound_does_not_change_results(tmp_path):
         db.execute("INSERT INTO chunks VALUES ('p','s','one','r',0,'first',?)", (blob,))
     assert search.nearest(store, "p", "s", ["r"], decode(blob)) == reference(store, ["r"], decode(blob))
     assert not search.cache
+    for missing in ("empty-a", "empty-b"):
+        assert search.nearest(store, "p", "s", [missing], decode(blob)) == []
+    assert not search.cache
