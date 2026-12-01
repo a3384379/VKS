@@ -26,6 +26,7 @@ class MapContext(BaseModel):
     selected_release: dict[str, Any] | None
     analysis_sets: list[dict[str, Any]]
     releases: list[dict[str, Any]]
+    has_prototype: bool
     seed_id: str | None
     navigation_entities: list[MapEntry]
     entity_types: list[str]
@@ -75,9 +76,18 @@ def install_map_context(app, service, actor, envelope):
             )
             seed = entity if entity in visible else None
             kinds, candidates = set(), []
+            has_prototype = False
             for batch in chunks(visible.values()):
                 scoped = entry_query(pid).where(Revision.id.in_(batch))
-                kinds.update(s.scalars(scoped.with_only_columns(Entity.type).distinct()))
+                batch_kinds = set(s.scalars(scoped.with_only_columns(Entity.type).distinct()))
+                kinds.update(batch_kinds)
+                if not has_prototype and "page" in batch_kinds:
+                    # Match prototypeManifest in the Web shell, including pages without a
+                    # default-state screenshot. Keep the JSON type of the schema version.
+                    versions = scoped.where(Entity.type == "page").with_only_columns(
+                        Revision.metadata_json[("prototype_manifest", "schemaVersion")]
+                    )
+                    has_prototype = any(version == "1.0" for version in s.scalars(versions))
                 if not seed:
                     # Match the workspace's preference for an active action. The final
                     # ordering is deterministic even when many SQL batches are needed.
@@ -117,6 +127,7 @@ def install_map_context(app, service, actor, envelope):
                     "analysis_sets": analyses,
                     "releases": [service.release_dto(row) for row in releases],
                     "seed_id": seed,
+                    "has_prototype": has_prototype,
                     "navigation_entities": navigation,
                     "entity_types": sorted(kinds),
                 },

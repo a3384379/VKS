@@ -532,6 +532,10 @@
             "type": "array",
             "title": "Releases"
           },
+          "has_prototype": {
+            "type": "boolean",
+            "title": "Has Prototype"
+          },
           "seed_id": {
             "anyOf": [
               {
@@ -565,6 +569,7 @@
           "selected_release",
           "analysis_sets",
           "releases",
+          "has_prototype",
           "seed_id",
           "navigation_entities",
           "entity_types"

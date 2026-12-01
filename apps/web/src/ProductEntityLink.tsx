@@ -1,6 +1,11 @@
 import { api } from "./api";
 import { useEffect, useRef, type ReactNode } from "react";
-import { containsEntity, opensInMap, readMapWorkspace } from "./map-workspace";
+import {
+  containsEntity,
+  entityContextView,
+  opensInMap,
+  readMapWorkspace,
+} from "./map-workspace";
 import { moduleWorkspace } from "./module-context";
 import { Button } from "./components";
 import { useReadScope, useWorkspace } from "./context";
@@ -14,12 +19,14 @@ export function ProductEntityLink({
   baseline,
   selectionVersion,
   stepKey = "",
+  kind = "small",
   children,
 }: {
   entity: Entity;
   baseline?: string;
   selectionVersion?: number;
   stepKey?: string;
+  kind?: string;
   children?: ReactNode;
 }) {
   const {
@@ -135,16 +142,7 @@ export function ProductEntityLink({
       navigateReadEntity(live, entity, targetBaseline, stepKey);
       return;
     }
-    const view =
-      entity.type === "relation"
-        ? "relations"
-        : entity.type === "journey"
-          ? "journeys"
-          : ["document", "section"].includes(entity.type)
-            ? "documents"
-            : ["action", "page"].includes(entity.type)
-              ? "workbench"
-              : "graph";
+    const view = entityContextView(entity.type);
     const query = new URLSearchParams(route.slice(1));
     query.set("project", w.project.id);
     query.set("baseline", targetBaseline);
@@ -165,6 +163,7 @@ export function ProductEntityLink({
       query.delete(key);
     if (entity.type === "action") query.set("action", entity.id);
     if (entity.type === "page") query.set("ui_page", entity.id);
+    if (entity.type === "scenario") query.set("scenario", entity.id);
     if (entity.type === "journey") {
       query.set("journey", entity.entity_id);
       query.set("journey_revision", entity.entity_revision_id);
@@ -173,7 +172,7 @@ export function ProductEntityLink({
     location.hash = query.toString();
   }
   return (
-    <Button kind="small" onClick={() => void open()}>
+    <Button kind={kind} onClick={() => void open()}>
       {children || entity.name}
     </Button>
   );

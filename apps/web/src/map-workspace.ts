@@ -1,15 +1,17 @@
 import { api } from "./api";
-import type { MapContext, Workspace } from "./types";
+import type { MapContext, View, Workspace } from "./types";
+
+export function entityContextView(type: string): View {
+  if (type === "relation") return "relations";
+  if (type === "journey") return "journeys";
+  if (["document", "section", "document_section"].includes(type))
+    return "documents";
+  if (["page", "action", "scenario"].includes(type)) return "workbench";
+  return "graph";
+}
 
 export function opensInMap(type: string) {
-  return ![
-    "relation",
-    "journey",
-    "document",
-    "section",
-    "action",
-    "page",
-  ].includes(type);
+  return entityContextView(type) === "graph";
 }
 
 export async function readMapWorkspace(
@@ -18,7 +20,13 @@ export async function readMapWorkspace(
   sequence = 0,
   signal?: AbortSignal,
 ): Promise<Workspace> {
-  const { seed_id, navigation_entities, entity_types, ...header } = await api<
+  const {
+    seed_id,
+    navigation_entities,
+    entity_types,
+    has_prototype,
+    ...header
+  } = await api<
     MapContext &
       Pick<
         Workspace,
@@ -32,6 +40,7 @@ export async function readMapWorkspace(
   return {
     ...header,
     map_context: {
+      has_prototype,
       seed_id,
       navigation_entities,
       entity_types,

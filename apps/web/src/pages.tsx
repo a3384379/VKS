@@ -1,3 +1,5 @@
+import { ProductEntityLink } from "./ProductEntityLink";
+import { opensInMap } from "./map-workspace";
 import { MapEdges, MapRelations } from "./MapEdges";
 import { layeredMap } from "./graph-layout";
 import { BusinessReferences } from "./BusinessReferences";
@@ -1710,24 +1712,34 @@ export function Graph({
               <Notice>
                 静态关系表示固定材料中的结构，候选或人工确认均不等于运行因果。
               </Notice>
-              <Button
-                kind="primary full"
-                onClick={() =>
-                  navigate(
-                    ["action", "ui_action"].includes(center.type)
-                      ? "workbench"
-                      : ["section", "document", "document_section"].includes(
-                            center.type,
-                          )
-                        ? "documents"
-                        : "relations",
-                    center,
-                  )
-                }
-              >
-                <SquareArrowOutUpRight size={15} />
-                打开对象上下文
-              </Button>
+              {opensInMap(center.type) ? (
+                <details
+                  className="graph-object-context"
+                  key={center.entity_revision_id}
+                >
+                  <summary>查看对象详情</summary>
+                  <p>
+                    修订 ID <code>{center.entity_revision_id}</code>
+                  </p>
+                  {center.locator && Object.keys(center.locator).length > 0 && (
+                    <pre aria-label="来源定位">
+                      {JSON.stringify(center.locator, null, 2)}
+                    </pre>
+                  )}
+                  {center.content && (
+                    <pre aria-label="对象原文">{center.content}</pre>
+                  )}
+                </details>
+              ) : (
+                <ProductEntityLink
+                  entity={center}
+                  kind="primary full"
+                  baseline={workspaceBaseline(w)}
+                >
+                  <SquareArrowOutUpRight size={15} />
+                  打开对象上下文
+                </ProductEntityLink>
+              )}
             </Panel>
           )}
           <Panel title="关系图例">

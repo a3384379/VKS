@@ -134,6 +134,7 @@ export type MapEntry = Pick<
   "id" | "entity_revision_id" | "type" | "name" | "stable_key"
 >;
 export interface MapContext {
+  has_prototype?: boolean;
   seed_id: string | null;
   navigation_entities: MapEntry[];
   entity_types: string[];

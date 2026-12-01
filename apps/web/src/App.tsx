@@ -68,7 +68,12 @@ import { OnboardingWizard } from "./OnboardingWizard";
 import { JourneyCanvas } from "./JourneyCanvas";
 import { AgentWorkspace } from "./AgentWorkspace";
 import { HashRouteSync } from "./route-sync";
-import { containsEntity, opensInMap, readMapWorkspace } from "./map-workspace";
+import {
+  containsEntity,
+  entityContextView,
+  opensInMap,
+  readMapWorkspace,
+} from "./map-workspace";
 import { workspaceBaseline } from "./workspace-baseline";
 import {
   emptyJourneyNavigation,
@@ -1083,16 +1088,19 @@ export default function App() {
         ? !scoped.actions.some((action) => action.id === entity.id)
         : entity.type === "page"
           ? !scoped.pages.some((page) => page.id === entity.id)
-          : false);
+          : entity.type === "scenario" &&
+            !scoped.scenarios.some((scene) => scene.id === entity.id));
     let next: ExplanationNavigation | undefined;
-    if (entity.type === "action" || entity.type === "page") {
+    if (entityContextView(entity.type) === "workbench") {
       try {
         next = resolveExplanation(
           outsideModule ? workspace : scoped,
           emptyNavigation,
           entity.type === "action"
             ? { actionId: entity.id, followTarget: false }
-            : { pageId: entity.id, actionId: "", followTarget: false },
+            : entity.type === "page"
+              ? { pageId: entity.id, actionId: "", followTarget: false }
+              : { scenarioId: entity.id, followTarget: false },
         );
       } catch (error) {
         notify((error as Error).message, "error");
@@ -1119,14 +1127,7 @@ export default function App() {
       explanationRef.current = next;
       setExplanation(next);
       setView("workbench");
-    } else
-      setView(
-        entity.type === "relation"
-          ? "relations"
-          : ["document", "section"].includes(entity.type)
-            ? "documents"
-            : "graph",
-      );
+    } else setView(entityContextView(entity.type));
     return true;
   }
   function chooseBaseline(value: string) {
@@ -1203,7 +1204,9 @@ export default function App() {
       setBusy(false);
     }
   }
-  const hasPrototype = w?.pages.some((page) => prototypeManifest(page));
+  const hasPrototype =
+    w?.map_context?.has_prototype ??
+    w?.pages.some((page) => prototypeManifest(page));
   const prototypeNavigation: { id: View; title: string }[] = [
     { id: "overview", title: "项目空间" },
     { id: "workbench", title: "原型导览" },

@@ -5997,3 +5997,13 @@ textarea {
 .preview-canvas .empty p {
   font-size: 12px;
 }
+
+.graph-object-context pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 45vh;
+  overflow: auto;
+}
+.graph-object-context code {
+  overflow-wrap: anywhere;
+}
