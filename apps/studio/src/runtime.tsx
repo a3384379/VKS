@@ -160,9 +160,9 @@ async function verifiedMaterial(
 export class PrototypeMaterial {
   private controller = new AbortController();
   private pending?: Promise<ArrayBuffer>;
-  constructor(private url: string, private digest: string, private accountId: string) {}
+  constructor(private url: string, private digest: string, private accountId?: string) {}
   load(priority?: RequestPriority) {
-    return (this.pending ??= verifiedMaterial(this.url, this.digest, this.controller.signal, true, this.accountId, priority)
+    return (this.pending ??= verifiedMaterial(this.url, this.digest, this.controller.signal, !!this.accountId, this.accountId, priority)
       .catch((error) => {
         this.pending = undefined;
         throw error;
@@ -182,6 +182,7 @@ export function OriginalRuntime({
   networkOrigins = [],
   prefetchedMaterial,
   inventoryOnly = false,
+  previewOnly = false,
   onEvent,
   onFailure,
   handle,
@@ -193,6 +194,7 @@ export function OriginalRuntime({
   networkOrigins?: string[];
   prefetchedMaterial?: PrototypeMaterial;
   inventoryOnly?: boolean;
+  previewOnly?: boolean;
   onEvent: (e: RuntimeEvent) => void;
   onFailure?: (message: string) => void;
   handle: { current: RuntimeHandle | null };
@@ -217,7 +219,7 @@ export function OriginalRuntime({
       return;
     }
     const controller = new AbortController();
-    const opaquePrototype = hostedStudio && kind === "prototype";
+    const opaquePrototype = (hostedStudio || previewOnly) && kind === "prototype";
     const instance = opaquePrototype ? crypto.randomUUID() : identity;
     let port: MessagePort | null = null,
       disposed = false,
@@ -384,6 +386,7 @@ export function OriginalRuntime({
     digest,
     kind,
     prefetchedMaterial,
+    previewOnly,
     storageScope.accountId,
     storageScope.projectId,
     storageScope.packageId,
@@ -404,14 +407,16 @@ export function OriginalRuntime({
         title={
           inventoryOnly
             ? "预扫描原型"
-            : kind === "prototype"
+            : previewOnly
+              ? "只读原型预览"
+              : kind === "prototype"
               ? "原 HTML 原型"
               : "原 HTML 手册"
         }
-        tabIndex={inventoryOnly ? -1 : undefined}
+        tabIndex={inventoryOnly || previewOnly ? -1 : undefined}
         sandbox={
           "allow-scripts allow-same-origin" +
-          (inventoryOnly ? "" : " allow-modals allow-downloads") +
+          (inventoryOnly || previewOnly ? "" : " allow-modals allow-downloads") +
           (kind === "prototype" ? "" : " allow-forms")
         }
       />

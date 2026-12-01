@@ -36,6 +36,10 @@ export class DocumentCache<T extends { revision_id: string }> {
     this.pending.set(key, request);
     return request;
   }
+  refresh(id: string, native = false): Promise<T> {
+    this.values.delete(`${native}:${id}`);
+    return this.load(id, native);
+  }
   dispose() {
     this.controller.abort();
     this.values.clear();

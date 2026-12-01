@@ -442,3 +442,39 @@ def test_studio_old_snapshot_without_index_preserves_full_document_preview(mater
             expect(link).to_be_visible()
         finally:
             browser.close()
+
+
+def test_stale_draft_document_bookmark_recovers_same_document_and_saved_link_stays_exact(materials, tmp_path, monkeypatch):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    package = test_materials.stage(
+        service, owner, manager, pid, aid, "documents",
+        zip_docs([("source.md", "# Bookmarked document\n\nOld body for this document.")]), filename="docs.zip",
+    )
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    interactive = InteractiveKnowledgeService(service)
+    published = manager.checkpoint(owner, pid, aid, "Before document edit", uid())["id"]
+    old = interactive.catalog(owner, pid, aid)["documents"][0]
+    body = interactive.document(owner, pid, old["revision_id"], aid)
+    saved = service.save_document(owner, old["id"], {
+        "analysis_set_id": aid, "base_revision_id": old["revision_id"],
+        "markdown": "# Bookmarked document\n\nUpdated body from the same document.",
+    }, str(body["row_version"]))
+    assert saved["entity_revision_id"] != old["revision_id"]
+
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chromium_path(p), headless=True)
+        try:
+            page = browser.new_page()
+            resolve = []
+            page.on("request", lambda request: resolve.append(request.url) if "/current-location?" in request.url else None)
+            login(page, url, pid, aid, f"&doc={old['revision_id']}&reader=standard")
+            reader = page.locator(".document-reader")
+            expect(reader.get_by_text("Updated body from the same document.", exact=True)).to_be_visible()
+            assert f"doc={saved['entity_revision_id']}" in page.url and len(resolve) == 1
+
+            page.goto(url + f"/#project={pid}&release={published}&view=documents&doc={old['revision_id']}&reader=standard")
+            expect(reader.get_by_text("Old body for this document.", exact=True)).to_be_visible()
+            assert f"doc={old['revision_id']}" in page.url and len(resolve) == 1
+        finally:
+            browser.close()

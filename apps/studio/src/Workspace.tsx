@@ -77,7 +77,8 @@ import {
 import { DocumentAssistant } from "./DocumentAssistant";
 import { chatSourceFingerprint } from "./chatSourceFingerprint";
 import { PrototypePreviewAction } from "./PrototypePreviewAction";
-import { useBusinessGraphEntry, type GraphMenu, type GraphReadPosition, type GraphScope, type SavedGraph } from "./businessGraph";
+import { useBusinessGraphEntry, type GraphEvidence, type GraphMenu, type GraphPrototype, type GraphReadPosition, type GraphScope, type SavedGraph } from "./businessGraph";
+import type { GraphLocation } from "./BusinessGraphView";
 import type { ReviewTarget } from "./AssociationReview";
 import type { AssociationChapter } from "./DocumentAssociation";
 import {
@@ -317,6 +318,12 @@ const ReferenceManagement = lazy(() => import("./ReferenceManagement").then(({ R
 const DraftDocumentEditor = lazy(() => import("./ReferenceEdit").then(({ DraftDocumentEditor }) => ({ default: DraftDocumentEditor })));
 const RepairReference = lazy(() => import("./ReferenceEdit").then(({ RepairReference }) => ({ default: RepairReference })));
 const UndoReference = lazy(() => import("./ReferenceEdit").then(({ UndoReference }) => ({ default: UndoReference })));
+const GraphDocumentPreview = lazy(() =>
+  import("./BusinessGraphSourcePreview").then(({ GraphDocumentPreview }) => ({ default: GraphDocumentPreview })),
+);
+const GraphPrototypePreview = lazy(() =>
+  import("./BusinessGraphSourcePreview").then(({ GraphPrototypePreview }) => ({ default: GraphPrototypePreview })),
+);
 const BusinessGraphView = lazy(() => import("./BusinessGraphView"));
 const BusinessGraphDirectory = lazy(() => import("./BusinessGraphDirectory"));
 const BusinessGraphSwitcher = lazy(() => import("./BusinessGraphSwitcher"));
@@ -354,6 +361,14 @@ export default function Workspace({
   const requestedGraphVersion = inBusinessGraphDirectory
     ? history.state?.vksRequestedGraphVersion as Pick<Route, "graph" | "scenario" | "panel"> | undefined
     : undefined;
+  const [graphSourcePreview, setGraphSourcePreview] = useState<{
+    generation: number;
+    source: GraphEvidence | GraphPrototype;
+    destination: GraphLocation;
+    position: GraphReadPosition;
+  }>();
+  const activeGraphPreview = inBusinessGraph && graphSourcePreview?.generation === generation
+    ? graphSourcePreview : undefined;
   const [graphGapsAt, setGraphGapsAt] = useState<number>();
   const [graphImport, setGraphImport] = useState<{ at: number; mode: "graphs" | "materials"; returnToGaps: boolean }>();
   const [graphCatalogRevision, setGraphCatalogRevision] = useState(0);
@@ -478,16 +493,42 @@ export default function Workspace({
     graphPageRuntime.instanceId === prototype.current?.instanceId
     ? packageChoice : undefined;
   const runtimePackage = p || retainedGraphPackage;
-  const prototypeUrl = runtimePackage ? `${prefix}/packages/${runtimePackage.id}/content?${scope}` : "";
-  const prototypeMaterial = useMemo(
-    () => hostedStudio && prototypeUrl && runtimePackage?.sha256
-      ? new PrototypeMaterial(prototypeUrl, runtimePackage.sha256, accountId)
-      : undefined,
-    [accountId, catalog?.selection_version, prototypeUrl, runtimePackage?.sha256],
-  );
-  useEffect(() => () => prototypeMaterial?.dispose(), [prototypeMaterial]);
+  const prototypeContentUrl = (pack: Catalog["packages"][number]) =>
+    `${prefix}/packages/${pack.id}/content?${scope}`;
+  const prototypeUrl = runtimePackage ? prototypeContentUrl(runtimePackage) : "";
+  const previewPrototype = activeGraphPreview && "package_key" in activeGraphPreview.source
+    ? activeGraphPreview.source : undefined;
+  const previewPackage = previewPrototype && prototypePackages.find((item) =>
+    (item.package_key || item.id) === previewPrototype.package_key);
+  const previewBinding = previewPrototype?.binding_id && previewPackage
+    ? bindings.find((binding) => !binding.excluded && binding.id === previewPrototype.binding_id &&
+        binding.package_id === previewPackage.id)
+    : undefined;
+  const prototypeMaterials = useMemo(() => new Map<string, PrototypeMaterial>(),
+    [accountId, prefix, scope, catalog?.selection_version]);
+  const materialFor = (pack: Catalog["packages"][number] | undefined) => {
+    if (!pack?.sha256) return undefined;
+    let content = prototypeMaterials.get(pack.id);
+    if (!content) {
+      content = new PrototypeMaterial(prototypeContentUrl(pack), pack.sha256, hostedStudio ? accountId : undefined);
+      prototypeMaterials.set(pack.id, content);
+    }
+    return content;
+  };
+  const prototypeMaterial = materialFor(runtimePackage);
+  const previewMaterial = materialFor(previewPackage);
+  useEffect(() => () => prototypeMaterials.forEach((content) => content.dispose()), [prototypeMaterials]);
   useEffect(() => {
-    if (!prototypeMaterial || !inDocuments) return;
+    // Keep the material for a preview-to-original handoff while the target
+    // page is being verified. Discard any hidden or superseded preview.
+    for (const [id, content] of prototypeMaterials) {
+      if (id === runtimePackage?.id || id === packageChoice?.id || id === previewPackage?.id) continue;
+      content.dispose();
+      prototypeMaterials.delete(id);
+    }
+  }, [prototypeMaterials, runtimePackage?.id, packageChoice?.id, previewPackage?.id]);
+  useEffect(() => {
+    if (!hostedStudio || !prototypeMaterial || !inDocuments) return;
     void prototypeMaterial.load("low").catch(() => {});
   }, [prototypeMaterial, inDocuments]);
   const documentCache = useMemo(
@@ -535,6 +576,13 @@ export default function Workspace({
           ? loadedDocument.document
           : null)
       : null;
+  const outdatedDraftDocument = inDocuments && !route.release && !!route.analysis && !!route.doc &&
+    !!catalog && loadedScope.current === prefix + scope && (!documentRef ||
+      !!route.section && !!viewDoc && !viewDoc.sections.some((section) => section.revision_id === route.section));
+  const draftLinkKey = outdatedDraftDocument ? `${generation}:${route.doc}:${route.section}` : "";
+  const [draftLink, setDraftLink] = useState<{ key: string; document?: string }>();
+  const checkingDraftLink = !!draftLinkKey && draftLink?.key !== draftLinkKey;
+  const currentLinkedDocument = draftLinkKey && draftLink?.key === draftLinkKey ? draftLink.document : undefined;
   const [bookMounted, setBookMounted] = useState(false);
   const [prototypeMounted, setPrototypeMounted] = useState(false);
   const [sourcePackage, setSourcePackage] = useState("");
@@ -1183,11 +1231,31 @@ export default function Workspace({
     };
   }, [documentCache, route.doc, !!documentRef, nativeRead, documentRetry]);
   useEffect(() => {
-    if (!inDocuments || !catalog || !route.doc) return;
+    if (!draftLinkKey || !catalog) return;
+    const controller = new AbortController();
+    const query = new URLSearchParams({ analysis_set_id: route.analysis });
+    if (route.section) query.set("section_revision_id", route.section);
+    const finish = (document?: string) => {
+      if (!controller.signal.aborted && isCurrent(generation)) setDraftLink({ key: draftLinkKey, document });
+    };
+    void api<{ document_revision_id: string; section_revision_id: string | null }>(
+      `${prefix}/documents/${encodeURIComponent(route.doc)}/current-location?${query}`,
+      { signal: controller.signal },
+    ).then(({ document_revision_id: doc, section_revision_id: section }) => {
+      if (controller.signal.aborted || !isCurrent(generation)) return;
+      if (!catalog.documents.some((candidate) => candidate.revision_id === doc)) return finish();
+      if (route.section && !section) return finish(doc);
+      if (route.doc === doc && route.section === (section || "")) return finish();
+      navigate({ doc, section: section || "" }, true, history.state || {});
+    }).catch(() => finish());
+    return () => controller.abort();
+  }, [draftLinkKey, catalog, prefix, route.analysis, route.doc, route.section, generation, isCurrent, navigate]);
+  useEffect(() => {
+    if (!inDocuments || !catalog || !route.doc || checkingDraftLink) return;
     if (!documentRef || documentError || (viewDoc && route.section &&
         !viewDoc.sections.some((section) => section.revision_id === route.section)))
       reportNavigation(generation, { phase: "failed", message: missingLocation });
-  }, [catalog, inDocuments, route.doc, route.section, documentRef, viewDoc, documentError, generation]);
+  }, [catalog, inDocuments, route.doc, route.section, documentRef, viewDoc, documentError, generation, checkingDraftLink]);
   useEffect(() => {
     if (!viewDoc || !inDocuments || originalBook || (route.section &&
         !viewDoc.sections.some((section) => section.revision_id === route.section))) return;
@@ -2896,6 +2964,8 @@ export default function Workspace({
   const trackingDestination = !!(bindingId || pageRef || inDocuments && route.doc);
   const destinationFeedback = hasDestination && scopeFailed
     ? { phase: "failed", message: missingLocation }
+    : currentLinkedDocument ? { phase: "degraded", message: "此链接的章节已不在当前修订中。" }
+    : checkingDraftLink ? { phase: "loading", message: "正在查找这篇文档的当前修订…" }
     : navigationStatus || (trackingDestination
       ? { phase: "loading", message: "正在读取指定版本与位置…" }
       : undefined);
@@ -2985,6 +3055,34 @@ export default function Workspace({
   }
   function rememberGraphPosition(position: GraphReadPosition) {
     if (isCurrent(generation)) history.replaceState({ ...history.state, vksBusinessGraphPosition: position }, "");
+  }
+  useEffect(() => {
+    const closeOnBack = () => {
+      if (!history.state?.vksGraphSourcePreview) setGraphSourcePreview(undefined);
+    };
+    window.addEventListener("popstate", closeOnBack);
+    return () => window.removeEventListener("popstate", closeOnBack);
+  }, []);
+  function previewGraphLocation(source: GraphEvidence | GraphPrototype, destination: GraphLocation, position: GraphReadPosition) {
+    if (!isCurrent(generation)) return;
+    if (!history.state?.vksGraphSourcePreview) {
+      rememberGraphPosition(position);
+      history.pushState({ ...history.state, vksGraphSourcePreview: true }, "");
+    }
+    setGraphSourcePreview({ generation, source, destination, position });
+  }
+  function closeGraphSourcePreview() {
+    setGraphSourcePreview(undefined);
+    if (history.state?.vksGraphSourcePreview) history.back();
+  }
+  function openGraphLocation(destination: GraphLocation, position: GraphReadPosition) {
+    if (!isCurrent(generation) || destination.view === "business-graph" && !route.release) return;
+    const replacePreview = !!history.state?.vksGraphSourcePreview;
+    setGraphSourcePreview(undefined);
+    setKnowledge(false);
+    pendingNativeLocation.current = null;
+    jump(destination, { vksBusinessGraphPosition: position, vksGraphSourcePreview: undefined }, "page_ref" in destination
+      ? retainRuntimeForGraphPage(destination.package, destination.page_ref) : {}, undefined, replacePreview);
   }
   function openGraphDirectory() {
     if (inBusinessGraphDirectory) return;
@@ -3156,7 +3254,7 @@ export default function Workspace({
               className={currentView === v || v === "business-graphs" && inBusinessGraph ? "selected" : ""}
               aria-label={v === "business-graphs" ? "关联图谱目录" : undefined}
               aria-current={v === "business-graphs" && (inBusinessGraph || inBusinessGraphDirectory) ? "page" : undefined}
-              onPointerEnter={v === "prototype" && prototypeMaterial
+              onPointerEnter={hostedStudio && v === "prototype" && prototypeMaterial
                 ? () => void prototypeMaterial.load().catch(() => {})
                 : undefined}
               onClick={() => {
@@ -3439,6 +3537,11 @@ export default function Workspace({
           <span>{destinationFeedback.message}</span>
           {(destinationFeedback.phase === "failed" || destinationFeedback.phase === "degraded") && (
             <>
+              {currentLinkedDocument && (
+                <button type="button" onClick={() => navigate({ doc: currentLinkedDocument, section: "" }, true, history.state || {})}>
+                  打开当前文档
+                </button>
+              )}
               <button type="button" onClick={retryPosition}>重试定位</button>
               {inPrototype && linkedBinding && p && !bindingPageOnly && (
                 <button type="button" onClick={() => setBindingPageFallback(retryNavigation())}>
@@ -3724,13 +3827,8 @@ export default function Workspace({
                 onBack={returnToGraphMenu}
                 backLabel={graphDirectoryOrigin ? "返回图谱目录" : previousRoute?.view === "business-graph" ? "返回来源图谱" : undefined}
                 onSaved={openSavedBusinessGraph}
-                onOpen={(destination, position) => {
-                  if (!isCurrent(generation) || destination.view === "business-graph" && !route.release) return;
-                  setKnowledge(false);
-                  pendingNativeLocation.current = null;
-                  jump(destination, { vksBusinessGraphPosition: position }, "page_ref" in destination
-                    ? retainRuntimeForGraphPage(destination.package, destination.page_ref) : {});
-                }}
+                onOpen={openGraphLocation}
+                onPreview={previewGraphLocation}
                 restorePosition={history.state?.vksBusinessGraphPosition as GraphReadPosition | undefined}
               />
             </div>
@@ -5019,6 +5117,41 @@ export default function Workspace({
   return (
     <MarkdownReadingContext.Provider value={markdownReading}>
       {body}
+      {activeGraphPreview && (
+        <Panel>
+          {previewPrototype ? (
+            <GraphPrototypePreview
+              key={`${generation}:${catalog?.selection_version}:${previewPrototype.package_key}:${previewPrototype.binding_id || previewPrototype.page_ref}`}
+              source={previewPrototype}
+              project={route.project}
+              scope={route.release ? { release_id: route.release } : { analysis_set_id: route.analysis }}
+              pack={previewPackage}
+              binding={previewBinding}
+              waiting={!scopeFailed && (!catalog || !!previewPrototype.binding_id && !bindingsReady)}
+              material={previewMaterial}
+              account={accountId}
+              contentUrl={previewPackage ? prototypeContentUrl(previewPackage) : ""}
+              onClose={closeGraphSourcePreview}
+              onOpen={() => openGraphLocation(activeGraphPreview.destination, activeGraphPreview.position)}
+            />
+          ) : "document_revision_id" in activeGraphPreview.source && (
+            <GraphDocumentPreview
+              key={`${generation}:${catalog?.selection_version}:${activeGraphPreview.source.document_revision_id}:${activeGraphPreview.source.section_revision_id}`}
+              source={activeGraphPreview.source}
+              load={async (revision) => {
+                const document = await documentCache.refresh(revision);
+                return {
+                  ...document,
+                  content: document.content ?? document.sections.map((section) => section.content).join("\n\n"),
+                  sections: documentMarkdownSections(document),
+                };
+              }}
+              onClose={closeGraphSourcePreview}
+              onOpen={() => openGraphLocation(activeGraphPreview.destination, activeGraphPreview.position)}
+            />
+          )}
+        </Panel>
+      )}
       {graphGapsAt === generation && (
         <Panel>
           <BusinessGraphGapsPanel

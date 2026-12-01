@@ -9,16 +9,18 @@ import re
 from contextlib import nullcontext
 from typing import Annotated
 from urllib.parse import quote
+from uuid import UUID
 
 from fastapi import Depends, Header, Request
 from fastapi.responses import Response
 from pydantic import Field
 from sqlalchemy import or_, select
+from sqlalchemy.orm import load_only
 
 from .document_presentation import PresentationSettings, presentation_for_analysis, presentation_for_release
 from .documents import DocumentService
 from .knowledge import SourceSnapshot
-from .models import Artifact, Entity, Evidence, Relation, Revision
+from .models import Artifact, Entity, Evidence, Relation, Revision, Selection
 from .prototype_contracts import PrototypeEnvelope
 from .prototype_edit import (
     Input,
@@ -165,6 +167,12 @@ class InteractiveDocument(Input):
     row_version: int | None = None
     sections: list[InteractiveChapter]
     native: NativeDocument | None = None
+
+
+class DraftDocumentLocation(Input):
+    document_revision_id: str
+    section_revision_id: str | None
+    section_missing: bool
 
 
 class InteractiveCitation(Input):
@@ -614,6 +622,63 @@ class InteractiveKnowledgeService:
                 else None,
             }
 
+    def current_document_location(self, actor, pid, aid, rid, section_id=None):
+        """Resolve the same logical objects in an authorized draft."""
+        with self.reader.reading.db() as s:
+            analysis, release = self.reader.reading.baseline(s, actor, pid, aid)
+            if release or analysis.state != "draft":
+                raise missing()
+
+            def visible_revision(revision_id, kind):
+                revision = s.get(Revision, revision_id, options=(load_only(
+                    Revision.id, Revision.entity_id, Revision.project_id, Revision.artifact_id,
+                    Revision.metadata_json,
+                ),))
+                entity = s.get(Entity, revision.entity_id) if revision else None
+                if (
+                    not entity
+                    or entity.type != kind
+                    or revision.metadata_json.get("status") == "removed"
+                    or not self.service._visible_revision(s, actor, pid, revision)
+                ):
+                    return None
+                return entity, revision
+
+            source = visible_revision(rid, "document")
+            if not source:
+                raise missing()
+            document, previous = source
+            choice = s.get(Selection, (aid, document.id))
+            current = visible_revision(choice.entity_revision_id, "document") if choice else None
+            if not current or current[0].id != document.id:
+                raise missing()
+            selected = current[1]
+            selected_section = None
+            if section_id:
+                chapter = visible_revision(section_id, "section")
+                if not chapter:
+                    raise missing()
+                try:
+                    if not self.documents.section_members(s, document, previous, {section_id}):
+                        raise missing()
+                    selected_chapter = s.get(Selection, (aid, chapter[0].id))
+                    candidate = visible_revision(selected_chapter.entity_revision_id, "section") if selected_chapter else None
+                    if (
+                        candidate
+                        and candidate[0].id == chapter[0].id
+                        and self.documents.section_members(s, document, selected, {candidate[1].id})
+                    ):
+                        selected_section = candidate[1].id
+                except DomainError as error:
+                    if error.code != "VKS_DOCUMENT_SECTIONS_UNRESOLVED":
+                        raise
+                    raise missing() from None
+            return {
+                "document_revision_id": selected.id,
+                "section_revision_id": selected_section,
+                "section_missing": bool(section_id and not selected_section),
+            }
+
     def _target_rows(self, s, actor, pid, choices, package_id, target, *, normalize=False):
         """Find selected anchors before loading content; legacy identities remain valid."""
         from .interactive_targets import selected_targets
@@ -1030,6 +1095,19 @@ def install_interactive(app, service, actor, envelope):
         native: bool = True,
     ):
         return envelope(request, shared.document(a, pid, rid, analysis_set_id, release_id, native=native))
+
+    @app.get(prefix + "/documents/{rid}/current-location", response_model=PrototypeEnvelope[DraftDocumentLocation])
+    def current_document_location(
+        pid: str,
+        rid: UUID,
+        request: Request,
+        a: ActorDep,
+        analysis_set_id: UUID,
+        section_revision_id: UUID | None = None,
+    ):
+        return envelope(request, shared.current_document_location(
+            a, pid, str(analysis_set_id), str(rid), str(section_revision_id) if section_revision_id else None,
+        ))
 
     @app.get(prefix + "/bindings", response_model=PrototypeEnvelope[list[InteractiveBindingOutput]])
     def bindings(

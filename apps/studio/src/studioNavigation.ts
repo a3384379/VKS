@@ -193,7 +193,7 @@ export function useStudioNavigation() {
     select();
   }, [select]);
   const jump = useCallback((target: Partial<Route>, fromState: object = {}, toState: object = {},
-    graphMenu?: Pick<Route, "analysis" | "package" | "page_ref">) => {
+    graphMenu?: Pick<Route, "analysis" | "package" | "page_ref">, replace = false) => {
     const origin: ReturnLocation = { route: getRoute(), state: { ...history.state, ...fromState } };
     if (graphMenu && target.graph && target.release) {
       origin.route = { ...origin.route, ...graphMenu, view: "prototype", release: "", binding: "" };
@@ -207,7 +207,7 @@ export function useStudioNavigation() {
     }
     const key = rememberReturn(origin);
     history.replaceState(origin.state, "", graphMenu ? routeHash(origin.route) : undefined);
-    navigate(target, false, { ...toState, vksReturnKey: key });
+    navigate(target, replace, { ...toState, vksReturnKey: key });
   }, [navigate, rememberReturn]);
   const replaceDirectoryGraph = useCallback((target: Partial<Route>) => {
     const key = history.state?.vksReturnKey;

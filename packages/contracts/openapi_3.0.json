@@ -2445,6 +2445,82 @@
         }
       }
     },
+    "/api/v3/projects/{pid}/interactive/documents/{rid}/current-location": {
+      "get": {
+        "summary": "Current Document Location",
+        "operationId": "current_document_location_api_v3_projects__pid__interactive_documents__rid__current_location_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Rid"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Analysis Set Id"
+            }
+          },
+          {
+            "name": "section_revision_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Section Revision Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_DraftDocumentLocation_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v3/projects/{pid}/interactive/bindings": {
       "get": {
         "summary": "Bindings",
@@ -7808,6 +7884,37 @@
         },
         "title": "DocumentWrite"
       },
+      "DraftDocumentLocation": {
+        "properties": {
+          "document_revision_id": {
+            "type": "string",
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          },
+          "section_missing": {
+            "type": "boolean",
+            "title": "Section Missing"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_revision_id",
+          "section_revision_id",
+          "section_missing"
+        ],
+        "title": "DraftDocumentLocation"
+      },
       "Exclusion": {
         "properties": {
           "analysis_set_id": {
@@ -12712,6 +12819,24 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[ConversationOutput]"
+      },
+      "PrototypeEnvelope_DraftDocumentLocation_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/DraftDocumentLocation"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[DraftDocumentLocation]"
       },
       "PrototypeEnvelope_ExplanationBatchState_": {
         "properties": {

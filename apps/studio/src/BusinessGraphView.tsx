@@ -92,26 +92,42 @@ const operationNames: Record<GraphEffect["operation"], string> = {
   derive: "衍生",
 };
 
-const documentLocation = (source: GraphEvidence): GraphLocation => ({
-  view: "documents",
-  doc: source.document_revision_id,
-  section: source.section_revision_id,
-  reader: "standard",
-});
+type GraphSource = GraphEvidence | GraphPrototype;
+
+function sourceLocation(source: GraphSource): GraphLocation {
+  if ("document_revision_id" in source) {
+    return {
+      view: "documents",
+      doc: source.document_revision_id,
+      section: source.section_revision_id,
+      reader: "standard",
+    };
+  }
+  return {
+    view: "prototype",
+    package: source.package_key,
+    binding: source.binding_id || "",
+    page_ref: source.binding_id ? "" : source.page_ref || "",
+  };
+}
 
 function SourceButton({
   source,
-  onOpen,
+  onPreview,
 }: {
-  source: GraphEvidence | GraphPrototype;
-  onOpen: (target: GraphLocation) => void;
+  source: GraphSource;
+  onPreview: (source: GraphSource) => void;
 }) {
   if ("document_revision_id" in source) {
     return (
       <button
         type="button"
         className="business-graph-source"
-        onClick={() => onOpen(documentLocation(source))}
+        aria-haspopup="dialog"
+        onClick={(event) => {
+          event.currentTarget.focus({ preventScroll: true });
+          onPreview(source);
+        }}
       >
         <BookOpen size={15} aria-hidden="true" />
         <span>
@@ -127,14 +143,11 @@ function SourceButton({
     <button
       type="button"
       className="business-graph-source"
-      onClick={() =>
-        onOpen({
-          view: "prototype",
-          package: source.package_key,
-          binding: source.binding_id || "",
-          page_ref: source.binding_id ? "" : source.page_ref || "",
-        })
-      }
+      aria-haspopup="dialog"
+      onClick={(event) => {
+        event.currentTarget.focus({ preventScroll: true });
+        onPreview(source);
+      }}
     >
       <PanelsTopLeft size={15} aria-hidden="true" />
       <span>
@@ -355,7 +368,11 @@ function DataTable({
                           type="button"
                           className="business-graph-link"
                           key={key}
-                          onClick={() => onSource(source)}
+                          aria-haspopup="dialog"
+                          onClick={(event) => {
+                            event.currentTarget.focus({ preventScroll: true });
+                            onSource(source);
+                          }}
                         >
                           {source.label}
                         </button>
@@ -442,6 +459,7 @@ function Details({
   onSelectEffect,
   onSelectImpact,
   onOpen,
+  onPreview,
 }: {
   scene: GraphScenario;
   step?: GraphStep;
@@ -453,6 +471,7 @@ function Details({
   onSelectEffect: (key: string) => void;
   onSelectImpact: (key: string) => void;
   onOpen: (target: GraphLocation) => void;
+  onPreview: (source: GraphSource) => void;
 }) {
   if (!step && !edge && !effect && !impact) return <p>选择步骤或连线查看详情。</p>;
   const module = scene.modules.find((row) => row.key === step?.module_key);
@@ -577,7 +596,7 @@ function Details({
             <SourceButton
               key={`${source.package_key}:${source.binding_id || source.page_ref}`}
               source={source}
-              onOpen={onOpen}
+              onPreview={onPreview}
             />
           ))}
         </section>
@@ -586,7 +605,7 @@ function Details({
         <section className="business-graph-detail-group" aria-label="关联文档">
           <h4>关联文档</h4>
           {documents.map((source) => (
-            <SourceButton key={source.key} source={source} onOpen={onOpen} />
+            <SourceButton key={source.key} source={source} onPreview={onPreview} />
           ))}
         </section>
       )}
@@ -743,6 +762,7 @@ export default function BusinessGraphView({
   onBack,
   backLabel,
   onOpen,
+  onPreview,
   onSaved,
   restorePosition,
 }: {
@@ -756,6 +776,7 @@ export default function BusinessGraphView({
   onBack: (menu?: GraphMenu) => void;
   backLabel?: string;
   onOpen: (target: GraphLocation, position: GraphReadPosition) => void;
+  onPreview: (source: GraphSource, target: GraphLocation, position: GraphReadPosition) => void;
   onSaved: (saved: SavedGraph, menu: GraphMenu) => void;
   restorePosition?: GraphReadPosition;
 }) {
@@ -877,6 +898,7 @@ export default function BusinessGraphView({
   }
 
   const open = (target: GraphLocation) => onOpen(target, readingPosition());
+  const preview = (source: GraphSource) => onPreview(source, sourceLocation(source), readingPosition());
   const defaultStep = !route.edge && !route.effect && !route.impact ? scene?.start_step : undefined;
   const selectedStep = scene?.steps.find(
     (row) => row.key === (route.step || defaultStep),
@@ -1134,7 +1156,7 @@ export default function BusinessGraphView({
                   <DataTable
                     effects={scene.effects}
                     scene={scene}
-                    onSource={(source) => open(documentLocation(source))}
+                    onSource={preview}
                   />
                 )}
               </>
@@ -1163,6 +1185,7 @@ export default function BusinessGraphView({
                 onSelectEffect={selectEffect}
                 onSelectImpact={selectImpact}
                 onOpen={open}
+                onPreview={preview}
               />
             ))}
           </aside>

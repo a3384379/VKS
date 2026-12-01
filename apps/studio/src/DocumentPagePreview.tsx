@@ -20,6 +20,7 @@ export function scrollPreviewTo(body: HTMLElement, target: HTMLElement) {
 
 export function DocumentPagePreview({
   title,
+  dialogLabel = "文档预览",
   documentId,
   revision,
   content,
@@ -31,6 +32,7 @@ export function DocumentPagePreview({
   onOpen,
 }: {
   title: string;
+  dialogLabel?: string;
   documentId: string;
   revision: string;
   content?: string;
@@ -44,7 +46,12 @@ export function DocumentPagePreview({
   const dialog = useRef<HTMLDialogElement>(null);
   const body = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    const opener = document.activeElement;
     if (dialog.current && !dialog.current.open) dialog.current.showModal();
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected)
+        opener.focus({ preventScroll: true });
+    };
   }, []);
   useEffect(() => {
     if (content === undefined) return;
@@ -67,7 +74,7 @@ export function DocumentPagePreview({
     <dialog
       ref={dialog}
       className="chat-source-preview document-full-preview"
-      aria-label="文档预览"
+      aria-label={dialogLabel}
       onClose={onClose}
     >
       <header>

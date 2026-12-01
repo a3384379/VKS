@@ -14,9 +14,10 @@ import pytest
 from PIL import Image
 from vks_api.attachments import resolve
 from vks_api.document_navigation import build_navigation
+from vks_api.documents import DocumentService
 from vks_api.interactive import InteractiveKnowledgeService
 from vks_api.materials import ROOT
-from vks_api.models import Artifact, Job, Revision, uid
+from vks_api.models import Artifact, Job, Revision, Selection, uid
 from vks_api.service import DomainError
 
 from tests.exports.test_readonly_library import (
@@ -102,6 +103,78 @@ def leaves(nodes):
 
 def navigation(service, owner, pid, aid=None, release=None):
     return InteractiveKnowledgeService(service).catalog(owner, pid, aid, release)["navigation"]
+
+
+def test_current_location_recovers_only_authorized_exact_draft_identity(materials):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    foreign, foreign_aid = projects[1]
+    stage_docs(service, owner, manager, pid, aid, zip_docs([
+        ("guide.md", "# Guide\n\nIntroduction.\n\n## Keep\n\nOld rule.\n\n## Remove\n\nRetired rule."),
+        ("other.md", "# Other\n\n## Other section\n\nUnrelated rule."),
+    ]))
+    links = InteractiveKnowledgeService(service)
+    docs = {row["name"]: row for row in links.catalog(owner, pid, aid)["documents"]}
+    before = links.document(owner, pid, docs["Guide"]["revision_id"], aid)
+    historical = {row["name"]: row for row in before["sections"]}
+    unrelated = links.document(owner, pid, docs["Other"]["revision_id"], aid)["sections"][-1]["revision_id"]
+    frozen = manager.checkpoint(owner, pid, aid, "Historical permalink", uid())
+    DocumentService(service).save_draft(owner, before["id"], {
+        "analysis_set_id": aid,
+        "base_revision_id": before["revision_id"],
+        "markdown": "# Guide\n\nIntroduction.\n\n## Keep\n\nRevised rule.",
+        "locked_section_ids": [],
+    }, before["row_version"])
+    current_id = next(item["revision_id"] for item in links.catalog(owner, pid, aid)["documents"]
+                      if item["id"] == before["id"])
+    current = links.document(owner, pid, current_id, aid)
+    keep = next(item for item in current["sections"] if item["name"] == "Keep")
+    assert current_id != before["revision_id"] and keep["revision_id"] != historical["Keep"]["revision_id"]
+    assert keep["id"] == historical["Keep"]["id"]
+
+    def bearer(project, scopes):
+        return {"Authorization": "Bearer " + service.create_token(owner, project, {
+            "name": "permalink verifier", "scopes": scopes,
+        })["token"]}
+
+    grant = bearer(pid, ["knowledge:read", "knowledge:edit"])
+    old_path = f"/api/v3/projects/{pid}/interactive/documents/{before['revision_id']}"
+    endpoint = old_path + "/current-location"
+
+    def resolve_location(section=None, baseline=aid):
+        params = {"analysis_set_id": baseline}
+        if section:
+            params["section_revision_id"] = section
+        return web.get(endpoint, params=params, headers=grant)
+
+    assert web.get(old_path, params={"analysis_set_id": aid}, headers=grant).status_code == 404
+    assert web.get(old_path, params={"release_id": frozen["id"]}, headers=grant).status_code == 200
+    assert resolve_location(baseline=frozen["analysis_set_id"]).status_code == 404
+    for requested, expected, missing in [
+        (None, None, False),
+        (historical["Keep"]["revision_id"], keep["revision_id"], False),
+        (historical["Remove"]["revision_id"], None, True),
+    ]:
+        response = resolve_location(requested)
+        assert response.status_code == 200, response.text
+        assert response.json()["data"] == {
+            "document_revision_id": current_id, "section_revision_id": expected, "section_missing": missing,
+        }
+    assert resolve_location(unrelated).status_code == 404
+    assert resolve_location(uid()).status_code == 404
+    assert web.get(endpoint.replace(pid, foreign), params={"analysis_set_id": foreign_aid},
+                   headers=bearer(foreign, ["knowledge:read", "knowledge:edit"])).status_code == 404
+    assert web.get(endpoint, params={"analysis_set_id": aid},
+                   headers=bearer(pid, ["knowledge:read"])).status_code == 403
+    with service.db() as db:
+        revision = db.get(Revision, before["revision_id"])
+        db.get(Artifact, revision.artifact_id).sensitivity = "confidential"
+    assert resolve_location().status_code == 404
+    privileged = bearer(pid, ["knowledge:read", "knowledge:edit", "source:read"])
+    assert web.get(endpoint, params={"analysis_set_id": aid}, headers=privileged).status_code == 200
+    with service.db() as db:
+        db.delete(db.get(Selection, (aid, before["id"])))
+    assert web.get(endpoint, params={"analysis_set_id": aid}, headers=privileged).status_code == 404
 
 
 def test_handbook_original_eight_categories_and_curated_flat_order_survive_legacy_and_snapshot(materials):

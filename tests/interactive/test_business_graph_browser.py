@@ -185,7 +185,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
         page = browser.new_page(viewport={"width": 1330, "height": 840})
         page.route("**/business-graphs/browser-pilot/generation*", generation_response)
         page.route("**/business-graphs/browser-pilot/generation/confirm", generation_response)
-        page.add_init_script("localStorage.setItem('vks.studio.auto-associate','off')")
+        page.add_init_script("if (window.top === window) localStorage.setItem('vks.studio.auto-associate','off')")
         page_errors = []
         page.on("pageerror", lambda error: page_errors.append(str(error)))
         try:
@@ -693,7 +693,21 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             page.get_by_role("button", name="影响范围", exact=True).click()
             graph_hash = parse_qs(urlsplit(page.url).fragment)
             assert graph_hash["release"] == [new_release_id] and graph_hash["step"] == ["check"]
-            documents.get_by_role("button", name="原单核对", exact=False).click()
+            original_url = page.url
+            document_source = documents.get_by_role("button", name="原单核对", exact=False)
+            document_source.scroll_into_view_if_needed()
+            graph_scroll = page.locator(".business-graph").evaluate("node => node.scrollTop")
+            document_source.click()
+            document_preview = page.get_by_role("dialog", name="关联文档预览", exact=True)
+            expect(document_preview.locator("#section-" + section_id)).to_be_in_viewport()
+            assert page.url == original_url
+            page.go_back()
+            expect(document_preview).to_have_count(0)
+            expect(document_source).to_be_focused()
+            assert page.url == original_url
+            assert page.locator(".business-graph").evaluate("node => node.scrollTop") == graph_scroll
+            document_source.click()
+            document_preview.get_by_role("button", name="打开文档原文", exact=True).click()
             expect(page.locator("#section-" + section_id)).to_be_in_viewport()
             expect(page.get_by_role("status").filter(has_text="已定位到指定章节")).to_be_visible()
             assert page.locator("header.topbar").bounding_box()["y"] == 0
@@ -701,8 +715,42 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             page.get_by_role("button", name="返回关联图谱", exact=True).click()
             expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
             assert parse_qs(urlsplit(page.url).fragment) == graph_hash
-            prototypes.get_by_role("button", name="打开详情原型", exact=True).click()
+            prototype_source = prototypes.get_by_role("button", name="打开详情原型", exact=True)
+            prototype_requests = []
+            def record_prototype(request):
+                if "/interactive/packages/" in request.url and "/content?" in request.url:
+                    prototype_requests.append(request.url)
+            page.on("request", record_prototype)
+            preview_route = "**/interactive/previews/read"
+            page.route(preview_route, lambda route: route.fulfill(json={
+                "data": {"status": "available"},
+                "image_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR9sAAAAASUVORK5CYII=",
+            }))
+            prototype_source.click()
+            prototype_preview = page.get_by_role("dialog", name="关联原型预览", exact=True)
+            expect(prototype_preview.get_by_role("img", name="打开详情原型", exact=True)).to_be_visible()
+            assert not prototype_requests
+            prototype_preview.get_by_role("button", name="返回图谱", exact=True).click()
+            expect(prototype_preview).to_have_count(0)
+            expect(prototype_source).to_be_focused()
+            assert page.url == original_url
+            page.unroute(preview_route)
+
+            prototype_source.click()
+            preview_frame = prototype_preview.frame_locator('iframe[title="只读原型预览"]').frame_locator("#material").frame_locator("#actualPage")
+            expect(preview_frame.get_by_role("heading", name="收款详情", exact=True)).to_be_visible(timeout=10000)
+            expect(prototype_preview.get_by_role("button", name="打开原型", exact=True)).to_be_visible()
+            assert page.url == original_url
+            assert prototype_preview.locator(".business-graph-preview-runtime").evaluate("node => node.inert")
+            page.keyboard.press("Escape")
+            expect(prototype_preview).to_have_count(0)
+            expect(prototype_source).to_be_focused()
+            assert page.url == original_url
+            prototype_source.click()
+            prototype_preview.get_by_role("button", name="打开原型", exact=True).click()
             expect(prototype.get_by_role("heading", name="收款详情", exact=True)).to_be_visible()
+            assert len(prototype_requests) <= 1
+            page.remove_listener("request", record_prototype)
             expect(page.get_by_role("status").filter(has_text="已打开原型页面")).to_be_visible()
             expect(entry).to_have_count(0)
             page.get_by_role("button", name="返回关联图谱", exact=True).click()
