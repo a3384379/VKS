@@ -14823,6 +14823,55 @@
                       },
                       "title": "Gaps",
                       "type": "array"
+                    },
+                    "menu_group": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "key": {
+                              "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                              "title": "Key",
+                              "type": "string"
+                            },
+                            "label": {
+                              "maxLength": 200,
+                              "minLength": 1,
+                              "title": "Label",
+                              "type": "string"
+                            },
+                            "order": {
+                              "minimum": 0,
+                              "title": "Order",
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "label",
+                            "order"
+                          ],
+                          "title": "GraphMenuGroup",
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "menu_order": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Menu Order"
                     }
                   },
                   "required": [
@@ -15352,6 +15401,55 @@
                 },
                 "title": "Gaps",
                 "type": "array"
+              },
+              "menu_group": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "key": {
+                        "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                        "title": "Key",
+                        "type": "string"
+                      },
+                      "label": {
+                        "maxLength": 200,
+                        "minLength": 1,
+                        "title": "Label",
+                        "type": "string"
+                      },
+                      "order": {
+                        "minimum": 0,
+                        "title": "Order",
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "label",
+                      "order"
+                    ],
+                    "title": "GraphMenuGroup",
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "menu_order": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Menu Order"
               }
             },
             "required": [
@@ -15391,6 +15489,34 @@
               "page_ref"
             ],
             "title": "GraphMenu",
+            "type": "object"
+          },
+          "GraphMenuGroup": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Key",
+                "type": "string"
+              },
+              "label": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Label",
+                "type": "string"
+              },
+              "order": {
+                "minimum": 0,
+                "title": "Order",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "key",
+              "label",
+              "order"
+            ],
+            "title": "GraphMenuGroup",
             "type": "object"
           },
           "GraphScenarioSummary": {
@@ -15779,6 +15905,55 @@
                       },
                       "title": "Gaps",
                       "type": "array"
+                    },
+                    "menu_group": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "key": {
+                              "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                              "title": "Key",
+                              "type": "string"
+                            },
+                            "label": {
+                              "maxLength": 200,
+                              "minLength": 1,
+                              "title": "Label",
+                              "type": "string"
+                            },
+                            "order": {
+                              "minimum": 0,
+                              "title": "Order",
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "label",
+                            "order"
+                          ],
+                          "title": "GraphMenuGroup",
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "menu_order": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Menu Order"
                     }
                   },
                   "required": [
