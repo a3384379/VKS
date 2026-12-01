@@ -1,5 +1,9 @@
 """An exported, single-file Studio graph works without an application server."""
 
+import base64
+import gzip
+import json
+from pathlib import Path
 import re
 from urllib.parse import parse_qs, urlsplit
 
@@ -19,9 +23,13 @@ materials = graph_fixtures.materials
 pilot = graph_fixtures.pilot
 
 
-@pytest.mark.parametrize(("document_mode", "linked", "width"), [("project", True, 1280), ("original", False, 390)])
+@pytest.mark.parametrize(("document_mode", "linked", "width", "engine"), [
+    ("project", True, 1280, "chromium"),
+    ("original", False, 390, "chromium"),
+    ("original", False, 390, "webkit"),
+])
 def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
-    pilot, impact_sidecar, document_mode, linked, width, tmp_path, monkeypatch,
+    pilot, impact_sidecar, document_mode, linked, width, engine, tmp_path, monkeypatch,
 ):
     monkeypatch.delenv("VKS_BUSINESS_GRAPH_DIR", raising=False)
     source, target, target_path, _, _ = impact_sidecar
@@ -67,7 +75,12 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
     assert source["evidence"][0]["section_revision_id"] in library.sections
 
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
+        if engine == "webkit" and not Path(playwright.webkit.executable_path).is_file():
+            pytest.skip("Optional Playwright WebKit browser is not installed")
+        browser = getattr(playwright, engine).launch(
+            executable_path=chromium_path(playwright) if engine == "chromium" else None,
+            headless=True,
+        )
         page = browser.new_page(viewport={"width": width, "height": 890}, offline=True)
         online_requests = []
         browser_errors = []
@@ -100,18 +113,93 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
             changes.get_by_role("button", name=re.compile("Example amount")).first.click()
             expect(details.get_by_text("unknown", exact=True)).to_be_visible()
             page.get_by_role("button", name="业务流程", exact=True).click()
+            graph.get_by_role("button", name=re.compile(r"^step start")).first.click()
+            if width > 650:
+                graph.get_by_role("button", name="定位选中项", exact=True).click()
+                viewport = graph.locator(".react-flow__viewport")
+                page.wait_for_function(
+                    "new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.react-flow__viewport')).transform).a >= 1",
+                )
+                transform = viewport.evaluate("node => node.style.transform")
+            graph_location = page.url
             evidence = details.get_by_role("button", name=re.compile("Public sample")).first
             evidence.click()
+            document_preview = page.get_by_role("dialog", name="关联文档预览", exact=True)
+            expect(document_preview.get_by_text("The example.", exact=True)).to_be_visible()
+            assert page.url == graph_location
+            page.keyboard.press("Escape")
+            expect(document_preview).to_have_count(0)
+            expect(evidence).to_be_focused()
+
+            evidence.click()
+            document_preview.get_by_role("button", name="打开文档原文", exact=True).click()
             section_id = source["evidence"][0]["section_revision_id"]
             assert parse_qs(urlsplit(page.url).fragment)["section"] == [section_id]
             expect(page.get_by_text("The example.", exact=True).first).to_be_visible()
+            page.get_by_role("button", name="返回关联图谱", exact=True).click()
+            expect(graph.get_by_role("heading", name="Example graph", exact=True)).to_be_visible()
+            assert page.url == graph_location
+            page.go_forward()
+            expect(page.get_by_text("The example.", exact=True).first).to_be_visible()
+            assert parse_qs(urlsplit(page.url).fragment)["section"] == [section_id]
             page.go_back()
             expect(graph.get_by_role("heading", name="Example graph", exact=True)).to_be_visible()
+            expect(details.get_by_role("heading", name="step start", exact=True)).to_be_visible()
+            if width > 650:
+                assert viewport.evaluate("node => node.style.transform") == transform
+
+            prototype = details.get_by_role("button", name=source["menu"]["label"], exact=True)
+            prototype.click()
+            prototype_preview = page.get_by_role("dialog", name="关联原型预览", exact=True)
+            expect(prototype_preview).to_be_visible()
+            expect(prototype_preview.locator("iframe")).to_have_class("reader-graph-preview-frame is-ready")
+            frame = prototype_preview.locator("iframe")
+            assert frame.evaluate("node => node.inert && node.tabIndex === -1 && getComputedStyle(node).pointerEvents === 'none'")
+            expect(frame.content_frame.get_by_text("Menu screen preview", exact=True)).to_be_visible()
+            assert page.url == graph_location
+            page.go_back()
+            expect(prototype_preview).to_have_count(0)
+            expect(prototype).to_be_focused()
+
+            prototype.click()
+            prototype_preview.get_by_role("button", name="打开原型", exact=True).click()
+            assert "graphPrototype" in parse_qs(urlsplit(page.url).fragment)
+            expect(page.locator("iframe.prototype-frame")).to_be_visible()
+            page.go_back()
+            expect(details.get_by_role("heading", name="step start", exact=True)).to_be_visible()
+            assert page.url == graph_location
+            if width > 650:
+                assert viewport.evaluate("node => node.style.transform") == transform
             graph.get_by_role("button", name="打开模块原型", exact=True).click()
             expect(page.locator("iframe.prototype-frame")).to_be_visible()
             page.go_back()
             expect(graph.get_by_role("heading", name="Example graph", exact=True)).to_be_visible()
             assert not online_requests
             assert not browser_errors
+
+            if linked:
+                # Keep the real exported reader and graph while varying its frozen
+                # content. Displaying a remote Markdown image is not a preview action.
+                payload = re.search(rb'id="vks-payload"[^>]*>\s*([A-Za-z0-9+/=]+)\s*</script>', raw)
+                assert payload is not None
+                library_data = json.loads(gzip.decompress(base64.b64decode(payload.group(1))))
+                document = next(
+                    item for item in library_data["documents"]
+                    if item["id"] == source["evidence"][0]["document_revision_id"]
+                )
+                section = next(item for item in document["sections"] if item["id"] == section_id)
+                external_image = "\n\n![Remote test image](https://example.invalid/graph-preview.png)\n"
+                section["content"] += external_image
+                document["markdown"] = (document.get("markdown") or "# Public sample\n\nThe example.") + external_image
+                encoded = base64.b64encode(gzip.compress(json.dumps(library_data).encode()))
+                remote_file = tmp_path / "remote-image-export.html"
+                remote_file.write_bytes(raw[:payload.start(1)] + encoded + raw[payload.end(1):])
+                page.goto(remote_file.as_uri() + "#" + urlsplit(graph_location).fragment)
+                details.get_by_role("region", name="关联文档", exact=True).get_by_role(
+                    "button", name=re.compile("Public sample")
+                ).click()
+                expect(document_preview.get_by_text("Remote test image（图片未包含在当前资料中）")).to_be_visible()
+                expect(document_preview.locator("img")).to_have_count(0)
+                assert not online_requests
         finally:
             browser.close()

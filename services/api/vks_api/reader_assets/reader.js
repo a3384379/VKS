@@ -79,7 +79,7 @@
       return null;
     }
   }
-  function markdownOptions(citations, fromDocument) {
+  function markdownOptions(citations, fromDocument, allowRemoteImages = true) {
     const origin = documentMap?.get(fromDocument);
     const referenced = [
       ...new Set(
@@ -117,7 +117,7 @@
             : /^data:image\/(png|jpeg|gif|webp);base64,/i.test(reference)
               ? reference
               : null;
-        if (!uri && /^https:\/\//i.test(reference)) {
+        if (!uri && allowRemoteImages && /^https:\/\//i.test(reference)) {
           // A model cannot invent an automatic remote-image request. Only an
           // exact image reference from the current original or cited text can
           // be shown; credentials and generated knowledge never enter the URL.
@@ -1658,35 +1658,131 @@
       },
       hasSection: (source) =>
         sectionMap.get(source.section_revision_id)?.document_id === source.document_revision_id,
-      openSection(source) {
-        const id = source.section_revision_id;
-        if (sectionMap.get(id)?.document_id !== source.document_revision_id) return;
-        history.pushState(null, "", "#" + new URLSearchParams({ section: id, fromGraph: "1" }));
-        setGraphReturn(true);
-        openSection(id, false);
-      },
+      previewSection: previewGraphSection,
+      previewPrototype: previewGraphPrototype,
       openPrototype(target) {
-        const index = graphPrototypes.indexOf(target);
-        if (index < 0) return;
-        history.pushState(null, "", "#" + new URLSearchParams({ graphPrototype: String(index) }));
-        showGraphPrototype(target);
+        openGraphPrototype(target);
       },
       hasPrototype,
     });
+  }
+
+  function prototypeGraphTarget(source) {
+    return {
+      route: source.route,
+      frame_path: source.frame_path,
+      selector: source.selector || "body",
+      state: source.state || "",
+      open_steps: source.open_steps || [],
+      label: source.selector ? source.target_label || "" : source.label,
+      retryExact: true,
+    };
+  }
+
+  function openGraphPrototype(source, replace = false) {
+    const index = graphPrototypes.indexOf(source);
+    if (index < 0) return;
+    history[replace ? "replaceState" : "pushState"](
+      { vksGraphReturn: true }, "", "#" + new URLSearchParams({ graphPrototype: String(index) }),
+    );
+    showGraphPrototype(source);
+  }
+
+  function previewGraphSection(source, opener) {
+    const section = sectionMap.get(source.section_revision_id);
+    if (!section || section.document_id !== source.document_revision_id) return;
+    const dialog = referenceDialog("关联文档预览", opener);
+    dialog.classList.add("reader-graph-preview");
+    const preview = window.VksReaderMarkdown.render(section.content, {
+      ...markdownOptions(undefined, section.document_id, false),
+      link: () => null,
+    });
+    dialog.append(
+      el("p", { class: "doc-meta" }, section.document_title),
+      el("h3", {}, section.title),
+      el("div", { class: "reader-graph-preview-body" }, preview),
+      el("footer", {},
+        button("打开文档原文", () => {
+          dialog.close();
+          history.replaceState(
+            { vksGraphReturn: true }, "", "#" + new URLSearchParams({ section: section.id, fromGraph: "1" }),
+          );
+          setGraphReturn(true);
+          openSection(section.id, false);
+        }, "primary")),
+    );
+    dialog.showModal();
+  }
+
+  function previewGraphPrototype(source, opener) {
+    if (!graphPrototypes.includes(source)) return;
+    const prototype = data.prototypes.find((item) => item.id === source.package_id);
+    if (!prototype) return;
+    const dialog = referenceDialog("关联原型预览", opener);
+    dialog.classList.add("reader-graph-preview", "reader-graph-preview-prototype");
+    const status = el("p", { class: "reader-graph-preview-status", role: "status" }, "正在定位原型位置…");
+    const nonce = crypto.randomUUID();
+    const target = prototypeGraphTarget(source);
+    const frame = el("iframe", {
+      class: "reader-graph-preview-frame",
+      title: source.label,
+      sandbox: "allow-scripts allow-same-origin",
+      referrerpolicy: "no-referrer",
+      tabindex: "-1",
+      inert: true,
+      src: prototypeFrameSource(nonce),
+    });
+    let material = prototypeFrameMaterial(prototype, nonce, true);
+    let requested = false;
+    const messages = new AbortController();
+    const unavailable = () => { status.textContent = "未能定位预览，可打开原型查看。"; };
+    const deadline = setTimeout(unavailable, 8000);
+    window.addEventListener("message", (event) => {
+      const message = event.data;
+      if (event.source !== frame.contentWindow || message?.vks_reader !== nonce) return;
+      if (message.type === "bootstrap" && material) {
+        frame.contentWindow.postMessage({ vks_reader: nonce, type: "material", html: material }, "*");
+        material = null;
+      } else if (message.type === "ready" && !requested) {
+        requested = true;
+        frame.contentWindow.postMessage({ vks_reader: nonce, type: "reveal", target }, "*");
+      } else if (message.type === "result" && requested) {
+        clearTimeout(deadline);
+        const match = message.payload?.match;
+        if (
+          message.payload?.ok === true &&
+          match?.route === target.route &&
+          JSON.stringify(match.frame_path) === JSON.stringify(target.frame_path) &&
+          match.selector === target.selector &&
+          (target.selector === "body" || !target.label || match.label === target.label) &&
+          (!target.state || match.state === target.state)
+        ) {
+          status.hidden = true;
+          frame.classList.add("is-ready");
+        } else unavailable();
+      }
+    }, { signal: messages.signal });
+    dialog.addEventListener("close", () => {
+      messages.abort();
+      clearTimeout(deadline);
+    }, { once: true });
+    dialog.append(
+      el("p", { class: "doc-meta" }, prototype.name),
+      el("h3", {}, source.label),
+      el("div", { class: "reader-graph-preview-screen" }, status, frame),
+      el("footer", {}, button("打开原型", () => {
+        dialog.close();
+        openGraphPrototype(source, true);
+      }, "primary")),
+    );
+    dialog.showModal();
   }
 
   function showGraphPrototype(source) {
     setGraphReturn(true);
     reveal({
       package_id: source.package_id,
-      target: {
-        route: source.route,
-        frame_path: source.frame_path,
-        selector: source.selector || "body",
-        state: source.state || "",
-        open_steps: source.open_steps || [],
-        label: source.selector ? source.target_label || "" : source.label,
-      },
+      target: prototypeGraphTarget(source),
       scope: source.selector ? "control" : "module",
     });
   }
@@ -1768,7 +1864,10 @@
     ui.documentTab = button("知识文档", () => openReaderTab("documents"));
     if (graphView) {
       ui.graphTab = button("关联图谱", () => graphView.open());
-      ui.graphReturn = button("返回关联图谱", () => graphView.open(), "offline-graph-return", { hidden: true });
+      ui.graphReturn = button("返回关联图谱", () => {
+        if (history.state?.vksGraphReturn) history.back();
+        else graphView.open();
+      }, "offline-graph-return", { hidden: true });
       ui.prototypeGraph = button("查看当前模块图谱", () => {
         if (ui.prototypeGraphKey) graphView.open(ui.prototypeGraphKey);
       }, "offline-graph-prototype-link", { hidden: true });
@@ -3046,8 +3145,57 @@
     frameReady = false,
     frameMaterial = null,
     pendingReveal = null;
-  function prototypeBridge(nonce) {
+  function installPrototypePreviewStorage(shareParent = false) {
+    // The opaque data origin has no browser Storage. Give only this preview a
+    // volatile store, shared with its package-owned same-origin child frames.
+    function memoryStorage() {
+      const entries = new Map();
+      const methods = {
+        get length() { return entries.size; },
+        key(index) { return Array.from(entries.keys())[Number(index)] ?? null; },
+        getItem(key) { return entries.get(String(key)) ?? null; },
+        setItem(key, value) { entries.set(String(key), String(value)); },
+        removeItem(key) { entries.delete(String(key)); },
+        clear() { entries.clear(); },
+      };
+      return new Proxy(methods, {
+        get(target, key) { return key in target ? target[key] : entries.get(key); },
+        set(target, key, value) {
+          if (key in target) return false;
+          entries.set(String(key), String(value));
+          return true;
+        },
+        deleteProperty(target, key) {
+          if (key in target) return false;
+          entries.delete(String(key));
+          return true;
+        },
+      });
+    }
+    for (const name of ["localStorage", "sessionStorage"]) {
+      let storage;
+      if (shareParent) {
+        try { storage = parent[name]; } catch {}
+      }
+      Object.defineProperty(window, name, { value: storage || memoryStorage(), configurable: true });
+    }
+  }
+  function prototypePreviewChildDocument(html, storageScript, depth = 0) {
+    const parsed = new DOMParser().parseFromString(html, "text/html");
+    const storage = parsed.createElement("script");
+    storage.textContent = storageScript;
+    parsed.head.prepend(storage);
+    if (depth < 8) {
+      for (const frame of parsed.querySelectorAll("iframe[srcdoc]")) {
+        frame.srcdoc = prototypePreviewChildDocument(frame.srcdoc, storageScript, depth + 1);
+      }
+    }
+    return "<!doctype html>" + parsed.documentElement.outerHTML;
+  }
+  function prototypeBridge(nonce, installPreviewStorage, previewChildDocument) {
     /* This function is stringified into the isolated source frame. */
+    installPreviewStorage?.();
+    const childStorage = installPreviewStorage ? "(" + installPreviewStorage.toString() + ")(true);" : "";
     /* Blob HTML created by an opaque origin receives another opaque origin.
        Render those local HTML resources as srcdoc so package-owned parent/child
        navigation can cooperate inside the isolated runtime. Raster/CSS/JS Blob
@@ -3069,6 +3217,13 @@
       HTMLIFrameElement.prototype,
       "src",
     );
+    if (childStorage) {
+      const nativeSrcdoc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "srcdoc");
+      Object.defineProperty(HTMLIFrameElement.prototype, "srcdoc", {
+        ...nativeSrcdoc,
+        set(html) { nativeSrcdoc.set.call(this, previewChildDocument(String(html), childStorage)); },
+      });
+    }
     function localFrame(value) {
       const blob = htmlBlobs.get(String(value));
       if (!blob) {
@@ -3367,22 +3522,26 @@
       if (message.type !== "reveal" || !message.target) return;
       const target = message.target;
       if (!windows.size) scan();
-      let current = [...windows.values()].find(
-        (item) =>
-          item.route === target.route &&
-          JSON.stringify(item.path) === JSON.stringify(target.frame_path || []),
-      );
-      if (!current && window.__prototypePack?.show)
-        window.__prototypePack.show(target.route.replace(/^\//, ""));
-      for (let i = 0; i < 35 && !current; i++) {
+      const path = JSON.stringify(target.frame_path || []);
+      const locatedFrame = () => {
+        const item = windows.get(path);
+        return item?.route === target.route ? item : undefined;
+      };
+      let current = locatedFrame(), opening = false, attempts = 0, nextAttempt = 0;
+      for (let i = 0; i < (target.retryExact ? 62 : 35) && !current; i++) {
+        const portal = window.__prototypePack;
+        if (!opening && i >= nextAttempt && attempts < (target.retryExact ? 4 : 1) && typeof portal?.show === "function") {
+          // The portal may mount an initial page while its resources load.
+          // Re-request only the saved exact path if startup overrides it.
+          opening = true;
+          attempts++;
+          nextAttempt = i + 12;
+          Promise.resolve().then(() => portal.show(target.route.replace(/^\//, "")))
+            .catch(() => {}).finally(() => { opening = false; });
+        }
         await new Promise((resolve) => setTimeout(resolve, 100));
         scan();
-        current = [...windows.values()].find(
-          (item) =>
-            item.route === target.route &&
-            JSON.stringify(item.path) ===
-              JSON.stringify(target.frame_path || []),
-        );
+        current = locatedFrame();
       }
       if (!current)
         return send("result", {
@@ -3429,11 +3588,13 @@
           node.style.outline = outline;
           node.style.outlineOffset = offset;
         }, 2400);
-        send(
-          "context",
-          context(current.win, current.path, current.route, node),
-        );
-        send("result", { ok: true, message: "已定位到 " + target.label });
+        const located = context(current.win, current.path, current.route, node);
+        send("context", located);
+        send("result", {
+          ok: true,
+          message: "已定位到 " + target.label,
+          match: { ...located.target, selector: target.selector },
+        });
       } catch {
         send("result", {
           ok: false,
@@ -3446,13 +3607,7 @@
     scan();
     send("ready");
   }
-  function loadPrototype(id) {
-    const prototype = data.prototypes.find((item) => item.id === id);
-    if (!prototype) return;
-    state.prototype = id;
-    updateReaderContext(null);
-    frameNonce = crypto.randomUUID();
-    frameReady = false;
+  function prototypeFrameMaterial(prototype, nonce, preview = false) {
     const parsed = new DOMParser().parseFromString(
       prototype.html || "",
       "text/html",
@@ -3471,14 +3626,22 @@
       "(" +
       prototypeBridge.toString() +
       ")(" +
-      JSON.stringify(frameNonce) +
+      JSON.stringify(nonce) + "," +
+      (preview ? installPrototypePreviewStorage.toString() + "," + prototypePreviewChildDocument.toString() : "null,null") +
       ");";
+    if (preview) {
+      const childStorage = "(" + installPrototypePreviewStorage.toString() + ")(true);";
+      for (const frame of parsed.querySelectorAll("iframe[srcdoc]"))
+        frame.srcdoc = prototypePreviewChildDocument(frame.srcdoc, childStorage);
+    }
     parsed.head.prepend(bridge);
     parsed.head.prepend(csp);
     /* A data URL has an intrinsic opaque origin. Unlike sandboxed srcdoc, its
        nested Blob documents can cooperate with the prototype's own wrapper.
        Never replace this with srcdoc or a Blob created in the reader origin. */
-    frameMaterial = "<!doctype html>" + parsed.documentElement.outerHTML;
+    return "<!doctype html>" + parsed.documentElement.outerHTML;
+  }
+  function prototypeFrameSource(nonce) {
     /* Keep the data URL small: Chromium refuses sufficiently large navigation
        URLs. Transfer only this prototype's HTML after the opaque frame loads. */
     const bootstrap =
@@ -3500,12 +3663,21 @@
         parent.postMessage({ vks_reader: nonce, type: "bootstrap" }, "*");
       }).toString() +
       ")(" +
-      JSON.stringify(frameNonce) +
+      JSON.stringify(nonce) +
       ");<" +
       "/script>";
     const encoded = new TextEncoder().encode(bootstrap);
-    const source = "data:text/html;charset=utf-8;base64," +
-      btoa(String.fromCharCode(...encoded));
+    return "data:text/html;charset=utf-8;base64," + btoa(String.fromCharCode(...encoded));
+  }
+  function loadPrototype(id) {
+    const prototype = data.prototypes.find((item) => item.id === id);
+    if (!prototype) return;
+    state.prototype = id;
+    updateReaderContext(null);
+    frameNonce = crypto.randomUUID();
+    frameReady = false;
+    frameMaterial = prototypeFrameMaterial(prototype, frameNonce);
+    const source = prototypeFrameSource(frameNonce);
     // A prototype change belongs to the reader destination; a new child
     // history entry would make Back stay on that destination and go back
     // only inside the iframe.

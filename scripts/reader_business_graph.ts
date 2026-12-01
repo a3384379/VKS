@@ -47,8 +47,9 @@ type Position = {
 type Reader = {
   graphs: Graph[];
   onLocation: (params: URLSearchParams, replace?: boolean) => void;
-  openSection: (source: GraphEvidence) => void;
   hasSection: (source: GraphEvidence) => boolean;
+  previewSection: (source: GraphEvidence, opener: HTMLButtonElement) => void;
+  previewPrototype: (target: PrototypeSource, opener: HTMLButtonElement) => void;
   openPrototype: (target: PrototypeSource) => void;
   hasPrototype: (target: PrototypeSource) => boolean;
 };
@@ -276,8 +277,15 @@ function mount(reader: Reader) {
   }
   filter.addEventListener("input", moduleList);
 
-  function sourceCard(symbol: "book" | "prototype" | "graph", label: string, onClick: () => void, subtitle = "", claim = "") {
-    const button = action("", onClick, "offline-graph-source");
+  function sourceCard(
+    symbol: "book" | "prototype" | "graph",
+    label: string,
+    onClick: (opener: HTMLButtonElement) => void,
+    subtitle = "",
+    claim = "",
+  ) {
+    const button = action("", () => onClick(button), "offline-graph-source");
+    if (symbol !== "graph") button.setAttribute("aria-haspopup", "dialog");
     const content = node("span", "offline-graph-source-content");
     content.append(node("strong", "", label));
     if (subtitle) content.append(node("small", "", subtitle));
@@ -291,18 +299,20 @@ function mount(reader: Reader) {
     const local = prototypes.filter(reader.hasPrototype);
     if (local.length) {
       const entries = node("section", "offline-graph-inspector-section");
+      entries.setAttribute("aria-label", "关联原型");
       entries.append(node("h3", "", "关联原型"));
       for (const source of local) {
-        entries.append(sourceCard("prototype", source.label, () => reader.openPrototype(source)));
+        entries.append(sourceCard("prototype", source.label, (opener) => reader.previewPrototype(source, opener)));
       }
       section.append(entries);
     }
     const permitted = activeScene.evidence.filter((source) => keys.includes(source.key) && reader.hasSection(source));
     if (permitted.length) {
       const entries = node("section", "offline-graph-inspector-section");
+      entries.setAttribute("aria-label", "关联文档");
       entries.append(node("h3", "", "关联文档"));
       for (const source of permitted) {
-        entries.append(sourceCard("book", source.label, () => reader.openSection(source), source.document_label, source.claim));
+        entries.append(sourceCard("book", source.label, (opener) => reader.previewSection(source, opener), source.document_label, source.claim));
       }
       section.append(entries);
     }
@@ -630,6 +640,7 @@ function mount(reader: Reader) {
     const previous = current;
     const graphChanged = previous?.graph !== graph.graph_key;
     const refresh = graphChanged || previous?.scenario !== scene.key || previous?.panel !== panel;
+    const selectionChanged = previous?.item?.kind !== item?.kind || previous?.item?.key !== item?.key;
     current = { graph: graph.graph_key, scenario: scene.key, panel, item };
     activeGraph = graph;
     activeScene = scene;
@@ -664,7 +675,7 @@ function mount(reader: Reader) {
       for (const control of panelButtons) control.button.setAttribute("aria-pressed", String(panel === control.panel));
       renderPanel();
     }
-    syncSelection();
+    if (refresh || selectionChanged) syncSelection();
     return true;
   }
 

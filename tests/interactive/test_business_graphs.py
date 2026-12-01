@@ -161,8 +161,12 @@ def example_graph(pid, release, menu, other_page, evidence):
 def pilot(materials):
     web, service, owner, manager, projects = materials
     pid, aid = projects[0]
-    menu = test_materials.stage(service, owner, manager, pid, aid, "prototype", "<title>Menu sample</title>")
-    page = test_materials.stage(service, owner, manager, pid, aid, "prototype", "<title>Detail sample</title>")
+    menu = test_materials.stage(
+        service, owner, manager, pid, aid, "prototype", "<title>Menu sample</title><p>Menu screen preview</p>"
+    )
+    page = test_materials.stage(
+        service, owner, manager, pid, aid, "prototype", "<title>Detail sample</title><p>Detail screen preview</p>"
+    )
     public = test_materials.stage(
         service, owner, manager, pid, aid, "documents", "# Public sample\n\nThe example.", filename="public.md"
     )
