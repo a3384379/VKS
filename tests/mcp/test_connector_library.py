@@ -104,6 +104,55 @@ def test_library_selection_reads_saved_sections_and_associations(tmp_path):
     assert store.current().ref != source.ref
 
 
+@pytest.mark.parametrize("mtime,ctime", [(0, 0), (123_000_000, 457_000_000), (123_000_000, 457_000_001)])
+def test_library_same_stat_rewrite_checks_bytes_without_reindexing(tmp_path, monkeypatch, mtime, ctime):
+    path = tmp_path / "export.html"
+    write_library(path, "v19")
+    before = path.read_bytes()
+    write_library(path, "v20")
+    after = path.read_bytes()
+    size = max(len(before), len(after))
+    path.write_bytes(before.ljust(size))
+    original_signature = library.file_signature
+    monkeypatch.setattr(library, "file_signature", lambda info: (*original_signature(info)[:3], mtime, ctime))
+    store = library.LibraryStore(tmp_path / "default.json")
+    decoded = []
+    decode = library.decode_envelope
+
+    def count_decode(raw):
+        decoded.append(len(raw))
+        return decode(raw)
+
+    monkeypatch.setattr(library, "decode_envelope", count_decode)
+    first = store.select(path)
+    assert store.current() is store.current(first.ref) is first
+    assert len(decoded) == 1
+
+    path.write_bytes(after.ljust(size))
+    with pytest.raises(library.LibraryError) as changed:
+        store.current(first.ref)
+    assert changed.value.code == "VKS_LIBRARY_CHANGED"
+    second = store.current()
+    assert second.version == "v20" and store.current(second.ref) is second
+    assert len(decoded) == 2
+
+    path.write_bytes(b"x" * size)
+    with pytest.raises(library.LibraryError) as invalid:
+        store.current(second.ref)
+    assert invalid.value.code == "VKS_LIBRARY_INVALID"
+
+
+def test_library_precise_unchanged_stat_skips_content_reads(tmp_path, monkeypatch):
+    path = tmp_path / "export.html"
+    write_library(path, "v19")
+    signature = library.file_signature
+    monkeypatch.setattr(library, "file_signature", lambda info: (*signature(info)[:3], 123_000_001, 321_000_007))
+    store = library.LibraryStore(tmp_path / "default.json")
+    selected = store.select(path)
+    monkeypatch.setattr(library, "read_source", lambda *_: pytest.fail("unchanged high-precision signature"))
+    assert store.current(selected.ref) is selected
+
+
 def test_library_rejects_out_of_budget_and_missing_targets(tmp_path, monkeypatch):
     path = tmp_path / "export.html"
     write_library(path, "v19")
