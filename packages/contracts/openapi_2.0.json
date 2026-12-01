@@ -3386,6 +3386,11 @@
             "type": "boolean",
             "title": "Local Vectors",
             "default": false
+          },
+          "include_linked_graphs": {
+            "type": "boolean",
+            "title": "Include Linked Graphs",
+            "default": false
           }
         },
         "additionalProperties": false,

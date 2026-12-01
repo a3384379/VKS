@@ -3,6 +3,10 @@ const ASSET = /^\/assets\/[A-Za-z0-9_.-]+$/;
 const VERSIONED_RUNTIME = /^\/assets\/vks-(?:document-assistant-(?:shell-[a-f0-9]{16}\.html\.gz|mermaid-[a-f0-9]{16}\.js)|diagram-(?:mermaid|plantuml)-[a-f0-9]{16}\.js)$/;
 const API = /^\/api\/v(?:1|3)\/[A-Za-z0-9_./-]+$/;
 const PROTOTYPE_CONTENT = /^\/api\/v3\/projects\/[a-z0-9_-]+\/interactive\/packages\/[a-z0-9_-]+\/content$/i;
+const UPLOAD_SESSION = /^\/api\/v1\/projects\/([a-z0-9_-]+)\/upload-sessions$/i;
+export const siteMcpPath = "/mcp";
+export const internalMcpPath = "/api/v3/site-mcp";
+const directMcpPath = "/vks-mcp";
 
 export const isPrototypeContent = (path) => PROTOTYPE_CONTENT.test(path);
 
@@ -12,6 +16,7 @@ export function isStudioApi(path, method) {
   return (
     API.test(path) &&
     !path.includes("//") &&
+    path.replace(/\/$/, "") !== internalMcpPath &&
     (method !== "POST" || path.replace(/\/$/, "") !== "/api/v1/auth/session")
   );
 }
@@ -53,7 +58,23 @@ function withSiteHeaders(response, path, api) {
   return new Response(response.status === 304 ? null : response.body, { status: response.status, headers });
 }
 
-async function upstream(request, env, url, api) {
+async function withSiteUploadPath(response, project) {
+  const envelope = await response.json().catch(() => null);
+  const session = envelope?.data?.upload_session_id;
+  if (typeof session !== "string" || !/^[a-z0-9_-]+$/i.test(session)) {
+    return problem(502, "VKS_MAC_UPLOAD_SESSION_INVALID", "Mac 上的 Studio 未返回有效的上传会话，请重试");
+  }
+  // FastAPI builds an absolute URL using the Mac request origin. Rebuild the
+  // PUT path from the authorized project and the issued session instead.
+  envelope.data.upload_url = `/api/v1/projects/${project}/uploads/${session}`;
+  const headers = new Headers(response.headers);
+  for (const name of ["content-length", "content-encoding", "etag", "content-md5", "digest", "content-digest", "repr-digest"]) {
+    headers.delete(name);
+  }
+  return Response.json(envelope, { status: response.status, headers });
+}
+
+async function upstream(request, env, url, api, mcp) {
   if (!env.VKS_MAC_GATEWAY || !env.VKS_SITES_GATEWAY_TOKEN) {
     return problem(503, "VKS_MAC_NOT_CONFIGURED", "Mac 上的 Studio 连接尚未配置");
   }
@@ -66,17 +87,29 @@ async function upstream(request, env, url, api) {
   if (base.protocol !== "https:" && !(localPreview(url, env) && base.protocol === "http:" && base.hostname === "127.0.0.1")) {
     return problem(503, "VKS_MAC_NOT_CONFIGURED", "Mac 网关需要 HTTPS 地址");
   }
-  const target = new URL(url.pathname + url.search, base);
+  const target = new URL(mcp ? siteMcpPath : url.pathname + url.search, base);
   const headers = new Headers({
     "X-VKS-Sites-Gateway": env.VKS_SITES_GATEWAY_TOKEN,
     "X-VKS-Sites-Origin": url.origin,
   });
-  for (const name of ["accept", "content-type", "if-match", "if-none-match", "idempotency-key", "range", "x-csrf-token", "x-vks-model-access", "x-vks-prototype-cache", "x-vks-prototype-encoding"]) {
+  const passthrough = mcp
+    ? ["accept", "content-type", "mcp-protocol-version"]
+    : ["accept", "content-type", "if-match", "if-none-match", "idempotency-key", "range", "x-csrf-token", "x-vks-model-access", "x-vks-prototype-cache", "x-vks-prototype-encoding"];
+  for (const name of passthrough) {
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
   const cookie = api && sessionCookie(request.headers.get("cookie"));
   if (cookie) headers.set("Cookie", cookie);
+  if (mcp === "site") {
+    const email = request.headers.get("oai-authenticated-user-id") &&
+      request.headers.get("oai-authenticated-user-email");
+    if (email) headers.set("X-VKS-Site-Mcp-Email", email);
+  }
+  if (mcp === "direct") {
+    const authorization = request.headers.get("authorization");
+    if (authorization) headers.set("Authorization", authorization);
+  }
   if (env.CF_ACCESS_CLIENT_ID && env.CF_ACCESS_CLIENT_SECRET) {
     headers.set("CF-Access-Client-Id", env.CF_ACCESS_CLIENT_ID);
     headers.set("CF-Access-Client-Secret", env.CF_ACCESS_CLIENT_SECRET);
@@ -98,7 +131,11 @@ async function upstream(request, env, url, api) {
       await response.body?.cancel();
       return problem(503, "VKS_MAC_UNREACHABLE", "Mac 网关返回了重定向，请检查连接配置");
     }
-    return withSiteHeaders(response, url.pathname, api);
+    const project = request.method === "POST" && response.status === 201
+      ? UPLOAD_SESSION.exec(url.pathname)?.[1]
+      : undefined;
+    const siteResponse = project ? await withSiteUploadPath(response, project) : response;
+    return withSiteHeaders(siteResponse, url.pathname, api);
   } catch {
     return problem(503, "VKS_MAC_OFFLINE", "Mac 上的 Studio 暂时不可用，请确认 Mac 和隧道正在运行");
   }
@@ -110,6 +147,14 @@ export default {
     const method = request.method;
     const reading = method === "GET" || method === "HEAD";
     const api = isStudioApi(url.pathname, method);
+    if (url.pathname === siteMcpPath || url.pathname === directMcpPath) {
+      if (method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST", "Cache-Control": "no-store" } });
+      const origin = request.headers.get("Origin");
+      if (origin && origin !== url.origin) {
+        return problem(403, "VKS_SITE_ORIGIN_DENIED", "跨来源写请求被拒绝");
+      }
+      return upstream(request, env, url, false, url.pathname === siteMcpPath ? "site" : "direct");
+    }
     if (!request.headers.get("oai-authenticated-user-id") && !localPreview(url, env)) {
       return problem(401, "VKS_SITE_SIGN_IN_REQUIRED", "请用站点所有者的 ChatGPT 账号登录");
     }

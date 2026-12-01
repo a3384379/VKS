@@ -15,7 +15,8 @@ import {
   Trash2,
   RotateCcw,
 } from "lucide-react";
-import { api, mutation, sha256, date } from "../../web/src/api";
+import { api, mutation, date } from "../../web/src/api";
+import { uploadMaterialFiles } from "./materialUpload";
 import { useTransientNotice } from "./useTransientNotice";
 import { TaskTiming, type Timing } from "./TaskTiming";
 
@@ -206,6 +207,7 @@ export function Materials({
   const customName = useRef(false);
   const mounted = useRef(true),
     working = useRef(false);
+  const uploadAbort = useRef<AbortController | null>(null);
   const pending = useRef<{
     controller: AbortController;
     promise: Promise<Library>;
@@ -312,6 +314,7 @@ export function Materials({
       historyAbort.current?.abort();
     };
   }, [load, loadHistory, selectionVersion]);
+  useEffect(() => () => uploadAbort.current?.abort(), [project, analysis]);
   useEffect(() => {
     if (
       busy ||
@@ -386,39 +389,31 @@ export function Materials({
     }
   }
   async function prepare() {
+    if (!data || target === "choose" || working.current) return;
+    const controller = new AbortController();
+    const signal = controller.signal;
+    uploadAbort.current = controller;
     await work("正在解析资料并准备版本…", async () => {
-      if (!data || target === "choose") return;
-      const current = data,
-        ids = [];
-      for (const file of files) {
-        setBusy(`正在上传 ${file.name}…`);
-        const pending = await api<{ artifact_id: string; upload_url: string }>(
-          `/projects/${project}/upload-sessions`,
-          mutation("POST", {
-            filename: file.name,
-            size_bytes: file.size,
-            sha256: await sha256(file),
-            media_type: file.type || "application/octet-stream",
-          }),
-        );
-        await api(pending.upload_url, { method: "PUT", body: file });
-        ids.push(pending.artifact_id);
-      }
+      const current = data;
+      const ids = await uploadMaterialFiles(project, files, signal, setBusy);
       setBusy("正在解析资料并准备版本…");
       const row = await api<PackageVersion>(
         `${prefix}/prepare`,
-        mutation(
-          "POST",
-          {
-            analysis_set_id: analysis,
-            kind,
-            name: name.trim(),
-            artifact_ids: ids,
-            package_id: target || null,
-            entry,
-          },
-          current.selection_version,
-        ),
+        {
+          ...mutation(
+            "POST",
+            {
+              analysis_set_id: analysis,
+              kind,
+              name: name.trim(),
+              artifact_ids: ids,
+              package_id: target || null,
+              entry,
+            },
+            current.selection_version,
+          ),
+          signal,
+        },
       );
       if (!row.unchanged)
         setStaged((old) => [
@@ -437,6 +432,8 @@ export function Materials({
           : "新版本已准备，可继续添加另一份资料后成套启用。当前页面仍使用原有资料。",
       );
       await load(true);
+    }).finally(() => {
+      uploadAbort.current = null;
     });
   }
   async function activate(
@@ -522,6 +519,7 @@ export function Materials({
             include_source: canReadSource,
             document_mode: exportDocumentMode,
             local_vectors: true,
+            ...(!releaseId && { include_linked_graphs: true }),
           }),
         ),
       );
@@ -675,7 +673,7 @@ export function Materials({
           <h2>导出成品库</h2>
         </div>
         <p className="management-description">
-          将当前原型、文档、已有知识关联和本地向量打包为一个只读 HTML。
+          将当前原型、文档、关联图谱、已有知识关联和本地向量打包为一个只读 HTML。
           可直接在 Codex 的 VKS 插件里按意思搜，无需配置 API Key。
         </p>
         <label className="export-document-mode">

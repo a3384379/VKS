@@ -1,0 +1,187 @@
+"""Verify the narrow Site authoring interface with the real MCP client SDK."""
+
+import httpx
+import pytest
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.exceptions import McpError
+
+from tests.interactive import test_business_graph_supplements, test_business_graphs
+from tests.ui.test_frontend_browser import live_api
+
+materials = test_business_graphs.materials
+pilot = test_business_graphs.pilot
+use_test_data_directory = test_business_graphs.use_test_data_directory
+
+SITE_TOOLS = {
+    "list_projects", "open_workspace", "list_workspace_documents", "get_workspace_document",
+    "save_workspace_document", "save_workspace_snapshot", "list_business_graphs",
+    "get_business_graph_authoring", "save_business_graph", "import_business_graph_supplements",
+}
+
+
+@pytest.mark.asyncio
+async def test_live_site_mcp_authoring_and_access_fence(pilot):
+    app = pilot["web"].app
+    service, owner, analysis_id = pilot["service"], pilot["owner"], pilot["aid"]
+    project_id, previous_release = pilot["raw"]["project_id"], pilot["scope"]["release_id"]
+    graph_key = pilot["raw"]["graph_key"]
+    test_business_graphs.private_json(pilot["path"].parent / "projects" / f"{project_id}.json", {
+        "schema_version": 1, "project_id": project_id,
+        "menus": [{"graph_key": graph_key, "menu": pilot["raw"]["menu"], "source_release_id": previous_release}],
+    })
+    grant = service.create_token(owner, project_id, {
+        "name": "Site author", "scopes": ["knowledge:read", "knowledge:edit", "source:import", "source:read", "trace:read"],
+    })
+    authorization = {"Authorization": "Bearer " + grant["token"]}
+    probe = {
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "list_projects", "arguments": {}},
+    }
+
+    with live_api(app) as url:
+        endpoint = url + "/api/v3/site-mcp"
+        async with httpx.AsyncClient(trust_env=False) as bare:
+            discovery = await bare.post(endpoint, json={
+                "jsonrpc": "2.0", "id": 0, "method": "server/discover",
+            })
+            assert discovery.status_code == 200
+            assert discovery.json()["result"] == {"supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}}}
+            assert (await bare.post(endpoint, json=probe)).status_code == 401
+            assert (await bare.post(endpoint, json=probe, headers={"Authorization": "Bearer invalid"})).status_code == 401
+
+        async with (
+            httpx.AsyncClient(headers=authorization, trust_env=False) as client,
+            streamable_http_client(endpoint, http_client=client) as (read, write, _),
+            ClientSession(read, write) as sdk,
+        ):
+            initialize = await sdk.initialize()
+            assert initialize.serverInfo.name == "vks-site-authoring"
+            assert {tool.name for tool in (await sdk.list_tools()).tools} == SITE_TOOLS
+            projects = await sdk.call_tool("list_projects", {})
+            assert not projects.isError and [row["id"] for row in projects.structuredContent["data"]] == [project_id]
+            with pytest.raises(McpError) as unsupported:
+                await sdk.call_tool("export_knowledge", {"project_id": project_id})
+            assert unsupported.value.error.code == -32602
+
+            async def call(tool_name, **args):
+                reply = await sdk.call_tool(tool_name, {"project_id": project_id, **args})
+                assert not reply.isError, reply.structuredContent
+                return reply.structuredContent["data"]
+
+            current = await call("open_workspace")
+            assert current["analysis_set_id"] == analysis_id and current["editable"]
+            catalog = await call("list_business_graphs", analysis_set_id=analysis_id)
+            assert next(row for row in catalog["modules"] if row["graph_key"] == graph_key)["release_id"] == previous_release
+            previous = await call("get_business_graph_authoring", release_id=previous_release, graph_key=graph_key)
+            documents = await call("list_workspace_documents", analysis_set_id=analysis_id, query="public.md")
+            document, = documents["documents"]
+            document_id, revision_id = document["document_id"], document["revision_id"]
+            original = await call(
+                "get_workspace_document", analysis_set_id=analysis_id,
+                document_id=document_id, revision_id=revision_id,
+            )
+            source = "Site MCP exact evidence from the updated Markdown."
+            updated = await call(
+                "save_workspace_document", analysis_set_id=analysis_id, document_id=document_id,
+                base_revision_id=revision_id, row_version=document["row_version"], idempotency_key="site-document",
+                markdown=original["markdown"] + "\n\n## Site MCP rule\n\n" + source + "\n",
+            )
+            saved_revision = updated["entity_revision_id"]
+            latest = await call("list_workspace_documents", analysis_set_id=analysis_id, query="public.md")
+            snapshot = await call(
+                "save_workspace_snapshot", analysis_set_id=analysis_id, name="Site MCP publication",
+                expected_selection_version=latest["selection_version"], idempotency_key="site-snapshot",
+                expected_documents=[{"document_id": document_id, "revision_id": saved_revision}],
+            )
+            saved = await call(
+                "get_workspace_document", release_id=snapshot["id"], document_id=document_id, revision_id=saved_revision,
+            )
+            assert source in saved["markdown"]
+            section = next(item for item in saved["sections"] if item["name"] == "Site MCP rule")
+            context = await call("get_business_graph_authoring", graph_key=graph_key, release_id=snapshot["id"])
+            assert context["graph"] is None
+            old_graph = previous["graph"]
+            new_graph = {
+                **old_graph, "release_id": snapshot["id"], "manifest_sha256": context["manifest_sha256"],
+                "menu": context["menu"], "title": "Site MCP graph",
+                "evidence": [
+                    {**item, "document_revision_id": saved_revision, "section_revision_id": section["entity_revision_id"],
+                     "content_sha256": section["content_sha256"]} if item["key"] == "public" else item
+                    for item in old_graph["evidence"]
+                ],
+            }
+            stored = await call(
+                "save_business_graph", graph_key=graph_key, release_id=snapshot["id"],
+                base_graph_version=context["graph_version"], graph=new_graph,
+            )
+            assert stored["graph"]["evidence"][0]["section_revision_id"] == section["entity_revision_id"]
+            assert (await call("open_workspace"))["editable"]
+            current_graphs = await call("list_business_graphs", analysis_set_id=analysis_id)
+            assert next(row for row in current_graphs["modules"] if row["graph_key"] == graph_key)["release_id"] == snapshot["id"]
+            assert await call("get_business_graph_authoring", graph_key=graph_key, release_id=previous_release) == previous
+
+            saved_catalog = await call("list_business_graphs", release_id=previous_release)
+            graph_item = next(row for row in saved_catalog["modules"] if row["graph_key"] == graph_key)
+            pending = next(row for row in graph_item["gaps"] if row["question"] == "Visible question")
+            markdown = test_business_graph_supplements.manifest(
+                graph_key, previous_release, graph_item["release_no"], graph_item["menu"]["page_ref"],
+            ) + test_business_graph_supplements.gap(pending["key"], "已核实")
+            markdown += "\n### 合成的测试正文\n\n" + "请核对合成记录。" * 5000 + "\n"
+            current = await call("open_workspace")
+            import_args = {
+                "analysis_set_id": analysis_id,
+                "idempotency_key": "site-inline-graph-supplement",
+                "expected_selection_version": current["selection_version"],
+                "documents": [{"filename": "example.md", "markdown": markdown}],
+            }
+            imported = await call("import_business_graph_supplements", **import_args)
+            assert imported == await call("import_business_graph_supplements", **import_args)
+            assert imported["linked_files"] == imported["linked_gaps"] == 1 and not imported["unmatched"]
+            link, = imported["links"]
+            assert (link["gap_key"], link["status"]) == (pending["key"], "待补资料")
+            refreshed = await call("list_business_graphs", release_id=previous_release)
+            assert refreshed["closed_gap_count"] == saved_catalog["closed_gap_count"]
+            assert refreshed["gap_count"] == saved_catalog["gap_count"]
+            inline_document = await call(
+                "get_workspace_document", release_id=imported["source_release_id"],
+                document_id=link["document_id"], revision_id=link["document_revision_id"],
+            )
+            assert inline_document["markdown"] == markdown
+
+        reader = service.create_token(owner, project_id, {"name": "Site reader", "scopes": ["knowledge:read"]})
+        limited_writer = service.create_token(owner, project_id, {
+            "name": "Limited Site writer", "scopes": ["knowledge:read", "knowledge:edit", "source:import", "source:read"],
+        })
+        write_probe = {
+            **probe,
+            "params": {
+                "name": "save_workspace_document",
+                "arguments": {
+                    "project_id": project_id,
+                    "analysis_set_id": analysis_id,
+                    "document_id": document_id,
+                    "base_revision_id": saved_revision,
+                    "row_version": updated["row_version"],
+                    "markdown": "Reject write from read-only grant.",
+                    "idempotency_key": "site-forbidden-update",
+                },
+            },
+        }
+        service.revoke_token(owner, project_id, grant["id"])
+        async with httpx.AsyncClient(trust_env=False) as bare:
+            denied = await bare.post(endpoint, json=write_probe, headers={"Authorization": "Bearer " + reader["token"]})
+            assert denied.status_code == 200
+            result = denied.json()["result"]
+            assert result["isError"] and result["structuredContent"]["error"]["code"] == "VKS_FORBIDDEN"
+            inline_probe = {
+                **probe, "params": {
+                    "name": "import_business_graph_supplements", "arguments": {"project_id": project_id, **import_args},
+                },
+            }
+            for credential in (reader, limited_writer):
+                inline_denied = await bare.post(endpoint, json=inline_probe, headers={"Authorization": "Bearer " + credential["token"]})
+                assert inline_denied.status_code == 200
+                denied_inline_result = inline_denied.json()["result"]
+                assert denied_inline_result["isError"] and denied_inline_result["structuredContent"]["error"]["code"] == "VKS_FORBIDDEN"
+            assert (await bare.post(endpoint, json=probe, headers=authorization)).status_code == 401

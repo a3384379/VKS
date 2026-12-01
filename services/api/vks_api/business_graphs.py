@@ -1,0 +1,721 @@
+"""Read-only, release-bound projection of the local business graph pilot."""
+
+import json
+import logging
+import os
+from collections import defaultdict
+from functools import cache, partial
+from pathlib import Path
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import Depends, Query, Request
+from pydantic import Field, TypeAdapter, ValidationError
+from sqlalchemy import select
+
+from packages.private_files import read_private_file
+
+from .business_graph_contracts import (
+    BusinessGraphInput,
+    GraphDataObject,
+    GraphDigest,
+    GraphEntryResult,
+    GraphEvidence,
+    GraphGapOverview,
+    GraphGapState,
+    GraphImpactSidecar,
+    GraphKey,
+    GraphMenu,
+    GraphScenarioResult,
+    GraphScenarioSummary,
+    GraphSummary,
+    GraphVersions,
+    GraphVersionSummary,
+    WorkspaceGraphMenus,
+    indexed,
+    walk,
+)
+from .models import Analysis, Release
+from .prototype_contracts import PrototypeEnvelope
+from .prototype_previews import PrototypePreviews
+from .service import Actor, DomainError, canonical, sha
+
+MAX_GRAPH_BYTES = 1_048_576
+FRAME_PATH = TypeAdapter(Annotated[list[Annotated[str, Field(min_length=1, max_length=160)]], Field(max_length=8)])
+LOG = logging.getLogger(__name__)
+
+
+def missing():
+    return DomainError("VKS_NOT_FOUND", "当前保存版本未找到可读取的业务图谱", 404)
+
+
+def unique_object(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("Duplicate JSON members")
+    return value
+
+
+def load_graph_file(path, model):
+    try:
+        raw = read_private_file(path, MAX_GRAPH_BYTES)
+        value = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
+        # json.loads accepts lone escaped surrogates and non-JSON numbers.
+        json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        return model.model_validate(value)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError):
+        LOG.warning("业务图谱配置不可读取或格式无效")
+        return None
+
+
+def load_saved_graph(directory, pid, release, graph_key=None):
+    release_key = str(UUID(release.id))
+    graph = (
+        load_graph_file(directory / "releases" / release_key / f"{graph_key}.json", BusinessGraphInput)
+        if graph_key else None
+    )
+    if graph is None:
+        graph = load_graph_file(directory / f"{release_key}.json", BusinessGraphInput)
+        if graph is not None and graph_key is not None and graph.graph_key != graph_key:
+            return None
+    if graph is None:
+        return None
+    if (
+        str(graph.project_id) != pid
+        or str(graph.release_id) != release.id
+        or graph.manifest_sha256 != release.manifest_sha256
+        or (graph_key is not None and graph.graph_key != graph_key)
+    ):
+        LOG.warning("业务图谱试点资料与保存版本不一致")
+        return None
+    return graph
+
+
+def load_impact_sidecar(directory, pid, release, graph_key):
+    if graph_key is None:
+        return None
+    release_key = str(UUID(release.id))
+    record = load_graph_file(directory / "impacts" / release_key / f"{graph_key}.json", GraphImpactSidecar)
+    if record and (
+        str(record.project_id) != pid
+        or str(record.release_id) != release.id
+        or record.manifest_sha256 != release.manifest_sha256
+        or record.graph_key != graph_key
+    ):
+        LOG.warning("业务图谱影响关系与保存版本不一致")
+        return None
+    return record
+
+
+def graph_source_sha256(graph):
+    return sha(canonical(graph.model_dump(mode="json", exclude={"impacts"})))
+
+
+def add_impact_sidecar(graph, sidecar):
+    if not sidecar or sidecar.source_graph_sha256 != graph_source_sha256(graph):
+        return graph
+    data = graph.model_dump()
+    for key in ("impacts", "evidence", "gaps"):
+        data[key].extend(getattr(sidecar, key))
+    try:
+        return BusinessGraphInput.model_validate(data)
+    except ValidationError:
+        LOG.warning("业务图谱影响关系引用无效")
+        return graph
+
+
+def can_read_impact_target(impact, target_projection):
+    return bool(target_projection and target_projection.graph.menu.label == impact.target_label and any(
+        scene.key == impact.target_scenario_key for scene in target_projection.scenarios()
+    ))
+
+
+def gap_identity(gap):
+    return (gap.target_key, gap.question, gap.missing_evidence)
+
+
+def graph_gap_key(graph_key, gap):
+    return sha(canonical([graph_key, *gap_identity(gap)]))
+
+
+class BusinessGraphProjection:
+    def __init__(self, graph, evidence):
+        self.graph = graph
+        self.evidence = evidence
+        self.steps = indexed(graph.steps)
+        self.transitions = indexed(graph.transitions)
+        self.modules = indexed(graph.modules)
+        self.objects = indexed(graph.data_objects)
+
+    def supported(self, record):
+        # A curated summary can depend on multiple documents. Partial
+        # visibility must not make the combined summary discoverable.
+        return all(key in self.evidence for key in record.evidence_keys)
+
+    def scenarios(self):
+        return [
+            scene
+            for scene in self.graph.scenarios
+            if self.supported(scene) and self.supported(self.steps[scene.start_step])
+        ]
+
+    def scenario(self, scene, resolve_prototype, resolve_impact=None):
+        visible_steps = {key for key in scene.step_keys if self.supported(self.steps[key])}
+        adjacency = defaultdict(set)
+        edges = []
+        for key in scene.transition_keys:
+            edge = self.transitions[key]
+            if edge.from_step in visible_steps and edge.to_step in visible_steps and self.supported(edge):
+                adjacency[edge.from_step].add(edge.to_step)
+                edges.append(edge)
+        # A visible node beyond a hidden dependency is not an impact of this
+        # scenario unless a separate visible path reaches it.
+        reached = walk(scene.start_step, adjacency)
+        steps = [self.steps[key] for key in scene.step_keys if key in reached]
+        edges = [edge for edge in edges if edge.from_step in reached]
+        effects = [row for row in self.graph.effects if row.step_key in reached and self.supported(row)]
+        effect_keys = {row.key for row in effects}
+        impacts = [
+            row for row in self.graph.impacts
+            if resolve_impact and row.scenario_key == scene.key and row.source_step_key in reached
+            and set(row.source_effect_keys) <= effect_keys and self.supported(row) and resolve_impact(row)
+        ]
+        module_keys = dict.fromkeys(step.module_key for step in steps)
+        object_keys = dict.fromkeys(effect.object_key for effect in effects)
+        visible_keys = (
+            reached
+            | module_keys.keys()
+            | object_keys.keys()
+            | {self.graph.graph_key, scene.key}
+            | {row.key for row in edges}
+            | effect_keys
+            | {row.key for row in impacts}
+        )
+        gaps = [gap for gap in self.graph.gaps if gap.target_key in visible_keys and self.supported(gap)]
+        source_keys = {key for row in (scene, *steps, *edges, *effects, *impacts) for key in row.evidence_keys}
+        forward = {(edge.from_step, edge.to_step) for edge in edges if edge.kind not in ("check", "retry")}
+        main_path = [scene.start_step]
+        for target in scene.main_path[1:]:
+            if (main_path[-1], target) not in forward:
+                break
+            main_path.append(target)
+        return GraphScenarioResult(
+            key=scene.key,
+            label=scene.label,
+            applicability=scene.applicability,
+            start_step=scene.start_step,
+            terminal_steps=[key for key in scene.terminal_steps if key in reached],
+            main_path=main_path,
+            modules=[self._module(key, resolve_prototype) for key in module_keys],
+            steps=steps,
+            transitions=edges,
+            data_objects=[self._object(key) for key in object_keys],
+            effects=effects,
+            impacts=impacts,
+            evidence=[source for key, source in self.evidence.items() if key in source_keys],
+            gaps=[
+                GraphGapState(
+                    key=graph_gap_key(self.graph.graph_key, gap), target_key=gap.target_key,
+                    question=gap.question, missing_evidence=gap.missing_evidence,
+                )
+                for gap in gaps
+            ],
+        )
+
+    def _object(self, key):
+        obj = self.objects[key]
+        return GraphDataObject(
+            key=key, label=obj.label, correlation_keys=obj.correlation_keys if self.supported(obj) else []
+        )
+
+    def _module(self, key, resolve_prototype):
+        module = self.modules[key]
+        refs = [resolved for ref in module.prototype_refs if (resolved := resolve_prototype(ref))]
+        return module.model_copy(update={"prototype_refs": refs})
+
+
+class BusinessGraphService:
+    def __init__(self, service):
+        self.previews = PrototypePreviews(service)
+        self.links = self.previews.links
+        self.reading = self.previews.reader.reading
+        setting = os.getenv("VKS_BUSINESS_GRAPH_DIR")
+        self.directory = Path(setting) if setting else service.data_dir / "business-graphs"
+        if not self.directory.is_absolute():
+            raise ValueError("VKS_BUSINESS_GRAPH_DIR 需要绝对路径")
+
+    def _menu_page(self, s, actor, pid, choices, menu):
+        return next(
+            (
+                row
+                for row in self.previews._html_pages(s, actor, pid, choices, package_key=str(menu.package_key))
+                if row.page["page_ref"] == menu.page_ref
+            ),
+            None,
+        )
+
+    def _evidence(self, s, actor, pid, choices, refs):
+        ids = {str(key) for row in refs for key in (row.document_revision_id, row.section_revision_id)}
+        rows = {
+            revision.id: (entity, revision)
+            for entity, revision in self.links._rows(
+                s, actor, pid, choices, types={"document", "section"}, revision_ids=ids
+            )
+            if revision.metadata_json.get("status") != "removed"
+        }
+        wanted = defaultdict(set)
+        for ref in refs:
+            did, rid = str(ref.document_revision_id), str(ref.section_revision_id)
+            if did in rows and rid in rows and rows[did][0].type == "document" and rows[rid][0].type == "section":
+                wanted[did].add(rid)
+        self.links.documents.prefetch_section_members(s, [rows[key] for key in wanted])
+        members = {}
+        for key, candidates in wanted.items():
+            entity, document = rows[key]
+            try:
+                members[key] = self.links.documents.section_members(s, entity, document, candidates)
+            except DomainError as error:
+                if error.code != "VKS_DOCUMENT_SECTIONS_UNRESOLVED":
+                    raise
+        visible = {}
+        for ref in refs:
+            did, rid = str(ref.document_revision_id), str(ref.section_revision_id)
+            if rid not in members.get(did, ()):
+                continue
+            section = rows[rid][1]
+            if section.content_sha256 == ref.content_sha256:
+                visible[ref.key] = GraphEvidence(
+                    key=ref.key,
+                    label=section.name,
+                    document_label=rows[did][1].name,
+                    claim=ref.claim,
+                    document_revision_id=ref.document_revision_id,
+                    section_revision_id=ref.section_revision_id,
+                )
+        return visible
+
+    def _load(self, s, actor, pid, release_id, graph_key=None, *, entry_target=None, include_impacts=False):
+        analysis, release = self.reading.baseline(s, actor, pid, release_id=release_id)
+        choices, _ = self.reading.selections(s, analysis, release)
+        loaded = self._project_in_release(
+            s, actor, pid, release, choices, graph_key, entry_target=entry_target, include_impacts=include_impacts,
+        )
+        return (analysis, release, choices, *loaded) if loaded else None
+
+    def _project_in_release(self, s, actor, pid, release, choices, graph_key, *, entry_target=None, include_impacts=False):
+        from .business_graph_generation import load_generated_graph
+
+        def resolve_page(menu):
+            page = self._menu_page(s, actor, pid, choices, menu)
+            if page and (entry_target is None or self._matches_entry(page, *entry_target)):
+                return page
+            return None
+
+        generated = load_generated_graph(self.directory, pid, release, graph_key)
+        return self._project_graph(
+            generated,
+            lambda: load_saved_graph(self.directory, pid, release, graph_key),
+            lambda refs: self._evidence(s, actor, pid, choices, refs),
+            resolve_page,
+            lambda: load_impact_sidecar(self.directory, pid, release, graph_key) if include_impacts else None,
+        )
+
+    @staticmethod
+    def _project_graph(generated, saved, evidence, page, impact_sidecar=None):
+        use_stored = generated is not None and (
+            generated.origin == "authored" or len(evidence(generated.inputs)) == len(generated.inputs)
+        )
+        if use_stored:
+            graph = generated.graph
+        else:
+            graph = saved()
+        if graph is None:
+            return None
+        menu_page = page(graph.menu)
+        if not menu_page:
+            return None
+        if impact_sidecar and not (use_stored and generated.origin == "authored"):
+            graph = add_impact_sidecar(graph, impact_sidecar())
+        projection = BusinessGraphProjection(graph, evidence(graph.evidence))
+        if not projection.supported(graph) or not projection.scenarios():
+            return None
+        return menu_page, projection
+
+    def _active_choices(self, s, actor, pid):
+        from .materials import StudioWorkspace
+
+        if not self.links.service._can(s, actor, pid, "knowledge:edit"):
+            return {}
+        workspace = s.get(StudioWorkspace, pid)
+        analysis = s.get(Analysis, workspace.analysis_set_id) if workspace else None
+        choices, _ = self.reading.selections(s, analysis, None)
+        return choices
+
+    def _active_menu_pages(self, s, actor, pid, package_key):
+        choices = self._active_choices(s, actor, pid)
+        return {
+            page.page["page_ref"]: page
+            for page in self.previews._html_pages(s, actor, pid, choices, package_key=package_key)
+        }
+
+    def _registry(self, pid):
+        registry = load_graph_file(self.directory / "projects" / f"{UUID(pid)}.json", WorkspaceGraphMenus)
+        return registry.menus if registry and str(registry.project_id) == pid else []
+
+    @staticmethod
+    def _menu_in_scope(row, release, pages, references, stored_graph, current_page):
+        if row.menu.page_ref in references:
+            return row.menu
+        if not release:
+            return None
+        if str(row.source_release_id) == release.id and row.source_page_ref:
+            if row.source_page_ref in references:
+                return row.menu.model_copy(update={"page_ref": row.source_page_ref})
+            return None
+        stored = stored_graph()
+        if stored and stored.menu.package_key == row.menu.package_key and stored.menu.page_ref in references:
+            return row.menu.model_copy(update={"page_ref": stored.menu.page_ref})
+        current = current_page()
+        if current:
+            same_slot = [
+                page for page in pages if
+                (page.page["route"], page.page["frame_path"]) == (current.page["route"], current.page["frame_path"])
+            ]
+            if len(same_slot) == 1 and (reference := same_slot[0].page["page_ref"]) in references:
+                return row.menu.model_copy(update={"page_ref": reference})
+        return None
+
+    def _registered_menu(self, s, actor, pid, choices, *, target=None, graph_key=None, release=None):
+        candidates = [
+            row for row in self._registry(pid)
+            if (not target or str(row.menu.package_key) == target[0])
+            and (not graph_key or row.graph_key == graph_key)
+        ]
+        if not candidates:
+            return None
+        package_key = target[0] if target else str(candidates[0].menu.package_key)
+        selected_pages = list(self.previews._html_pages(s, actor, pid, choices, package_key=package_key))
+        pages = {page.page["page_ref"]: page for page in selected_pages}
+        if target:
+            pages = {ref: page for ref, page in pages.items() if self._matches_entry(page, *target)}
+        if not pages:
+            return None
+        active_pages = None
+
+        def original(row):
+            nonlocal active_pages
+            if active_pages is None:
+                active_pages = self._active_menu_pages(s, actor, pid, package_key)
+            return active_pages.get(row.menu.page_ref)
+
+        def stored(row):
+            from .business_graph_generation import load_generated_graph
+
+            generated = load_generated_graph(self.directory, pid, release, row.graph_key)
+            return generated.graph if generated else load_saved_graph(self.directory, pid, release, row.graph_key)
+
+        for row in candidates:
+            menu = self._menu_in_scope(
+                row, release, selected_pages, pages, partial(stored, row), partial(original, row),
+            )
+            if menu:
+                return row.model_copy(update={"menu": menu})
+        return None
+
+    def _workspace_menu(self, s, actor, pid, aid, **selector):
+        from .materials import StudioWorkspace
+
+        analysis, release = self.reading.baseline(s, actor, pid, analysis_set_id=aid)
+        workspace = s.get(StudioWorkspace, pid)
+        if release or not workspace or workspace.analysis_set_id != analysis.id or analysis.state == "frozen":
+            return None
+        choices, _ = self.reading.selections(s, analysis, None)
+        return self._registered_menu(s, actor, pid, choices, **selector)
+
+    @staticmethod
+    def _workspace_releases(s, pid):
+        return list(s.scalars(
+            select(Release.id).where(Release.project_id == pid).order_by(Release.created_at.desc(), Release.id.desc())
+        ))
+
+    @staticmethod
+    def _same_menu_slot(current, saved):
+        return current is not None and (
+            current.package["package_key"], current.page["route"], current.page["frame_path"]
+        ) == (
+            saved.package["package_key"], saved.page["route"], saved.page["frame_path"]
+        )
+
+    def _linked_release_ids(self, releases, row, *, indexes=None):
+        from .business_graph_generation import generated_graph_exists, load_active_graph_revisions
+
+        pinned = str(row.source_release_id) if row.source_release_id else None
+        applicable = releases[:releases.index(pinned) + 1] if pinned in releases else releases
+        if indexes is None:
+            indexes = {rid: load_active_graph_revisions(self.directory, rid) for rid in applicable}
+        generated = [rid for rid in applicable if generated_graph_exists(self.directory, rid, row.graph_key, indexes[rid])]
+        candidates = [*generated, *([pinned] if pinned in releases else []), *(
+            rid for rid in releases if (self.directory / "releases" / rid / f"{row.graph_key}.json").is_file()
+        )]
+        return list(dict.fromkeys(candidates))
+
+    def versions(self, actor, pid):
+        from .business_graph_generation import load_active_graph_revisions
+
+        with self.reading.db() as s:
+            self.links.service.require(s, actor, pid)
+            registered = {item.graph_key for item in self._registry(pid)}
+            versions = []
+            for rid in self._workspace_releases(s, pid):
+                has_legacy = (self.directory / f"{rid}.json").is_file()
+                index = load_active_graph_revisions(self.directory, rid)
+                candidates = set(index.revisions) if index else set()
+                for storage in ("generated", "releases"):
+                    candidates.update(item.stem for item in (self.directory / storage / rid).glob("*.json"))
+                candidates.intersection_update(registered)
+                if not candidates and not has_legacy:
+                    continue
+
+                analysis, release = self.reading.baseline(s, actor, pid, release_id=rid)
+                try:
+                    choices, _ = self.reading.selections(s, analysis, release)
+                except DomainError as error:
+                    if error.code != "VKS_INTEGRITY_ERROR":
+                        raise
+                    continue
+                legacy = load_saved_graph(self.directory, pid, release) if has_legacy else None
+                if legacy:
+                    candidates.add(legacy.graph_key)
+                for key in sorted(candidates):
+                    loaded = self._project_in_release(s, actor, pid, release, choices, key)
+                    if not loaded:
+                        continue
+                    row = self._registered_menu(s, actor, pid, choices, graph_key=key, release=release)
+                    menu = row.menu if row else legacy.menu if legacy and legacy.graph_key == key else None
+                    saved_menu = loaded[1].graph.menu
+                    if menu and (menu.package_key, menu.page_ref) == (saved_menu.package_key, saved_menu.page_ref):
+                        versions.append(GraphVersionSummary(release_id=release.id, release_no=release.release_no))
+                        break
+            return GraphVersions(versions=versions)
+
+    def _linked_graph(self, s, actor, pid, row):
+        current = self._active_menu_pages(s, actor, pid, str(row.menu.package_key)).get(row.menu.page_ref)
+        releases = self._workspace_releases(s, pid)
+        for rid in self._linked_release_ids(releases, row):
+            loaded = self._load(s, actor, pid, rid, row.graph_key)
+            if loaded and self._same_menu_slot(current, loaded[3]):
+                return loaded
+        return None
+
+    def entry(self, actor, pid, release_id, package_key, page_ref, route, frames, state, *, aid=None):
+        with self.reading.db() as s:
+            if state:
+                self.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=release_id)
+                return GraphEntryResult(eligible=False)
+            if aid:
+                row = self._workspace_menu(s, actor, pid, aid, target=(package_key, page_ref, route, frames))
+                if row is None:
+                    return GraphEntryResult(eligible=False)
+                source = self._linked_graph(s, actor, pid, row)
+                return GraphEntryResult(
+                    eligible=True, graph_key=row.graph_key, analysis_set_id=aid,
+                    release_id=source[1].id if source else None,
+                    menu=GraphMenu.model_validate(row.menu.model_dump(exclude={"kind"})),
+                )
+            target = (package_key, page_ref, route, frames)
+            analysis, release = self.reading.baseline(s, actor, pid, release_id=release_id)
+            choices, _ = self.reading.selections(s, analysis, release)
+            row = self._registered_menu(s, actor, pid, choices, target=target, release=release)
+            if row:
+                return GraphEntryResult(
+                    eligible=True, graph_key=row.graph_key, release_id=release.id,
+                    menu=GraphMenu.model_validate(row.menu.model_dump(exclude={"kind"})),
+                )
+            loaded = self._load(s, actor, pid, release_id, entry_target=target)
+            if not loaded:
+                return GraphEntryResult(eligible=False)
+            _, release, _, _, projection = loaded
+            return GraphEntryResult(eligible=True, graph_key=projection.graph.graph_key, release_id=release.id)
+
+    @staticmethod
+    def _matches_entry(page, package_key, page_ref, route, frames):
+        return package_key in (page.package["id"], page.package.get("package_key")) and (
+            page_ref == page.page["page_ref"]
+            if page_ref
+            else (route, frames) == (page.page["route"], page.page["frame_path"])
+        )
+
+    def summary(self, actor, pid, release_id, graph_key, *, aid=None):
+        with self.reading.db() as s:
+            if aid:
+                row = self._workspace_menu(s, actor, pid, aid, graph_key=graph_key)
+                if not row:
+                    raise missing()
+                return GraphSummary(
+                    graph_key=row.graph_key, title=row.menu.label, analysis_set_id=aid,
+                    menu=GraphMenu.model_validate(row.menu.model_dump(exclude={"kind"})), scenarios=[],
+                )
+            loaded = self._load(s, actor, pid, release_id, graph_key)
+            if not loaded:
+                analysis, release = self.reading.baseline(s, actor, pid, release_id=release_id)
+                choices, _ = self.reading.selections(s, analysis, release)
+                row = self._registered_menu(s, actor, pid, choices, graph_key=graph_key, release=release)
+                if not row:
+                    raise missing()
+                return GraphSummary(
+                    graph_key=graph_key, title=row.menu.label, release_id=release.id, release_no=release.release_no,
+                    menu=GraphMenu.model_validate(row.menu.model_dump(exclude={"kind"})), scenarios=[],
+                )
+            _, release, _, _, projection = loaded
+            graph = projection.graph
+            scenarios = projection.scenarios()
+            keys = {scene.key for scene in scenarios}
+            default = graph.default_scenario_key if graph.default_scenario_key in keys else scenarios[0].key
+            return GraphSummary(
+                graph_key=graph.graph_key,
+                title=graph.title,
+                menu=GraphMenu(
+                    label=graph.menu.label, package_key=graph.menu.package_key, page_ref=graph.menu.page_ref
+                ),
+                release_id=release.id,
+                release_no=release.release_no,
+                default_scenario_key=default,
+                scenarios=[GraphScenarioSummary(key=scene.key, label=scene.label) for scene in scenarios],
+            )
+
+    def scenario(self, actor, pid, release_id, graph_key, scenario_key):
+        from .business_graph_supplements import GraphSupplements, GraphSupplementTarget
+
+        with self.reading.db() as s:
+            loaded = self._load(s, actor, pid, release_id, graph_key, include_impacts=True)
+            if not loaded:
+                raise missing()
+            analysis, release, choices, _, projection = loaded
+            scene = next((item for item in projection.scenarios() if item.key == scenario_key), None)
+            if not scene:
+                raise missing()
+            resolve, resolve_impact = self.reference_resolvers(s, actor, pid, analysis, release, choices)
+            result = projection.scenario(scene, resolve, resolve_impact)
+            if result.gaps:
+                target = GraphSupplementTarget(release, graph_key, projection.graph.menu.page_ref, result.gaps)
+                GraphSupplements(self).apply_statuses(s, actor, pid, [target])
+            return result
+
+    def reference_resolvers(self, s, actor, pid, analysis, release, choices):
+        pages = {}
+        packages = None
+
+        @cache
+        def impact_target(key):
+            target = self._project_in_release(s, actor, pid, release, choices, key)
+            return target[1] if target else None
+
+        def resolve(ref):
+            nonlocal packages
+            key = str(ref.package_key)
+            if ref.page_ref:
+                if key not in pages:
+                    pages[key] = {
+                        row.page["page_ref"]
+                        for row in self.previews._html_pages(s, actor, pid, choices, package_key=key)
+                    }
+                return ref if ref.page_ref in pages[key] else None
+            if packages is None:
+                packages = self.links._packages(s, actor, pid, choices, kind="prototype")
+            package = next(
+                (row for row in packages if key in (row["id"], row.get("package_key"))),
+                None,
+            )
+            if not package or not self.previews._package_visible(s, actor, pid, package):
+                return None
+            try:
+                binding = self.previews._binding(
+                    s, actor, pid, analysis, release, choices, str(ref.binding_id), package["id"]
+                )
+            except DomainError as error:
+                if error.status == 404:
+                    return None
+                raise
+            return ref if binding["validity_status"] == "valid" and not binding["excluded"] else None
+
+        def resolve_impact(impact):
+            return can_read_impact_target(impact, impact_target(impact.target_graph_key))
+
+        return resolve, resolve_impact
+
+
+def install_business_graphs(app, service, actor, envelope):
+    graphs = BusinessGraphService(service)
+    prefix = "/api/v3/projects/{pid}/business-graphs"
+    ActorDep = Annotated[Actor, Depends(actor)]
+
+    from .business_graph_authoring import install_graph_authoring
+    from .business_graph_gap_assessment import install_gap_assessment
+    from .business_graph_generation import install_graph_generation
+    from .business_graph_import import install_graph_import
+    from .business_graph_overview import gap_overview
+    from .business_graph_supplements import install_graph_supplements
+
+    install_graph_generation(app, graphs, actor, envelope)
+    install_graph_authoring(app, graphs, actor, envelope)
+    install_graph_import(app, graphs, actor, envelope)
+    install_graph_supplements(app, graphs, actor, envelope)
+    install_gap_assessment(app, graphs, actor, envelope)
+
+    def require_scope(release_id, analysis_set_id):
+        if (release_id is None) == (analysis_set_id is None):
+            raise DomainError("VKS_INVALID_INPUT", "请选择当前资料或一个已保存版本", 422)
+        return (str(release_id) if release_id else None, str(analysis_set_id) if analysis_set_id else None)
+
+    @app.get(prefix + "/versions", response_model=PrototypeEnvelope[GraphVersions])
+    def business_graph_versions(pid: UUID, request: Request, a: ActorDep):
+        return envelope(request, graphs.versions(a, str(pid)))
+
+    @app.get(prefix + "/gaps/overview", response_model=PrototypeEnvelope[GraphGapOverview], response_model_exclude_none=True)
+    def business_graph_gap_overview(
+        pid: UUID, request: Request, a: ActorDep, release_id: UUID | None = None, analysis_set_id: UUID | None = None,
+    ):
+        rid, aid = require_scope(release_id, analysis_set_id)
+        return envelope(request, gap_overview(graphs, a, str(pid), rid, aid))
+
+    @app.get(prefix + "/entry", response_model=PrototypeEnvelope[GraphEntryResult], response_model_exclude_none=True)
+    def business_graph_entry(
+        pid: UUID,
+        package_key: UUID,
+        request: Request,
+        a: ActorDep,
+        release_id: UUID | None = None,
+        analysis_set_id: UUID | None = None,
+        page_ref: Annotated[GraphDigest | None, Query()] = None,
+        route: Annotated[str | None, Query(min_length=1, max_length=1000)] = None,
+        frame_path: Annotated[str | None, Query(min_length=2, max_length=2000)] = None,
+        state: Annotated[str, Query(max_length=1000)] = "",
+    ):
+        if (route is None) != (frame_path is None) or (page_ref is None) == (route is None):
+            raise DomainError("VKS_INVALID_INPUT", "请选择一种页面定位方式", 422)
+        try:
+            frames = None if frame_path is None else FRAME_PATH.validate_json(frame_path)
+        except ValidationError:
+            raise DomainError("VKS_INVALID_INPUT", "页面 frame 标识无效", 422) from None
+        rid, aid = require_scope(release_id, analysis_set_id)
+        return envelope(request, graphs.entry(a, str(pid), rid, str(package_key), page_ref, route, frames, state, aid=aid))
+
+    @app.get(prefix + "/{graph_key}", response_model=PrototypeEnvelope[GraphSummary], response_model_exclude_none=True)
+    def business_graph_summary(
+        pid: UUID, graph_key: GraphKey, request: Request, a: ActorDep,
+        release_id: UUID | None = None, analysis_set_id: UUID | None = None,
+    ):
+        rid, aid = require_scope(release_id, analysis_set_id)
+        return envelope(request, graphs.summary(a, str(pid), rid, graph_key, aid=aid))
+
+    @app.get(
+        prefix + "/{graph_key}/scenarios/{scenario_key}",
+        response_model=PrototypeEnvelope[GraphScenarioResult],
+        response_model_exclude_none=True,
+    )
+    def business_graph_scenario(
+        pid: UUID, graph_key: GraphKey, scenario_key: GraphKey, release_id: UUID, request: Request, a: ActorDep
+    ):
+        return envelope(request, graphs.scenario(a, str(pid), str(release_id), graph_key, scenario_key))

@@ -36,6 +36,11 @@ def system(tmp_path, monkeypatch):
             requests.append((self.path, dict(self.headers), body))
             if response["revoke"]:
                 response["revoke"]()
+            if "error_body" in response:
+                self.send_response(response["status"])
+                self.end_headers()
+                self.wfile.write(response["error_body"])
+                return
             content = body.get("input", body.get("messages"))[1]["content"]
             context = json.loads(content)
             ref = "unknown-evidence" if response["bad_id"] else context["evidence"][0]["evidence_id"]
@@ -169,6 +174,29 @@ def test_hallucinated_or_missing_references_fail_and_usage_is_recorded(system, f
         ai.run(a, p["id"], "规则", analysis_set_id=aid)
     assert error.value.code == "VKS_INVALID_EVIDENCE"
     assert ai.usage(a, p["id"])[0]["state"] == "failed"
+
+
+@pytest.mark.parametrize(
+    "payload, diagnostic, message_fragment",
+    [
+        (b'{"error":{"code":"expired_secret_key","message":"private provider detail"}}', "credential_expired", "已过期"),
+        (b'{"error":{"code":"invalid_api_key","message":"private provider detail"}}', "credential_rejected", "未接受"),
+        (b"<html>private provider detail</html>", "credential_rejected", "未接受"),
+    ],
+)
+def test_model_401_reports_safe_credential_diagnostic(system, payload, diagnostic, message_fragment):
+    _service, actor, project, aid, ai, requests, response, _config = system
+    response.update(status=401, error_body=payload)
+
+    with pytest.raises(DomainError) as raised:
+        ai.run(actor, project["id"], "规则", analysis_set_id=aid)
+
+    error = raised.value
+    assert error.code == "VKS_INVALID_INPUT"
+    assert error.details == {"upstream_status": 401, "failure_class": diagnostic}
+    assert message_fragment in error.message
+    assert "private provider detail" not in error.message
+    assert len(requests) == 1 and ai.usage(actor, project["id"])[0]["state"] == "failed"
 
 
 def test_manifest_no_llm_is_enforced_before_any_model_request(system):

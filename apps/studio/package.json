@@ -9,6 +9,7 @@
     "preview": "vite preview --host 127.0.0.1 --port 5193 --strictPort"
   },
   "dependencies": {
+    "@xyflow/react": "12.11.2",
     "diff": "^8.0.4",
     "domhandler": "5.0.3",
     "htmlparser2": "10.0.0",

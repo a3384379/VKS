@@ -174,7 +174,10 @@ def project_references(extension, documents, rows):
     return {**extension, "index_state": "partial" if warnings else "ready", "references": references, "warnings": list(warnings.values())}
 
 
-def projection(service, s, actor, pid, release_id, caps, document_mode="project", document_ids=None, *, explanation_cutoff=None):
+def projection(
+    service, s, actor, pid, release_id, caps, document_mode="project", document_ids=None, *,
+    explanation_cutoff=None, include_linked_graphs=False,
+):
     """Read an immutable release using the same closure as Studio, before names."""
     from .explanation_batches import saved_explanations
     from .materials import ROOT, roots
@@ -422,6 +425,13 @@ def projection(service, s, actor, pid, release_id, caps, document_mode="project"
     if extension is not None:
         payload["capabilities"] = {"document_references": True, "document_references_version": 1}
         payload["document_references"] = project_references(extension, documents, rows)
+    from .business_graph_export import project_business_graphs
+
+    if graphs := project_business_graphs(
+        service, s, actor, pid, release, choices, documents, payload["prototypes"], bindings,
+        include_linked_graphs=include_linked_graphs,
+    ):
+        payload["business_graphs"] = graphs
     deps = {
         "_export_revision_ids": sorted(revisions),
         "_export_relation_ids": sorted(relation_ids),
@@ -449,6 +459,14 @@ def html_library(payload, *, encoded=None):
     # Replacement markers occur only in platform-owned template, never in data.
     return (
         template.replace(
+            "/* VKS_BUSINESS_GRAPH_CSS */",
+            (assets / "business-graph.css").read_text() if payload.get("business_graphs") else "",
+        )
+        .replace(
+            "/* VKS_BUSINESS_GRAPH_JS */",
+            (assets / "business-graph.js").read_text() if payload.get("business_graphs") else "",
+        )
+        .replace(
             "<title>VKS 成品知识库</title>", "<title>" + escape(payload["project"]["name"]) + " · 成品知识库</title>"
         )
         .replace(
@@ -588,7 +606,8 @@ def prepare_job(service, jid, validate_scope=None, report=lambda *_: None):
         document_ids = job.input_json.get("document_ids")
         local_vectors = job.input_json.get("local_vectors", False)
         payload, deps, section_ids = projection(
-            service, s, actor, pid, release_id, caps, mode, document_ids, explanation_cutoff=job.created_at
+            service, s, actor, pid, release_id, caps, mode, document_ids, explanation_cutoff=job.created_at,
+            include_linked_graphs=job.input_json.get("include_linked_graphs", False),
         )
         before = digest(canonical([payload, deps]))
         candidates = recent_local_exports(s, job) if local_vectors else []
@@ -613,7 +632,8 @@ def prepare_job(service, jid, validate_scope=None, report=lambda *_: None):
         actor = current_actor(service, job.created_by, pid, session=s, job=job)
         caps_now = capabilities(service, s, actor, job)
         latest, current_deps, _ = projection(
-            service, s, actor, pid, release_id, caps_now, mode, document_ids, explanation_cutoff=job.created_at
+            service, s, actor, pid, release_id, caps_now, mode, document_ids, explanation_cutoff=job.created_at,
+            include_linked_graphs=job.input_json.get("include_linked_graphs", False),
         )
         if caps != caps_now or before != digest(canonical([latest, current_deps])):
             raise DomainError("VKS_VERSION_CONFLICT", "导出期间资料或权限发生变化，请重新导出", 409)
@@ -649,6 +669,7 @@ def finalize(service, s, job, prepared):
         job.input_json.get("document_mode", "project"),
         job.input_json.get("document_ids"),
         explanation_cutoff=job.created_at,
+        include_linked_graphs=job.input_json.get("include_linked_graphs", False),
     )
     if caps != prepared["caps"] or digest(canonical([payload, deps])) != prepared["projection_hash"]:
         raise DomainError("VKS_VERSION_CONFLICT", "导出期间资料或权限发生变化，请重新导出", 409)

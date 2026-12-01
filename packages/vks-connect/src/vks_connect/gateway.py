@@ -265,6 +265,25 @@ class APIBridge:
             return await self.request("POST", f"/api/v4/projects/{project}/document-references/{action}", body=a)
         if name == "save_workspace_document":
             return await self.request("POST", interactive + "/tools/document/save", body=a, key=key)
+        if name == "open_workspace":
+            return await self.request("POST", f"/api/v3/projects/{project}/materials/open", body=a)
+        if name == "list_workspace_documents":
+            return await self.request("GET", interactive + "/tools/documents", params=a)
+        if name == "save_workspace_snapshot":
+            return await self.request("POST", f"/api/v3/projects/{project}/materials/versions", body=a, key=key)
+        if name == "list_business_graphs":
+            return await self.request("GET", f"/api/v3/projects/{project}/business-graphs/gaps/overview", params=a)
+        if name in {"get_business_graph_authoring", "save_business_graph"}:
+            graph_key = a.pop("graph_key")
+            path = f"/api/v3/projects/{project}/business-graphs/{graph_key}/authoring"
+            if name == "get_business_graph_authoring":
+                return await self.request("GET", path, params=a)
+            return await self.request("PUT", path, body=a)
+        if name == "import_business_graph_supplements":
+            return await self.request(
+                "POST", f"/api/v3/projects/{project}/business-graphs/supplements/inline",
+                body={**a, "idempotency_key": key},
+            )
         if name == "export_workspace_documents":
             return await self.request("POST", interactive + "/tools/export", body=a, key=key)
         if name == "get_prototype_action_context":

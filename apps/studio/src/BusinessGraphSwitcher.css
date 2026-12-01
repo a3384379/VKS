@@ -1,0 +1,210 @@
+.business-graph-switcher {
+  --switcher-line: #dce7df;
+  --switcher-accent: #176752;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 18px 14px 12px;
+  border-right: 1px solid var(--switcher-line);
+  background: #fbfdfb;
+  color: #20372b;
+}
+
+.business-graph-switcher-heading,
+.business-graph-switcher-disclosure {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.business-graph-switcher-heading {
+  padding: 0 4px;
+  margin-bottom: 12px;
+}
+
+.business-graph-switcher-heading h2 {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.business-graph-switcher-heading svg,
+.business-graph-switcher-disclosure svg {
+  flex: none;
+  color: var(--switcher-accent);
+}
+
+.business-graph-switcher-controls {
+  margin-bottom: 10px;
+}
+
+.business-graph-switcher-disclosure {
+  display: none;
+}
+
+.business-graph-switcher-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.business-graph-switcher-content p,
+.business-graph-switcher-error {
+  margin: 8px 4px;
+  color: #567164;
+  font-size: 12px;
+}
+
+.business-graph-switcher-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.business-graph-switcher-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  margin-bottom: 10px;
+  padding-inline: 10px;
+  border: 1px solid var(--switcher-line);
+  border-radius: 6px;
+  background: white;
+  color: #567164;
+}
+
+.business-graph-switcher-search:focus-within {
+  border-color: var(--switcher-accent);
+}
+
+.business-graph-switcher-search svg {
+  flex: none;
+}
+
+.business-graph-switcher-search input {
+  flex: 1 1 auto;
+  width: 0;
+  min-width: 0;
+  padding: 7px 0;
+  border: 0;
+  background: transparent;
+  font-size: 13px;
+}
+
+.business-graph-switcher-search input:focus {
+  outline: 0;
+}
+
+.business-graph-switcher ul {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 0 2px;
+  list-style: none;
+}
+
+.business-graph-switcher li + li {
+  margin-top: 2px;
+}
+
+.business-graph-switcher li button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+.business-graph-switcher li button:hover {
+  background: #eff6f1;
+}
+
+.business-graph-switcher li button[aria-current="page"] {
+  border-color: #c6ded0;
+  background: #e6f3eb;
+  color: #135740;
+  font-weight: 600;
+}
+
+.business-graph-switcher li button:focus-visible {
+  outline: 2px solid var(--switcher-accent);
+  outline-offset: -2px;
+}
+
+.business-graph-switcher li span {
+  min-width: 0;
+  margin-inline-end: auto;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.business-graph-switcher li small {
+  flex: none;
+  color: #567164;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.business-graph-switcher li svg {
+  flex: none;
+  color: var(--switcher-accent);
+}
+
+@media (max-width: 1099px) {
+  .business-graph-switcher {
+    padding: 6px clamp(14px, 3vw, 32px);
+    border-right: 0;
+    border-bottom: 1px solid var(--switcher-line);
+  }
+
+  .business-graph-switcher-heading,
+  .business-graph-switcher[data-expanded="false"] .business-graph-switcher-content {
+    display: none;
+  }
+
+  .business-graph-switcher-disclosure {
+    display: flex;
+    align-self: flex-start;
+    min-height: 38px;
+    padding: 5px 8px;
+    border: 1px solid var(--switcher-line);
+    background: white;
+    color: #20372b;
+  }
+
+  .business-graph-switcher-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: start;
+    gap: 6px 10px;
+    margin-bottom: 0;
+  }
+
+  .business-graph-switcher-disclosure[aria-expanded="true"] svg:last-child {
+    transform: rotate(180deg);
+  }
+
+  .business-graph-switcher-content {
+    margin-top: 8px;
+    flex: 0 1 auto;
+  }
+
+  .business-graph-switcher ul {
+    max-height: min(38dvh, 300px);
+  }
+}

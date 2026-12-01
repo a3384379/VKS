@@ -4,6 +4,9 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from uuid import UUID
+
+from pydantic import BaseModel, TypeAdapter
 
 if __package__:
     from .freeze_v2_contracts import ROOT, document
@@ -12,15 +15,41 @@ else:
 
 
 def mcp_document():
+    from vks_api.business_graph_authoring import GraphAuthoringContext, GraphAuthoringRead, GraphAuthoringSave
+    from vks_api.business_graph_contracts import GraphDigest, GraphGapOverview, GraphKey
+    from vks_api.business_graph_generation import GraphGenerationScope
+    from vks_api.business_graph_supplements import GraphSupplementResult, InlineGraphSupplementRequest
     from vks_api.interactive import InteractiveBinding
     from vks_api.interactive_ai import AssistanceInput
-    from vks_api.project_tools import DocumentPage, DocumentRead, DocumentWrite, LegacyDocument, ToolContext, WorkspaceExport
+    from vks_api.materials import OpenWorkspace, SaveMaterialVersion
+    from vks_api.project_tools import (
+        DocumentPage,
+        DocumentRead,
+        DocumentWrite,
+        LegacyDocument,
+        ToolContext,
+        WorkspaceDocumentList,
+        WorkspaceDocumentQuery,
+        WorkspaceExport,
+    )
     from vks_api.prototype_contracts import PrototypeBindingResult, PrototypeContext, PrototypeEnvelope
     from vks_api.prototype_edit import BindingEdit
     from vks_api.prototype_previews import PreviewRead, PreviewResult
 
     uuid = {"type": "string", "format": "uuid"}
     key = {"type": "string", "pattern": r"^[a-z][a-z0-9._-]{0,95}$"}
+    graph_path = {"graph_key": TypeAdapter(GraphKey).json_schema()}
+
+    class OpenWorkspaceReceipt(BaseModel):
+        analysis_set_id: UUID
+        selection_version: int
+        editable: bool
+
+    class WorkspaceSnapshotReceipt(BaseModel):
+        id: UUID
+        release_no: str
+        manifest_sha256: GraphDigest
+
     common = {"project_id": uuid, "action_key": key}
     context = {
         "type": "object",
@@ -44,12 +73,18 @@ def mcp_document():
     )
     binding["required"].extend([*common, "selection_version", "idempotency_key"])
 
-    def tool(name, title, description, model, *, write=False, result=dict, version=False):
+    def tool(
+        name, title, description, model, *, write=False, result=dict, version=False,
+        key_limit=128, idempotent=True, path_fields=None,
+    ):
         schema = model.model_json_schema()
         schema["properties"]["project_id"] = uuid
         schema.setdefault("required", []).append("project_id")
-        if write:
-            schema["properties"]["idempotency_key"] = {"type": "string", "minLength": 1, "maxLength": 128}
+        if path_fields:
+            schema["properties"].update(path_fields)
+            schema["required"].extend(path_fields)
+        if write and key_limit is not None:
+            schema["properties"]["idempotency_key"] = {"type": "string", "minLength": 1, "maxLength": key_limit}
             schema["required"].append("idempotency_key")
         if version:
             schema["properties"]["selection_version"] = {"type": "integer", "minimum": 1}
@@ -63,9 +98,20 @@ def mcp_document():
             "annotations": {
                 "readOnlyHint": not write,
                 "openWorldHint": False,
-                **({"idempotentHint": True} if write else {}),
+                **({"idempotentHint": idempotent} if write else {}),
             },
         }
+
+    graph_overview = tool(
+        "list_business_graphs",
+        "查找关联图谱和资料缺口",
+        "按当前工作区或指定保存版本读取有权查看的图谱目录、准确 graph_key 和资料缺口。",
+        GraphGenerationScope,
+        result=GraphGapOverview,
+    )
+    overview_scope = graph_overview["inputSchema"]
+    overview_scope["properties"].update(analysis_set_id=uuid, release_id=uuid)
+    overview_scope["oneOf"] = [{"required": ["analysis_set_id"]}, {"required": ["release_id"]}]
 
     additions = [
         tool(
@@ -96,6 +142,60 @@ def mcp_document():
             "按 base_revision_id 和 row_version 保存新 Markdown；保留原始文件、历史修订与人工章节锁，相同幂等键可重试。",
             DocumentWrite,
             write=True,
+        ),
+        tool(
+            "open_workspace",
+            "打开项目当前资料",
+            "打开 Studio 当前工作区，返回文档读取和保存所需的 analysis_set_id。项目无当前工作区时可由编辑者建立。",
+            OpenWorkspace,
+            write=True,
+            key_limit=None,
+            idempotent=False,
+            result=OpenWorkspaceReceipt,
+        ),
+        tool(
+            "list_workspace_documents",
+            "查找当前资料的文档",
+            "在指定当前工作区按标题或路径分页查找有权读取的文档。返回文档 ID、所选修订 ID 和行版本。",
+            WorkspaceDocumentQuery,
+            result=WorkspaceDocumentList,
+        ),
+        tool(
+            "save_workspace_snapshot",
+            "保存当前资料版本",
+            "复制当前资料为不可变保存版本，保留日常编辑。返回用于图谱写入的保存版本 ID 和清单摘要。",
+            SaveMaterialVersion,
+            write=True,
+            key_limit=80,
+            result=WorkspaceSnapshotReceipt,
+        ),
+        graph_overview,
+        tool(
+            "get_business_graph_authoring",
+            "读取图谱写入上下文",
+            "读取指定保存版本的准确菜单、已有图谱和图谱版本。可在已有结构上编辑，并用图谱版本防止覆盖并发更新。",
+            GraphAuthoringRead,
+            path_fields=graph_path,
+            result=GraphAuthoringContext,
+        ),
+        tool(
+            "save_business_graph",
+            "保存关联图谱",
+            "保存 Codex 提交的图谱结构，逐项验证保存版本内的原文章节和原型。使用读取所得 base_graph_version。相同更新可安全重试。",
+            GraphAuthoringSave,
+            write=True,
+            key_limit=None,
+            path_fields=graph_path,
+            result=GraphAuthoringContext,
+        ),
+        tool(
+            "import_business_graph_supplements",
+            "按正文导入图谱缺口补充资料",
+            "在 documents 中直接提交每份 Markdown 的逻辑文件名和正文。按正文中的原图谱版本、原型和缺口编号校验，保存新资料版本并更新已匹配缺口；相同请求可用原幂等键重试。",
+            InlineGraphSupplementRequest,
+            write=True,
+            key_limit=None,
+            result=GraphSupplementResult,
         ),
         tool(
             "export_workspace_documents",

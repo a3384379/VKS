@@ -159,3 +159,36 @@ def test_implicit_prototype_entry_is_retained_after_leaving_view(materials, tmp_
             assert sum(f"/packages/{prototype['artifact_id']}/content" in request for request in requests) == 1
         finally:
             browser.close()
+
+
+def test_selecting_documents_while_opening_another_project(materials, tmp_path, monkeypatch):
+    web, service, owner, manager, projects = materials
+    first_project, first_draft = projects[0]
+    next_project, next_draft = projects[1]
+    package = test_materials.stage(
+        service, owner, manager, next_project, next_draft, "documents",
+        "# 第二项目的说明\n\n这是第二个项目的正文。",
+    )
+    test_materials.activate(service, owner, manager, next_project, next_draft, [package])
+
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as playwright,
+        playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        open_path = f"/{next_project}/materials/open"
+        opened, held = [], []
+        page.on("request", lambda request: opened.append(request.url) if request.url.endswith(open_path) else None)
+        page.goto(f"{url}/#project={first_project}&analysis={first_draft}&view=documents")
+        page.get_by_label("密码", exact=True).fill("owner")
+        assert not page.evaluate("performance.getEntriesByType('resource').some(r => r.name.includes('/src/Workspace.tsx'))")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        page.route("**" + open_path, lambda route: held.append(route), times=1)
+        with page.expect_request("**" + open_path):
+            page.get_by_label("当前项目", exact=True).select_option(next_project)
+        page.get_by_role("button", name="文档", exact=True).click()
+        held[0].continue_()
+        expect(page.locator(".document-reader")).to_contain_text("这是第二个项目的正文。")
+        expect(page.locator("nav .selected")).to_have_text("文档")
+        assert len(opened) == 1
