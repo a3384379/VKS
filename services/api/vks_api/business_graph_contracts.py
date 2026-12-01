@@ -1,0 +1,424 @@
+"""Typed, bounded input and output for the server-managed business graph pilot."""
+
+from collections import Counter, defaultdict, deque
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+GraphKey = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,95}$")]
+GraphDigest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+GraphLabel = Annotated[str, Field(min_length=1, max_length=200)]
+GraphText = Annotated[str, Field(min_length=1, max_length=2000)]
+RequiredEvidence = Annotated[list[GraphKey], Field(min_length=1, max_length=12)]
+ModuleKind = Literal["menu", "service", "external"]
+TransitionKind = Literal["next", "conditional", "async", "check", "retry"]
+GraphSupplementStatus = Literal["待验证", "待补资料", "已核实"]
+GraphGapStatus = Literal["未补资料", "待验证", "待补资料", "已核实"]
+MAX_SCENE_STEPS = 40
+
+
+class GraphRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class GraphPrototypeRef(GraphRecord):
+    label: GraphLabel
+    package_key: UUID
+    page_ref: GraphDigest | None = None
+    binding_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def exact_target(self):
+        if (self.page_ref is None) == (self.binding_id is None):
+            raise ValueError("A prototype reference requires one page or binding")
+        return self
+
+
+class GraphMenu(GraphRecord):
+    label: GraphLabel
+    package_key: UUID
+    page_ref: GraphDigest
+
+
+class GraphMenuInput(GraphMenu):
+    kind: Literal["menu"]
+
+
+class GraphModule(GraphRecord):
+    key: GraphKey
+    label: GraphLabel
+    kind: ModuleKind
+    prototype_refs: list[GraphPrototypeRef] = Field(default_factory=list, max_length=8)
+
+
+class GraphStep(GraphRecord):
+    key: GraphKey
+    module_key: GraphKey
+    label: GraphLabel
+    action: GraphText
+    evidence_keys: RequiredEvidence
+
+
+class GraphTransition(GraphRecord):
+    key: GraphKey
+    from_step: GraphKey
+    to_step: GraphKey
+    kind: TransitionKind
+    condition: GraphText
+    outcome: GraphText
+    evidence_keys: RequiredEvidence
+
+
+class GraphDataObject(GraphRecord):
+    key: GraphKey
+    label: GraphLabel
+    correlation_keys: list[GraphLabel] = Field(default_factory=list, max_length=12)
+
+
+class GraphDataObjectInput(GraphDataObject):
+    evidence_keys: list[GraphKey] = Field(default_factory=list, max_length=12)
+
+    @model_validator(mode="after")
+    def correlate_with_evidence(self):
+        if self.correlation_keys and not self.evidence_keys:
+            raise ValueError("Graph data correlation keys require evidence")
+        return self
+
+
+class GraphEffect(GraphRecord):
+    key: GraphKey
+    step_key: GraphKey
+    object_key: GraphKey
+    operation: Literal["read", "create", "update", "derive"]
+    timing: GraphText
+    condition: GraphText
+    before: GraphText
+    after: GraphText
+    evidence_keys: RequiredEvidence
+
+
+class GraphImpact(GraphRecord):
+    key: GraphKey
+    scenario_key: GraphKey
+    source_step_key: GraphKey
+    source_effect_keys: list[GraphKey] = Field(default_factory=list, max_length=8)
+    target_graph_key: GraphKey
+    target_scenario_key: GraphKey
+    target_label: GraphLabel
+    kind: Literal["handoff", "report_metric"]
+    label: GraphLabel
+    condition: GraphText
+    basis: GraphText
+    timing: GraphText
+    status: Literal["documented", "needs_confirmation"]
+    evidence_keys: RequiredEvidence
+
+
+class GraphEvidence(GraphRecord):
+    key: GraphKey
+    label: GraphText
+    document_label: GraphText
+    claim: GraphText
+    document_revision_id: UUID
+    section_revision_id: UUID
+
+
+class GraphEvidenceInput(GraphRecord):
+    key: GraphKey
+    claim: GraphText
+    document_revision_id: UUID
+    section_revision_id: UUID
+    content_sha256: GraphDigest
+
+
+class GraphGap(GraphRecord):
+    target_key: GraphKey
+    question: GraphText
+    missing_evidence: GraphText
+
+
+class GraphGapInput(GraphGap):
+    evidence_keys: RequiredEvidence
+
+
+class GraphGapState(GraphGap):
+    key: GraphDigest
+    status: GraphGapStatus = "未补资料"
+
+
+class GraphScenarioSummary(GraphRecord):
+    key: GraphKey
+    label: GraphLabel
+
+
+class GraphScenarioPath(GraphScenarioSummary):
+    applicability: GraphText
+    start_step: GraphKey
+    terminal_steps: list[GraphKey] = Field(max_length=MAX_SCENE_STEPS)
+    main_path: list[GraphKey] = Field(min_length=1, max_length=MAX_SCENE_STEPS)
+
+
+class GraphScenarioInput(GraphScenarioPath):
+    step_keys: list[GraphKey] = Field(min_length=1, max_length=MAX_SCENE_STEPS)
+    transition_keys: list[GraphKey] = Field(max_length=100)
+    evidence_keys: RequiredEvidence
+
+
+class GraphScenarioResult(GraphScenarioPath):
+    modules: list[GraphModule]
+    steps: list[GraphStep]
+    transitions: list[GraphTransition]
+    data_objects: list[GraphDataObject]
+    effects: list[GraphEffect]
+    evidence: list[GraphEvidence]
+    gaps: list[GraphGapState]
+    impacts: list[GraphImpact] = Field(default_factory=list)
+
+
+class GraphEntryResult(GraphRecord):
+    eligible: bool
+    graph_key: GraphKey | None = None
+    release_id: UUID | None = None
+    analysis_set_id: UUID | None = None
+    menu: GraphMenu | None = None
+
+
+class GraphSummary(GraphRecord):
+    graph_key: GraphKey
+    title: GraphLabel
+    menu: GraphMenu
+    release_id: UUID | None = None
+    release_no: GraphLabel | None = None
+    analysis_set_id: UUID | None = None
+    default_scenario_key: GraphKey | None = None
+    scenarios: list[GraphScenarioSummary]
+
+
+class GraphVersionSummary(GraphRecord):
+    release_id: UUID
+    release_no: GraphLabel
+
+
+class GraphVersions(GraphRecord):
+    versions: list[GraphVersionSummary]
+
+
+class GraphGapLocation(GraphRecord):
+    scenario_key: GraphKey
+    scenario_label: GraphLabel
+    step_key: GraphKey | None = None
+    edge_key: GraphKey | None = None
+    effect_key: GraphKey | None = None
+    impact_key: GraphKey | None = None
+
+
+class GraphGapOverviewItem(GraphGapState):
+    target_kind: Literal["graph", "scenario", "module", "step", "transition", "data_object", "effect", "impact"]
+    target_label: GraphText
+    locations: list[GraphGapLocation]
+    evidence: list[GraphEvidence]
+
+
+class GraphGapOverviewModule(GraphRecord):
+    graph_key: GraphKey
+    module_label: GraphLabel
+    menu: GraphMenu
+    has_graph: bool
+    release_id: UUID | None = None
+    release_no: GraphLabel | None = None
+    scenarios: list[GraphScenarioSummary]
+    gaps: list[GraphGapOverviewItem]
+
+
+class GraphGapOverview(GraphRecord):
+    analysis_set_id: UUID | None = None
+    release_id: UUID | None = None
+    release_no: GraphLabel | None = None
+    module_count: int
+    available_count: int
+    gap_count: int
+    closed_gap_count: int
+    modules: list[GraphGapOverviewModule]
+
+
+class WorkspaceGraphMenu(GraphRecord):
+    graph_key: GraphKey
+    menu: GraphMenuInput
+    source_release_id: UUID | None = None
+    source_page_ref: GraphDigest | None = None
+
+    @model_validator(mode="after")
+    def source_page_scope(self):
+        if self.source_page_ref and not self.source_release_id:
+            raise ValueError("A saved menu page requires its source release")
+        return self
+
+
+class WorkspaceGraphMenus(GraphRecord):
+    schema_version: Literal[1]
+    project_id: UUID
+    menus: list[WorkspaceGraphMenu] = Field(max_length=512)
+
+    @model_validator(mode="after")
+    def unique_menus(self):
+        keys = {row.graph_key for row in self.menus}
+        targets = {(row.menu.package_key, row.menu.page_ref) for row in self.menus}
+        saved = [(row.source_release_id, row.menu.package_key, row.source_page_ref)
+                 for row in self.menus if row.source_page_ref]
+        if "entry" in keys or len(keys) != len(self.menus) or len(targets) != len(self.menus) or len(set(saved)) != len(saved):
+            raise ValueError("Duplicate or reserved workspace graph menu")
+        return self
+
+
+def indexed(rows):
+    items = {row.key: row for row in rows}
+    if len(items) != len(rows):
+        raise ValueError("Duplicate graph record key")
+    return items
+
+
+def distinct_refs(values, available):
+    if len(set(values)) != len(values) or not set(values) <= available:
+        raise ValueError("Graph contains duplicate or unresolved references")
+
+
+def walk(start, adjacency):
+    reached, todo = {start}, deque([start])
+    while todo:
+        for target in adjacency.get(todo.popleft(), ()):
+            if target not in reached:
+                reached.add(target)
+                todo.append(target)
+    return reached
+
+
+class BusinessGraphInput(GraphRecord):
+    schema_version: Literal[1]
+    project_id: UUID
+    release_id: UUID
+    manifest_sha256: GraphDigest
+    graph_key: GraphKey
+    title: GraphLabel
+    default_scenario_key: GraphKey
+    evidence_keys: RequiredEvidence
+    menu: GraphMenuInput
+    modules: list[GraphModule] = Field(min_length=1, max_length=60)
+    scenarios: list[GraphScenarioInput] = Field(min_length=1, max_length=12)
+    steps: list[GraphStep] = Field(min_length=1, max_length=120)
+    transitions: list[GraphTransition] = Field(max_length=240)
+    data_objects: list[GraphDataObjectInput] = Field(max_length=100)
+    effects: list[GraphEffect] = Field(max_length=240)
+    evidence: list[GraphEvidenceInput] = Field(min_length=1, max_length=120)
+    gaps: list[GraphGapInput] = Field(max_length=120)
+    impacts: list[GraphImpact] = Field(default_factory=list, max_length=24)
+
+    @model_validator(mode="after")
+    def connected_graph(self):
+        modules = indexed(self.modules)
+        scenarios = indexed(self.scenarios)
+        steps = indexed(self.steps)
+        transitions = indexed(self.transitions)
+        data = indexed(self.data_objects)
+        effects = indexed(self.effects)
+        impacts = indexed(self.impacts)
+        sources = indexed(self.evidence).keys()
+        scoped_keys = Counter(
+            key for keys in ([self.graph_key], modules, scenarios, steps, transitions, data, effects, impacts)
+            for key in keys
+        )
+        if self.graph_key == "entry":
+            raise ValueError("Graph key collides with the entry route")
+        if self.default_scenario_key not in scenarios:
+            raise ValueError("Missing default graph scenario")
+        for record in (
+            self,
+            *self.scenarios,
+            *self.steps,
+            *self.transitions,
+            *self.data_objects,
+            *self.impacts,
+            *self.effects,
+            *self.gaps,
+        ):
+            distinct_refs(record.evidence_keys, sources)
+        for step in self.steps:
+            if step.module_key not in modules:
+                raise ValueError("Missing graph step module")
+        for transition in self.transitions:
+            if transition.from_step not in steps or transition.to_step not in steps:
+                raise ValueError("Missing graph transition endpoint")
+        for effect in self.effects:
+            if effect.step_key not in steps or effect.object_key not in data:
+                raise ValueError("Missing graph effect endpoint")
+        if any(scoped_keys[gap.target_key] != 1 for gap in self.gaps):
+            raise ValueError("Graph gap target must resolve to exactly one record")
+        self._validate_impacts(scenarios, effects, scoped_keys)
+        for scenario in self.scenarios:
+            self._validate_scenario(scenario, steps, transitions)
+        return self
+
+    def _validate_impacts(self, scenarios, effects, scoped_keys):
+        gap_targets = {gap.target_key for gap in self.gaps}
+        for impact in self.impacts:
+            if scoped_keys[impact.key] != 1 or impact.target_graph_key in (self.graph_key, "entry"):
+                raise ValueError("Invalid cross-module graph impact identity")
+            source = scenarios.get(impact.scenario_key)
+            if source is None or impact.source_step_key not in source.step_keys:
+                raise ValueError("Graph impact source is outside its scenario")
+            distinct_refs(impact.source_effect_keys, effects.keys())
+            attached = [effects[key] for key in impact.source_effect_keys]
+            if any(effect.step_key not in source.step_keys for effect in attached):
+                raise ValueError("Graph impact effect is outside its scenario")
+            if impact.kind == "report_metric" and not any(
+                effect.step_key == impact.source_step_key and effect.operation != "read" for effect in attached
+            ):
+                raise ValueError("A report metric needs a data change at its source step")
+            if impact.status == "needs_confirmation" and impact.key not in gap_targets:
+                raise ValueError("An unconfirmed impact needs an explicit evidence gap")
+
+    @staticmethod
+    def _validate_scenario(scenario, steps, transitions):
+        distinct_refs(scenario.step_keys, steps.keys())
+        distinct_refs(scenario.transition_keys, transitions.keys())
+        allowed = set(scenario.step_keys)
+        distinct_refs(scenario.terminal_steps, allowed)
+        distinct_refs(scenario.main_path, allowed)
+        if scenario.main_path[0] != scenario.start_step or scenario.main_path[-1] not in scenario.terminal_steps:
+            raise ValueError("Graph main path must connect the start to a terminal step")
+        adjacency = defaultdict(set)
+        forward = defaultdict(set)
+        forward_pairs = Counter()
+        for key in scenario.transition_keys:
+            row = transitions[key]
+            if row.from_step not in allowed or row.to_step not in allowed:
+                raise ValueError("Graph transition leaves its scenario")
+            adjacency[row.from_step].add(row.to_step)
+            if row.kind not in ("check", "retry"):
+                forward[row.from_step].add(row.to_step)
+                forward_pairs[row.from_step, row.to_step] += 1
+        if walk(scenario.start_step, adjacency) != allowed:
+            raise ValueError("Graph scenario contains unreachable steps")
+        if any(forward_pairs[pair] != 1 for pair in zip(scenario.main_path, scenario.main_path[1:])):
+            raise ValueError("Graph main path requires one canonical forward transition per pair")
+        if any(step in walk(target, forward) for step, targets in forward.items() for target in targets):
+            raise ValueError("Graph cycles require an explicit check or retry edge")
+
+
+class GraphImpactSidecar(GraphRecord):
+    schema_version: Literal[1]
+    project_id: UUID
+    release_id: UUID
+    manifest_sha256: GraphDigest
+    graph_key: GraphKey
+    source_graph_sha256: GraphDigest
+    impacts: list[GraphImpact] = Field(min_length=1, max_length=24)
+    evidence: list[GraphEvidenceInput] = Field(default_factory=list, max_length=60)
+    gaps: list[GraphGapInput] = Field(default_factory=list, max_length=24)
+
+    @model_validator(mode="after")
+    def attached_gaps(self):
+        impacts = indexed(self.impacts)
+        if any(gap.target_key not in impacts for gap in self.gaps):
+            raise ValueError("A sidecar gap must target a sidecar impact")
+        return self

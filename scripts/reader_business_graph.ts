@@ -1,0 +1,672 @@
+/* The offline reader uses the Studio canvas without loading network assets. */
+import { createElement } from "react";
+import { createRoot } from "react-dom/client";
+import type { Viewport } from "@xyflow/react";
+import BusinessGraphCanvas from "../apps/studio/src/BusinessGraphCanvas";
+import "./reader_business_graph.css";
+import type {
+  GraphEffect,
+  GraphEvidence,
+  GraphImpact,
+  GraphScenario,
+  GraphStep,
+  GraphTransition,
+} from "../apps/studio/src/businessGraph";
+
+type PrototypeSource = {
+  label: string;
+  package_id: string;
+  route: string;
+  frame_path: string[];
+  selector?: string;
+  target_label?: string;
+  state?: string;
+  open_steps?: string[];
+};
+type Scenario = Omit<GraphScenario, "modules"> & {
+  modules: (Omit<GraphScenario["modules"][number], "prototype_refs"> & {
+    prototype_refs: PrototypeSource[];
+  })[];
+};
+type Graph = {
+  graph_key: string;
+  title: string;
+  release_no?: string | number;
+  default_scenario_key?: string;
+  menu: PrototypeSource;
+  scenarios: Scenario[];
+};
+type Panel = "flow" | "impact" | "data";
+type Selection = { kind: "step" | "edge" | "effect" | "impact"; key: string };
+type Position = {
+  graph: string;
+  scenario: string;
+  panel: Panel;
+  item?: Selection;
+};
+type Reader = {
+  graphs: Graph[];
+  onLocation: (params: URLSearchParams, replace?: boolean) => void;
+  openSection: (source: GraphEvidence) => void;
+  hasSection: (source: GraphEvidence) => boolean;
+  openPrototype: (target: PrototypeSource) => void;
+  hasPrototype: (target: PrototypeSource) => boolean;
+};
+
+const panels: Record<Panel, string> = {
+  flow: "业务流程",
+  impact: "影响范围",
+  data: "数据变化",
+};
+const edgeKinds: Record<GraphTransition["kind"], string> = {
+  next: "继续",
+  conditional: "条件分支",
+  async: "异步处理",
+  check: "回查",
+  retry: "重试",
+};
+const operations: Record<GraphEffect["operation"], string> = {
+  read: "读取",
+  create: "新增",
+  update: "更新",
+  derive: "计算",
+};
+
+function node<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className = "",
+  content = "",
+) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (content) element.textContent = content;
+  return element;
+}
+
+function action(label: string, onClick: () => void, className = "") {
+  const button = node("button", className, label);
+  button.type = "button";
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+function detailsField(label: string, value?: string) {
+  if (!value) return null;
+  const field = node("div", "offline-graph-field");
+  field.append(node("dt", "", label), node("dd", "", value));
+  return field;
+}
+
+function appendDetails(
+  parent: HTMLElement,
+  entries: readonly (readonly [label: string, value?: string])[],
+) {
+  const list = node("dl", "offline-graph-fields");
+  for (const [label, value] of entries) {
+    const field = detailsField(label, value);
+    if (field) list.append(field);
+  }
+  if (list.childElementCount) parent.append(list);
+}
+
+function graphQuery(position: Position) {
+  const params = new URLSearchParams({
+    graph: position.graph,
+    scenario: position.scenario,
+    panel: position.panel,
+  });
+  if (position.item) params.set(position.item.kind, position.item.key);
+  return params;
+}
+
+function diagram(
+  scene: Scenario,
+  showImpacts: boolean,
+  select: (selection: Selection) => void,
+  selected: () => Selection,
+  viewport?: { restore?: Viewport; save: (value: Viewport) => void },
+) {
+  const root = node("div", "offline-graph-diagram");
+  const canvas = createRoot(root);
+  // Offline prototype locations are used by the reader, outside the canvas.
+  const topology: GraphScenario = {
+    ...scene,
+    modules: scene.modules.map((module) => ({ ...module, prototype_refs: [] })),
+  };
+  function syncSelection() {
+    const item = selected();
+    canvas.render(createElement(BusinessGraphCanvas, {
+      scene: topology,
+      showImpacts,
+      stepKey: item.kind === "step" ? item.key : "",
+      edgeKey: item.kind === "edge" ? item.key : "",
+      effectKey: item.kind === "effect" ? item.key : "",
+      impactKey: item.kind === "impact" ? item.key : "",
+      restoreViewport: viewport?.restore,
+      onViewportChange: viewport?.save,
+      onSelectStep: (key) => select({ kind: "step", key }),
+      onSelectEdge: (key) => select({ kind: "edge", key }),
+      onSelectEffect: (key) => select({ kind: "effect", key }),
+      onSelectImpact: (key) => select({ kind: "impact", key }),
+    }));
+  }
+  return { root, syncSelection, dispose: () => canvas.unmount() };
+}
+
+function mount(reader: Reader) {
+  const iconPaths = {
+    graph: "M10 2h4v4h-4zM2 18h4v4H2zM10 18h4v4h-4zM18 18h4v4h-4zM12 6v12M4 18v-6h16v6",
+    flow: "M4 3h5v5H4zM15 16h5v5h-5zM7 8v7a3 3 0 0 0 3 3h5",
+    data: "M20 6c0 2-3.6 3.5-8 3.5S4 8 4 6s3.6-3.5 8-3.5S20 4 20 6Zm0 0v12c0 2-3.6 3.5-8 3.5S4 20 4 18V6m16 6c0 2-3.6 3.5-8 3.5S4 14 4 12",
+    help: "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0ZM9.1 9a3 3 0 1 1 5.6 1.5c-.7 1-2.7 1.7-2.7 3m0 3.6h.01",
+    book: "M12 5c-2.5-2-6-2-9-1v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-3-1-6-1-9 1Zm0 0v15",
+    prototype: "M3 4h18v16H3zM3 9h18M9 9v11",
+    arrow: "M4 12h15m-6-6 6 6-6 6",
+    search: "M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0Zm-2 5 6 6",
+  };
+  function icon(kind: keyof typeof iconPaths, size = 17) {
+    const namespace = "http://www.w3.org/2000/svg";
+    const element = document.createElementNS(namespace, "svg");
+    element.setAttribute("aria-hidden", "true");
+    element.setAttribute("viewBox", "0 0 24 24");
+    element.setAttribute("width", String(size));
+    element.setAttribute("height", String(size));
+    const path = document.createElementNS(namespace, "path");
+    path.setAttribute("d", iconPaths[kind]);
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "1.7");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+    element.append(path);
+    return element;
+  }
+
+  function iconHeading(tag: "h1" | "h2", label: string, kind: keyof typeof iconPaths) {
+    const title = node(tag);
+    title.append(icon(kind, tag === "h1" ? 25 : 18), node("span", "", label));
+    return title;
+  }
+
+  const graphs = new Map(reader.graphs.map((graph) => [graph.graph_key, graph]));
+  const first = reader.graphs[0];
+  const root = node("section", "offline-graph-view hidden");
+  root.setAttribute("aria-label", "关联图谱");
+  const sidebar = node("aside", "offline-graph-sidebar");
+  sidebar.setAttribute("aria-label", "图谱模块");
+  const filter = node("input");
+  filter.type = "search";
+  filter.placeholder = "搜索模块或场景";
+  filter.setAttribute("aria-label", "搜索模块或场景");
+  const search = node("div", "offline-graph-search");
+  search.append(icon("search"), filter);
+  const rows = node("ul", "offline-graph-modules");
+  const body = node("div", "offline-graph-body");
+  const frame = node("div", "offline-graph-frame");
+  const heading = node("header", "offline-graph-heading");
+  const scenes = node("div", "offline-graph-scenes");
+  scenes.setAttribute("role", "group");
+  scenes.setAttribute("aria-label", "业务场景");
+  const tabs = node("div", "offline-graph-tabs");
+  tabs.setAttribute("role", "group");
+  tabs.setAttribute("aria-label", "图谱视图");
+  const columns = node("div", "offline-graph-columns");
+  const main = node("section", "offline-graph-content");
+  const inspector = node("aside", "offline-graph-inspector");
+  inspector.setAttribute("aria-label", "选中项详情");
+  sidebar.append(iconHeading("h2", "图谱模块", "graph"), search, rows);
+  columns.append(main, inspector);
+  frame.append(heading, scenes, tabs, columns);
+  body.append(frame);
+  root.append(sidebar, body);
+
+  let current: Position | undefined;
+  let activeGraph: Graph;
+  let activeScene: Scenario;
+  let selected: Selection;
+  let drawing: ReturnType<typeof diagram> | null = null;
+  let listMode = matchMedia("(max-width: 650px)").matches;
+  const viewports = new Map<string, Viewport>();
+  let gapEvents: AbortController | undefined;
+
+  function choose(next: Position, replace = false) {
+    if (!show(graphQuery(next))) return;
+    if (current) reader.onLocation(graphQuery(current), replace);
+  }
+
+  function select(item: Selection) {
+    if (current) choose({ ...current, item }, true);
+  }
+
+  function moduleList() {
+    const query = filter.value.normalize("NFKC").trim().toLowerCase();
+    const terms = query ? query.split(/\s+/) : [];
+    const modules = reader.graphs.filter((graph) => {
+      const searchable = [graph.menu.label, graph.title, graph.release_no, ...graph.scenarios.map((scene) => scene.label)]
+        .join(" ").normalize("NFKC").toLowerCase();
+      return terms.every((term) => searchable.includes(term));
+    });
+    rows.replaceChildren(...modules.map((graph) => {
+      const row = node("li");
+      const button = action("", () => choose({
+        graph: graph.graph_key,
+        scenario: graph.default_scenario_key ?? "",
+        panel: "flow",
+      }));
+      button.append(node("span", "", graph.menu.label));
+      if (graph.release_no != null) {
+        const version = node("small", "offline-graph-module-version", String(graph.release_no));
+        version.setAttribute("aria-hidden", "true");
+        button.append(version);
+      }
+      if (current?.graph === graph.graph_key) button.setAttribute("aria-current", "page");
+      row.append(button);
+      return row;
+    }));
+    if (!modules.length) rows.append(node("li", "offline-graph-muted", "没有匹配的图谱模块。"));
+  }
+  filter.addEventListener("input", moduleList);
+
+  function sourceCard(symbol: "book" | "prototype" | "graph", label: string, onClick: () => void, subtitle = "", claim = "") {
+    const button = action("", onClick, "offline-graph-source");
+    const content = node("span", "offline-graph-source-content");
+    content.append(node("strong", "", label));
+    if (subtitle) content.append(node("small", "", subtitle));
+    if (claim) content.append(node("span", "", claim));
+    button.append(icon(symbol), content, icon("arrow", 15));
+    return button;
+  }
+
+  function sources(keys: string[], prototypes: PrototypeSource[] = []) {
+    const section = node("section", "offline-graph-sources");
+    const local = prototypes.filter(reader.hasPrototype);
+    if (local.length) {
+      const entries = node("section", "offline-graph-inspector-section");
+      entries.append(node("h3", "", "关联原型"));
+      for (const source of local) {
+        entries.append(sourceCard("prototype", source.label, () => reader.openPrototype(source)));
+      }
+      section.append(entries);
+    }
+    const permitted = activeScene.evidence.filter((source) => keys.includes(source.key) && reader.hasSection(source));
+    if (permitted.length) {
+      const entries = node("section", "offline-graph-inspector-section");
+      entries.append(node("h3", "", "关联文档"));
+      for (const source of permitted) {
+        entries.append(sourceCard("book", source.label, () => reader.openSection(source), source.document_label, source.claim));
+      }
+      section.append(entries);
+    }
+    return section.childElementCount ? section : null;
+  }
+
+  function effectObject(effect: GraphEffect) {
+    return activeScene.data_objects.find((item) => item.key === effect.object_key);
+  }
+
+  function effectLabel(effect: GraphEffect) {
+    return operations[effect.operation] + " · " + (effectObject(effect)?.label ?? "数据对象");
+  }
+
+  function relatedImpacts(matches: (impact: GraphImpact) => boolean) {
+    const impacts = activeScene.impacts?.filter(matches);
+    if (!impacts?.length) return;
+    const section = node("section", "offline-graph-inspector-section");
+    section.append(node("h3", "", "下游影响"));
+    for (const impact of impacts) {
+      section.append(sourceCard("graph", impact.label, () => {
+        select({ kind: "impact", key: impact.key });
+      }, impact.target_label));
+    }
+    inspector.append(section);
+  }
+
+  function inspectStep(step: GraphStep) {
+    const module = activeScene.modules.find((item) => item.key === step.module_key);
+    inspector.append(node("p", "offline-graph-eyebrow", module?.label ?? "业务步骤"), node("h2", "", step.label));
+    if (step.action) inspector.append(node("p", "offline-graph-description", step.action));
+    const changes = activeScene.effects.filter((effect) => effect.step_key === step.key);
+    if (changes.length) {
+      const section = node("section", "offline-graph-inspector-section");
+      const list = node("ul", "offline-graph-inspector-links");
+      section.append(node("h3", "", "数据变化"), list);
+      for (const effect of changes) {
+        const row = node("li");
+        row.append(action(effectLabel(effect),
+          () => select({ kind: "effect", key: effect.key }), "offline-graph-text-action"));
+        if (effect.timing) row.append(node("small", "", effect.timing));
+        list.append(row);
+      }
+      inspector.append(section);
+    }
+    const links = activeScene.transitions.filter((edge) => edge.from_step === step.key);
+    if (links.length) {
+      const section = node("section", "offline-graph-inspector-section");
+      const list = node("ul", "offline-graph-inspector-links");
+      section.append(node("h3", "", "流程连线"), list);
+      for (const edge of links) {
+        const target = activeScene.steps.find((item) => item.key === edge.to_step);
+        const row = node("li");
+        row.append(action(`${edgeKinds[edge.kind]} → ${target?.label ?? "下一步"}`,
+          () => select({ kind: "edge", key: edge.key }), "offline-graph-text-action"));
+        if (edge.condition) row.append(node("small", "", edge.condition));
+        list.append(row);
+      }
+      inspector.append(section);
+    }
+    relatedImpacts((impact) => impact.source_step_key === step.key);
+    const related = sources(step.evidence_keys, module?.prototype_refs);
+    if (related) inspector.append(related);
+  }
+
+  function inspectTransition(edge: GraphTransition) {
+    const from = activeScene.steps.find((step) => step.key === edge.from_step);
+    const to = activeScene.steps.find((step) => step.key === edge.to_step);
+    inspector.append(node("p", "offline-graph-eyebrow", edgeKinds[edge.kind]), node("h2", "", `${from?.label ?? ""} → ${to?.label ?? ""}`));
+    appendDetails(inspector, [["条件", edge.condition], ["结果", edge.outcome]]);
+    const related = sources(edge.evidence_keys);
+    if (related) inspector.append(related);
+  }
+
+  function inspectEffect(effect: GraphEffect) {
+    const object = effectObject(effect);
+    inspector.append(node("p", "offline-graph-eyebrow", "数据变化"), node("h2", "", effectLabel(effect)));
+    appendDetails(inspector, [
+      ["时点", effect.timing], ["条件", effect.condition],
+      ["变化前", effect.before], ["变化后", effect.after],
+      ["数据定位", object?.correlation_keys.join(" · ")],
+    ]);
+    relatedImpacts((impact) => impact.source_effect_keys.includes(effect.key));
+    const related = sources(effect.evidence_keys);
+    if (related) inspector.append(related);
+  }
+
+  function inspectImpact(impact: GraphImpact) {
+    inspector.append(node("p", "offline-graph-eyebrow", impact.target_label), node("h2", "", impact.label));
+    appendDetails(inspector, [
+      ["类型", impact.kind === "handoff" ? "下游流程" : "报表指标"],
+      ["状态", impact.status === "needs_confirmation" ? "待核实" : "有资料依据"],
+      ["条件", impact.condition], ["口径", impact.basis], ["时点", impact.timing],
+    ]);
+    const target = graphs.get(impact.target_graph_key);
+    if (target?.scenarios.some((item) => item.key === impact.target_scenario_key)) {
+      inspector.append(sourceCard("graph", "查看下游图谱", () => choose({
+        graph: target.graph_key,
+        scenario: impact.target_scenario_key,
+        panel: "flow",
+      })));
+    }
+    const gaps = activeScene.gaps.filter((gap) => gap.target_key === impact.key && gap.status !== "已核实");
+    if (gaps.length) {
+      const section = node("section", "offline-graph-inspector-section offline-graph-inspector-gaps");
+      section.append(node("h3", "", "资料缺口"), gapList(gaps));
+      inspector.append(section);
+    }
+    const related = sources(impact.evidence_keys);
+    if (related) inspector.append(related);
+  }
+
+  function inspect() {
+    inspector.replaceChildren();
+    const item = selected;
+    if (item.kind === "edge") {
+      const edge = activeScene.transitions.find((value) => value.key === item.key);
+      if (edge) return inspectTransition(edge);
+    }
+    if (item.kind === "effect") {
+      const effect = activeScene.effects.find((value) => value.key === item.key);
+      if (effect) return inspectEffect(effect);
+    }
+    if (item.kind === "impact") {
+      const impact = activeScene.impacts?.find((value) => value.key === item.key);
+      if (impact) return inspectImpact(impact);
+    }
+    const step = activeScene.steps.find((value) => value.key === item.key) ??
+      activeScene.steps.find((value) => value.key === activeScene.start_step);
+    if (step) inspectStep(step);
+  }
+
+  function selectedRow(label: string, detail: string, item: Selection) {
+    const row = node("li");
+    const button = action("", () => select(item), "offline-graph-list-row");
+    button.append(node("strong", "", label));
+    if (detail) button.append(node("small", "", detail));
+    button.dataset.kind = item.kind;
+    button.dataset.key = item.key;
+    row.append(button);
+    return row;
+  }
+
+  function gapList(gaps: Scenario["gaps"], locations?: Map<string, string>) {
+    const list = node("ul", "offline-graph-gap-list");
+    for (const gap of gaps) {
+      const item = node("li");
+      const location = locations?.get(gap.target_key);
+      if (location) item.append(node("small", "", location));
+      item.append(node("strong", "", gap.question));
+      if (gap.missing_evidence) item.append(node("p", "", gap.missing_evidence));
+      list.append(item);
+    }
+    return list;
+  }
+
+  function gapControl(gaps: Scenario["gaps"]) {
+    const steps = new Map(activeScene.steps.map((step) => [step.key, step.label]));
+    const objects = new Map(activeScene.data_objects.map((object) => [object.key, object.label]));
+    const locations = new Map([
+      [activeScene.key, activeScene.label],
+      ...activeScene.modules.map((module) => [module.key, module.label] as const),
+      ...steps,
+      ...objects,
+    ]);
+    for (const edge of activeScene.transitions) {
+      locations.set(edge.key, [steps.get(edge.from_step), steps.get(edge.to_step)].filter(Boolean).join(" → "));
+    }
+    for (const effect of activeScene.effects) {
+      locations.set(effect.key, [steps.get(effect.step_key), objects.get(effect.object_key)].filter(Boolean).join(" · "));
+    }
+    for (const impact of activeScene.impacts ?? []) locations.set(impact.key, impact.label);
+    const container = node("div", "offline-graph-gap-trigger");
+    const panel = node("section", "offline-graph-gap-popup");
+    panel.id = "offline-graph-gap-popup";
+    panel.setAttribute("aria-labelledby", "offline-graph-gap-title");
+    panel.tabIndex = 0;
+    const title = node("h3", "", "资料缺口");
+    title.id = "offline-graph-gap-title";
+    const events = new AbortController();
+    gapEvents = events;
+    const { signal } = events;
+    let mode: "closed" | "preview" | "pinned" = "closed";
+    let closeTimer: number;
+    const trigger = action("", () => show(mode === "pinned" ? "closed" : "pinned"), "offline-graph-gap-button");
+    trigger.setAttribute("aria-label", `资料缺口 · ${gaps.length}`);
+    trigger.setAttribute("aria-controls", panel.id);
+    trigger.append(icon("help"));
+    panel.append(title, gapList(gaps, locations));
+    container.append(trigger, panel);
+
+    function show(next: typeof mode) {
+      mode = next;
+      panel.hidden = next === "closed";
+      trigger.setAttribute("aria-expanded", String(!panel.hidden));
+    }
+
+    container.addEventListener("pointerenter", (event) => {
+      if (event.pointerType !== "mouse") return;
+      window.clearTimeout(closeTimer);
+      if (mode === "closed") show("preview");
+    });
+    container.addEventListener("pointerleave", (event) => {
+      if (event.pointerType !== "mouse") return;
+      closeTimer = window.setTimeout(() => {
+        if (mode === "preview" && !container.contains(document.activeElement)) show("closed");
+      }, 120);
+    });
+    trigger.addEventListener("focus", () => {
+      if (mode === "closed" && trigger.matches(":focus-visible")) show("preview");
+    });
+    container.addEventListener("focusout", (event) => {
+      if (!(event.relatedTarget instanceof Node) || !container.contains(event.relatedTarget)) show("closed");
+    });
+    document.addEventListener("pointerdown", (event) => {
+      if (mode !== "closed" && event.target instanceof Node && !container.contains(event.target)) show("closed");
+    }, { signal });
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || mode === "closed") return;
+      event.preventDefault();
+      if (panel.contains(document.activeElement)) trigger.focus({ preventScroll: true });
+      show("closed");
+    }, { signal });
+    signal.addEventListener("abort", () => window.clearTimeout(closeTimer));
+    show("closed");
+    return container;
+  }
+
+  function flowList() {
+    const primary = new Set(activeScene.main_path);
+    const steps = new Map(activeScene.steps.map((step) => [step.key, step]));
+    const groups = [
+      ["主流程", activeScene.main_path.flatMap((key) => steps.get(key) ?? [])] as const,
+      ["分支与回查", activeScene.steps.filter((step) => !primary.has(step.key))] as const,
+    ];
+    for (const [label, items] of groups) {
+      if (!items.length) continue;
+      const list = node("ul", "offline-graph-rows");
+      for (const step of items) list.append(selectedRow(step.label, step.action, { kind: "step", key: step.key }));
+      main.append(node("h3", "", label), list);
+    }
+    if (current?.panel === "impact" && activeScene.impacts?.length) {
+      const impacts = node("ul", "offline-graph-rows");
+      for (const impact of activeScene.impacts) {
+        impacts.append(selectedRow(impact.label, impact.target_label, { kind: "impact", key: impact.key }));
+      }
+      main.append(node("h3", "", "下游影响"), impacts);
+    }
+  }
+
+  function syncSelection() {
+    drawing?.syncSelection();
+    for (const item of main.querySelectorAll<HTMLButtonElement>("button[data-kind][data-key]")) {
+      item.setAttribute("aria-pressed", String(item.dataset.kind === selected.kind && item.dataset.key === selected.key));
+    }
+    inspect();
+  }
+
+  function renderPanel() {
+    if (!current) return;
+    drawing?.dispose();
+    drawing = null;
+    gapEvents?.abort();
+    gapEvents = undefined;
+    main.replaceChildren();
+    main.setAttribute("aria-label", panels[current.panel]);
+    const intro = node("div", "offline-graph-panel-title");
+    const title = current.panel === "flow" ? "流程画布" : panels[current.panel];
+    intro.append(iconHeading("h2", title, current.panel === "data" ? "data" : "flow"));
+    const actions = node("div", "offline-graph-panel-actions");
+    if (current.panel !== "data") {
+      const modeButton = action(listMode ? "切换为画布" : "切换为列表", () => {
+        listMode = !listMode;
+        renderPanel();
+        syncSelection();
+        main.querySelector<HTMLButtonElement>(".offline-graph-list-toggle")?.focus({ preventScroll: true });
+      }, "offline-graph-list-toggle");
+      actions.append(modeButton);
+    }
+    intro.append(actions);
+    const gaps = activeScene.gaps.filter((gap) => gap.status !== "已核实");
+    if (gaps.length) actions.append(gapControl(gaps));
+    main.append(intro);
+    if (activeScene.applicability) main.append(node("p", "offline-graph-applicability", activeScene.applicability));
+    if (current.panel === "data") {
+      if (!activeScene.effects.length) {
+        main.append(node("p", "offline-graph-muted", "此场景没有记录数据变化。"));
+        return;
+      }
+      const list = node("ul", "offline-graph-rows");
+      for (const effect of activeScene.effects) {
+        const label = effectObject(effect)?.label ?? "数据对象";
+        const detail = [operations[effect.operation], effect.timing].filter(Boolean).join(" · ");
+        list.append(selectedRow(label, detail, { kind: "effect", key: effect.key }));
+      }
+      main.append(list);
+      return;
+    }
+    if (listMode) flowList();
+    else {
+      const viewportKey = JSON.stringify([current.graph, current.scenario, current.panel]);
+      drawing = diagram(activeScene, current.panel === "impact", select, () => selected, {
+        restore: viewports.get(viewportKey),
+        save: (viewport) => viewports.set(viewportKey, viewport),
+      });
+      main.append(drawing.root);
+    }
+    if (current.panel === "impact" && !activeScene.impacts?.length) {
+      main.append(node("p", "offline-graph-muted", "此场景没有记录下游影响。"));
+    }
+  }
+
+  function show(params: URLSearchParams) {
+    const graph = graphs.get(params.get("graph") || "");
+    if (!graph) return false;
+    const scene = graph.scenarios.find((item) => item.key === params.get("scenario")) ??
+      graph.scenarios.find((item) => item.key === graph.default_scenario_key) ?? graph.scenarios[0];
+    if (!scene) return false;
+    const requested = params.get("panel");
+    const panel = requested === "impact" || requested === "data" ? requested : "flow";
+    const keys: readonly Selection["kind"][] = ["step", "edge", "effect", "impact"];
+    const available = { step: scene.steps, edge: scene.transitions, effect: scene.effects, impact: scene.impacts ?? [] };
+    const kind = keys.find((item) => available[item].some((value) => value.key === params.get(item)));
+    const item = kind ? { kind, key: params.get(kind)! } : undefined;
+    const previous = current;
+    const graphChanged = previous?.graph !== graph.graph_key;
+    const refresh = graphChanged || previous?.scenario !== scene.key || previous?.panel !== panel;
+    current = { graph: graph.graph_key, scenario: scene.key, panel, item };
+    activeGraph = graph;
+    activeScene = scene;
+    selected = item ?? { kind: "step", key: scene.start_step };
+    if (graphChanged) {
+      moduleList();
+      const label = node("div", "offline-graph-title");
+      label.append(iconHeading("h1", graph.title, "graph"));
+      if (graph.release_no != null) label.append(node("span", "offline-graph-version", `知识版本 ${graph.release_no}`));
+      heading.replaceChildren(label);
+      if (reader.hasPrototype(graph.menu)) {
+        const prototype = action("", () => reader.openPrototype(activeGraph.menu), "offline-graph-prototype-link");
+        prototype.append(icon("prototype"), node("span", "", "打开模块原型"));
+        heading.append(prototype);
+      }
+    }
+    if (refresh) {
+      scenes.replaceChildren(...graph.scenarios.map((value) => {
+        const button = action(value.label, () => choose({ graph: graph.graph_key, scenario: value.key, panel }));
+        button.setAttribute("aria-pressed", String(scene.key === value.key));
+        return button;
+      }));
+      tabs.replaceChildren(...Object.entries(panels).map(([key, label]) => {
+        const button = action(label, () => choose({ graph: graph.graph_key, scenario: scene.key, panel: key as Panel }));
+        button.setAttribute("aria-pressed", String(panel === key));
+        return button;
+      }));
+      renderPanel();
+    }
+    syncSelection();
+    return true;
+  }
+
+  function open(graphKey?: string) {
+    if (graphKey) {
+      const graph = graphs.get(graphKey);
+      if (graph) choose({ graph: graph.graph_key, scenario: graph.default_scenario_key ?? "", panel: "flow" });
+    } else if (current) choose(current);
+    else if (first) choose({ graph: first.graph_key, scenario: first.default_scenario_key ?? "", panel: "flow" });
+  }
+
+  return {
+    root,
+    open,
+    show,
+  };
+}
+
+Object.assign(window, { VksReadonlyGraph: { mount } });

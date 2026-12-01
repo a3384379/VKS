@@ -1,0 +1,283 @@
+.business-graph-canvas {
+  --canvas-main: #386b57;
+  --canvas-branch: #8e672e;
+  --canvas-data: #4b7488;
+  min-width: 0;
+  margin-top: 12px;
+}
+
+.business-graph-canvas-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-bottom: 10px;
+  color: var(--graph-muted, #526e61);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.business-graph-canvas-key span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.business-graph-canvas-key i {
+  width: 16px;
+  border-top: 2px solid var(--canvas-main);
+}
+
+.business-graph-canvas-key
+  i:is([data-kind="branch"], [data-kind="feedback"], [data-kind="pending"]) {
+  border-color: var(--canvas-branch);
+}
+
+.business-graph-canvas-key i[data-kind="impact"] {
+  border-color: var(--canvas-data);
+}
+
+.business-graph-canvas-key i[data-kind="feedback"] {
+  border-top-style: dotted;
+}
+
+.business-graph-canvas-key i[data-kind="pending"] {
+  border-top-style: dashed;
+}
+
+.business-graph-canvas-area {
+  border: 1px solid var(--graph-line, #dce7df);
+  border-radius: 12px;
+  background: #f5f8f6;
+  overflow: clip;
+}
+
+.business-graph-canvas-pane {
+  height: clamp(330px, 43vh, 475px);
+  min-width: 0;
+  overflow: clip;
+  isolation: isolate;
+}
+
+.business-graph-canvas[data-expanded="true"] .business-graph-canvas-pane {
+  height: clamp(355px, 51vh, 535px);
+}
+
+.business-graph-canvas-pane .react-flow {
+  overflow: clip !important;
+}
+
+.business-graph-canvas-pane .react-flow__handle {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.business-graph-canvas-pane .react-flow__viewport-portal {
+  z-index: -1;
+  pointer-events: none;
+}
+
+.business-graph-canvas-bands > div {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid #dfe9e2;
+  border-radius: 12px;
+  background: rgb(230 239 233 / 60%);
+  color: #4d6c5d;
+}
+
+.business-graph-canvas-bands > div[data-kind="branch"] {
+  border-color: #ede3cf;
+  background: rgb(250 244 230 / 78%);
+  color: #795c2e;
+}
+
+.business-graph-canvas-bands > div[data-kind="data"] {
+  border-color: #dfe8ee;
+  background: rgb(233 241 247 / 74%);
+  color: #44657c;
+}
+
+.business-graph-canvas-bands > div > span {
+  position: absolute;
+  inset: 4px auto auto 11px;
+  font-size: 11px;
+  line-height: 15px;
+  font-weight: 650;
+}
+
+.business-graph-canvas .business-graph-canvas-node {
+  --node-accent: #7ba892;
+  display: flex;
+  align-items: stretch;
+  justify-content: start;
+  flex-direction: column;
+  gap: 5px;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 9px 12px;
+  border: 1px solid #c6d9cd;
+  border-radius: 9px;
+  background: #fff;
+  color: var(--graph-ink, #20372b);
+  text-align: left;
+  white-space: normal;
+  box-shadow: inset 3px 0 var(--node-accent), 0 2px 5px rgb(23 74 50 / 6%);
+  pointer-events: auto;
+}
+
+.business-graph-canvas .business-graph-canvas-node[data-kind="branch"] {
+  --node-accent: #d0a967;
+  border-color: #e1d0a9;
+  background: #fffdf7;
+}
+
+.business-graph-canvas
+  .business-graph-canvas-node:is(
+    [data-kind="effect"],
+    [data-kind="report"],
+    [data-kind="handoff"]
+  ) {
+  --node-accent: #8cb3c6;
+  border-color: #c8dbe2;
+  background: #f8fcfd;
+}
+
+.business-graph-canvas .business-graph-canvas-node:is([data-kind="report"], [data-kind="handoff"]) {
+  --node-accent: #8ea8cb;
+  border-color: #c6d5e6;
+  background: #f6f9ff;
+}
+
+.business-graph-canvas .business-graph-canvas-node:hover {
+  border-color: var(--graph-accent, #176752);
+}
+
+.business-graph-canvas .business-graph-canvas-node[aria-pressed="true"] {
+  border-color: var(--graph-accent, #176752);
+  background: var(--graph-selected, #e6f3eb);
+  box-shadow: inset 3px 0 var(--graph-accent, #176752), 0 2px 6px rgb(23 74 50 / 12%);
+}
+
+.business-graph-canvas-node-meta {
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+  gap: 5px;
+  color: var(--graph-muted, #526e61);
+  font-size: 11px;
+  line-height: 15px;
+}
+
+.business-graph-canvas-node-meta > span:first-of-type {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.business-graph-canvas-node-meta > svg {
+  flex: none;
+  margin-block-start: 1px;
+}
+
+.business-graph-canvas-node-meta .business-graph-canvas-pending {
+  flex: none;
+  margin-left: auto;
+  padding-inline: 2px;
+  border-radius: 4px;
+  background: #f8ebcb;
+  color: #6f501c;
+  white-space: nowrap;
+}
+
+.business-graph-canvas-node strong {
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  line-height: 20px;
+}
+
+.business-graph-canvas .business-graph-canvas-edge-label {
+  position: absolute;
+  inset: 0 auto auto 0;
+  display: grid;
+  box-sizing: border-box;
+  align-content: center;
+  justify-items: center;
+  padding: 3px 6px;
+  border: 1px solid #d5e3d8;
+  border-radius: 6px;
+  background: #fdfefd;
+  color: #345d4a;
+  text-align: center;
+  font-size: 11px;
+  line-height: 15px;
+  white-space: normal;
+  pointer-events: auto;
+}
+
+.business-graph-canvas .business-graph-canvas-edge-label > span {
+  white-space: nowrap;
+}
+
+.business-graph-canvas
+  .business-graph-canvas-edge-label:is(
+    [data-kind="branch"],
+    [data-kind="feedback"]
+  ) {
+  border-color: #e8dcbf;
+  background: #fffaf0;
+  color: #725420;
+}
+
+.business-graph-canvas .business-graph-canvas-edge-label[data-quiet="true"] {
+  padding: 0;
+  border-color: transparent;
+  border-radius: 50%;
+  background: transparent;
+  color: transparent;
+}
+
+.business-graph-canvas .business-graph-canvas-edge-label[data-quiet="true"]:is(:hover, :focus-visible) {
+  border-color: #bdcfc4;
+  background: #fff;
+  color: var(--canvas-main);
+}
+
+.business-graph-canvas .business-graph-canvas-edge-label[aria-pressed="true"] {
+  border-color: var(--graph-accent, #176752);
+  color: var(--graph-accent, #176752);
+  box-shadow: inset 0 0 0 1px var(--graph-accent, #176752);
+}
+
+.business-graph-canvas-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 42px;
+  padding: 4px 9px;
+  border-top: 1px solid var(--graph-line, #dce7df);
+  background: #fff;
+}
+
+.business-graph-canvas-toolbar
+  :is(.react-flow__controls, .react-flow__minimap) {
+  position: static;
+  overflow: clip;
+  margin: 0;
+  border: 1px solid var(--graph-line, #dce7df);
+  border-radius: 6px;
+  box-shadow: 0 1px 3px rgb(23 74 50 / 8%);
+}
+
+.business-graph-canvas .react-flow__controls-button {
+  width: 30px;
+  height: 30px;
+  min-height: 0;
+  border-radius: 0;
+  color: var(--graph-accent, #176752);
+}
+
+.business-graph-canvas p.business-graph-muted {
+  margin-top: 8px;
+  color: var(--graph-muted, #526e61);
+  font-size: 12px;
+}

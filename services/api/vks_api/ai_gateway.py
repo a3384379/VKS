@@ -149,6 +149,25 @@ def failure(code, message, status=422, retryable=False):
     raise DomainError(code, message, status, retryable=retryable)
 
 
+def _reject_model_credential(raw):
+    try:
+        payload = json.loads(raw)
+    except (ValueError, RecursionError):
+        payload = None
+    error = payload.get("error") if isinstance(payload, dict) else None
+    expired = isinstance(error, dict) and error.get("code") == "expired_secret_key"
+    if expired:
+        message = "模型 API Key 已过期，请在 AI 设置中更新凭据"
+        failure_class = "credential_expired"
+    else:
+        message = "模型服务未接受当前凭据，请在 AI 设置中检查连接"
+        failure_class = "credential_rejected"
+    raise DomainError(
+        "VKS_INVALID_INPUT", message, 422,
+        details={"upstream_status": 401, "failure_class": failure_class},
+    )
+
+
 def _endpoint_policy(config):
     endpoint = config["endpoint"]
     base = origin(endpoint)
@@ -283,6 +302,8 @@ def _request_model(config, body):
                 "VKS_DEPENDENCY_UNAVAILABLE", "模型服务暂时不可用，请稍后重试", 503,
                 details={"upstream_status": response.status}, retryable=True,
             )
+        if response.status == 401:
+            _reject_model_credential(raw)
         if response.status != 200:
             failure("VKS_INVALID_INPUT", "模型服务拒绝请求或发生重定向")
         result = json.loads(raw)

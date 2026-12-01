@@ -435,9 +435,15 @@ class InteractiveAssistant:
 
         self.rag = VectorRag(service, self)
 
-    def prepare(self, actor, pid, form, *, session=None, for_model=True):
+    def prepare(self, actor, pid, form, *, session=None, for_model=True, allow_plan=False):
+        from .chatgpt_plan import current_selection
+
+        selected_plan = (
+            current_selection(actor, pid)
+            if allow_plan or isinstance(form, (InteractiveQuestionInput, ExplanationInput)) else None
+        )
         with nullcontext(session) if session is not None else self.links.reader.reading.db() as s:
-            if for_model and type(form) is AssistanceInput:
+            if for_model and type(form) is AssistanceInput and not selected_plan:
                 from .corpus_validation import template_state
 
                 shared = template_state(
@@ -494,9 +500,6 @@ class InteractiveAssistant:
             if not package:
                 failure("VKS_NOT_FOUND", "当前版本中没有可读取的原型", 404)
             policy = s.scalar(select(ModelPolicy).where(ModelPolicy.project_id == pid))
-            from .chatgpt_plan import current_selection
-
-            selected_plan = current_selection(actor, pid) if isinstance(form, (InteractiveQuestionInput, ExplanationInput)) else None
             if for_model and not selected_plan and (
                 not policy or not policy.settings.get("enabled") or not policy.settings.get("allow_external")
             ):

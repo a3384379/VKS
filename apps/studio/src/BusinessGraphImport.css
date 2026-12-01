@@ -1,0 +1,213 @@
+.business-graph-import {
+  width: min(760px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 0;
+  border: 1px solid #dce7df;
+  border-radius: 12px;
+  background: #f8faf8;
+  color: #20372b;
+  overflow-y: auto;
+}
+
+.business-graph-import::backdrop {
+  background: rgb(17 34 27 / 48%);
+}
+
+.business-graph-import :is(h2, h3, p) {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.business-graph-import-header,
+.business-graph-import-body,
+.business-graph-import-footer {
+  padding: 16px clamp(12px, 4vw, 24px);
+}
+
+.business-graph-import-header,
+.business-graph-import-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #fff;
+}
+
+.business-graph-import-header {
+  justify-content: space-between;
+  border-bottom: 1px solid #dce7df;
+}
+
+.business-graph-import-header h2 {
+  font-size: clamp(18px, 3vw, 23px);
+}
+
+.business-graph-import-body {
+  display: grid;
+  gap: 12px;
+}
+
+.business-graph-import-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.business-graph-import-modes button {
+  display: flex;
+  justify-content: start;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  min-height: 48px;
+  white-space: normal;
+  text-align: start;
+}
+
+.business-graph-import-modes button[aria-pressed="true"] {
+  border-color: #5b9c84;
+  background: #edf6f0;
+  color: #165940;
+}
+
+.business-graph-import :is(small, .business-graph-import-note) {
+  color: #48685a;
+  font-size: 13px;
+}
+
+.business-graph-import small {
+  display: block;
+}
+
+.business-graph-import-version {
+  display: grid;
+  gap: 6px;
+  color: #345448;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.business-graph-import-version select {
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+}
+
+.business-graph-import-picker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  padding: 10px 12px;
+  border: 1px dashed #88b2a1;
+  border-radius: 8px;
+  background: #fff;
+  color: #176752;
+  cursor: pointer;
+}
+
+.business-graph-import-picker:focus-within {
+  outline: 2px solid #176752;
+  outline-offset: 2px;
+}
+
+.business-graph-import-picker:has(input:disabled) {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.business-graph-import-picker input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.business-graph-import-file-list {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.business-graph-import-file-list summary {
+  cursor: pointer;
+  color: #176752;
+}
+
+.business-graph-import-file-list ul {
+  max-height: min(220px, 30dvh);
+  overflow: auto;
+  padding-inline-start: 20px;
+  margin: 6px 0 0;
+}
+
+.business-graph-import-results:empty {
+  display: none;
+}
+
+.business-graph-import-results > section {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid #dce7df;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.business-graph-import-results h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+}
+
+.business-graph-import-results h3 svg {
+  color: #176752;
+  flex: none;
+}
+
+.business-graph-import-preview-rows {
+  max-height: min(250px, 34dvh);
+  overflow: auto;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.business-graph-import-preview-rows li {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 8px;
+  padding: 8px 3px;
+  border-top: 1px solid #e8eee9;
+  overflow-wrap: anywhere;
+}
+
+.business-graph-import-preview-rows [data-action] {
+  flex: none;
+  padding: 3px 7px;
+  border-radius: 5px;
+  font-size: 12px;
+  color: #365a48;
+  background: #eef3ef;
+}
+
+.business-graph-import-preview-rows [data-action="replace"] {
+  color: #76450d;
+  background: #fff1d8;
+}
+
+.business-graph-import-footer {
+  position: sticky;
+  bottom: 0;
+  justify-content: end;
+  flex-wrap: wrap;
+  border-top: 1px solid #dce7df;
+}
+
+.business-graph-import-footer button {
+  min-height: 40px;
+}

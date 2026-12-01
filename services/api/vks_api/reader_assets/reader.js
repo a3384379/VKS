@@ -237,6 +237,10 @@
     pendingQuestion: "",
   };
   const ui = {};
+  let graphView = null;
+  let graphReturn = false;
+  let graphPrototypes = [];
+  const graphEntries = new Map();
   const detachedWindow = new window.VKSAssistant.DetachedAssistantWindow(
     () =>
       `vks.reader.detached:${data.project.id}:${data.snapshot?.id || "current"}`,
@@ -821,6 +825,7 @@
   function updateReaderContext(context) {
     const changed = explanationKey(context) !== explanationKey();
     state.context = context;
+    updatePrototypeGraphEntry();
     cancelObsoleteExplanation();
     if (changed && state.tab === "explain" && ui.assistantBody)
       ui.assistantBody.scrollTop = 0;
@@ -1211,6 +1216,93 @@
     initializeNavigation();
     buildIndex();
   }
+  function setGraphReturn(value) {
+    graphReturn = !!graphView && value;
+    if (ui.graphReturn) ui.graphReturn.hidden = !graphReturn || state.view === "graphs";
+  }
+
+  function updatePrototypeGraphEntry() {
+    if (!ui.prototypeGraph) return;
+    const target = state.context?.target;
+    const key = target && !target.state
+      ? JSON.stringify([state.prototype, target.route, target.frame_path])
+      : "";
+    ui.prototypeGraphKey = graphEntries.get(key);
+    ui.prototypeGraph.hidden = !ui.prototypeGraphKey;
+  }
+
+  function initializeGraphs() {
+    if (!window.VksReadonlyGraph || !Array.isArray(data.business_graphs)) return;
+    const graphs = data.business_graphs.filter((graph) => graph?.scenarios?.length);
+    if (!graphs.length) return;
+    const prototypeIds = new Set(data.prototypes.map((item) => item.id));
+    const hasPrototype = (target) => prototypeIds.has(target.package_id);
+    graphPrototypes = graphs.flatMap((graph) => [
+      graph.menu,
+      ...graph.scenarios.flatMap((scene) => scene.modules.flatMap((module) => module.prototype_refs)),
+    ]).filter(hasPrototype);
+    for (const graph of graphs) {
+      const menu = graph.menu;
+      if (hasPrototype(menu)) graphEntries.set(
+        JSON.stringify([menu.package_id, menu.route, menu.frame_path]),
+        graph.graph_key,
+      );
+    }
+    graphView = window.VksReadonlyGraph.mount({
+      graphs,
+      onLocation(params, replace) {
+        const hash = "#" + params.toString();
+        if (location.hash !== hash)
+          history[replace && state.view === "graphs" ? "replaceState" : "pushState"](null, "", hash);
+        setGraphReturn(false);
+        setView("graphs");
+      },
+      hasSection: (source) =>
+        sectionMap.get(source.section_revision_id)?.document_id === source.document_revision_id,
+      openSection(source) {
+        const id = source.section_revision_id;
+        if (sectionMap.get(id)?.document_id !== source.document_revision_id) return;
+        history.pushState(null, "", "#" + new URLSearchParams({ section: id, fromGraph: "1" }));
+        setGraphReturn(true);
+        openSection(id, false);
+      },
+      openPrototype(target) {
+        const index = graphPrototypes.indexOf(target);
+        if (index < 0) return;
+        history.pushState(null, "", "#" + new URLSearchParams({ graphPrototype: String(index) }));
+        showGraphPrototype(target);
+      },
+      hasPrototype,
+    });
+  }
+
+  function showGraphPrototype(source) {
+    setGraphReturn(true);
+    reveal({
+      package_id: source.package_id,
+      target: {
+        route: source.route,
+        frame_path: source.frame_path,
+        selector: source.selector || "body",
+        state: source.state || "",
+        open_steps: source.open_steps || [],
+        label: source.selector ? source.target_label || "" : source.label,
+      },
+      scope: source.selector ? "control" : "module",
+    });
+  }
+
+  function openReaderTab(view) {
+    if (state.view === "graphs") {
+      const params = view === "documents" && state.doc
+        ? new URLSearchParams(state.section ? { section: state.section } : { doc: state.doc })
+        : new URLSearchParams({ view });
+      history.pushState(null, "", "#" + params.toString());
+    }
+    setGraphReturn(false);
+    setView(view);
+  }
+
   function start() {
     rebuildDocumentState();
     restoreChatHistory();
@@ -1271,11 +1363,19 @@
     )
       state.appliedConnection = connectionIdentity();
     document.title = data.project.name + " · 成品知识库";
-    ui.prototypeTab = button("交互原型", () => setView("prototype"));
-    ui.documentTab = button("知识文档", () => setView("documents"));
+    initializeGraphs();
+    ui.prototypeTab = button("交互原型", () => openReaderTab("prototype"));
+    ui.documentTab = button("知识文档", () => openReaderTab("documents"));
+    if (graphView) {
+      ui.graphTab = button("关联图谱", () => graphView.open());
+      ui.graphReturn = button("返回关联图谱", () => graphView.open(), "offline-graph-return", { hidden: true });
+      ui.prototypeGraph = button("查看当前模块图谱", () => {
+        if (ui.prototypeGraphKey) graphView.open(ui.prototypeGraphKey);
+      }, "offline-graph-prototype-link", { hidden: true });
+    }
     ui.topbar = el(
       "header",
-      { class: "topbar" },
+      { class: graphView ? "topbar offline-graph-topbar" : "topbar" },
       el(
         "div",
         { class: "brand" },
@@ -1288,7 +1388,9 @@
         { class: "tabs", "aria-label": "知识库视图" },
         ui.prototypeTab,
         ui.documentTab,
+        ui.graphTab,
       ),
+      ui.graphReturn,
       el("div", { class: "spacer" }),
       button("搜索文档", openSearch, "search-toggle", {
         "aria-label": "搜索文档",
@@ -1306,6 +1408,7 @@
           { class: "toolbar-hint" },
           "右键控件查看关联知识 · 表单仅用于演示",
         ),
+        ui.prototypeGraph,
       ),
       (ui.frame = el("iframe", {
         class: "prototype-frame",
@@ -1462,7 +1565,7 @@
         "div",
         { class: "shell" },
         ui.topbar,
-        el("main", { class: "main" }, ui.prototypeView, ui.docsView),
+        el("main", { class: "main" }, ui.prototypeView, ui.docsView, graphView?.root),
       ),
       ui.launch,
     );
@@ -1496,17 +1599,30 @@
       state.config.key = "";
       state.controller?.abort();
     });
-    const hash = new URLSearchParams(location.hash.slice(1));
-    if (sectionMap.has(hash.get("section"))) openSection(hash.get("section"));
-    else if (documentMap.has(hash.get("doc")))
-      openDocument(hash.get("doc"), false);
-    window.addEventListener("hashchange", () => {
+    function applyLocation() {
       const params = new URLSearchParams(location.hash.slice(1));
-      if (sectionMap.has(params.get("section")))
-        openSection(params.get("section"), false);
-      else if (documentMap.has(params.get("doc")))
-        openDocument(params.get("doc"), false);
-    });
+      if (graphView?.show(params)) {
+        setGraphReturn(false);
+        setView("graphs");
+        return;
+      }
+      const graphPrototype = params.get("graphPrototype");
+      if (graphPrototype !== null && /^\d+$/.test(graphPrototype) && graphPrototypes[Number(graphPrototype)]) {
+        showGraphPrototype(graphPrototypes[Number(graphPrototype)]);
+        return;
+      }
+      const returnFromGraph = params.get("fromGraph") === "1" && sectionMap.has(params.get("section"));
+      setGraphReturn(returnFromGraph);
+      if (sectionMap.has(params.get("section"))) openSection(params.get("section"), false);
+      else if (documentMap.has(params.get("doc"))) openDocument(params.get("doc"), false);
+      else if (graphView) {
+        const view = params.get("view");
+        if (view === "prototype" || view === "documents") setView(view);
+        else if (!location.hash) setView(state.prototype ? "prototype" : "documents");
+      }
+    }
+    applyLocation();
+    window.addEventListener("hashchange", applyLocation);
     installAuthoringHook();
   }
   function installAuthoringHook() {
@@ -1698,14 +1814,17 @@
     );
   }
   function setView(view) {
-    const changed = state.view !== view;
+    const previous = state.view;
+    const changed = previous !== view;
     if (changed) offerSelectionExplanation("");
     state.view = view;
     if (changed) {
       if (view === "documents") {
-        state.prototypeTab = state.tab;
+        if (previous === "prototype") state.prototypeTab = state.tab;
         state.tab = "chat";
-      } else state.tab = state.prototypeTab || "related";
+      } else if (view === "prototype") {
+        state.tab = state.prototypeTab || "related";
+      }
     }
     if (changed && view === "prototype") {
       updateReaderContext(null);
@@ -1718,7 +1837,14 @@
     ui.documentTab.classList.toggle("active", view === "documents");
     ui.prototypeTab.setAttribute("aria-pressed", String(view === "prototype"));
     ui.documentTab.setAttribute("aria-pressed", String(view === "documents"));
-    if (state.assistant) {
+    if (graphView) {
+      graphView.root.classList.toggle("hidden", view !== "graphs");
+      ui.graphTab.classList.toggle("active", view === "graphs");
+      ui.graphTab.setAttribute("aria-pressed", String(view === "graphs"));
+      setGraphReturn(graphReturn);
+    }
+    if (changed && (view === "graphs" || previous === "graphs")) renderAssistant();
+    else if (state.assistant) {
       if (changed || state.tab === "explain" || state.tab === "related")
         renderAssistant();
       else {
@@ -2483,6 +2609,7 @@
   }
 
   let frameNonce = "",
+    frameReady = false,
     frameMaterial = null,
     pendingReveal = null;
   function prototypeBridge(nonce) {
@@ -2891,6 +3018,7 @@
     state.prototype = id;
     updateReaderContext(null);
     frameNonce = crypto.randomUUID();
+    frameReady = false;
     const parsed = new DOMParser().parseFromString(
       prototype.html || "",
       "text/html",
@@ -2942,9 +3070,13 @@
       ");<" +
       "/script>";
     const encoded = new TextEncoder().encode(bootstrap);
-    ui.frame.src =
-      "data:text/html;charset=utf-8;base64," +
+    const source = "data:text/html;charset=utf-8;base64," +
       btoa(String.fromCharCode(...encoded));
+    // A prototype change belongs to the reader destination; a new child
+    // history entry would make Back stay on that destination and go back
+    // only inside the iframe.
+    if (ui.frame.hasAttribute("src")) ui.frame.contentWindow.location.replace(source);
+    else ui.frame.src = source;
     renderAssistant();
   }
   function handleFrameMessage(event) {
@@ -2967,12 +3099,15 @@
       );
       return;
     }
-    if (message.type === "ready" && pendingReveal) {
-      ui.frame.contentWindow.postMessage(
-        { vks_reader: frameNonce, type: "reveal", target: pendingReveal },
-        "*",
-      );
-      pendingReveal = null;
+    if (message.type === "ready") {
+      frameReady = true;
+      if (pendingReveal) {
+        ui.frame.contentWindow.postMessage(
+          { vks_reader: frameNonce, type: "reveal", target: pendingReveal },
+          "*",
+        );
+        pendingReveal = null;
+      }
     }
     if (
       ["context", "menu"].includes(message.type) &&
@@ -3021,6 +3156,8 @@
     if (state.prototype !== binding.package_id) {
       pendingReveal = binding.target;
       loadPrototype(binding.package_id);
+    } else if (!frameReady) {
+      pendingReveal = binding.target;
     } else
       ui.frame.contentWindow?.postMessage(
         { vks_reader: frameNonce, type: "reveal", target: binding.target },
@@ -3626,6 +3763,16 @@
   function renderAssistant() {
     if (assistantGesture) {
       deferredAssistantRender = true;
+      return;
+    }
+    if (state.view === "graphs") {
+      ui.assistant?.remove();
+      if (ui.documentAssistant) {
+        ui.documentAssistant.hidden = true;
+        placeDocumentWindow();
+      }
+      detachedWindow.show(false);
+      ui.launch.classList.add("hidden");
       return;
     }
     if (state.view === "documents" && state.tab !== "settings") {

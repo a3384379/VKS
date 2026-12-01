@@ -23,6 +23,39 @@ test("blocks cross-origin writes and remote bootstrap", async () => {
   assert.equal(bootstrap.status, 404);
 });
 
+test("keeps Site MCP identity, authorization and browser cookies on separate paths", async (context) => {
+  const env = { VKS_MAC_GATEWAY: "https://gateway.example", VKS_SITES_GATEWAY_TOKEN: "fixture-token" };
+  const headers = { Cookie: "vks_session=browser", "Content-Type": "application/json", "X-VKS-Site-Mcp-Email": "spoof@example.test" };
+  const requests = [];
+  context.mock.method(globalThis, "fetch", async (target, options) => {
+    requests.push({ path: target.pathname, headers: options.headers });
+    return Response.json({ jsonrpc: "2.0", id: 1, result: {} }, { headers: { "Set-Cookie": "vks_session=discard" } });
+  });
+  const call = (path, input) => worker.fetch(new Request(site + path, {
+    method: "POST", headers: { ...headers, ...input }, body: "{}",
+  }), env);
+  const direct = await call("/vks-mcp", {
+    ...user, "oai-authenticated-user-email": "owner@example.test", Authorization: "Bearer fixture-remote-credential",
+  });
+  assert.equal(direct.status, 200);
+  assert.equal(direct.headers.get("set-cookie"), null);
+  assert.equal(direct.headers.get("cache-control"), "no-store");
+  assert.equal(requests[0].path, "/mcp");
+  assert.equal(requests[0].headers.get("authorization"), "Bearer fixture-remote-credential");
+  assert.equal(requests[0].headers.get("cookie"), null);
+  assert.equal(requests[0].headers.get("x-vks-site-mcp-email"), null);
+  await call("/mcp", {
+    ...user, "oai-authenticated-user-email": "owner@example.test", Authorization: "Bearer site-platform-credential",
+  });
+  assert.equal(requests[1].headers.get("x-vks-site-mcp-email"), "owner@example.test");
+  assert.equal(requests[1].headers.get("oai-authenticated-user-id"), null);
+  assert.equal(requests[1].headers.get("authorization"), null);
+  assert.equal((await call("/mcp", { Origin: "https://other.example" })).status, 403);
+  assert.equal((await call("/vks-mcp", { Origin: "https://other.example" })).status, 403);
+  assert.equal((await call("/api/v3/site-mcp", { ...user, Origin: site })).status, 404);
+  assert.equal(requests.length, 2);
+});
+
 test("serves client assets with diagram CORS and without gateway credentials", async () => {
   const request = new Request(site + "/assets/frame.js", { headers: user });
   const result = await worker.fetch(request, {
@@ -100,4 +133,61 @@ test("streams a same-origin write and forwards only the VKS session cookie", asy
   assert.equal(result.headers.get("set-cookie"), "vks_session=next; Path=/; HttpOnly; SameSite=Strict; Secure");
   assert.equal(result.headers.get("cache-control"), "no-store");
   assert.equal(await result.text(), "saved");
+});
+
+test("upload sessions return a Site-relative PUT path for the same project", async (context) => {
+  const route = "/api/v1/projects/project-a";
+  const upstreamOrigin = "https://gateway.example";
+  const env = { VKS_MAC_GATEWAY: upstreamOrigin, VKS_SITES_GATEWAY_TOKEN: "test-token" };
+  const headers = { ...user, Origin: site, Cookie: "vks_session=test", "X-CSRF-Token": "csrf" };
+  const data = {
+    upload_session_id: "session-1",
+    artifact_id: "artifact-1",
+    upload_url: "http://127.0.0.1:5193" + route + "/uploads/session-1",
+    expires_at: "2026-11-29T09:00:00Z",
+  };
+  const meta = { request_id: "request-1" };
+  context.mock.method(globalThis, "fetch", async (target, request) => {
+    assert.equal(request.headers.get("cookie"), "vks_session=test");
+    assert.equal(request.headers.get("x-csrf-token"), "csrf");
+    if (request.method === "POST") {
+      assert.equal(target.href, upstreamOrigin + route + "/upload-sessions");
+      return Response.json({ data, meta }, { status: 201, headers: { "Content-Length": "999", ETag: '"upstream"' } });
+    }
+    assert.equal(request.method, "PUT");
+    assert.equal(target.href, upstreamOrigin + route + "/uploads/session-1");
+    assert.equal(await new Response(request.body).text(), "uploaded prototype bytes");
+    return Response.json({ data: { artifact_id: data.artifact_id, complete: true } });
+  });
+
+  const session = await worker.fetch(new Request(site + route + "/upload-sessions", { method: "POST", headers }), env);
+  assert.equal(session.status, 201);
+  assert.equal(session.headers.get("cache-control"), "no-store");
+  assert.equal(session.headers.get("content-length"), null);
+  assert.equal(session.headers.get("etag"), null);
+  const body = await session.json();
+  assert.deepEqual(body, { data: { ...data, upload_url: route + "/uploads/session-1" }, meta });
+  const uploaded = await worker.fetch(new Request(new URL(body.data.upload_url, site), {
+    method: "PUT", body: "uploaded prototype bytes", headers,
+  }), env);
+  assert.equal(uploaded.status, 200);
+  assert.deepEqual(await uploaded.json(), { data: { artifact_id: data.artifact_id, complete: true } });
+});
+
+test("rejects malformed success but preserves API authorization errors when creating upload sessions", async (context) => {
+  const url = site + "/api/v1/projects/project-a/upload-sessions";
+  const env = { VKS_MAC_GATEWAY: "https://gateway.example", VKS_SITES_GATEWAY_TOKEN: "test-token" };
+  const request = () => new Request(url, { method: "POST", headers: { ...user, Origin: site } });
+  const upstream = context.mock.method(globalThis, "fetch", async () =>
+    Response.json({ data: { upload_session_id: "invalid/session" } }, { status: 201 }),
+  );
+  const invalid = await worker.fetch(request(), env);
+  assert.equal(invalid.status, 502);
+  assert.equal((await invalid.json()).error.code, "VKS_MAC_UPLOAD_SESSION_INVALID");
+
+  const forbidden = { error: { code: "VKS_FORBIDDEN", message: "未授权导入" } };
+  upstream.mock.mockImplementationOnce(async () => Response.json(forbidden, { status: 403 }));
+  const denied = await worker.fetch(request(), env);
+  assert.equal(denied.status, 403);
+  assert.deepEqual(await denied.json(), forbidden);
 });

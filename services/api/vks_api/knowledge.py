@@ -1,6 +1,7 @@
 """Immutable graph persistence, source snapshots, and incremental draft imports."""
 
 from __future__ import annotations
+from contextlib import nullcontext
 from hashlib import sha256
 import re
 from pathlib import PurePosixPath
@@ -1177,13 +1178,20 @@ class KnowledgeService:
     def __init__(self, service):
         self.service = service
 
-    def clone(self, actor, pid, aid, name, key):
+    def clone(self, actor, pid, aid, name, key, *, expected_selection_version=None, expected_documents=None, session=None):
         service = self.service
-        with service.db() as s:
+        preconditions = {}
+        if expected_selection_version is not None:
+            preconditions["expected_selection_version"] = expected_selection_version
+        if expected_documents:
+            preconditions["expected_documents"] = expected_documents
+        with nullcontext(session) if session is not None else service.db() as s:
             service.require(s, actor, pid, "knowledge:edit")
             old = s.get(Analysis, aid)
             if not old or old.project_id != pid:
                 error("VKS_NOT_FOUND", "未找到基线", 404)
+            if preconditions:
+                s.refresh(old, with_for_update=True)
             from .reading import ReadingService
 
             rows = service._revisions(s, aid)
@@ -1192,6 +1200,15 @@ class KnowledgeService:
                 error("VKS_FORBIDDEN", "克隆完整基线需要相应来源访问权限", 403)
 
             def create():
+                if expected_selection_version is not None:
+                    service._version(old.selection_version, expected_selection_version)
+                for document_id, revision_id in (expected_documents or {}).items():
+                    entity = s.get(Entity, document_id)
+                    choice = s.get(Selection, (aid, document_id))
+                    if not entity or entity.project_id != pid or entity.type != "document" or (
+                        not choice or choice.entity_revision_id != revision_id
+                    ):
+                        error("VKS_VERSION_CONFLICT", "待保存的文档修订已变化，请重新读取当前资料", 412)
                 target = Analysis(
                     id=uid(),
                     project_id=pid,
@@ -1276,7 +1293,11 @@ class KnowledgeService:
                 service.audit(s, actor, pid, "analysis.clone", target.id, metadata={"from_analysis_set_id": aid})
                 return service.analysis_public(s, actor, target)
 
-            return service.idem(s, actor, pid, "analysis.clone", key, {"analysis_set_id": aid, "name": name}, create)
+            return service.idem(
+                s, actor, pid, "analysis.clone", key,
+                {"analysis_set_id": aid, "name": name, **preconditions},
+                create,
+            )
 
     def connectors(self, actor, pid):
         with self.service.db() as s:

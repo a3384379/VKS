@@ -1,0 +1,819 @@
+import { useLayoutEffect, useMemo, useRef, useState, type FocusEvent } from "react";
+import { createPortal } from "react-dom";
+import {
+  ArrowRight,
+  ChartNoAxesColumnIncreasing,
+  Database,
+  Link2,
+  Maximize,
+  PanelsTopLeft,
+  Server,
+} from "lucide-react";
+import {
+  Background,
+  BaseEdge,
+  ControlButton,
+  Controls,
+  EdgeLabelRenderer,
+  Handle,
+  MarkerType,
+  MiniMap,
+  Position,
+  ReactFlow,
+  ViewportPortal,
+  getSmoothStepPath,
+  getViewportForBounds,
+  useReactFlow,
+  type Edge,
+  type EdgeProps,
+  type Node,
+  type NodeProps,
+  type ReactFlowInstance,
+  type Rect,
+  type Viewport,
+} from "@xyflow/react";
+import type {
+  GraphEffect,
+  GraphScenario,
+  GraphTransition,
+} from "./businessGraph";
+import {
+  canvasColumnGap,
+  canvasWrappedLines,
+  feedbackTransition,
+  layoutBusinessGraph,
+  parallelTransitionLanes,
+} from "./businessGraphCanvasLayout";
+import "@xyflow/react/dist/style.css";
+import "./BusinessGraphCanvas.css";
+
+type CanvasNodeKind = "main" | "branch" | "effect" | "report" | "handoff";
+type CanvasCaption = { box: Rect; lines: string[]; quiet: boolean };
+type CanvasEdgeKind =
+  | "main"
+  | "branch"
+  | "feedback"
+  | "data"
+  | "impact"
+  | "pending";
+type CanvasNode = Node<
+  {
+    kind: CanvasNodeKind;
+    label: string;
+    eyebrow: string;
+    pending?: boolean;
+    menu?: boolean;
+    onActivate: () => void;
+  },
+  "businessNode"
+>;
+type CanvasEdge = Edge<
+  {
+    kind: CanvasEdgeKind;
+    caption?: CanvasCaption;
+    accessibleLabel?: string;
+    feedbackLane?: number;
+    parallelLane?: number;
+    dataGutter?: number;
+    impactGutter?: number;
+    impactLane?: number;
+    onActivate?: () => void;
+  },
+  "businessEdge"
+>;
+
+const handlePositions = {
+  left: { x: 0, y: 50, position: Position.Left },
+  right: { x: 100, y: 50, position: Position.Right },
+  "right-in": { x: 100, y: 62, position: Position.Right },
+  "top-in": { x: 40, y: 0, position: Position.Top },
+  "top-out": { x: 60, y: 0, position: Position.Top },
+  "bottom-in": { x: 42, y: 100, position: Position.Bottom },
+  "bottom-out": { x: 58, y: 100, position: Position.Bottom },
+} as const;
+type CanvasHandle = keyof typeof handlePositions;
+type EdgeCoordinates = Pick<EdgeProps<CanvasEdge>,
+  "sourceX" | "sourceY" | "sourcePosition" | "targetX" | "targetY" | "targetPosition"
+>;
+
+const operationNames: Record<GraphEffect["operation"], string> = {
+  read: "读取",
+  create: "新增",
+  update: "更新",
+  derive: "派生",
+};
+const transitionNames: Record<GraphTransition["kind"], string> = {
+  next: "继续",
+  conditional: "条件分支",
+  async: "异步",
+  check: "回查",
+  retry: "重试",
+};
+const edgeColors: Record<CanvasEdgeKind, string> = {
+  main: "#386b57",
+  branch: "#8e672e",
+  feedback: "#8e672e",
+  data: "#4b7488",
+  impact: "#4c6b93",
+  pending: "#8e672e",
+};
+
+function nodeBounds(node: CanvasNode): Rect {
+  return { ...node.position, width: node.width ?? 0, height: node.height ?? 0 };
+}
+
+function centered(x: number, y: number, width: number, height: number): Rect {
+  return { x: x - width / 2, y: y - height / 2, width, height };
+}
+
+function overlaps(box: Rect, other: Rect) {
+  const margin = 4;
+  return box.x < other.x + other.width + margin && box.x + box.width + margin > other.x &&
+    box.y < other.y + other.height + margin && box.y + box.height + margin > other.y;
+}
+
+function transitionCaption(
+  label: string, quiet: boolean, source: CanvasNode, target: CanvasNode,
+  occupied: Rect[], feedbackLane?: number, parallelLane = 0,
+): CanvasCaption {
+  const from = nodeBounds(source);
+  const to = nodeBounds(target);
+  const fromX = from.x + from.width;
+  const x = from.x < to.x ? (fromX + to.x) / 2 : (from.x + to.x + from.width) / 2;
+  const fromY = from.y + from.height / 2;
+  const toY = to.y + to.height / 2;
+  const y = feedbackLane !== undefined ? Math.min(from.y, to.y) - 24 - feedbackLane * 27
+    : (fromY + toY) / 2 + parallelLane * 24;
+  let lines = canvasWrappedLines(label, 158, 11);
+  if (lines.length > 4) lines = ["查看条件"];
+  const width = quiet ? 25 : Math.min(180, Math.max(36, 15 + 11 * Math.max(...lines.map((line) => [...line].length))));
+  const height = quiet ? 23 : lines.length * 15 + 8;
+  const rowTop = Math.min(from.y, to.y);
+  const rowBottom = Math.max(from.y + from.height, to.y + to.height);
+  const byBranch = from.y < to.y ? to.y - height / 2 - 9 : from.y - height / 2 - 9;
+  const preferred = quiet || width < canvasColumnGap - 10 || feedbackLane !== undefined
+    ? y : from.y === to.y ? rowTop - height / 2 - 7 : byBranch;
+  const anchors = [preferred, y, byBranch, rowTop - height / 2 - 8, rowBottom + height / 2 + 8];
+  let box = anchors.map((candidate) => centered(x, candidate, width, height))
+    .find((candidate) => !occupied.some((item) => overlaps(candidate, item)));
+  // Unusually dense graphs can use another row along the same gutter.
+  for (let index = 1; !box; index++) {
+    const offset = index * (height + 8);
+    box = [preferred - offset, preferred + offset].map((candidate) => centered(x, candidate, width, height))
+      .find((candidate) => !occupied.some((item) => overlaps(candidate, item)));
+  }
+  occupied.push(box);
+  return { box, lines, quiet };
+}
+
+function diagramBounds(boxes: Rect[]): Rect {
+  const x = Math.min(0, ...boxes.map((box) => box.x));
+  const y = Math.min(0, ...boxes.map((box) => box.y));
+  return {
+    x, y,
+    width: Math.max(1, ...boxes.map((box) => box.x + box.width)) - x,
+    height: Math.max(1, ...boxes.map((box) => box.y + box.height)) - y,
+  };
+}
+
+function useRevealCanvasControl() {
+  const { getViewport, setViewport } = useReactFlow<CanvasNode, CanvasEdge>();
+  return ({ currentTarget }: FocusEvent<HTMLButtonElement>) => {
+    if (!currentTarget.matches(":focus-visible")) return;
+    const pane = currentTarget.closest(".business-graph-canvas-pane");
+    if (!pane) return;
+    const control = currentTarget.getBoundingClientRect();
+    const bounds = pane.getBoundingClientRect();
+    const margin = 14;
+    const x =
+      Math.max(0, bounds.left + margin - control.left) -
+      Math.max(0, control.right - bounds.right + margin);
+    const y =
+      Math.max(0, bounds.top + margin - control.top) -
+      Math.max(0, control.bottom - bounds.bottom + margin);
+    if (!x && !y) return;
+    const viewport = getViewport();
+    void setViewport({ ...viewport, x: viewport.x + x, y: viewport.y + y });
+  };
+}
+
+function GraphCanvasNode({ id, data, selected }: NodeProps<CanvasNode>) {
+  const reveal = useRevealCanvasControl();
+  const Icon =
+    data.kind === "effect"
+      ? Database
+      : data.kind === "report"
+        ? ChartNoAxesColumnIncreasing
+        : data.kind === "handoff"
+          ? Link2
+          : data.menu
+            ? PanelsTopLeft
+            : Server;
+  return (
+    <>
+      <Handle type="target" position={Position.Left} id="left" />
+      <Handle
+        type="target"
+        position={Position.Right}
+        id="right-in"
+        style={{ top: `${handlePositions["right-in"].y}%` }}
+      />
+      <Handle
+        type="target"
+        position={Position.Top}
+        id="top-in"
+        style={{ left: `${handlePositions["top-in"].x}%` }}
+      />
+      <Handle
+        type="target"
+        position={Position.Bottom}
+        id="bottom-in"
+        style={{ left: `${handlePositions["bottom-in"].x}%` }}
+      />
+      <Handle type="source" position={Position.Right} id="right" />
+      <Handle
+        type="source"
+        position={Position.Top}
+        id="top-out"
+        style={{ left: `${handlePositions["top-out"].x}%` }}
+      />
+      <Handle
+        type="source"
+        position={Position.Bottom}
+        id="bottom-out"
+        style={{ left: `${handlePositions["bottom-out"].x}%` }}
+      />
+      <button
+        type="button"
+        className="business-graph-canvas-node nodrag nopan"
+        data-kind={data.kind}
+        data-node-id={id}
+        aria-pressed={selected}
+        aria-label={`${data.label}，${data.eyebrow}${data.pending ? "，待核实" : ""}`}
+        title={data.label}
+        onFocus={reveal}
+        onClick={(event) => {
+          event.stopPropagation();
+          data.onActivate();
+        }}
+      >
+        <span className="business-graph-canvas-node-meta">
+          <Icon size={12} aria-hidden="true" />
+          <span>{data.eyebrow}</span>
+          {data.pending && (
+            <span className="business-graph-canvas-pending">待核实</span>
+          )}
+        </span>
+        <strong>{data.label}</strong>
+      </button>
+    </>
+  );
+}
+
+function edgeRoute(
+  coordinates: EdgeCoordinates,
+  data: NonNullable<CanvasEdge["data"]>,
+): { path: string; extremes: { x: number; y: number }[]; margin: number } {
+  const { sourceX, sourceY, targetX, targetY } = coordinates;
+  const extremes = [{ x: sourceX, y: sourceY }, { x: targetX, y: targetY }];
+  // Include the stroke, arrowhead and the dimensions of the hidden handles.
+  const margin = 8;
+  if (data.feedbackLane !== undefined) {
+    const feedbackY = Math.min(sourceY, targetY) - 24 - data.feedbackLane * 27;
+    extremes.push({ x: sourceX, y: feedbackY });
+    return { path: `M ${sourceX} ${sourceY} V ${feedbackY} H ${targetX} V ${targetY}`, extremes, margin };
+  }
+  if (data.impactGutter !== undefined) {
+    const laneY = targetY - 12 - (data.impactLane ?? 0) * 4;
+    extremes.push({ x: data.impactGutter, y: laneY });
+    return { path: `M ${sourceX} ${sourceY} H ${data.impactGutter} V ${laneY} H ${targetX} V ${targetY}`, extremes, margin };
+  }
+  if (data.dataGutter !== undefined) {
+    extremes.push({ x: data.dataGutter, y: targetY });
+    return { path: `M ${sourceX} ${sourceY} H ${data.dataGutter} V ${targetY} H ${targetX}`, extremes, margin };
+  }
+  if (data.parallelLane !== undefined) {
+    const dx = targetX - sourceX;
+    const dy = targetY - sourceY;
+    const distance = Math.hypot(dx, dy) || 1;
+    const separation = data.parallelLane * 45;
+    const shiftX = (-dy * separation) / distance;
+    const shiftY = (dx * separation) / distance;
+    const first = { x: sourceX + dx * 0.25 + shiftX, y: sourceY + dy * 0.25 + shiftY };
+    const second = { x: targetX - dx * 0.25 + shiftX, y: targetY - dy * 0.25 + shiftY };
+    extremes.push(first, second);
+    return {
+      path: `M ${sourceX} ${sourceY} C ${first.x} ${first.y} ${second.x} ${second.y} ${targetX} ${targetY}`,
+      extremes,
+      margin,
+    };
+  }
+  const offset = 16;
+  const [path] = getSmoothStepPath({ ...coordinates, borderRadius: 8, offset });
+  return { path, extremes, margin: margin + offset };
+}
+
+function edgeBounds(
+  source: CanvasNode, target: CanvasNode, sourceHandle: CanvasHandle, targetHandle: CanvasHandle,
+  data: NonNullable<CanvasEdge["data"]>,
+): Rect {
+  const from = nodeBounds(source);
+  const to = nodeBounds(target);
+  const a = handlePositions[sourceHandle];
+  const b = handlePositions[targetHandle];
+  const { extremes, margin } = edgeRoute({
+    sourceX: from.x + from.width * a.x / 100, sourceY: from.y + from.height * a.y / 100,
+    targetX: to.x + to.width * b.x / 100, targetY: to.y + to.height * b.y / 100,
+    sourcePosition: a.position, targetPosition: b.position,
+  }, data);
+  const left = Math.min(...extremes.map((point) => point.x)) - margin;
+  const top = Math.min(...extremes.map((point) => point.y)) - margin;
+  return {
+    x: left,
+    y: top,
+    width: Math.max(...extremes.map((point) => point.x)) + margin - left,
+    height: Math.max(...extremes.map((point) => point.y)) + margin - top,
+  };
+}
+
+function GraphCanvasEdge(props: EdgeProps<CanvasEdge>) {
+  const reveal = useRevealCanvasControl();
+  const { data, selected } = props;
+  if (!data) return null;
+  const { caption } = data;
+  return (
+    <>
+      <BaseEdge
+        id={props.id}
+        path={edgeRoute(props, data).path}
+        markerEnd={props.markerEnd}
+        interactionWidth={18}
+        style={{
+          stroke: selected ? "#176752" : edgeColors[data.kind],
+          strokeWidth: selected ? 2.6 : data.kind === "data" ? 1.25 : 1.65,
+          opacity: !selected && data.kind === "data" ? 0.58 : 1,
+          strokeDasharray:
+            data.kind === "feedback"
+              ? "2 4"
+              : data.kind === "pending"
+                ? "9 5"
+                : undefined,
+        }}
+      />
+      {caption && data.onActivate && (
+        <EdgeLabelRenderer>
+          <button
+            type="button"
+            className="business-graph-canvas-edge-label nodrag nopan"
+            data-kind={data.kind}
+            data-quiet={caption.quiet}
+            aria-label={data.accessibleLabel}
+            aria-pressed={selected}
+            title={data.accessibleLabel}
+            style={{
+              transform: `translate(${caption.box.x}px, ${caption.box.y}px)`,
+              width: caption.box.width,
+              minHeight: caption.box.height,
+            }}
+            onFocus={reveal}
+            onClick={(event) => {
+              event.stopPropagation();
+              data.onActivate?.();
+            }}
+          >
+            {caption.quiet ? <ArrowRight size={13} aria-hidden="true" />
+              : caption.lines.map((line, index) => <span key={index}>{line}</span>)}
+          </button>
+        </EdgeLabelRenderer>
+      )}
+    </>
+  );
+}
+
+const nodeTypes = { businessNode: GraphCanvasNode };
+const edgeTypes = { businessEdge: GraphCanvasEdge };
+const maximumZoom = 1.8;
+const wheelFloorRatio = 0.55;
+const unfittedMinimumZoom = 0.01;
+const zoomPrecision = 0.0001;
+function usableViewport(viewport: Viewport | undefined, floor: number): viewport is Viewport {
+  return !!viewport && Number.isFinite(viewport.x) && Number.isFinite(viewport.y) &&
+    viewport.zoom >= floor && viewport.zoom <= maximumZoom;
+}
+
+const bandNames = { main: "主流程", branch: "分支与回查", data: "数据变化" };
+const ariaLabelConfig = {
+  "controls.ariaLabel": "画布缩放",
+  "controls.zoomIn.ariaLabel": "放大画布",
+  "controls.zoomOut.ariaLabel": "缩小画布",
+  "controls.fitView.ariaLabel": "显示完整画布",
+  "minimap.ariaLabel": "流程缩略图",
+};
+
+type Props = {
+  scene: GraphScenario;
+  stepKey: string;
+  edgeKey: string;
+  impactKey: string;
+  effectKey: string;
+  showImpacts: boolean;
+  onSelectStep: (key: string) => void;
+  onSelectEdge: (key: string) => void;
+  onSelectImpact: (key: string) => void;
+  onSelectEffect: (key: string) => void;
+  restoreViewport?: Viewport;
+  onViewportChange?: (viewport: Viewport) => void;
+  onViewportChangeEnd?: () => void;
+};
+
+function transitionHandles(
+  source: CanvasNode,
+  target: CanvasNode,
+  feedback: boolean,
+): { sourceHandle: CanvasHandle; targetHandle: CanvasHandle } {
+  if (feedback) return { sourceHandle: "top-out", targetHandle: "top-in" };
+  if (source.position.y > target.position.y)
+    return { sourceHandle: "right", targetHandle: "bottom-in" };
+  if (
+    source.position.y < target.position.y &&
+    source.position.x === target.position.x
+  ) {
+    return { sourceHandle: "bottom-out", targetHandle: "top-in" };
+  }
+  return { sourceHandle: "right", targetHandle: "left" };
+}
+
+export default function BusinessGraphCanvas({
+  scene,
+  stepKey,
+  edgeKey,
+  impactKey,
+  effectKey,
+  showImpacts,
+  onSelectStep,
+  onSelectEdge,
+  onSelectImpact,
+  onSelectEffect,
+  restoreViewport,
+  onViewportChange,
+  onViewportChangeEnd,
+}: Props) {
+  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
+  const [minimumZoom, setMinimumZoom] = useState(unfittedMinimumZoom);
+  const pane = useRef<HTMLDivElement>(null);
+  const flow = useRef<ReactFlowInstance<CanvasNode, CanvasEdge> | null>(null);
+  const priorFit = useRef<Viewport | null>(null);
+  const savedViewport = useRef(usableViewport(restoreViewport, Number.MIN_VALUE) ? restoreViewport : undefined);
+  const topology = useMemo(
+    () => layoutBusinessGraph(scene, showImpacts),
+    [scene, showImpacts],
+  );
+  const modules = new Map(scene.modules.map((module) => [module.key, module]));
+  const nodes: CanvasNode[] = [
+    ...topology.stepNodes.map(({ step, position, width, height, main }): CanvasNode => {
+      const module = modules.get(step.module_key);
+      return {
+        id: `step:${step.key}`,
+        position,
+        type: "businessNode",
+        width,
+        height,
+        selected: step.key === stepKey && !edgeKey && !impactKey && !effectKey,
+        data: {
+          kind: main ? "main" : "branch",
+          label: step.label,
+          eyebrow: module?.label || (main ? "主干" : "分支"),
+          menu: module?.kind === "menu",
+          onActivate: () => onSelectStep(step.key),
+        },
+      };
+    }),
+    ...topology.effectNodes.map(
+      ({ effect, position, width, height, label }): CanvasNode => ({
+        id: `effect:${effect.key}`,
+        position,
+        type: "businessNode",
+        width,
+        height,
+        selected: effect.key === effectKey,
+        data: {
+          kind: "effect",
+          label,
+          eyebrow: `${operationNames[effect.operation]} · 数据变化`,
+          onActivate: () => onSelectEffect(effect.key),
+        },
+      }),
+    ),
+    ...topology.impactNodes.map(
+      ({ impact, position, width, height }): CanvasNode => ({
+        id: `impact:${impact.key}`,
+        position,
+        type: "businessNode",
+        width,
+        height,
+        selected: impact.key === impactKey,
+        data: {
+          kind: impact.kind === "report_metric" ? "report" : "handoff",
+          label: impact.label,
+          eyebrow: impact.target_label,
+          pending: impact.status === "needs_confirmation",
+          onActivate: () => onSelectImpact(impact.key),
+        },
+      }),
+    ),
+  ];
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const occupied = nodes.map(nodeBounds);
+  const baseBounds = diagramBounds(occupied);
+  const flowRight = Math.max(0, ...topology.stepNodes.map(({ position, width }) => position.x + width));
+  const impactX = topology.impactNodes[0]?.position.x;
+  const bands = topology.bands.map(({ top, bottom, kind }) => ({
+    kind,
+    name: bandNames[kind],
+    box: {
+      x: -12, y: top - 25,
+      width: kind === "data" ? (impactX ?? baseBounds.width + 24) - 4 : flowRight + 24,
+      height: bottom - top + 33,
+    },
+  }));
+  const dataBand = bands.find(({ kind }) => kind === "data");
+  if (dataBand && impactX !== undefined) {
+    bands.push({
+      kind: "data", name: "下游影响",
+      box: { ...dataBand.box, x: impactX - 12, width: baseBounds.width - impactX + 28 },
+    });
+  }
+  for (const { box } of bands) occupied.push({ x: box.x + 12, y: box.y + 4, width: 65, height: 15 });
+  const main = new Map(topology.path.map((key, index) => [key, index]));
+  const backwardFeedback = new Set(
+    topology.transitions.flatMap((edge) => {
+      const from = byId.get(`step:${edge.from_step}`);
+      const to = byId.get(`step:${edge.to_step}`);
+      return feedbackTransition(edge) &&
+        from &&
+        to &&
+        from.position.x >= to.position.x
+        ? [edge.key]
+        : [];
+    }),
+  );
+  const parallelLanes = parallelTransitionLanes(
+    topology.transitions.filter((edge) => !backwardFeedback.has(edge.key)),
+  );
+  const edges: CanvasEdge[] = [];
+  const routedEdges: Rect[] = [];
+  let feedbackCount = 0;
+
+  function addEdge(
+    id: string,
+    sourceId: string,
+    targetId: string,
+    data: NonNullable<CanvasEdge["data"]>,
+    selected = false,
+  ) {
+    const source = byId.get(sourceId);
+    const target = byId.get(targetId);
+    if (!source || !target) return;
+    const handles = data.impactGutter !== undefined
+      ? { sourceHandle: "right", targetHandle: "top-in" } as const
+      : data.dataGutter !== undefined
+        ? { sourceHandle: "right", targetHandle: "right-in" } as const
+        : transitionHandles(source, target, data.feedbackLane !== undefined);
+    routedEdges.push(edgeBounds(source, target, handles.sourceHandle, handles.targetHandle, data));
+    edges.push({
+      id,
+      source: sourceId,
+      target: targetId,
+      type: "businessEdge",
+      selected,
+      ...handles,
+      markerEnd: {
+        type: MarkerType.ArrowClosed,
+        color: selected ? "#176752" : edgeColors[data.kind],
+        width: data.kind === "data" ? 10 : 12,
+        height: data.kind === "data" ? 10 : 12,
+      },
+      data,
+    });
+  }
+
+  for (const edge of topology.transitions) {
+    const source = byId.get(`step:${edge.from_step}`);
+    const target = byId.get(`step:${edge.to_step}`);
+    if (!source || !target) continue;
+    const mainPosition = main.get(edge.from_step);
+    const isMain =
+      !feedbackTransition(edge) &&
+      mainPosition !== undefined &&
+      main.get(edge.to_step) === mainPosition + 1;
+    const isFeedback = feedbackTransition(edge);
+    const context = edge.condition.trim();
+    const quiet = edge.kind === "next";
+    const label = edge.kind === "conditional" && context ? context : transitionNames[edge.kind];
+    const feedbackLane = backwardFeedback.has(edge.key) ? feedbackCount++ : undefined;
+    const parallelLane = parallelLanes.get(edge.key);
+    addEdge(
+      `edge:${edge.key}`,
+      source.id,
+      target.id,
+      {
+        kind: isFeedback ? "feedback" : isMain ? "main" : "branch",
+        caption: transitionCaption(label, quiet, source, target, occupied, feedbackLane, parallelLane),
+        accessibleLabel: `查看连线 ${source.data.label}至${target.data.label}，${transitionNames[edge.kind]}${context ? `，${context}` : ""}`,
+        feedbackLane,
+        parallelLane,
+        onActivate: () => onSelectEdge(edge.key),
+      },
+      edge.key === edgeKey,
+    );
+  }
+  const gutters = new Map<number, number>();
+  for (const { effect, position, width } of topology.effectNodes) {
+    const target = `effect:${effect.key}`;
+    const lane = gutters.get(position.x) ?? 0;
+    gutters.set(position.x, lane + 1);
+    addEdge(
+      `data:${effect.key}`,
+      `step:${effect.step_key}`,
+      target,
+      {
+        kind: "data",
+        dataGutter: position.x + width + 10 + (lane % 5) * 5,
+      },
+      effect.key === effectKey,
+    );
+  }
+  for (const { impact, sourceEffectKeys } of topology.impactNodes) {
+    const target = `impact:${impact.key}`;
+    const source = sourceEffectKeys.length
+      ? sourceEffectKeys.map((key) => `effect:${key}`)
+      : [`step:${impact.source_step_key}`];
+    for (const [index, sourceId] of source.entries()) {
+      const origin = byId.get(sourceId);
+      if (!origin) continue;
+      addEdge(
+        `influence:${impact.key}:${index}`,
+        sourceId,
+        target,
+        {
+          kind: impact.status === "needs_confirmation" ? "pending" : "impact",
+          impactGutter: origin.position.x + (origin.width ?? 0) + 35 + (index % 4) * 4,
+          impactLane: index % 4,
+        },
+        impact.key === impactKey,
+      );
+    }
+  }
+  const bounds = diagramBounds([...occupied, ...bands.map(({ box }) => box), ...routedEdges]);
+  const { x: boundsX, y: boundsY, width: boundsWidth, height: boundsHeight } = bounds;
+  function fitDiagram() {
+    if (priorFit.current) void flow.current?.setViewport(priorFit.current);
+  }
+  useLayoutEffect(() => {
+    const element = pane.current;
+    if (!element) return;
+    function updateFit() {
+      if (!element || !element.clientWidth || !element.clientHeight) return;
+      const fit = getViewportForBounds(
+        { x: boundsX, y: boundsY, width: boundsWidth, height: boundsHeight },
+        element.clientWidth, element.clientHeight, 0, 0.96, 0.1,
+      );
+      const previous = priorFit.current;
+      priorFit.current = fit;
+      const floor = fit.zoom * wheelFloorRatio;
+      setMinimumZoom(floor);
+      const instance = flow.current;
+      if (!instance) return;
+      if (!previous) {
+        const saved = savedViewport.current;
+        void instance.setViewport(usableViewport(saved, floor) ? saved : fit);
+        return;
+      }
+      const active = instance.getViewport();
+      const wasFitted = Math.abs(active.zoom / previous.zoom - 1) < zoomPrecision &&
+        Math.abs(active.x - previous.x) < 1 && Math.abs(active.y - previous.y) < 1;
+      if (!usableViewport(active, floor) || wasFitted) void instance.setViewport(fit);
+    }
+    updateFit();
+    const observer = new ResizeObserver(updateFit);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [boundsX, boundsY, boundsWidth, boundsHeight]);
+  if (!topology.path.length) return <p>当前版本中没有可读取的流程步骤。</p>;
+
+  return (
+    <div
+      className="business-graph-canvas"
+      aria-label="业务流程节点画布"
+      role="region"
+      data-expanded={showImpacts}
+    >
+      <div className="business-graph-canvas-key" aria-label="连线图例">
+        <span>
+          <i data-kind="main" />
+          主干
+        </span>
+        <span>
+          <i data-kind="branch" />
+          条件分支
+        </span>
+        <span>
+          <i data-kind="feedback" />
+          回查或重试
+        </span>
+        {showImpacts && (
+          <>
+            <span>
+              <i data-kind="impact" />
+              数据与下游影响
+            </span>
+            <span>
+              <i data-kind="pending" />
+              待核实影响
+            </span>
+          </>
+        )}
+      </div>
+      <div className="business-graph-canvas-area">
+        <div className="business-graph-canvas-pane" ref={pane}>
+          <ReactFlow<CanvasNode, CanvasEdge>
+            nodes={nodes}
+            edges={edges}
+            nodeTypes={nodeTypes}
+            edgeTypes={edgeTypes}
+            defaultViewport={savedViewport.current}
+            onInit={(instance) => {
+              flow.current = instance;
+              const fit = priorFit.current;
+              if (!fit) return;
+              const saved = savedViewport.current;
+              void instance.setViewport(usableViewport(saved, fit.zoom * wheelFloorRatio) ? saved : fit);
+            }}
+            minZoom={minimumZoom}
+            maxZoom={maximumZoom}
+            ariaLabelConfig={ariaLabelConfig}
+            nodesDraggable={false}
+            nodesConnectable={false}
+            nodesFocusable={false}
+            edgesReconnectable={false}
+            edgesFocusable={false}
+            disableKeyboardA11y
+            deleteKeyCode={null}
+            elementsSelectable={false}
+            preventScrolling
+            zoomOnScroll
+            zoomOnDoubleClick={false}
+            onEdgeClick={(_, edge) => edge.data?.onActivate?.()}
+            onMove={(_, viewport) => onViewportChange?.(viewport)}
+            onMoveEnd={(_, viewport) => {
+              onViewportChange?.(viewport);
+              onViewportChangeEnd?.();
+            }}
+          >
+            <Background gap={18} size={1} color="#dcece3" aria-hidden="true" />
+            <ViewportPortal>
+              <div className="business-graph-canvas-bands" aria-hidden="true">
+                {bands.map(({ name, kind, box }) => (
+                  <div key={name} data-kind={kind} style={{ left: box.x, top: box.y, width: box.width, height: box.height }}>
+                    <span>{name}</span>
+                  </div>
+                ))}
+              </div>
+            </ViewportPortal>
+            {toolbar &&
+              createPortal(
+                <>
+                  <Controls showInteractive={false} showFitView={false} orientation="horizontal">
+                    <ControlButton className="react-flow__controls-fitview" onClick={() => fitDiagram()}
+                      aria-label="显示完整画布" title="显示完整画布">
+                      <Maximize size={15} aria-hidden="true" />
+                    </ControlButton>
+                  </Controls>
+                  {nodes.length > 6 && (
+                    <MiniMap
+                      style={{ width: 92, height: 42 }}
+                      pannable
+                      zoomable
+                      bgColor="#fff"
+                      maskColor="#e7f0eb"
+                      maskStrokeColor="#789688"
+                      maskStrokeWidth={1}
+                      nodeColor={(node) => node.data.kind === "main" ? "#9dc6b0"
+                        : node.data.kind === "branch" ? "#dcbf8c" : "#abc5dc"}
+                    />
+                  )}
+                </>,
+                toolbar,
+              )}
+          </ReactFlow>
+        </div>
+        <div className="business-graph-canvas-toolbar" ref={setToolbar} />
+      </div>
+      {!scene.terminal_steps.includes(topology.path.at(-1) ?? "") && (
+        <p className="business-graph-muted">
+          当前可读取的主路径尚未到达结束点。
+        </p>
+      )}
+    </div>
+  );
+}

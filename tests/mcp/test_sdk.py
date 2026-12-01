@@ -20,7 +20,10 @@ async def test_official_sdk_stdio_handshake_and_schema_permissions():
             initialized = await client.initialize()
             assert initialized.serverInfo.name == "visual-knowledge-studio"
             tools = (await client.list_tools()).tools
-            assert len(tools) == 31
+            assert len(tools) == 38
+            assert {"open_workspace", "list_workspace_documents", "save_workspace_snapshot",
+                    "list_business_graphs", "get_business_graph_authoring", "save_business_graph",
+                    "import_business_graph_supplements"} <= {t.name for t in tools}
             assert not {"approve", "publish"}.intersection({t.name for t in tools})
             for tool in tools:
                 assert tool.outputSchema and '"$ref"' not in str(tool.outputSchema)
