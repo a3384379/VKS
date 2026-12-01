@@ -38,7 +38,7 @@ def main():
             owner,
             args.project_id,
             {"release_id": release, "format": "readonly_html", "include_source": args.include_source,
-             "document_mode": args.document_mode},
+             "document_mode": args.document_mode, "include_linked_graphs": not args.release_id},
             uid(),
         )
         print(json.dumps({"job_id": job["id"], "release_id": release, "state": "preparing"}), flush=True)

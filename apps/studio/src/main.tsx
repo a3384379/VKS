@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { DetachedPortal, useDetachedAssistant } from "./DetachedAssistant";
 import {
@@ -13,6 +13,7 @@ import {
   X,
   Check,
   ArrowUpRight,
+  ArrowLeft,
   GripHorizontal,
   LogOut,
   Sparkles,
@@ -21,6 +22,8 @@ import {
   Settings2,
   Folders,
   Copy,
+  Network,
+  ListChecks,
 } from "lucide-react";
 import {
   RichMarkdown as Markdown,
@@ -53,6 +56,8 @@ import { BindingsManager } from "./BindingsManager";
 import { BatchAssociations } from "./BatchAssociations";
 import { ProjectTokenUsage } from "./ProjectTokenUsage";
 import { PrototypePreviewAction } from "./PrototypePreviewAction";
+import { useBusinessGraphEntry, type GraphMenu, type GraphReadPosition, type GraphScope, type SavedGraph } from "./businessGraph";
+import { RenderBoundary } from "../../../packages/markdown-runtime/src/RenderBoundary";
 import { AssociationReview, type ReviewTarget } from "./AssociationReview";
 import { BatchExplanations } from "./BatchExplanations";
 import {
@@ -221,6 +226,28 @@ const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const missingLocation = "当前版本中无法读取该位置";
 const defaultWorkspaceView = hostedStudio ? "documents" : "prototype";
 
+function materialsWorkspaceRoute(analysis = ""): Partial<Route> {
+  return {
+    view: "materials", release: "", analysis,
+    package: "", page_ref: "", binding: "", doc: "", section: "",
+    book: "", reader: "", review: "",
+  };
+}
+
+const BusinessGraphView = lazy(() => import("./BusinessGraphView"));
+const BusinessGraphDirectory = lazy(() => import("./BusinessGraphDirectory"));
+const BusinessGraphSwitcher = lazy(() => import("./BusinessGraphSwitcher"));
+const BusinessGraphGapsPanel = lazy(() => import("./BusinessGraphGapsPanel"));
+const BusinessGraphImport = lazy(() => import("./BusinessGraphImport"));
+
+function GraphPanel({ children }: { children: React.ReactNode }) {
+  return (
+    <RenderBoundary fallback={<p role="alert" className="error">无法加载此面板，请刷新后重试。</p>}>
+      <Suspense fallback={<p role="status">正在载入面板…</p>}>{children}</Suspense>
+    </RenderBoundary>
+  );
+}
+
 function App() {
   const navigation = useStudioNavigation();
   const { route, hash, external, invalid, navigate, retry } = navigation;
@@ -236,6 +263,8 @@ function App() {
   const checkedHash = useRef("");
   const exactSavedTarget = !!route.release && (
     route.view === "documents" && !!route.doc ||
+    route.view === "business-graph" && !!route.graph ||
+    route.view === "business-graphs" ||
     (!route.view || route.view === "prototype") &&
       !!(route.binding || route.package || route.page_ref)
   );
@@ -424,10 +453,26 @@ function Workspace({
 }) {
   const {
     route, invalid, generation, pageBinding, directory, external, navigate, isCurrent,
+    jump, previousRoute, returnToPrevious, replaceDirectoryGraph, switchDirectoryGraph,
     report: reportNavigation, status: navigationStatus, retry: retryNavigation,
   } = navigation;
   const inPrototype = !route.view || route.view === "prototype";
   const inDocuments = route.view === "documents";
+  const inBusinessGraph = route.view === "business-graph";
+  const inBusinessGraphDirectory = route.view === "business-graphs";
+  const inMaterials = route.view === "materials";
+  const savedMaterials = inMaterials && !!route.release;
+  const openingDefaultMaterials = inMaterials && !route.release && !route.analysis;
+  const openFirstGraph = inBusinessGraphDirectory && history.state?.vksOpenFirstGraph === true;
+  const requestedGraphVersion = inBusinessGraphDirectory
+    ? history.state?.vksRequestedGraphVersion as Pick<Route, "graph" | "scenario" | "panel"> | undefined
+    : undefined;
+  const [graphGapsAt, setGraphGapsAt] = useState<number>();
+  const [graphImport, setGraphImport] = useState<{ at: number; mode: "graphs" | "materials"; returnToGaps: boolean }>();
+  const [graphCatalogRevision, setGraphCatalogRevision] = useState(0);
+  const [graphAssessmentRetry, setGraphAssessmentRetry] = useState(0);
+  const [graphAssessmentError, setGraphAssessmentError] = useState<{ scope: string; message: string }>();
+  const [importedGraphSource, setImportedGraphSource] = useState<{ project: string; release: string }>();
   const bindingId = inPrototype ? route.binding || pageBinding : "";
   const pageRef = inPrototype ? route.page_ref : "";
   const hasDestination =
@@ -529,12 +574,24 @@ function Workspace({
     (!bindingId || packageChoice.id === linkedBinding?.package_id) &&
     (!pageRef || packageChoice.id === page?.package_artifact_id)
     ? packageChoice : undefined;
-  const prototypeUrl = p ? `${prefix}/packages/${p.id}/content?${scope}` : "";
+  const prototype = useRef<RuntimeHandle | null>(null), readyRuntime = useRef("");
+  const graphPageRuntime = history.state?.vksGraphPageRuntime;
+  // Hide the already mounted package during the authorized page lookup. Keep
+  // p unset until the exact locator resolves, so it cannot send a reveal yet.
+  const retainedGraphPackage = !p && packageChoice && pageRef &&
+    navigationStatus?.phase !== "failed" &&
+    graphPageRuntime?.pageRef === pageRef &&
+    graphPageRuntime.scope === prefix + scope &&
+    graphPageRuntime.packageId === packageChoice.id &&
+    graphPageRuntime.instanceId === prototype.current?.instanceId
+    ? packageChoice : undefined;
+  const runtimePackage = p || retainedGraphPackage;
+  const prototypeUrl = runtimePackage ? `${prefix}/packages/${runtimePackage.id}/content?${scope}` : "";
   const prototypeMaterial = useMemo(
-    () => hostedStudio && prototypeUrl && p?.sha256
-      ? new PrototypeMaterial(prototypeUrl, p.sha256, accountId)
+    () => hostedStudio && prototypeUrl && runtimePackage?.sha256
+      ? new PrototypeMaterial(prototypeUrl, runtimePackage.sha256, accountId)
       : undefined,
-    [accountId, catalog?.selection_version, prototypeUrl, p?.sha256],
+    [accountId, catalog?.selection_version, prototypeUrl, runtimePackage?.sha256],
   );
   useEffect(() => () => prototypeMaterial?.dispose(), [prototypeMaterial]);
   useEffect(() => {
@@ -666,8 +723,7 @@ function Workspace({
   );
   const floating = useFloatingWindow(docked);
   const { ref: windowRef, setPosition } = floating;
-  const prototype = useRef<RuntimeHandle | null>(null),
-    pendingReveal = useRef<{
+  const pendingReveal = useRef<{
       generation: number;
       packageId: string;
       target: Pick<Target, "route" | "frame_path">;
@@ -677,7 +733,6 @@ function Workspace({
       requestId?: string;
       timeout: ReturnType<typeof setTimeout>;
     } | null>(null),
-    readyRuntime = useRef(""),
     documentReveal = useRef(false),
     reader = useRef<HTMLElement>(null),
     docEpoch = useRef(0),
@@ -927,6 +982,10 @@ function Workspace({
   }, [prefix, scope]);
   useEffect(() => {
     if (invalid) return;
+    if (savedMaterials) {
+      navigate(materialsWorkspaceRoute(), true, { vksReturnKey: undefined });
+      return;
+    }
     const opened = openedOnCurrentNavigation.current;
     openedOnCurrentNavigation.current = "";
     const workspaceAlreadyOpened = !route.release && opened === `${route.project}:${route.analysis}`;
@@ -949,7 +1008,7 @@ function Workspace({
       if (route.analysis) {
         setWorkspaceReady(`${route.project}:${route.analysis}`);
       } else {
-        if (hostedStudio) {
+        if (hostedStudio || openingDefaultMaterials) {
           const key = `${route.project}:${workspace.analysis_set_id}`;
           openedOnCurrentNavigation.current = key;
           setWorkspaceReady(key);
@@ -961,6 +1020,7 @@ function Workspace({
             reader: route.reader || (hostedStudio ? "standard" : ""),
           },
           true,
+          { vksOpenFirstGraph: openFirstGraph, vksRequestedGraphVersion: requestedGraphVersion },
         );
       }
     }
@@ -977,9 +1037,9 @@ function Workspace({
       cancelled = true;
       requests.abort();
     };
-  }, [invalid, route.project, route.analysis, route.release, navigate, scopeRetry]);
+  }, [invalid, route.project, route.analysis, route.release, navigate, scopeRetry, savedMaterials, openingDefaultMaterials]);
   useEffect(() => {
-    if (invalid || !route.project || (!route.analysis && !route.release)) return;
+    if (invalid || savedMaterials || !route.project || (!route.analysis && !route.release)) return;
     if (
       !route.release &&
       workspaceReady !== `${route.project}:${route.analysis}`
@@ -1043,6 +1103,7 @@ function Workspace({
     route.analysis,
     route.release,
     invalid,
+    savedMaterials,
     reload,
     workspaceReady,
     scopeRetry,
@@ -1239,8 +1300,16 @@ function Workspace({
       const position = route.section
         ? document.getElementById("section-" + route.section)
         : reader.current?.querySelector(".document-title");
-      if (route.section) position?.scrollIntoView({ block: "start", behavior: "instant" });
-      else container?.scrollTo({ top: 0, behavior: "instant" });
+      if (route.section && position && container?.contains(position)) {
+        const margin = Number.parseFloat(getComputedStyle(position).scrollMarginTop) || 0;
+        container.scrollTo({
+          top: container.scrollTop + position.getBoundingClientRect().top -
+            container.getBoundingClientRect().top - container.clientTop - margin,
+          behavior: "instant",
+        });
+      } else if (!route.section) {
+        container?.scrollTo({ top: 0, behavior: "instant" });
+      }
       if (position && window.IntersectionObserver) {
         observer = new IntersectionObserver(([entry]) => {
           if (!entry.isIntersecting) return;
@@ -1250,7 +1319,7 @@ function Workspace({
             phase: "located",
             message: route.section ? "已定位到指定章节" : "已打开指定文档修订",
           });
-        });
+        }, { root: container });
         observer.observe(position);
       }
       timeout = setTimeout(() => reportNavigation(generation, {
@@ -1815,6 +1884,7 @@ function Workspace({
   function onRuntime(event: RuntimeEvent) {
     if (prototype.current?.instanceId !== event.runtime_instance_id) return;
     if (event.type === "prototype.position" && p) {
+      if (!isCurrent(generation)) return;
       setPreviewPosition({
         instanceId: event.runtime_instance_id,
         packageId: p.id,
@@ -1991,6 +2061,14 @@ function Workspace({
           phase: "failed", message: result?.message || "原型定位没有收到有效回执",
         });
       } else if (pending.pageOnly && result.ok && result.navigation_level === "page") {
+        setPreviewPosition({
+          instanceId: event.runtime_instance_id,
+          packageId: pending.packageId,
+          scope: prefix + scope,
+          position: typeof result.observed_state === "string"
+            ? { ...pending.target, state: result.observed_state }
+            : null,
+        });
         reportNavigation(pending.generation, {
           phase: pageRef || pageBinding ? "located" : "degraded",
           message: result.message,
@@ -2621,7 +2699,16 @@ function Workspace({
       chapterTools,
     ],
   );
-  if (checkingSession) return <div className="splash">正在确认登录状态…</div>;
+  const knownRuntimePosition = previewPosition?.instanceId === prototype.current?.instanceId &&
+    previewPosition?.packageId === p?.id && previewPosition?.scope === prefix + scope
+    ? previewPosition?.position : undefined;
+  const canCheckGraphEntry = !checkingSession && inPrototype && !!catalog && !editing && !picking &&
+    (!bindingId || linkedBinding?.target.selector === "body" && !linkedBinding.target.state) &&
+    (!(bindingId || pageRef) || navigationStatus?.phase === "located");
+  const graphEntry = useBusinessGraphEntry(
+    route.project, route.release, route.analysis, p?.package_key || p?.id || "",
+    canCheckGraphEntry ? knownRuntimePosition : undefined, previewPosition?.instanceId,
+  );
   const handbookPackages =
     catalog?.packages.filter(
       (p) =>
@@ -2645,8 +2732,8 @@ function Workspace({
       package: "",
       book: "",
       reader: hostedStudio ? "standard" : "",
-      view: defaultWorkspaceView,
-    });
+      view: inBusinessGraphDirectory || inBusinessGraph ? "business-graphs" : defaultWorkspaceView,
+    }, false, { vksOpenFirstGraph: inBusinessGraphDirectory || inBusinessGraph });
   }
   async function materialsChanged(result: { analysis_set_id: string }) {
     if (
@@ -2685,6 +2772,64 @@ function Workspace({
       .catch((e) => setError(text(e)));
   }
   const currentView = route.view || "prototype";
+  // A graph can point to an older saved version even when opened from current materials.
+  const graphOrigin = inBusinessGraph && route.release &&
+    previousRoute?.view === "prototype" && previousRoute.project === route.project &&
+    !previousRoute.release && previousRoute.analysis && previousRoute.package && previousRoute.page_ref
+      ? previousRoute
+      : undefined;
+  const graphDirectoryOrigin = inBusinessGraph && previousRoute?.view === "business-graphs"
+    ? previousRoute : undefined;
+  const graphGapsAnalysis = graphDirectoryOrigin?.analysis || graphOrigin?.analysis || route.analysis;
+  const graphGapsScope: GraphScope = graphGapsAnalysis
+    ? { analysis_set_id: graphGapsAnalysis }
+    : { release_id: route.release };
+  const assessmentSource = importedGraphSource?.project === route.project ? importedGraphSource.release : "";
+  const assessmentAnalysis = graphGapsAt === generation ? graphGapsAnalysis : route.analysis;
+  const assessmentRelease = graphGapsAt === generation && assessmentAnalysis ? "" : route.release;
+  const assessGraph = inBusinessGraph || inBusinessGraphDirectory || graphGapsAt === generation;
+  const assessmentScopeKey = assessmentSource ? "source_release_id" : assessmentRelease ? "release_id" : "analysis_set_id";
+  const assessmentScope = assessmentSource || (assessGraph ? assessmentRelease || assessmentAnalysis : "");
+  const assessmentIdentity = assessmentScope ? `${route.project}:${assessmentScopeKey}:${assessmentScope}` : "";
+  useEffect(() => {
+    if (checkingSession || !route.project || !assessmentIdentity) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    // Keep the selected import assessment running while the overview changes scope.
+    const scope = { [assessmentScopeKey]: assessmentScope };
+    const path = `/api/v3/projects/${encodeURIComponent(route.project)}/business-graphs/gaps/assessment`;
+    setGraphAssessmentError(undefined);
+    async function assess() {
+      try {
+        let busyAttempts = 0;
+        while (!signal.aborted) {
+          const result = await api<{ assessed: number; more: boolean; busy: boolean }>(path, {
+            ...mutation("POST", scope), signal,
+          });
+          if (signal.aborted) return;
+          if (result.busy) {
+            if (++busyAttempts > 25) throw new Error("资料分析正在进行，稍后可重新读取结果。");
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            continue;
+          }
+          // A different request may have saved coverage while this one waited.
+          if (result.assessed || busyAttempts) setGraphCatalogRevision((revision) => revision + 1);
+          busyAttempts = 0;
+          if (!result.more) {
+            if (assessmentScopeKey === "source_release_id") setImportedGraphSource((active) =>
+              active?.project === route.project && active.release === assessmentScope ? undefined : active);
+            return;
+          }
+        }
+      } catch (error) {
+        if (signal.aborted || error instanceof ApiError && [403, 404].includes(error.status)) return;
+        setGraphAssessmentError({ scope: assessmentIdentity, message: `补充资料暂未完成 AI 分析。${text(error)}` });
+      }
+    }
+    void assess();
+    return () => controller.abort();
+  }, [checkingSession, route.project, assessmentIdentity, assessmentScopeKey, assessmentScope, graphAssessmentRetry]);
+  if (checkingSession) return <div className="splash">正在确认登录状态…</div>;
   const scopeFailed = failedScope === prefix + scope;
   const trackingDestination = !!(bindingId || pageRef || inDocuments && route.doc);
   const destinationFeedback = hasDestination && scopeFailed
@@ -2692,9 +2837,6 @@ function Workspace({
     : navigationStatus || (trackingDestination
       ? { phase: "loading", message: "正在读取指定版本与位置…" }
       : undefined);
-  const knownRuntimePosition = previewPosition?.instanceId === prototype.current?.instanceId &&
-    previewPosition?.packageId === p?.id && previewPosition?.scope === prefix + scope
-    ? previewPosition?.position : undefined;
   const observedBinding = p && active && !active.excluded && active.package_id === p.id &&
     !bindingPageOnly && !pageRef &&
     knownRuntimePosition && samePage(knownRuntimePosition, active.target) &&
@@ -2730,8 +2872,121 @@ function Workspace({
     retryNavigation();
     if (scopeFailed) setScopeRetry((attempt) => attempt + 1);
     if (inDocuments) setDocumentRetry((attempt) => attempt + 1);
-    if (inPrototype && (!prototype.current || readyRuntime.current !== prototype.current.instanceId))
+    if (inPrototype && (!prototype.current || readyRuntime.current !== prototype.current.instanceId)) {
+      setPreviewPosition(null);
       setRuntimeRestart((attempt) => attempt + 1);
+    }
+  }
+  function openBusinessGraph() {
+    if (!graphEntry?.graph_key || !p || !isCurrent(generation)) return;
+    const linkedRelease = graphEntry.release_id || "";
+    const menu = !route.release && linkedRelease && graphEntry.menu ? {
+      analysis: route.analysis,
+      package: graphEntry.menu.package_key, page_ref: graphEntry.menu.page_ref,
+    } : undefined;
+    jump({
+      view: "business-graph", graph: graphEntry.graph_key, scenario: "", panel: "", step: "", edge: "",
+      release: linkedRelease, analysis: linkedRelease ? "" : route.analysis,
+      package: p.package_key || p.id, page_ref: "", binding: "",
+      doc: "", section: "", book: "", reader: "", review: "",
+    }, { vksPrototypeInstance: undefined }, {}, menu);
+  }
+  function retainRuntimeForGraphPage(packageKey: string, targetPageRef: string) {
+    const instanceId = prototype.current?.instanceId;
+    return targetPageRef && p && instanceId && readyRuntime.current === instanceId &&
+      (p.package_key || p.id) === packageKey
+      ? { vksGraphPageRuntime: { instanceId, packageId: p.id, scope: prefix + scope, pageRef: targetPageRef } }
+      : {};
+  }
+  function returnToGraphMenu(menu?: GraphMenu) {
+    if (previousRoute?.view === "business-graphs" || previousRoute?.view === "business-graph") {
+      returnToPrevious();
+      return;
+    }
+    if (previousRoute?.view === "prototype" && (!menu || !!previousRoute.analysis && !!route.release)) {
+      returnToPrevious();
+      return;
+    }
+    navigate({
+      view: "prototype", package: menu?.package_key || "",
+      page_ref: menu?.page_ref || "", binding: "",
+    }, false, {
+      vksReturnKey: undefined,
+      ...retainRuntimeForGraphPage(menu?.package_key || "", menu?.page_ref || ""),
+    });
+  }
+  const openGraphGaps = () => setGraphGapsAt(generation);
+  function openGraphImport(mode: "graphs" | "materials" = "graphs", returnToGaps = false) {
+    if (!isCurrent(generation)) return;
+    setGraphGapsAt(undefined);
+    setGraphImport({ at: generation, mode, returnToGaps });
+  }
+  function rememberGraphPosition(position: GraphReadPosition) {
+    if (isCurrent(generation)) history.replaceState({ ...history.state, vksBusinessGraphPosition: position }, "");
+  }
+  function openGraphDirectory() {
+    if (inBusinessGraphDirectory) return;
+    if (inDocuments && route.release && previousRoute?.release !== route.release &&
+        (previousRoute?.view === "business-graph" || previousRoute?.view === "business-graphs")) {
+      returnToPrevious();
+      return;
+    }
+    if (graphDirectoryOrigin) {
+      returnToPrevious();
+      return;
+    }
+    navigate({
+      view: "business-graphs",
+      ...(graphOrigin && { analysis: graphOrigin.analysis, release: "" }),
+    }, false, { vksReturnKey: undefined, vksOpenFirstGraph: !inBusinessGraph });
+  }
+  function chooseGraphVersion(release: string) {
+    if (!isCurrent(generation)) return;
+    const requestedGraph = inBusinessGraph
+      ? { graph: route.graph, scenario: route.scenario, panel: route.panel }
+      : undefined;
+    navigate({ view: "business-graphs", analysis: "", release }, false, {
+      vksReturnKey: undefined, vksRequestedGraphVersion: requestedGraph,
+    });
+  }
+  function openGraphGapLocation(location: Partial<Route>) {
+    if (!isCurrent(generation)) return;
+    setGraphGapsAt(undefined);
+    const target = {
+      package: "", page_ref: "", binding: "", doc: "", section: "", book: "", reader: "", review: "",
+      ...location,
+    };
+    if (inBusinessGraph && target.view === "business-graph" && target.graph === route.graph &&
+        target.release === route.release && target.analysis === route.analysis) {
+      navigate(target, false, { vksBusinessGraphPosition: history.state?.vksBusinessGraphPosition });
+      return;
+    }
+    if (graphDirectoryOrigin && target.view === "business-graph" && replaceDirectoryGraph(target)) {
+      return;
+    }
+    jump(target);
+  }
+  function openSavedBusinessGraph(saved: SavedGraph, menu: GraphMenu) {
+    if (!isCurrent(generation)) return;
+    setGraphCatalogRevision((revision) => revision + 1);
+    const destination = {
+      view: "business-graph", graph: saved.graph_key, release: saved.release_id, analysis: "",
+      scenario: "", panel: "", step: "", edge: "", page_ref: "", binding: "",
+    };
+    if (graphDirectoryOrigin && replaceDirectoryGraph(destination)) {
+      setNotice(`图谱已保存到 ${saved.release_no}`);
+      return;
+    }
+    if (route.analysis || (graphOrigin && saved.release_id !== route.release)) {
+      jump(destination, { vksReturnKey: undefined }, {}, {
+        analysis: graphOrigin?.analysis || route.analysis,
+        package: graphOrigin?.package || menu.package_key,
+        page_ref: graphOrigin?.page_ref || menu.page_ref,
+      });
+    } else {
+      navigate(destination, true);
+    }
+    setNotice(`图谱已保存到 ${saved.release_no}`);
   }
   const assistantPage =
     currentView === "prototype" || currentView === "documents";
@@ -2783,6 +3038,7 @@ function Workspace({
     currentView === "prototype" &&
     documentOrigin &&
     sameWorkspace(documentOrigin.route, route);
+  const openedFromGraph = previousRoute?.view === "business-graph" || previousRoute?.view === "business-graphs";
   const selectedEntries =
     prototypeChapter && chapterEntries && chapterEntries.get(prototypeChapter);
   const selectedChapterName = viewDoc?.sections.find(
@@ -2790,7 +3046,7 @@ function Workspace({
   )?.name;
 
   const body = (
-    <div className="studio">
+    <div className="studio" data-graph-evidence-view={inDocuments && openedFromGraph ? "" : undefined}>
       <header className="topbar">
         <div className="brand">
           <span className="brand-mark">
@@ -2828,17 +3084,28 @@ function Workspace({
             ["documents", "文档"],
             ["materials", "资料管理"],
             ["links", "关联管理"],
+            ["business-graphs", "关联图谱"],
             ["ai", "AI 设置"],
           ].map(([v, l]) => (
             <button
               key={v}
-              className={currentView === v ? "selected" : ""}
+              className={currentView === v || v === "business-graphs" && inBusinessGraph ? "selected" : ""}
+              aria-label={v === "business-graphs" ? "关联图谱目录" : undefined}
+              aria-current={v === "business-graphs" && (inBusinessGraph || inBusinessGraphDirectory) ? "page" : undefined}
               onPointerEnter={v === "prototype" && prototypeMaterial
                 ? () => void prototypeMaterial.load().catch(() => {})
                 : undefined}
               onClick={() => {
                 if (editing) {
                   setNotice("请先保存或取消当前编辑");
+                  return;
+                }
+                if (v === "business-graphs") {
+                  openGraphDirectory();
+                  return;
+                }
+                if (v === "materials" && route.release) {
+                  navigate(materialsWorkspaceRoute(), false, { vksReturnKey: undefined });
                   return;
                 }
                 if (v === "documents") {
@@ -2848,7 +3115,8 @@ function Workspace({
                     return;
                   }
                 }
-                navigate({ view: v });
+                navigate({ view: v }, false, inBusinessGraph || inBusinessGraphDirectory
+                  ? { vksReturnKey: undefined } : {});
                 if (
                   v === "documents" &&
                   !handbookReader &&
@@ -2874,7 +3142,7 @@ function Workspace({
           <span className="draft">
             <i />
             <span title={route.release || undefined}>
-              {route.release ? `知识快照 · ${route.release.slice(0, 8)}` : "当前草稿"}
+              {route.release ? `知识快照 · ${route.release.slice(0, 8)}` : "当前资料"}
             </span>
           </span>
           <button
@@ -2888,6 +3156,12 @@ function Workspace({
       </header>
       <div className="contextbar">
         <div>
+          {!canReturnToReading && openedFromGraph &&
+            (inDocuments || inPrototype) && (
+              <button type="button" className="graph-return-action" disabled={editing} onClick={returnToPrevious}>
+                <ArrowLeft size={14} /> {previousRoute.view === "business-graphs" ? "返回图谱目录" : "返回关联图谱"}
+              </button>
+            )}
           {canReturnToReading && (
             <button type="button" onClick={returnToReading}>
               <BookOpen size={14} /> 返回文档
@@ -2896,7 +3170,9 @@ function Workspace({
           <span className="context-badge">
             {currentView === "prototype"
               ? "原始交互"
-              : currentView === "documents"
+              : inBusinessGraph || inBusinessGraphDirectory
+                ? "关联图谱"
+                : currentView === "documents"
                 ? "知识文档"
                 : currentView === "ai"
                   ? "AI 设置"
@@ -2910,7 +3186,9 @@ function Workspace({
           <span>
             {currentView === "prototype"
               ? target?.label || "在原页面操作，即可查看相关知识"
-              : currentView === "documents"
+              : inBusinessGraphDirectory || inBusinessGraph
+                ? inBusinessGraphDirectory ? "目录" : "业务知识"
+                : currentView === "documents"
                 ? viewDoc?.name ||
                   (originalBook ? nativePackage?.name : "独立阅读与章节关联")
                 : currentView === "ai"
@@ -3008,24 +3286,61 @@ function Workspace({
               关联知识
             </button>
           )}
-          {route.release && (canCopyDocument || canCopyBinding || canCopyPage) && (
+          {route.release && canCopyDocument && (
             <button type="button" onClick={copyPosition}>
               <Copy size={14} /> 复制准确位置
             </button>
           )}
-          {inPrototype && p && knownRuntimePosition && (
-            <PrototypePreviewAction
-              projectId={route.project}
-              scope={route.release ? { release_id: route.release } : { analysis_set_id: route.analysis }}
-              packageId={p.id}
-              route={knownRuntimePosition.route}
-              framePath={knownRuntimePosition.frame_path}
-              state={knownRuntimePosition.state}
-              bindingId={observedBinding?.id}
-            />
+          {graphEntry && (
+            <button type="button" className="business-graph-entry" onClick={openBusinessGraph}>
+              <Network size={15} aria-hidden="true" /> 关联图谱
+            </button>
+          )}
+          {!!catalog && currentView === "materials" && (
+            <button type="button" onClick={openGraphGaps}>
+              <ListChecks size={15} aria-hidden="true" /> 图谱资料缺口
+            </button>
+          )}
+          {inPrototype && ((route.release && (canCopyBinding || canCopyPage)) || (p && knownRuntimePosition)) && (
+            <details
+              className="prototype-more"
+              onBlur={(event) => {
+                if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
+                  event.currentTarget.open = false;
+                }
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && event.currentTarget.open) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  event.currentTarget.open = false;
+                  event.currentTarget.querySelector("summary")?.focus();
+                }
+              }}
+            >
+              <summary>更多 <ChevronRight size={13} aria-hidden="true" /></summary>
+              <div className="prototype-more-options">
+                {route.release && (canCopyBinding || canCopyPage) && (
+                  <button type="button" onClick={copyPosition}>
+                    <Copy size={14} aria-hidden="true" /> 复制准确位置
+                  </button>
+                )}
+                {p && knownRuntimePosition && (
+                  <PrototypePreviewAction
+                    projectId={route.project}
+                    scope={route.release ? { release_id: route.release } : { analysis_set_id: route.analysis }}
+                    packageId={p.id}
+                    route={knownRuntimePosition.route}
+                    framePath={knownRuntimePosition.frame_path}
+                    state={knownRuntimePosition.state}
+                    bindingId={observedBinding?.id}
+                  />
+                )}
+              </div>
+            </details>
           )}
           <span className="subtle">
-            {catalog ? `${catalog.documents.length} 篇文档` : "正在加载…"}
+            {catalog ? `${catalog.documents.length} 篇文档` : inBusinessGraph ? "" : "正在加载…"}
           </span>
         </div>
       </div>
@@ -3098,21 +3413,21 @@ function Workspace({
       >
         <section
           className="prototype-space"
-          hidden={currentView !== "prototype"}
+          hidden={currentView !== "prototype" || !!retainedGraphPackage}
         >
-          {p ? (
+          {runtimePackage ? (
             <>
               {(currentView === "prototype" || prototypeMounted) && (
                 <OriginalRuntime
-                  key={p.id + scope + `:${runtimeRestart}` + (pageRef ? `:${generation}` : "")}
+                  key={runtimePackage.id + scope + `:${runtimeRestart}`}
                   url={prototypeUrl}
-                  digest={p.sha256}
+                  digest={runtimePackage.sha256}
                   kind="prototype"
                   prefetchedMaterial={prototypeMaterial}
                   storageScope={{
                     accountId,
                     projectId: route.project,
-                    packageId: p.package_key || p.id,
+                    packageId: runtimePackage.package_key || runtimePackage.id,
                   }}
                   handle={prototype}
                   onEvent={onRuntime}
@@ -3250,6 +3565,92 @@ function Workspace({
               }}
             />
           )}
+        <GraphPanel>
+          {inMaterials && !route.analysis && (
+            <section className="materials-page" aria-label="资料管理">
+              {scopeFailed ? (
+                <button type="button" onClick={() => setScopeRetry((attempt) => attempt + 1)}>重新打开当前资料</button>
+              ) : (
+                <p role="status">正在打开当前资料…</p>
+              )}
+            </section>
+          )}
+          {inBusinessGraphDirectory && route.project && (route.release || route.analysis) && (
+            <BusinessGraphDirectory
+              key={`${route.project}:${route.release || route.analysis}`}
+              accountId={accountId}
+              project={route.project}
+              projectName={projects.find((project) => project.id === route.project)?.name || "当前项目"}
+              scope={route.release ? { release_id: route.release } : { analysis_set_id: route.analysis }}
+              refreshKey={graphCatalogRevision}
+              requestedGraph={requestedGraphVersion}
+              onImport={() => openGraphImport()}
+              onOpenCurrent={() => chooseGraphVersion("")}
+              onVersion={chooseGraphVersion}
+              onOpenDefault={openFirstGraph || requestedGraphVersion ? (destination) => {
+                if (isCurrent(generation)) switchDirectoryGraph(destination, {
+                  analysis: route.analysis,
+                  release: route.release,
+                }, true);
+              } : undefined}
+              onGaps={(fromState) => {
+                if (!isCurrent(generation)) return;
+                history.replaceState({ ...history.state, ...fromState }, "");
+                openGraphGaps();
+              }}
+              onOpen={(destination, _menu, fromState) => {
+                if (isCurrent(generation)) jump(destination, fromState);
+              }}
+            />
+          )}
+          {inBusinessGraph && (
+            <div className="business-graph-workspace">
+              <BusinessGraphSwitcher
+                key={`${accountId}:${route.project}:${graphGapsAnalysis || route.release}`}
+                project={route.project}
+                scope={graphGapsScope}
+                currentGraphKey={route.graph}
+                refreshKey={graphCatalogRevision}
+                onVersion={chooseGraphVersion}
+                onSelect={(destination) => {
+                  if (isCurrent(generation)) switchDirectoryGraph(destination, {
+                    analysis: graphGapsAnalysis,
+                    release: graphGapsAnalysis ? "" : route.release,
+                  });
+                }}
+              />
+              <BusinessGraphView
+                key={`${accountId}:${route.project}`}
+                route={route}
+                generationAnalysis={graphGapsAnalysis}
+                refreshKey={graphCatalogRevision}
+                onNavigate={(patch, position) => {
+                  if (!isCurrent(generation)) return;
+                  rememberGraphPosition(position);
+                  navigate(patch, false, { vksBusinessGraphPosition: position });
+                }}
+                onRememberPosition={rememberGraphPosition}
+                onGaps={(position) => {
+                  if (!isCurrent(generation)) return;
+                  rememberGraphPosition(position);
+                  openGraphGaps();
+                }}
+                onImport={() => openGraphImport()}
+                onBack={returnToGraphMenu}
+                backLabel={graphDirectoryOrigin ? "返回图谱目录" : previousRoute?.view === "business-graph" ? "返回来源图谱" : undefined}
+                onSaved={openSavedBusinessGraph}
+                onOpen={(destination, position) => {
+                  if (!isCurrent(generation) || destination.view === "business-graph" && !route.release) return;
+                  setKnowledge(false);
+                  pendingNativeLocation.current = null;
+                  jump(destination, { vksBusinessGraphPosition: position }, "page_ref" in destination
+                    ? retainRuntimeForGraphPage(destination.package, destination.page_ref) : {});
+                }}
+                restorePosition={history.state?.vksBusinessGraphPosition as GraphReadPosition | undefined}
+              />
+            </div>
+          )}
+        </GraphPanel>
         {currentView === "projects" && (
           <Projects onOpen={openProject} onUpdate={refreshProjects} />
         )}
@@ -4482,6 +4883,48 @@ function Workspace({
   return (
     <MarkdownReadingContext.Provider value={markdownReading}>
       {body}
+      {graphGapsAt === generation && (
+        <GraphPanel>
+          <BusinessGraphGapsPanel
+            project={route.project}
+            projectName={projects.find((project) => project.id === route.project)?.name || "当前项目"}
+            scope={graphGapsScope}
+            refreshKey={graphCatalogRevision}
+            assessmentNotice={graphAssessmentError?.scope === assessmentIdentity ? graphAssessmentError.message : undefined}
+            onAssess={() => setGraphAssessmentRetry((value) => value + 1)}
+            onClose={() => setGraphGapsAt(undefined)}
+            onImport={() => openGraphImport("materials", true)}
+            onNavigate={openGraphGapLocation}
+          />
+        </GraphPanel>
+      )}
+      {graphImport?.at === generation && (
+        <GraphPanel>
+          <BusinessGraphImport
+            project={route.project}
+            scope={route.release ? { release_id: route.release } : { analysis_set_id: route.analysis }}
+            analysis={graphGapsAnalysis}
+            initialMode={graphImport.mode}
+            onClose={() => {
+              setGraphImport(undefined);
+              if (graphImport.returnToGaps && isCurrent(generation)) openGraphGaps();
+            }}
+            onImported={() => {
+              if (isCurrent(generation)) setGraphCatalogRevision((revision) => revision + 1);
+            }}
+            onMaterialsImported={() => {
+              if (isCurrent(generation)) setGraphCatalogRevision((revision) => revision + 1);
+            }}
+            onSupplementLinked={(release) => {
+              if (isCurrent(generation)) setImportedGraphSource({ project: route.project, release });
+            }}
+            onOpenMaterials={() => {
+              setGraphImport(undefined);
+              navigate(materialsWorkspaceRoute(route.analysis), false, { vksReturnKey: undefined });
+            }}
+          />
+        </GraphPanel>
+      )}
     </MarkdownReadingContext.Provider>
   );
 }

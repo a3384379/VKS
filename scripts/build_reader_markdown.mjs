@@ -30,6 +30,19 @@ await fs.writeFile(
   path.join(output, "assistant-runtime.js"),
   assistant.outputFiles[0].text.replace(/<\/script/gi, "<\\/script"),
 );
+const graph = await build({
+  ...options,
+  entryPoints: [path.join(root, "scripts/reader_business_graph.ts")],
+  outfile: path.join(output, "business-graph.js"),
+  jsx: "automatic",
+  define: { "process.env.NODE_ENV": '"production"' },
+});
+for (const file of graph.outputFiles) {
+  const content = file.path.endsWith(".css")
+    ? file.text.replace(/<\/style/gi, "<\\/style")
+    : file.text.replace(/<\/script/gi, "<\\/script");
+  await fs.writeFile(file.path, content);
+}
 const diagrams = await build({
   ...options,
   entryPoints: [path.join(root, "scripts/reader_diagram.mjs")],
@@ -86,6 +99,7 @@ await fs.writeFile(path.join(output, "markdown-vendor.css"), css);
 const packages = new Set();
 for (const file of [
   ...Object.keys(diagrams.metafile.inputs),
+  ...Object.keys(graph.metafile.inputs),
   ...Object.keys(markdown.metafile.inputs),
 ]) {
   const name = file.split("node_modules/")[1]?.split("/");

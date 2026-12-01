@@ -13,10 +13,23 @@ const fields = [
   "reader",
   "review",
   "page_ref",
+  "graph",
+  "scenario",
+  "panel",
+  "step",
+  "edge",
+  "effect",
+  "impact",
 ] as const;
-const views = ["prototype", "documents", "projects", "materials", "links", "ai"];
+const views = ["prototype", "documents", "projects", "materials", "links", "ai", "business-graph", "business-graphs"];
 const readers = ["auto", "standard", "source", "original", "handbook"];
+export const graphPanels = ["flow", "impact", "data"] as const;
+export type GraphPanel = (typeof graphPanels)[number];
+const graphSelection = ["step", "edge", "effect", "impact"] as const;
+const graphFields = ["graph", "scenario", "panel", ...graphSelection] as const;
+const graphDirectoryExcludedFields = ["doc", "section", "binding", "package", "book", "reader", "review", "page_ref"] as const;
 const reference = /^[a-zA-Z0-9_-]{1,128}$/;
+const graphKey = /^[a-z][a-z0-9_-]{0,95}$/;
 
 export type Route = Record<(typeof fields)[number], string>;
 export type NavigationStatus = {
@@ -29,6 +42,9 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
   const params = new URLSearchParams(encoded.length <= 4096 ? encoded : "");
   const route = Object.fromEntries(fields.map((key) => [key, params.get(key) || ""])) as Route;
   const hasTarget = !!(route.doc || route.binding || route.package || route.book || route.review);
+  const graphView = route.view === "business-graph";
+  const graphDirectoryView = route.view === "business-graphs";
+  const selected = graphSelection.filter((field) => route[field]);
   const invalid =
     encoded.length > 4096 ||
     [...params].some(([key, value]) =>
@@ -38,6 +54,13 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
     ) ||
     (!!route.view && !views.includes(route.view)) ||
     (!!route.reader && !readers.includes(route.reader)) ||
+    (graphView && (!route.project || !(route.release || route.analysis) || !route.graph ||
+      !!(route.doc || route.binding || route.book || route.reader || route.review || route.page_ref) ||
+      [route.graph, route.scenario, ...selected.map((field) => route[field])].some((key) => key && !graphKey.test(key)) ||
+      (!!route.panel && !graphPanels.some((panel) => panel === route.panel)) ||
+      selected.length > 1 || !!(selected.length && !route.scenario))) ||
+    (!graphView && graphFields.some((field) => !!route[field])) ||
+    (graphDirectoryView && graphDirectoryExcludedFields.some((field) => !!route[field])) ||
     !!(route.analysis && route.release) ||
     !!(route.binding && route.page_ref) ||
     !!(route.section && !route.doc) ||
@@ -51,6 +74,33 @@ export const getRoute = () => parseStudioRoute(location.hash).route;
 
 export const sameWorkspace = (a: Route, b: Route) =>
   a.project === b.project && a.analysis === b.analysis && a.release === b.release;
+
+type ReturnLocation = {
+  route: Route;
+  state: Record<string, unknown>;
+  linkedGraph?: Pick<Route, "graph" | "release" | "analysis">;
+  linkedDocument?: { revision: string; release: string };
+};
+
+function canReturn(origin: ReturnLocation, destination: Route) {
+  if (sameWorkspace(origin.route, destination)) return true;
+  if (origin.route.project !== destination.project) return false;
+  if (destination.view === "business-graph") {
+    return (origin.route.view === "business-graphs" || origin.route.view === "business-graph" ||
+      origin.route.view === "prototype" && !!origin.route.analysis) &&
+      origin.linkedGraph?.graph === destination.graph && origin.linkedGraph.release === destination.release &&
+      origin.linkedGraph.analysis === destination.analysis;
+  }
+  return !!destination.release && destination.view === "documents" &&
+    (origin.route.view === "business-graphs" || origin.route.view === "business-graph") &&
+    origin.linkedDocument?.revision === destination.doc && origin.linkedDocument.release === destination.release;
+}
+
+function linkedGraphPosition(target: Partial<Route>): ReturnLocation["linkedGraph"] {
+  if (target.graph && (target.release || target.analysis)) {
+    return { graph: target.graph, release: target.release || "", analysis: target.analysis || "" };
+  }
+}
 
 function routeHash(route: Partial<Route>) {
   return "#" + new URLSearchParams(
@@ -71,23 +121,33 @@ function readLocation(generation: number) {
   const storedBinding = history.state?.vksPageBinding;
   const directory = history.state?.vksVersionDirectory === true;
   const external = history.state?.vksInternal !== true;
+  const returnKey = history.state?.vksReturnKey || "";
   const pageBinding =
     !parsed.route.binding && !parsed.route.page_ref &&
     typeof storedBinding === "string" && reference.test(storedBinding)
       ? storedBinding
       : "";
-  return { ...parsed, hash, pageBinding, directory, external, generation };
+  return { ...parsed, hash, pageBinding, directory, external, returnKey, generation };
 }
 
 export function useStudioNavigation() {
   const [attempt, setAttempt] = useState(() => readLocation(0));
   const current = useRef(attempt);
+  const returnLocations = useRef(new Map<string, ReturnLocation>());
+  const rememberReturn = useCallback((origin: ReturnLocation) => {
+    const key = crypto.randomUUID();
+    returnLocations.current.set(key, origin);
+    if (returnLocations.current.size > 64)
+      returnLocations.current.delete(returnLocations.current.keys().next().value!);
+    return key;
+  }, []);
   const [result, setResult] = useState<(NavigationStatus & { generation: number }) | null>(null);
   const select = useCallback((force = false) => {
     const next = readLocation(current.current.generation + 1);
     if (!force && next.hash === current.current.hash &&
         next.pageBinding === current.current.pageBinding &&
         next.directory === current.current.directory &&
+        next.returnKey === current.current.returnKey &&
         next.external === current.current.external) return current.current.generation;
     current.current = next;
     setAttempt(next);
@@ -103,12 +163,78 @@ export function useStudioNavigation() {
     };
   }, [select]);
   const navigate = useCallback((patch: Partial<Route>, replace = false, state: object = {}) => {
-    const next = { ...getRoute(), ...patch };
+    const previous = getRoute();
+    const next = { ...previous, ...patch };
+    if (next.view === "business-graph" &&
+        (previous.graph !== next.graph || previous.scenario !== next.scenario ||
+         graphSelection.some((field) => field in patch))) {
+      for (const field of graphSelection) next[field] = patch[field] || "";
+    }
+    if (next.view !== "business-graph")
+      for (const field of graphFields) next[field] = "";
+    if (next.view === "business-graphs")
+      for (const field of graphDirectoryExcludedFields) next[field] = "";
     history[replace ? "replaceState" : "pushState"](
-      { ...state, vksInternal: true }, "", routeHash(next),
+      { ...(sameWorkspace(previous, next) && { vksReturnKey: history.state?.vksReturnKey }),
+        ...state, vksInternal: true }, "", routeHash(next),
     );
     select();
   }, [select]);
+  const jump = useCallback((target: Partial<Route>, fromState: object = {}, toState: object = {},
+    graphMenu?: Pick<Route, "analysis" | "package" | "page_ref">) => {
+    const origin: ReturnLocation = { route: getRoute(), state: { ...history.state, ...fromState } };
+    if (graphMenu && target.graph && target.release) {
+      origin.route = { ...origin.route, ...graphMenu, view: "prototype", release: "", binding: "" };
+      for (const field of graphFields) origin.route[field] = "";
+      origin.linkedGraph = linkedGraphPosition(target);
+    } else if ((origin.route.view === "business-graphs" || origin.route.view === "business-graph") && target.view === "business-graph") {
+      origin.linkedGraph = linkedGraphPosition(target);
+    } else if ((origin.route.view === "business-graphs" || origin.route.view === "business-graph") &&
+        target.view === "documents" && target.doc && target.release) {
+      origin.linkedDocument = { revision: target.doc, release: target.release };
+    }
+    const key = rememberReturn(origin);
+    history.replaceState(origin.state, "", graphMenu ? routeHash(origin.route) : undefined);
+    navigate(target, false, { ...toState, vksReturnKey: key });
+  }, [navigate, rememberReturn]);
+  const replaceDirectoryGraph = useCallback((target: Partial<Route>) => {
+    const key = history.state?.vksReturnKey;
+    const origin = returnLocations.current.get(key);
+    const displayed = getRoute();
+    if (origin?.route.view !== "business-graphs" ||
+        displayed.view !== "business-graph" || !canReturn(origin, displayed) ||
+        target.view !== "business-graph" || !target.graph) return false;
+    const nextKey = rememberReturn({
+      ...origin,
+      linkedGraph: linkedGraphPosition(target),
+    });
+    navigate(target, true, { vksReturnKey: nextKey });
+    return true;
+  }, [navigate, rememberReturn]);
+  const switchDirectoryGraph = useCallback((target: Partial<Route>, directoryScope: Pick<Route, "analysis" | "release">, replace = false) => {
+    if (target.view !== "business-graph" || !target.graph) return;
+    const displayed = getRoute();
+    if (target.graph === displayed.graph && target.release === displayed.release && target.analysis === displayed.analysis) {
+      navigate(target);
+      return;
+    }
+    if (replaceDirectoryGraph(target)) return;
+    const directory: Route = { ...displayed, ...directoryScope, view: "business-graphs" };
+    for (const field of [...graphFields, ...graphDirectoryExcludedFields]) directory[field] = "";
+    const key = rememberReturn({
+      route: directory,
+      state: {},
+      linkedGraph: linkedGraphPosition(target),
+    });
+    navigate(target, replace, { vksReturnKey: key });
+  }, [navigate, rememberReturn, replaceDirectoryGraph]);
+  const previous = returnLocations.current.get(attempt.returnKey);
+  const previousRoute = previous && canReturn(previous, attempt.route) ? previous.route : undefined;
+  const returnToPrevious = useCallback(() => {
+    const origin = returnLocations.current.get(history.state?.vksReturnKey);
+    if (!origin || !canReturn(origin, getRoute())) return;
+    navigate(origin.route, true, { ...origin.state, vksReturnKey: origin.state.vksReturnKey });
+  }, [navigate]);
   const isCurrent = useCallback((generation: number) =>
     current.current.generation === generation && current.current.hash === location.hash,
   []);
@@ -122,6 +248,11 @@ export function useStudioNavigation() {
   return {
     ...attempt,
     navigate,
+    jump,
+    replaceDirectoryGraph,
+    switchDirectoryGraph,
+    previousRoute,
+    returnToPrevious,
     isCurrent,
     report,
     status: result?.generation === attempt.generation ? result : undefined,

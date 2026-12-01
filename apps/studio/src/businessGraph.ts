@@ -1,0 +1,323 @@
+import { useEffect, useState } from "react";
+import { ApiError, api } from "../../web/src/api";
+import type { Route } from "./studioNavigation";
+
+type EvidenceKeys = { evidence_keys: string[] };
+
+export type GraphEvidence = {
+  key: string;
+  label: string;
+  document_label: string;
+  claim: string;
+  document_revision_id: string;
+  section_revision_id: string;
+};
+
+export type GraphPrototype = {
+  label: string;
+  package_key: string;
+  page_ref?: string;
+  binding_id?: string;
+};
+
+export type GraphMenu = {
+  label: string;
+  package_key: string;
+  page_ref: string;
+};
+
+export type GraphSummary = {
+  graph_key: string;
+  title: string;
+  release_id?: string;
+  release_no?: string;
+  analysis_set_id?: string;
+  menu: GraphMenu;
+  default_scenario_key?: string;
+  scenarios: { key: string; label: string }[];
+};
+
+export type GraphStep = EvidenceKeys & {
+  key: string;
+  module_key: string;
+  label: string;
+  action: string;
+};
+
+export type GraphTransition = EvidenceKeys & {
+  key: string;
+  from_step: string;
+  to_step: string;
+  kind: "next" | "conditional" | "async" | "check" | "retry";
+  condition: string;
+  outcome: string;
+};
+
+export type GraphEffect = EvidenceKeys & {
+  key: string;
+  step_key: string;
+  object_key: string;
+  operation: "read" | "create" | "update" | "derive";
+  timing: string;
+  condition: string;
+  before: string;
+  after: string;
+};
+
+export type GraphImpact = EvidenceKeys & {
+  key: string;
+  scenario_key: string;
+  source_step_key: string;
+  source_effect_keys: string[];
+  target_graph_key: string;
+  target_scenario_key: string;
+  target_label: string;
+  kind: "handoff" | "report_metric";
+  label: string;
+  condition: string;
+  basis: string;
+  timing: string;
+  status: "documented" | "needs_confirmation";
+};
+
+export type GraphScenario = {
+  key: string;
+  label: string;
+  applicability: string;
+  start_step: string;
+  terminal_steps: string[];
+  main_path: string[];
+  modules: {
+    key: string;
+    label: string;
+    kind: "menu" | "service" | "external";
+    prototype_refs: GraphPrototype[];
+  }[];
+  steps: GraphStep[];
+  transitions: GraphTransition[];
+  data_objects: { key: string; label: string; correlation_keys: string[] }[];
+  effects: GraphEffect[];
+  impacts?: GraphImpact[];
+  evidence: GraphEvidence[];
+  gaps: { key?: string; target_key: string; question: string; missing_evidence: string; status?: GraphGapStatus }[];
+};
+
+export type GraphScope = { release_id: string } | { analysis_set_id: string };
+
+export type GraphViewport = { x: number; y: number; zoom: number };
+
+export type GraphReadPosition = {
+  scrollTop: number;
+  graphPath?: string;
+  sceneKey?: string;
+  viewport?: GraphViewport;
+  viewportShowsImpacts?: boolean;
+  readingMode?: "canvas" | "list";
+  showImpacts?: boolean;
+};
+
+export type GraphGenerationAvailability = {
+  can_generate: boolean;
+  reason?: string;
+  release_id?: string;
+  release_no?: string;
+  has_existing_graph: boolean;
+};
+
+export type GraphGenerationPreview = {
+  preview_id: string;
+  release_id: string;
+  release_no: string;
+  title: string;
+  scenarios: { key: string; label: string; main_path: string[] }[];
+  detail: GraphScenario[];
+  step_count: number;
+  gaps: { question: string; missing_evidence: string }[];
+  has_existing_graph: boolean;
+};
+
+export type SavedGraph = {
+  graph_key: string;
+  release_id: string;
+  release_no: string;
+};
+
+export type GraphGapLocation = {
+  scenario_key: string;
+  scenario_label: string;
+  step_key?: string;
+  edge_key?: string;
+  effect_key?: string;
+  impact_key?: string;
+};
+
+export type GraphGapStatus = "未补资料" | "待验证" | "待补资料" | "已核实";
+
+export type GraphGapItem = {
+  key: string;
+  target_key: string;
+  target_kind: "graph" | "scenario" | "module" | "step" | "transition" | "data_object" | "effect" | "impact";
+  target_label: string;
+  question: string;
+  missing_evidence: string;
+  status?: GraphGapStatus;
+  locations: GraphGapLocation[];
+  evidence: GraphEvidence[];
+};
+
+export type GraphGapModule = {
+  graph_key: string;
+  module_label: string;
+  menu: GraphMenu;
+  has_graph: boolean;
+  release_id?: string;
+  release_no?: string;
+  scenarios: { key: string; label: string }[];
+  gaps: GraphGapItem[];
+};
+
+export type GraphGapOverview = {
+  analysis_set_id?: string;
+  release_id?: string;
+  release_no?: string;
+  module_count: number;
+  available_count: number;
+  gap_count: number;
+  closed_gap_count?: number;
+  modules: GraphGapModule[];
+};
+
+type GraphEntry = {
+  eligible: boolean;
+  graph_key?: string;
+  release_id?: string;
+  analysis_set_id?: string;
+  menu?: GraphMenu;
+};
+
+type GraphResult<T> =
+  | { phase: "loading" | "unavailable" | "failed" }
+  | { phase: "ready"; data: T };
+
+export const graphEndpoint = (project: string) =>
+  `/api/v3/projects/${encodeURIComponent(project)}/business-graphs`;
+
+export function graphOverviewPath(project: string, scope: GraphScope) {
+  return project && ("release_id" in scope ? scope.release_id : scope.analysis_set_id)
+    ? `${graphEndpoint(project)}/gaps/overview?${new URLSearchParams(scope)}`
+    : "";
+}
+
+export function matchGraphModules(modules: GraphGapModule[], query: string) {
+  const normalize = (value: string) => value.normalize("NFKC").toLowerCase();
+  const terms = normalize(query).trim().split(/\s+/).filter(Boolean);
+  const matches = (value: string) => {
+    const searchable = normalize(value);
+    return terms.every((term) => searchable.includes(term));
+  };
+  return modules.flatMap<{
+    module: GraphGapModule;
+    scenes: GraphGapModule["scenarios"];
+    scenario?: string;
+  }>((module) => {
+    const identity = `${module.module_label} ${module.release_no || ""}`;
+    if (matches(identity)) return [{ module, scenes: module.scenarios }];
+    const scenes = module.scenarios.filter((scene) => matches(`${identity} ${scene.label}`));
+    return scenes.length ? [{ module, scenes, scenario: scenes.length === 1 ? scenes[0].key : undefined }] : [];
+  });
+}
+
+export function graphDestination(
+  overview: GraphGapOverview,
+  module: GraphGapModule,
+  scenario?: string,
+): Partial<Route> {
+  const release = module.release_id || overview.release_id || "";
+  return {
+    view: "business-graph",
+    release,
+    analysis: release ? "" : overview.analysis_set_id || "",
+    graph: module.graph_key,
+    package: module.menu.package_key,
+    scenario: scenario || "",
+    panel: "flow",
+    step: "",
+    edge: "",
+    effect: "",
+    impact: "",
+  };
+}
+
+export function useGraphResource<T>(
+  path: string,
+  retry: string | number = 0,
+): GraphResult<T> {
+  const [request, setRequest] = useState<{
+    path: string;
+    retry: string | number;
+    result: GraphResult<T>;
+  }>({ path, retry, result: { phase: "loading" } });
+  const current = request.path === path && request.retry === retry;
+  if (!current) setRequest({ path, retry, result: { phase: "loading" } });
+  useEffect(() => {
+    if (!path) return;
+    const controller = new AbortController();
+    const resolve = (result: GraphResult<T>) => {
+      if (controller.signal.aborted) return;
+      setRequest((previous) =>
+        previous.path === path && previous.retry === retry
+          ? { path, retry, result }
+          : previous,
+      );
+    };
+    void api<T>(path, { cache: "no-store", signal: controller.signal })
+      .then((data) => resolve({ phase: "ready", data }))
+      .catch((error: unknown) => {
+        const unavailable =
+          error instanceof ApiError && [403, 404].includes(error.status);
+        resolve({ phase: unavailable ? "unavailable" : "failed" });
+      });
+    return () => controller.abort();
+  }, [path, retry]);
+  return current ? request.result : { phase: "loading" };
+}
+
+export function useBusinessGraphEntry(
+  project: string,
+  release: string,
+  analysis: string,
+  packageKey: string,
+  position?: { route: string; frame_path: string[]; state: string } | null,
+  runtimeInstance = "",
+) {
+  const path =
+    project &&
+    (release || analysis) &&
+    packageKey &&
+    position &&
+    position.state === "" &&
+    typeof position.route === "string" &&
+    position.route.startsWith("/") &&
+    position.route.length <= 1000 &&
+    Array.isArray(position.frame_path) &&
+    position.frame_path.length <= 8 &&
+    position.frame_path.every(
+      (frame) =>
+        typeof frame === "string" && frame.length > 0 && frame.length <= 160,
+    )
+      ? `${graphEndpoint(project)}/entry?${new URLSearchParams({
+          ...(release ? { release_id: release } : { analysis_set_id: analysis }),
+          package_key: packageKey,
+          route: position.route,
+          frame_path: JSON.stringify(position.frame_path),
+        })}`
+      : "";
+  // Reusing a position string from a replaced runtime requires a fresh read.
+  const result = useGraphResource<GraphEntry>(path, runtimeInstance);
+  return result.phase === "ready" &&
+    result.data.eligible &&
+    (release ? result.data.release_id === release : result.data.analysis_set_id === analysis && !!result.data.menu) &&
+    result.data.graph_key
+    ? result.data
+    : undefined;
+}

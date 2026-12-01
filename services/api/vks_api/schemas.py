@@ -78,6 +78,7 @@ class ExportInput(Input):
     include_source: bool = False
     document_mode: Literal["project", "original"] = "project"
     local_vectors: bool = False
+    include_linked_graphs: bool = False
 
 
 class AnalysisInput(Input):

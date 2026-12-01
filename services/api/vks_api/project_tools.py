@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from fastapi import Depends, Header, Request
+from fastapi import Depends, Header, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .interactive import InteractiveBindingOutput
@@ -75,6 +75,29 @@ class DocumentWrite(Input):
     markdown: str = Field(max_length=1_000_000)
 
 
+class WorkspaceDocumentQuery(Input):
+    analysis_set_id: Ref
+    query: str = Field(default="", max_length=160)
+    limit: int = Field(default=50, ge=1, le=100)
+    offset: int = Field(default=0, ge=0, le=100000)
+
+
+class WorkspaceDocumentItem(BaseModel):
+    document_id: str
+    revision_id: str
+    name: str
+    path: str
+    row_version: int
+
+
+class WorkspaceDocumentList(BaseModel):
+    analysis_set_id: str
+    selection_version: int
+    editable: bool
+    documents: list[WorkspaceDocumentItem]
+    next_offset: int | None
+
+
 class WorkspaceExport(Input):
     analysis_set_id: Ref | None = None
     release_id: Ref | None = None
@@ -111,6 +134,34 @@ class ProjectTools:
             "binding": binding,
             "related": self.assistant.related(actor, pid, form),
         }
+
+    def workspace_documents(self, actor, pid, form):
+        from .models import Artifact
+
+        with self.links.reader.reading.db() as s:
+            analysis, _, choices, _ = self.links.reader.scope(s, actor, pid, form.analysis_set_id, None)
+            keyword = form.query.strip().casefold()
+            rows = []
+            for entity, revision in self.links._rows(s, actor, pid, choices, types={"document"}):
+                path = revision.metadata_json.get("material_path") or s.get(Artifact, revision.artifact_id).relative_path
+                if keyword and keyword not in revision.name.casefold() and keyword not in path.casefold():
+                    continue
+                rows.append(WorkspaceDocumentItem(
+                    document_id=entity.id,
+                    revision_id=revision.id,
+                    name=revision.name,
+                    path=path,
+                    row_version=revision.metadata_json.get("row_version", 1),
+                ))
+            rows.sort(key=lambda row: (row.path.casefold(), row.document_id))
+            end = form.offset + form.limit
+            return WorkspaceDocumentList(
+                analysis_set_id=analysis.id,
+                selection_version=analysis.selection_version,
+                editable=analysis.state != "frozen" and self.service._can(s, actor, pid, "knowledge:edit"),
+                documents=rows[form.offset:end],
+                next_offset=end if end < len(rows) else None,
+            )
 
     def document(self, actor, pid, form):
         from .prototype_read import missing, selected_id
@@ -306,6 +357,11 @@ class ProjectTools:
                 "document_mode": form.document_mode,
                 **({"document_ids": list(form.document_ids)} if form.document_ids else {}),
                 **({"documents_only": True} if form.document_ids else {}),
+                **(
+                    {"include_linked_graphs": True}
+                    if form.format == "readonly_html" and not form.release_id and not form.document_ids
+                    else {}
+                ),
             },
             operation_key,
         )
@@ -323,6 +379,10 @@ def install_project_tools(app, service, actor, envelope, assistant):
     @app.post(prefix + "/document", response_model=PrototypeEnvelope[DocumentPage | LegacyDocument])
     def document(pid: str, payload: DocumentRead, request: Request, a: ActorDep):
         return envelope(request, tools.document(a, pid, payload))
+
+    @app.get(prefix + "/documents", response_model=PrototypeEnvelope[WorkspaceDocumentList])
+    def workspace_documents(pid: str, form: Annotated[WorkspaceDocumentQuery, Query()], request: Request, a: ActorDep):
+        return envelope(request, tools.workspace_documents(a, pid, form))
 
     @app.post(prefix + "/document/save", response_model=PrototypeEnvelope[dict])
     def save_document(

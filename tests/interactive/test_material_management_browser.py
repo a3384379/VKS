@@ -2,15 +2,108 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import numpy as np
 from playwright.sync_api import expect, sync_playwright
 
-from tests.interactive import test_materials
+from vks_api.materials import RestoreMaterialVersion
+from vks_api.models import uid
+
+from tests.interactive import test_business_graphs, test_materials
 from tests.interactive.test_native_documents_browser import login, native_studio
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
+pilot = test_business_graphs.pilot
+
+
+def test_materials_opens_current_workspace_from_saved_views(materials, pilot, tmp_path, monkeypatch):
+    web, service, owner, manager, projects = materials
+    pid, old_analysis = projects[0]
+    raw = pilot["raw"]
+    release = raw["release_id"]
+    current = manager.restore(
+        owner, pid, RestoreMaterialVersion(analysis_set_id=old_analysis, release_id=release),
+        str(test_materials.selected(service, owner, pid, old_analysis)["selection_version"]), uid(),
+    )["analysis_set_id"]
+    assert current != old_analysis
+    package = test_materials.stage(
+        service, owner, manager, pid, current, "documents", "# Current draft\n\nNew material.",
+        name="Current workspace only", filename="current.md",
+    )
+    test_materials.activate(service, owner, manager, pid, current, [package])
+    monkeypatch.delenv("VKS_BUSINESS_GRAPH_DIR", raising=False)
+
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as playwright,
+        playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 1440, "height": 960})
+
+        def hosted_index(route):
+            response = route.fetch()
+            html = response.text().replace("</head>", '<meta name="vks-hosted-studio" content="1"></head>')
+            route.fulfill(response=response, body=html)
+
+        page.route(url + "/", hosted_index)
+        saved_scope = {"project": pid, "release": release}
+        graph_url = url + "/#" + urlencode({
+            **saved_scope, "view": "business-graph", "graph": raw["graph_key"], "scenario": "normal",
+        })
+        page.goto(graph_url)
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        graph_heading = page.get_by_role("heading", name=raw["title"], exact=True)
+        expect(graph_heading).to_be_visible()
+        materials_tab = page.get_by_role("button", name="资料管理", exact=True)
+        current_card = page.locator(".material-card").filter(
+            has=page.get_by_role("heading", name="Current workspace only", exact=True),
+        )
+
+        def assert_current_workspace():
+            expect(current_card).to_be_visible()
+            expect(current_card.get_by_role("button", name="上传新版本", exact=True)).to_be_enabled()
+            route = parse_qs(urlsplit(page.url).fragment)
+            assert route["project"] == [pid] and route["analysis"] == [current]
+            assert route["view"] == ["materials"]
+            assert {"release", "graph", "scenario", "doc", "section"}.isdisjoint(route)
+
+        opening_path = "**/materials/open"
+        deferred = []
+        page.route(opening_path, lambda route: deferred.append(route))
+        try:
+            with page.expect_request(opening_path) as opening:
+                materials_tab.click()
+            assert opening.value.post_data_json == {"analysis_set_id": None}
+            expect(page.get_by_role("status").filter(has_text="正在打开当前资料…")).to_be_visible()
+            expect(current_card).to_have_count(0)
+        finally:
+            for request in deferred:
+                request.continue_()
+            page.unroute(opening_path)
+        assert_current_workspace()
+        page.go_back()
+        expect(graph_heading).to_be_visible()
+        assert page.url == graph_url
+
+        evidence = raw["evidence"][0]
+        saved_document = {
+            **saved_scope, "view": "documents", "doc": evidence["document_revision_id"],
+            "section": evidence["section_revision_id"], "reader": "standard",
+        }
+        saved_document_url = url + "/#" + urlencode(saved_document)
+        page.goto(saved_document_url)
+        expect(page.get_by_role("heading", name="Public sample", exact=True).first).to_be_visible()
+        materials_tab.click()
+        assert_current_workspace()
+        page.go_back()
+        expect(page.get_by_role("heading", name="Public sample", exact=True).first).to_be_visible()
+        assert page.url == saved_document_url
+
+        page.goto(url + "/#" + urlencode({**saved_document, "view": "materials"}))
+        assert_current_workspace()
 
 
 def test_offline_export_reports_vector_progress_before_download(materials, tmp_path, monkeypatch):
@@ -42,6 +135,7 @@ def test_offline_export_reports_vector_progress_before_download(materials, tmp_p
         with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/exports")) as accepted:
             page.get_by_role("button", name="导出当前成品库", exact=True).click()
         assert accepted.value.status == 202
+        assert accepted.value.request.post_data_json["include_linked_graphs"] is True
         job_id = accepted.value.json()["data"]["id"]
         with ThreadPoolExecutor(max_workers=1) as pool:
             task = pool.submit(service.process_job, job_id)

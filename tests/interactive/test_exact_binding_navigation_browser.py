@@ -200,10 +200,17 @@ def test_exact_package_edit_and_binding_bookmark_reveal(materials, tmp_path, mon
                                   if urlsplit(frame.url).hostname and urlsplit(frame.url).hostname.endswith(".localhost"))
             assert runtime_origin.port != urlsplit(url).port
             binding_context.grant_permissions(["clipboard-read", "clipboard-write"], origin=url)
-            binding_page.get_by_role("button", name="复制准确位置", exact=True).click()
+            more = binding_page.get_by_text("更多", exact=True)
+            copy = binding_page.get_by_role("button", name="复制准确位置", exact=True)
+            expect(copy).to_have_count(0)
+            more.press("Enter")
+            copy.click()
             expect(binding_page.get_by_text("已复制准确位置", exact=True)).to_be_visible()
             copied = binding_page.evaluate("navigator.clipboard.readText()")
             assert parse_qs(urlsplit(copied).fragment) == parse_qs(urlsplit(frozen_binding["studio_url"]).fragment)
+            copy.press("Escape")
+            expect(copy).to_have_count(0)
+            expect(more).to_be_focused()
             binding_page.screenshot(path=tmp_path / "exact-binding.png")
             deep_link.screenshot(path=tmp_path / "exact-section.png")
 
@@ -231,6 +238,7 @@ def test_exact_package_edit_and_binding_bookmark_reveal(materials, tmp_path, mon
             )
             state_page.goto(url + bookmark(frozen_unknown_state, release["id"]))
             expect(state_page.get_by_text("控件可见，无法核验指定状态")).to_be_visible()
+            state_page.get_by_text("更多", exact=True).click()
             expect(state_page.get_by_role("button", name="复制准确位置", exact=True)).to_have_count(0)
             expect(state_page.get_by_role("button", name="更新当前页预览", exact=True)).to_have_attribute(
                 "title", "在隔离环境中生成当前页面的默认状态预览"
@@ -349,7 +357,10 @@ def test_registered_prototype_page_survives_new_snapshot_and_respects_revocation
             material = page.frame_locator('iframe[title="原 HTML 原型"]').frame_locator("#material").frame_locator("#actualPage")
             expect(material.get_by_role("heading", name="Frozen terms")).to_be_visible()
             expect(page.get_by_text("已打开原型页面", exact=True)).to_be_visible()
-            expect(page.get_by_role("button", name="更新当前页预览", exact=True)).to_be_visible()
+            preview = page.get_by_role("button", name="更新当前页预览", exact=True)
+            expect(preview).to_have_count(0)
+            page.get_by_text("更多", exact=True).click()
+            expect(preview).to_be_visible()
             material.get_by_role("button", name="Original form").click()
             expect(material.get_by_role("button", name="Edited")).to_be_visible()
 
