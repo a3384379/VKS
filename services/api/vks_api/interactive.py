@@ -14,7 +14,6 @@ from fastapi import Depends, Header, Request
 from fastapi.responses import Response
 from pydantic import Field
 from sqlalchemy import select
-from sqlalchemy.orm import load_only
 
 from .document_presentation import PresentationSettings, presentation_for_analysis, presentation_for_release
 from .documents import DocumentService
@@ -421,7 +420,8 @@ class InteractiveKnowledgeService:
             else:
                 legacy.add((revision.artifact_id, entity.stable_key))
         chapters = []
-        readable_artifacts = {}
+        source, trace = self.reader.reading.permissions(s, actor, pid)
+        readable_artifacts = {None: True}
         candidates = choices.values() if legacy else mapped.keys()
         for batch in chunks(candidates):
             query = (
@@ -432,9 +432,13 @@ class InteractiveKnowledgeService:
                        Entity.project_id == pid, Entity.type == "section")
             )
             rows = list(s.execute(query))
-            representatives = {art: rid for rid, _, art, _, _ in rows if art not in readable_artifacts}
-            for row in self.reader.reading.revision_rows(s, representatives.values()):
-                readable_artifacts[row.artifact_id] = self.service._visible_revision(s, actor, pid, row)
+            pending = {artifact for _, _, artifact, _, _ in rows if artifact not in readable_artifacts}
+            if pending:
+                readable_artifacts.update(dict.fromkeys(pending, False))
+                for art in s.scalars(select(Artifact).where(Artifact.project_id == pid, Artifact.id.in_(pending))):
+                    readable_artifacts[art.id] = (source and trace) or self.reader.reading.policy_visible(
+                        art.kind, art.sensitivity, artifact_policy(s, art), source, trace, "section"
+                    )
             for rid, eid, artifact, digest, document_key in rows:
                 membership = (artifact, document_key)
                 if (choices.get(eid) == rid and (membership in legacy or membership in mapped.get(rid, ()))

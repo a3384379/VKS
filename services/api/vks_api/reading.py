@@ -748,39 +748,37 @@ class ReadingService:
 
     def visible_ids(self, s, actor, pid, selections, *, scope=None):
         source, trace = self.permissions(s, actor, pid)
-        if source and trace:
-            return dict(selections)
         visible = {}
+        policies = {}
         prototype_pages, prototype_actions = set(), {}
+        ownership = (
+            select(Revision.id, Revision.entity_id)
+            .join(Entity, Revision.entity_id == Entity.id)
+            .outerjoin(Artifact, Revision.artifact_id == Artifact.id)
+            .where(Revision.project_id == pid, Entity.project_id == pid,
+                   or_(Revision.artifact_id.is_(None), Artifact.project_id == pid))
+        )
         for batch in chunks(selections.values()):
-            rows = s.execute(
-                select(
-                    Revision.id,
-                    Revision.entity_id,
-                    Entity.type,
-                    Entity.stable_key,
-                    Artifact,
-                    case((Entity.type.in_(("scenario", "page", "action")), Revision.metadata_json)),
-                )
-                .join(Entity, Revision.entity_id == Entity.id)
-                .outerjoin(Artifact, Revision.artifact_id == Artifact.id)
-                .where(Revision.project_id == pid, Revision.id.in_(batch))
-            )
+            query = ownership.where(Revision.id.in_(batch))
+            if source and trace:
+                for rid, eid in s.execute(query):
+                    if selections.get(eid) == rid:
+                        visible[eid] = rid
+                continue
+            rows = s.execute(query.add_columns(
+                Entity.type, Entity.stable_key, Artifact,
+                case((Entity.type.in_(("scenario", "page", "action")), Revision.metadata_json)),
+            ))
             for rid, eid, kind, key, artifact, revision_metadata in rows:
+                if selections.get(eid) != rid:
+                    continue
                 art_kind = artifact.kind if artifact else None
                 sensitivity = artifact.sensitivity if artifact else None
-                metadata = artifact.metadata_json if artifact else {}
-                path = artifact.relative_path if artifact else ""
-                if artifact and (
-                    (path or "").startswith(("documents/generated-", "journeys/"))
-                    or art_kind == "markdown"
-                    and (path or "").startswith("documents/")
-                    or (metadata or {}).get("original_artifact_id")
-                    or "input_revision_provenance" in (metadata or {})
-                    or (metadata or {}).get("prototype_surface_artifact_ids")
-                    or (metadata or {}).get("prototype_input_artifact_ids")
-                ):
-                    metadata = artifact_policy(s, artifact)
+                metadata = {}
+                if artifact:
+                    if artifact.id not in policies:
+                        policies[artifact.id] = artifact_policy(s, artifact)
+                    metadata = policies[artifact.id]
                 if kind == "scenario" and scenario_trace_required(revision_metadata):
                     metadata = dict(
                         metadata or {},

@@ -435,7 +435,9 @@ def exercise_document_window(page, panel):
     expect(panel.locator("#fh-ai-panel")).to_be_visible()
     assert abs(window.bounding_box()["width"] - resized["width"]) < 3
     panel.get_by_role("button", name="恢复默认位置与大小", exact=True).click()
-    assert window.bounding_box()["width"] >= 550
+    # The iframe sends its reset request asynchronously to the Studio shell.
+    page.wait_for_function("document.querySelector('.document-ai-window')?.getBoundingClientRect().width >= 550",
+                           timeout=5000)
     panel.get_by_role("button", name="侧边展开", exact=True).click()
     expect(window).to_have_attribute("data-window-mode", "docked")
     panel.locator('[data-ai-tab="chat"]').click()

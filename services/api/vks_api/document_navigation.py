@@ -113,11 +113,17 @@ def _source_plan(service, s, package, metadata):
         categories.extend(current.get("categories", []))
     if not order:
         # Legacy packages that predate copied uploads retain exact member order.
-        for rid in metadata.get("members", []):
-            row = s.get(Revision, rid)
-            if row and (entity := s.get(Entity, row.entity_id)) and entity.type == "document":
-                origin = s.get(Artifact, row.artifact_id)
-                order.append(row.metadata_json.get("material_path") or origin.relative_path)
+        for batch in chunks(metadata.get("members", [])):
+            paths = {
+                rid: material_path or path
+                for rid, material_path, path in s.execute(
+                    select(Revision.id, Revision.metadata_json["material_path"].as_string(), Artifact.relative_path)
+                    .join(Entity, Entity.id == Revision.entity_id).join(Artifact, Artifact.id == Revision.artifact_id)
+                    .where(Revision.id.in_(batch), Entity.type == "document", Entity.project_id == package.project_id,
+                           Revision.project_id == package.project_id, Artifact.project_id == package.project_id)
+                )
+            }
+            order.extend(paths[rid] for rid in batch if rid in paths)
     return {"order": order, "categories": categories}
 
 
@@ -132,13 +138,18 @@ def _root_visible(service, s, actor, pid, package, capabilities):
     if not allow_artifact(art, capabilities, s):
         return False
     artifacts = set()
-    for rid in package.metadata_json[ROOT].get("members", []):
-        row = s.get(Revision, rid)
-        if not row or row.project_id != pid:
+    for batch in chunks(set(package.metadata_json[ROOT].get("members", []))):
+        rows = list(s.execute(select(Revision.id, Revision.artifact_id).where(
+            Revision.id.in_(batch), Revision.project_id == pid
+        )))
+        if len(rows) != len(batch):
             return False
-        if row.artifact_id:
-            artifacts.add(row.artifact_id)
-    return all(allow_artifact(s.get(Artifact, aid), capabilities, s) for aid in artifacts)
+        artifacts.update(aid for _, aid in rows if aid)
+    for batch in chunks(artifacts):
+        rows = list(s.scalars(select(Artifact).where(Artifact.id.in_(batch), Artifact.project_id == pid)))
+        if len(rows) != len(batch) or any(not allow_artifact(art, capabilities, s) for art in rows):
+            return False
+    return True
 
 
 def _path(row, artifact):
@@ -240,10 +251,12 @@ def build_navigation(service, s, actor, pid, choices, revision_ids, *, capabilit
     packages = [package for package in roots(s, pid, choices) if package.metadata_json[ROOT]["kind"] == "documents"]
     packages.sort(key=lambda package: (s.get(Entity, package.entity_id).created_at, package.entity_id))
     membership = {}
-    for package in packages:
-        for batch in chunks(package.metadata_json[ROOT].get("members", [])):
-            for member in s.scalars(select(Revision).where(Revision.id.in_(batch), Revision.entity_id.in_(visible))):
-                membership[member.entity_id] = package.entity_id
+    legacy_documents = {eid for eid, (_, row, _) in visible.items() if not row.metadata_json.get("material_package_id")}
+    if legacy_documents:
+        for package in packages:
+            for batch in chunks(package.metadata_json[ROOT].get("members", [])):
+                member_ids = s.scalars(select(Revision.entity_id).where(Revision.id.in_(batch), Revision.project_id == pid))
+                membership.update((eid, package.entity_id) for eid in member_ids if eid in legacy_documents)
     roots_by_id = {package.entity_id: package for package in packages}
     groups = OrderedDict()
     for entity, row, art in visible.values():

@@ -163,6 +163,20 @@ def test_read_transaction_has_consistent_snapshot_and_releases_writer(ctx):
         assert db.scalar(select(Analysis.selection_version).where(Analysis.id == aid)) == version + 1
 
 
+def test_visible_selection_belongs_to_the_exact_project_and_entity(ctx):
+    service, owner, project, workspace, _ = ctx
+    other = service.create_project(owner, {"key": "elsewhere", "name": "Other"}, "other-project")
+    sample = workspace["documents"][0]
+    eid, rid = sample["entity_id"], sample["entity_revision_id"]
+    reader = ReadingService(service)
+    token = service.create_token(owner, project["id"], {"name": "reader", "scopes": ["knowledge:read"]})
+    restricted = service.authenticate(token["token"], "token")
+    with reader.db() as s:
+        assert reader.visible_ids(s, owner, other["id"], {eid: rid}) == {}
+        for actor in (owner, restricted):
+            assert reader.visible_ids(s, actor, project["id"], {"wrong-identity": rid}) == {}
+
+
 def test_private_job_diagnostics_and_counts_are_filtered_on_both_read_paths(ctx):
     service, owner, project, workspace, job = ctx
     with service.db() as db:
