@@ -9,6 +9,14 @@ from .reading import ReadingService
 def prefetch(service, session, completions, *, action_seeds=None):
     from .ai_gateway import ModelLedger, ModelUsage
 
+    wanted = {rid for item in completions for rid in item.revision_ids}
+    reader = ReadingService(service)
+    if session.bind.dialect.name != "sqlite":
+        # PostgreSQL reads mutable receipts and budget rows under their own
+        # write locks. An earlier READ COMMITTED snapshot can already be stale.
+        if wanted:
+            reader.revision_rows(session, wanted)
+        return
     usage_ids = {item.usage_id for item in completions if item.usage_id}
     if usage_ids:
         # Reservations identify both their budget row and the actor-scoped
@@ -30,12 +38,10 @@ def prefetch(service, session, completions, *, action_seeds=None):
         for usage, ledger, receipt in session.execute(usage_rows):
             session.info.setdefault("vks_ledgers", {})[(ledger.project_id, ledger.day)] = ledger
             receipts[(usage.project_id, usage.actor_id, "interactive.binding.save", "assistant." + usage.id)] = receipt
-    wanted = {rid for item in completions for rid in item.revision_ids}
     if not wanted:
         return
-    reader = ReadingService(service)
     aids = {item.analysis_set_id for item in completions if item.analysis_set_id}
-    if session.bind.dialect.name != "sqlite" or not aids:
+    if not aids:
         reader.revision_rows(session, wanted)
         return
     from .interactive_targets import selected_roots

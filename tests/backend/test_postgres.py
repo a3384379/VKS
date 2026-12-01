@@ -224,6 +224,73 @@ def test_postgres_model_usage_reservations_are_atomic_without_quotas(postgres):
         assert ledger.reserved_tokens == 3300 and ledger.spent_tokens == 0
 
 
+def complete_after_peer_commit(service, usage_id, batch_write, peer_write):
+    from vks_api.inference_pipeline import InferencePipeline
+
+    batch_ready = Event()
+    peer_done = Event()
+
+    def write_after_prefetch():
+        batch_ready.set()
+        assert peer_done.wait(timeout=12)
+        return batch_write()
+
+    with InferencePipeline(2, service=service) as pipeline, ThreadPoolExecutor(max_workers=1) as pool:
+        batch = pool.submit(pipeline.complete, write_after_prefetch, usage_id=usage_id)
+        try:
+            assert batch_ready.wait(timeout=12)
+            peer = peer_write()
+        finally:
+            peer_done.set()
+        return batch.result(timeout=12), peer
+
+
+def test_postgres_ai_batch_replays_concurrent_idempotency_receipt(postgres):
+    from vks_api.ai_gateway import AiService, PolicyInput
+
+    service, second, owner, project = postgres
+    pid = project["id"]
+    usage = AiService(service).reserve(owner, pid, PolicyInput().model_dump(), 100)
+    attempts = []
+
+    def save(instance, source):
+        def write():
+            attempts.append(source)
+            return {"written": source}
+
+        with instance.db() as session:
+            return instance.idem(session, owner, pid, "interactive.binding.save", "assistant." + usage, {}, write)
+
+    batch, peer = complete_after_peer_commit(
+        service, usage, lambda: save(service, "batch"), lambda: save(second, "peer")
+    )
+    assert batch == peer == {"written": "peer"}
+    assert attempts == ["peer"]
+
+
+def test_postgres_ai_batch_preserves_concurrent_ledger_settlement(postgres):
+    from vks_api.ai_gateway import AiService, ModelLedger, ModelUsage, PolicyInput
+
+    service, second, owner, project = postgres
+    pid = project["id"]
+    config = PolicyInput(input_rate_micro_per_million=1_000_000, output_rate_micro_per_million=1_000_000).model_dump()
+    ai = AiService(service)
+    batch_usage, peer_usage = [ai.reserve(owner, pid, config, 100) for _ in range(2)]
+    complete_after_peer_commit(
+        service, batch_usage,
+        lambda: ai.settle(batch_usage, config, 100, 20, "succeeded"),
+        lambda: AiService(second).settle(peer_usage, config, 50, 10, "succeeded"),
+    )
+    with service.db() as session:
+        usages = session.scalars(select(ModelUsage).where(ModelUsage.project_id == pid))
+        assert sorted((u.state, u.input_tokens, u.output_tokens) for u in usages) == [
+            ("succeeded", 50, 10), ("succeeded", 100, 20),
+        ]
+        ledger = session.scalar(select(ModelLedger).where(ModelLedger.project_id == pid))
+        assert (ledger.reserved_tokens, ledger.reserved_cost_micro) == (0, 0)
+        assert (ledger.spent_tokens, ledger.spent_cost_micro) == (180, 180)
+
+
 def test_postgres_readonly_graph_search_snapshot_and_current_permissions(postgres):
     service, second, owner, project = postgres
     w = import_demo(service, owner, project)
