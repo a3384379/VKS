@@ -23,6 +23,8 @@ from .library_vectors import LibraryVectors
 from .local_embeddings import DIMENSIONS, MODEL, PROFILE
 from .sidebar import IMAGE_MAX_BYTES, RASTER_TYPES
 
+# Python 3.12 reports creation time in st_ctime_ns on Windows.
+CTIME_TRACKS_CHANGES = os.name != "nt"
 MAX_FILE_BYTES = 128 * 1024 * 1024
 MAX_DATA_BYTES = 256 * 1024 * 1024
 PAYLOAD = re.compile(
@@ -415,11 +417,10 @@ class LibraryStore:
                 raise LibraryError("请选择本机 VKS 成品库。", "VKS_LIBRARY_UNAVAILABLE") from None
             except (ValueError, TypeError, KeyError, OSError):
                 raise LibraryError("成品库路径不可用，请重新选择。", "VKS_LIBRARY_UNAVAILABLE") from None
-            # On coarse filesystems a same-size rewrite can retain the entire
-            # stat signature. Windows ctime may be creation time, so a coarse
-            # mtime alone also warrants checking the content.
-            coarse = any(stamp % 1_000_000 == 0 for stamp in signature[-2:])
-            if self.cached is None or self.cached[0].path != path or self.cached[1] != signature or coarse:
+            # Sync software can preserve mtime on replacement. Without an
+            # independent, precise change time the file bytes establish identity.
+            verify_bytes = not CTIME_TRACKS_CHANGES or any(stamp % 1_000_000 == 0 for stamp in signature[-2:])
+            if self.cached is None or self.cached[0].path != path or self.cached[1] != signature or verify_bytes:
                 self.cached = read_library(path, previous=self.cached[0] if self.cached else None)
             library, _ = self.cached
             if expected_ref is not None and library.ref != expected_ref:

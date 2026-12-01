@@ -104,8 +104,12 @@ def test_library_selection_reads_saved_sections_and_associations(tmp_path):
     assert store.current().ref != source.ref
 
 
-@pytest.mark.parametrize("mtime,ctime", [(0, 0), (123_000_000, 457_000_000), (123_000_000, 457_000_001)])
-def test_library_same_stat_rewrite_checks_bytes_without_reindexing(tmp_path, monkeypatch, mtime, ctime):
+@pytest.mark.parametrize("mtime,ctime,change_clock", [
+    (0, 0, True), (123_000_000, 457_000_000, True), (123_000_000, 457_000_001, True),
+    (123_456_700, 457_234_600, False),  # Preserved NTFS mtime and unchanged creation time
+])
+def test_library_same_stat_rewrite_checks_bytes_without_reindexing(tmp_path, monkeypatch, mtime, ctime, change_clock):
+    monkeypatch.setattr(library, "CTIME_TRACKS_CHANGES", change_clock)
     path = tmp_path / "export.html"
     write_library(path, "v19")
     before = path.read_bytes()
@@ -143,6 +147,7 @@ def test_library_same_stat_rewrite_checks_bytes_without_reindexing(tmp_path, mon
 
 
 def test_library_precise_unchanged_stat_skips_content_reads(tmp_path, monkeypatch):
+    monkeypatch.setattr(library, "CTIME_TRACKS_CHANGES", True)
     path = tmp_path / "export.html"
     write_library(path, "v19")
     signature = library.file_signature
