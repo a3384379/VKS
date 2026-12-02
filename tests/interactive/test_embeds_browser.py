@@ -147,9 +147,10 @@ def test_nested_split_selects_source_and_returns_keyboard_focus_to_the_host(mate
             expect(split.get_by_role("heading", name="凭据说明", exact=True)).to_be_visible()
             expect(split).to_contain_text("第二层原文。")
             expect(close).to_be_focused()
-            expect(close).to_be_in_viewport(ratio=1)
+            # Scroll offsets round to CSS pixels while button edges can be fractional.
+            expect(close).to_be_in_viewport(ratio=0.99)
             page.keyboard.press("Enter")
             expect(split).to_have_count(0)
             expect(opener).to_be_focused()
-            expect(opener).to_be_in_viewport(ratio=1)
+            expect(opener).to_be_in_viewport(ratio=0.99)
             expect(host_card).to_be_visible()
