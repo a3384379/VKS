@@ -2,6 +2,7 @@ import { Download, Folder, FolderSync, Pause, Play, RefreshCw } from "lucide-rea
 import { useEffect, useState } from "react";
 import { api, date, mutation } from "../../web/src/api";
 import { errorMessage } from "./referenceModel";
+import { hostedStudio } from "./prototypeCache";
 import "./LocalDirectorySync.css";
 
 type ProfileState = {
@@ -77,18 +78,18 @@ function DirectorySetup({ project, analysis, online, adding = false }: {
   return <div className="directory-setup">
     <section className="directory-setup-guide" aria-label="配置目录监听">
       <div className="directory-section-title"><span className="directory-folder-icon"><FolderSync size={20} /></span>
-        <div><h2>连接本机目录</h2><p>{!online ? "请在资料所在的电脑上启动 Studio 本机运行时。" : adding
+        <div><h2>连接本机目录</h2><p>{hostedStudio ? "请在运行 VKS 的 Mac 上设置和管理目录监听。" : !online ? "请在资料所在的电脑上启动 Studio 本机运行时。" : adding
           ? "在采集器中点击「新建授权配置」可以添加另一个目录。" : "当前草稿还没有正在监听的目录。"}</p></div>
       </div>
       <ol>
         <li><strong>打开本机采集器</strong><span>在存放资料的电脑上解压采集器，按包内 README 启动。</span></li>
-        <li><strong>选择项目与目录</strong><span>输入 VKS 站点和专用项目令牌，读取并选择当前项目。填入已有草稿 ID，再点「选择目录」。</span></li>
+        <li><strong>选择项目与目录</strong><span>{hostedStudio ? "使用 Mac 上打开的本机 Studio 地址和专用项目令牌。" : "输入 VKS 站点和专用项目令牌。"}选择当前项目，填入已有草稿 ID，再点「选择目录」。</span></li>
         <li><strong>授权并开启监听</strong><span>勾选只读采集授权和「监听本机目录」，保持采集器窗口打开。</span></li>
       </ol>
       <a className="directory-download" href="/api/v2/collector-agent" download><Download size={16} />下载本机采集器</a>
     </section>
     <section className="directory-setup-context" aria-label="采集器连接信息"><h2>连接信息</h2>
-      <dl><div><dt>VKS 站点</dt><dd>{location.origin}</dd></div>
+      <dl><div><dt>VKS 站点</dt><dd>{hostedStudio ? "查看 Mac 上的本机 Studio 地址" : location.origin}</dd></div>
         <div><dt>项目 ID</dt><dd>{project}</dd></div><div><dt>已有草稿 ID</dt><dd>{analysis}</dd></div></dl>
     </section>
   </div>;
@@ -121,7 +122,7 @@ function DirectoryPanel({ project, analysis, variant = "compact" }: SyncProps) {
     return await result.json() as T;
   };
   useEffect(() => {
-    if (!open) return;
+    if (!open || hostedStudio) return;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
@@ -187,18 +188,19 @@ function DirectoryPanel({ project, analysis, variant = "compact" }: SyncProps) {
   return (
     <section className={`local-directory-sync directory-${variant}`} aria-label="本机目录同步">
       {workspace ? <header className="directory-page-heading"><div><h1>目录同步</h1>
-        <p>查看当前草稿的来源目录、同步记录和文件变化。</p></div>
-        <span className="directory-status" data-tone={online ? "green" : online === false ? "amber" : "neutral"} role="status">
+        <p>{hostedStudio ? "同步后的资料会显示在同一个工作草稿中。" : "查看当前草稿的来源目录、同步记录和文件变化。"}</p></div>
+        {!hostedStudio && <span className="directory-status" data-tone={online ? "green" : online === false ? "amber" : "neutral"} role="status">
           {online === undefined ? "正在连接本机运行时" : online ? "本机运行时已连接" : "本机运行时未连接"}
-        </span></header> : <button type="button" aria-expanded={open} onClick={() => setExpanded(!expanded)}>
+        </span>}</header> : <button type="button" aria-expanded={open} onClick={() => setExpanded(!expanded)}>
         <FolderSync size={16} /> 本机目录同步
       </button>}
       {open && (
         <>
-          {workspace && online !== undefined && !profiles?.length && <DirectorySetup {...{ project, analysis, online }} />}
-          {!workspace && online === undefined && <p role="status">正在连接本机采集器…</p>}
-          {!workspace && online === false && <p role="status">本机采集器未连接。请在本机采集器中选择目录并开启监听。</p>}
-          {!workspace && online && !profiles?.length && <p role="status">此草稿暂无已授权的目录监听。</p>}
+          {(hostedStudio || (workspace && online !== undefined && !profiles?.length)) &&
+            <DirectorySetup project={project} analysis={analysis} online={Boolean(online)} />}
+          {!hostedStudio && !workspace && online === undefined && <p role="status">正在连接本机采集器…</p>}
+          {!hostedStudio && !workspace && online === false && <p role="status">本机采集器未连接。请在本机采集器中选择目录并开启监听。</p>}
+          {!hostedStudio && !workspace && online && !profiles?.length && <p role="status">此草稿暂无已授权的目录监听。</p>}
           {profiles?.map((profile) => (
             <article className="directory-profile" key={profile.profile_id} aria-label={profile.source_key}>
               <div className="directory-profile-heading">
