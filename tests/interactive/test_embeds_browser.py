@@ -138,6 +138,20 @@ def test_nested_split_selects_source_and_returns_keyboard_focus_to_the_host(mate
         opener = host_card.locator(":scope > footer").get_by_role("button", name="分屏对照")
         split = page.get_by_role("complementary", name="分屏原文")
         close = split.get_by_role("button", name="关闭对照")
+
+        def expect_visible_focus(button):
+            expect(button).to_be_focused()
+            # Scroll offsets round to CSS pixels while button edges can be fractional.
+            clipped = button.evaluate("""element => new Promise(resolve => {
+                const observer = new IntersectionObserver(([entry]) => {
+                    observer.disconnect();
+                    const full = entry.boundingClientRect, shown = entry.intersectionRect;
+                    resolve([full.width - shown.width, full.height - shown.height]);
+                });
+                observer.observe(element);
+            })""")
+            assert max(clipped) <= 1, clipped
+
         for width in (1440, 390):
             page.set_viewport_size({"width": width, "height": 844})
             opener.press("Enter")
@@ -146,11 +160,8 @@ def test_nested_split_selects_source_and_returns_keyboard_focus_to_the_host(mate
             split.get_by_role("button", name="分屏对照").press("Enter")
             expect(split.get_by_role("heading", name="凭据说明", exact=True)).to_be_visible()
             expect(split).to_contain_text("第二层原文。")
-            expect(close).to_be_focused()
-            # Scroll offsets round to CSS pixels while button edges can be fractional.
-            expect(close).to_be_in_viewport(ratio=0.99)
+            expect_visible_focus(close)
             page.keyboard.press("Enter")
             expect(split).to_have_count(0)
-            expect(opener).to_be_focused()
-            expect(opener).to_be_in_viewport(ratio=0.99)
+            expect_visible_focus(opener)
             expect(host_card).to_be_visible()
