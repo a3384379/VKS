@@ -134,12 +134,14 @@ export type GraphGenerationPreview = {
   step_count: number;
   gaps: { question: string; missing_evidence: string }[];
   has_existing_graph: boolean;
+  added_scenario_keys?: string[];
 };
 
 export type SavedGraph = {
   graph_key: string;
   release_id: string;
   release_no: string;
+  scenario_key?: string;
 };
 
 export type GraphGapLocation = {

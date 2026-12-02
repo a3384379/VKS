@@ -122,6 +122,13 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
                 "missing_evidence": "该资料只说明录入字段，待补生效规则。", "evidence_keys": evidence,
             }],
         }
+        if "仅输出生成方向要求新增的业务场景" in body["input"][0]["content"]:
+            assert request["instruction"] == "核验新增结果"
+            answer["scenarios"] = [{
+                **answer["scenarios"][1], "key": "create-item", "label": "核验新增结果",
+            }]
+            answer["steps"] = [answer["steps"][1]]
+            answer["gaps"] = []
         return {
             "output": [{"type": "message", "content": [{"type": "output_text", "text": json.dumps(answer)}]}],
             "usage": {"input_tokens": 180, "output_tokens": 170},
@@ -203,24 +210,44 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             assert f"analysis={aid}" in page.url
             newer = manager.checkpoint(owner, pid, aid, "更新图谱参考资料", uid())
             page.get_by_role("button", name="关联图谱目录", exact=True).click()
-            directory = page.get_by_role("region", name="关联图谱目录", exact=True)
-            row = directory.get_by_role("button", name="查看收费项目图谱", exact=True)
             expect(graph.get_by_role("heading", name="填写名称及类别", exact=True)).to_be_visible()
             assert len(calls) == 1
             graph.get_by_role("button", name="AI 生成图谱", exact=True).click()
-            expect(dialog).to_contain_text(f"生成依据 {newer['release_no']} · 当前查看 {saved['release_no']}")
+            modes = dialog.get_by_role("group", name="图谱生成方式", exact=True)
+            expect(modes.get_by_role("button", name="新增场景", exact=True)).to_have_attribute("aria-pressed", "true")
+            expect(dialog).to_contain_text(f"生成依据 {saved['release_no']}")
+            expect(dialog.get_by_role("button", name="生成图谱预览", exact=True)).to_be_disabled()
+            dialog.get_by_role("textbox", name="要新增的业务场景").fill("核验新增结果")
             dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
-            expect(dialog.get_by_role("button", name="保存图谱", exact=True)).to_be_enabled()
-            dialog.get_by_role("button", name="保存图谱", exact=True).click()
+            expect(dialog.get_by_text("保留原有 2 个场景 · 新增 1 个场景", exact=False)).to_be_visible()
+            expect(dialog.get_by_role("region", name="业务流程节点画布", exact=True)).to_be_visible()
+            expect(dialog.get_by_role("button", name="核验新增结果 · 新增", exact=True)).to_have_attribute("aria-pressed", "true")
+            modes.get_by_role("button", name="替换整张图谱", exact=True).click()
+            expect(dialog.get_by_role("button", name="保存新增场景", exact=True)).to_have_count(0)
+            expect(dialog).to_contain_text(f"生成依据 {newer['release_no']} · 当前查看 {saved['release_no']}")
+            modes.get_by_role("button", name="新增场景", exact=True).click()
+            dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
+            dialog.get_by_role("button", name="保存新增场景", exact=True).click()
             expect(dialog).to_have_count(0)
-            expect(graph.get_by_text(newer["release_no"], exact=True)).to_be_visible()
-            graph.get_by_role("button", name="返回图谱目录", exact=True).click()
-            assert f"analysis={aid}" in page.url and "view=business-graphs" in page.url
-            row.click()
+            expect(graph.get_by_role("button", name="核验新增结果", exact=True)).to_have_attribute("aria-pressed", "true")
+            expect(graph.get_by_role("button", name="新增收费项目", exact=True)).to_be_visible()
+            expect(graph.get_by_role("button", name="回查收费项目", exact=True)).to_be_visible()
             page.reload()
-            expect(graph.get_by_text(newer["release_no"], exact=True)).to_be_visible()
+            expect(graph.get_by_role("button", name="核验新增结果", exact=True)).to_have_attribute("aria-pressed", "true")
+            graph.get_by_role("button", name="AI 生成图谱", exact=True).click()
+            dialog.get_by_role("button", name="替换整张图谱", exact=True).click()
+            expect(dialog).to_contain_text(f"生成依据 {saved['release_no']}")
+            dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
+            replace = dialog.get_by_role("button", name="替换图谱", exact=True)
+            expect(replace).to_be_disabled()
+            dialog.get_by_role("checkbox", name="确认替换此版本的已有图谱").check()
+            expect(replace).to_be_enabled()
+            replace.click()
+            expect(dialog).to_have_count(0)
+            expect(graph.get_by_text(saved["release_no"], exact=True)).to_be_visible()
+            expect(graph.get_by_role("button", name="核验新增结果", exact=True)).to_have_count(0)
             expect(graph.get_by_role("heading", name="填写名称及类别", exact=True)).to_be_visible()
-            assert len(calls) == 2
+            assert len(calls) == 4
         finally:
             release_first_request.set()
             browser.close()

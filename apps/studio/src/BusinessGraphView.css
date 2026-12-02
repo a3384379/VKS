@@ -274,6 +274,10 @@
   margin-top: 14px;
 }
 
+.business-graph-generation-modes {
+  margin: 0 0 12px;
+}
+
 .business-graph-generation-scenarios button[aria-pressed="true"] {
   background: var(--graph-selected);
   border-color: var(--graph-accent);

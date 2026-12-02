@@ -797,6 +797,70 @@ def test_generation_preview_then_replaces_compare_and_swap(pilot, monkeypatch):
     ]
 
 
+
+def test_generation_appends_to_the_exact_saved_graph_without_replacing_its_scenes(pilot, monkeypatch):
+    headers = configure_graph_model(pilot)
+    web, scope = pilot["web"], pilot["scope"]
+    graph = f"{pilot['prefix']}/example"
+    endpoint = f"{graph}/generation"
+    original = web.get(graph, params=scope).json()["data"]
+    original_scene = web.get(f"{graph}/scenarios/normal", params=scope).json()["data"]
+    calls = []
+
+    def model(_config, body):
+        content = json.loads(body["input"][1]["content"])
+        assert "仅输出生成方向要求新增的业务场景" in body["input"][0]["content"]
+        assert set(content) == {"menu_label", "instruction", "sources"}
+        response = graph_model_response(body)
+        output = response["output"][0]["content"][0]
+        draft = json.loads(output["text"])
+        # Exercise collisions in both the scene and step namespaces.
+        draft["scenarios"][0]["key"] = "normal"
+        if content["instruction"] == "duplicate":
+            draft["scenarios"][0]["label"] = " ＳＣＥＮＥ normal "
+        output["text"] = json.dumps(draft)
+        calls.append(content["instruction"])
+        return response
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    append = {**scope, "operation": "append", "instruction": "Add a scene"}
+    assert web.post(endpoint, json={**append, "instruction": " "}, headers=headers).status_code == 422
+    assert web.post(endpoint, json={"analysis_set_id": pilot["aid"], "operation": "append", "instruction": "new"},
+                    headers=headers).status_code == 422
+    assert not calls
+    preview_response = web.post(endpoint, json=append, headers=headers)
+    assert preview_response.is_success, preview_response.text
+    stale_response = web.post(endpoint, json=append, headers=headers)
+    assert stale_response.is_success
+    duplicate = web.post(endpoint, json={**append, "instruction": "duplicate"}, headers=headers)
+    assert duplicate.status_code == 409
+    assert "同名场景" in duplicate.json()["error"]["message"]
+    assert calls == ["Add a scene", "Add a scene", "duplicate"]
+    preview = preview_response.json()["data"]
+    assert preview["release_id"] == scope["release_id"]
+    assert preview["scenarios"][:2] == [
+        {**scene, "main_path": path} for scene, path in zip(
+            original["scenarios"], [["step start", "step secret_step", "step after"], ["step start", "step wait"]],
+            strict=True,
+        )
+    ]
+    new_scene_key, = preview["added_scenario_keys"]
+    assert new_scene_key != "normal"
+    assert preview["detail"][-1]["steps"][0]["key"] != "start"
+    assert web.get(graph, params=scope).json()["data"] == original
+
+    confirm = {"release_id": scope["release_id"], "preview_id": preview["preview_id"]}
+    saved = web.post(f"{endpoint}/confirm", json=confirm, headers=headers)
+    assert saved.is_success, saved.text
+    assert web.post(f"{endpoint}/confirm", json=confirm, headers=headers).json()["data"] == saved.json()["data"]
+    assert web.post(f"{endpoint}/confirm", json={**confirm, "preview_id": stale_response.json()["data"]["preview_id"]},
+                    headers=headers).status_code == 412
+    result = web.get(graph, params=scope).json()["data"]
+    assert result["default_scenario_key"] == "normal"
+    assert result["scenarios"] == [*original["scenarios"], {"key": new_scene_key, "label": "Generated preview"}]
+    assert web.get(f"{graph}/scenarios/normal", params=scope).json()["data"] == original_scene
+
+
 @pytest.mark.parametrize("insufficient", [True, False])
 def test_generation_rejects_insufficient_or_unverified_evidence(pilot, monkeypatch, insufficient):
     headers = configure_graph_model(pilot)

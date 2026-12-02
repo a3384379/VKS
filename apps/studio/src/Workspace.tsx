@@ -3128,13 +3128,14 @@ export default function Workspace({
   }
   function openSavedBusinessGraph(saved: SavedGraph, menu: GraphMenu) {
     if (!isCurrent(generation)) return;
+    const notice = saved.scenario_key ? `已向 ${saved.release_no} 新增场景` : `图谱已保存到 ${saved.release_no}`;
     setGraphCatalogRevision((revision) => revision + 1);
     const destination = {
       view: "business-graph", graph: saved.graph_key, release: saved.release_id, analysis: "",
-      scenario: "", panel: "", step: "", edge: "", page_ref: "", binding: "",
+      scenario: saved.scenario_key || "", panel: "", step: "", edge: "", page_ref: "", binding: "",
     };
     if (graphDirectoryOrigin && replaceDirectoryGraph(destination)) {
-      setNotice(`图谱已保存到 ${saved.release_no}`);
+      setNotice(notice);
       return;
     }
     if (route.analysis || (graphOrigin && saved.release_id !== route.release)) {
@@ -3146,7 +3147,7 @@ export default function Workspace({
     } else {
       navigate(destination, true);
     }
-    setNotice(`图谱已保存到 ${saved.release_no}`);
+    setNotice(notice);
   }
   const assistantPage =
     currentView === "prototype" || currentView === "documents";

@@ -9161,6 +9161,21 @@
           "has_existing_graph": {
             "type": "boolean",
             "title": "Has Existing Graph"
+          },
+          "added_scenario_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Added Scenario Keys"
           }
         },
         "additionalProperties": false,
@@ -9209,6 +9224,15 @@
             "maxLength": 2000,
             "title": "Instruction",
             "default": ""
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "replace",
+              "append"
+            ],
+            "title": "Operation",
+            "default": "replace"
           }
         },
         "additionalProperties": false,

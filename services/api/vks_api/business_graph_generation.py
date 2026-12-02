@@ -17,7 +17,9 @@ from sqlalchemy import select, text
 from packages.private_files import write_private_file
 
 from . import ai_gateway
+from .business_graph_append import append_inputs, append_scenarios
 from .business_graph_contracts import (
+    MAX_GRAPH_SCENARIOS,
     MAX_SCENE_STEPS,
     BusinessGraphInput,
     GraphDataObjectInput,
@@ -107,6 +109,7 @@ class GraphGenerationScope(GraphRecord):
 
 class GraphGenerationRequest(GraphGenerationScope):
     instruction: str = Field(default="", max_length=2000)
+    operation: Literal["replace", "append"] = "replace"
 
 
 class GraphGenerationConfirm(GraphGenerationScope):
@@ -138,6 +141,7 @@ class GraphGenerationPreview(GraphRecord):
     step_count: int
     gaps: list[GraphGap]
     has_existing_graph: bool
+    added_scenario_keys: list[GraphKey] | None = None
 
 
 class GraphGenerationSaved(GraphRecord):
@@ -189,6 +193,7 @@ class StoredGraphProposal(GraphRecord):
     input_fingerprint: GraphDigest
     existing_version: GraphDigest
     origin: Literal["generated", "authored"] = "generated"
+    added_scenario_keys: list[GraphKey] | None = None
 
 
 class ActiveGraphRevisions(GraphRecord):
@@ -291,9 +296,13 @@ def source_passages(source_key, content):
     return passages
 
 
-def model_body(config, label, instruction, sources, draft_schema):
+def model_body(config, label, instruction, sources, draft_schema, *, append=False):
+    rules = MODEL_INSTRUCTIONS
+    if append:
+        rules += "仅输出生成方向要求新增的业务场景。工作台会保留原有场景，模型无需重写已有图谱。"
+
     messages = [
-        {"role": "system", "content": MODEL_INSTRUCTIONS},
+        {"role": "system", "content": rules},
         {"role": "user", "content": json.dumps({
             "menu_label": label, "instruction": instruction, "sources": sources,
         }, ensure_ascii=False)},
@@ -562,13 +571,34 @@ class GraphGenerator:
                 reason=None if configured else "请在 AI 设置中启用文档关联使用的模型与资料范围",
             )
 
+    def _append_base(self, s, actor, pid, key, target):
+        from .business_graph_authoring import GraphAuthoring
+
+        if not target.has_existing_graph:
+            raise DomainError("VKS_STATE_CONFLICT", "请先打开含有业务场景的已保存图谱", 409)
+        loaded = self.graphs._load(s, actor, pid, target.release.id, key, include_impacts=True)
+        if loaded is None:
+            raise DomainError("VKS_FORBIDDEN", "当前图谱无法完整读取", 403)
+        base = loaded[4].graph
+        if len(base.scenarios) >= MAX_GRAPH_SCENARIOS:
+            raise DomainError("VKS_LIMIT_EXCEEDED", "此图谱的业务场景数量已达上限", 413)
+        GraphAuthoring(self.graphs)._validate_links(s, actor, pid, target, base, existing=True)
+        active = load_generated_graph(self.graphs.directory, pid, target.release, key)
+        return base, active.inputs if active else base.evidence
+
     def generate(self, actor, pid, key, form):
         started = time.monotonic()
+        if form.operation == "append" and not form.release_id:
+            raise DomainError("VKS_INVALID_INPUT", "请先打开要新增场景的已保存版本", 422)
         with self.graphs.reading.db() as s:
             target = self._read(s, actor, pid, key, form)
+            direction = form.instruction.strip()
+            if form.operation == "append":
+                if not direction:
+                    raise DomainError("VKS_INVALID_INPUT", "请填写要新增的业务场景或流程", 422)
+                self._append_base(s, actor, pid, key, target)
             query, config, chapters, corpus, fingerprint, supplements = self._prepare(s, actor, pid, key, target)
             config["max_output_tokens"] = min(config["max_output_tokens"], 16000)
-            direction = form.instruction.strip()
             source_limit, excerpt_limit = (10, 1500) if direction else (18, 2200)
             context = query.context.model_copy(update={"section_title": direction[:160]})
             contextual = self.assistant._index(corpus, chapters).search(
@@ -596,7 +626,10 @@ class GraphGenerator:
                 }
                 if supplement := supplements.get(row["revision_id"]):
                     source["supplement"] = supplement
-                trial = model_body(config, target.menu.label, form.instruction, [*sources, source], draft_schema)
+                trial = model_body(
+                    config, target.menu.label, form.instruction, [*sources, source], draft_schema,
+                    append=form.operation == "append",
+                )
                 tokens = request_input_tokens(trial)
                 if tokens > config["max_input_tokens"]:
                     continue
@@ -647,13 +680,20 @@ class GraphGenerator:
                     error.details.get("reason", error.code), error.details.get("diagnosis", ""), model_ms, elapsed_ms,
                 )
                 raise
-            proposal = StoredGraphProposal(
-                preview_id=uuid4(), created_by=actor.id, analysis_set_id=form.analysis_set_id, graph=graph,
-                input_fingerprint=fingerprint, inputs=inputs, existing_version=target.existing_version,
-            )
             with self._write_session(pid) as s:
                 fresh = self._read(s, actor, pid, key, form)
                 self._verify_current(s, actor, pid, key, fresh, fingerprint, target.existing_version)
+                preview_id = uuid4()
+                added_keys = None
+                if form.operation == "append":
+                    base, existing_inputs = self._append_base(s, actor, pid, key, fresh)
+                    graph, added_keys = append_scenarios(base, graph, preview_id)
+                    inputs = append_inputs(existing_inputs, inputs)
+                proposal = StoredGraphProposal(
+                    preview_id=preview_id, created_by=actor.id, analysis_set_id=form.analysis_set_id, graph=graph,
+                    input_fingerprint=fingerprint, inputs=inputs, existing_version=target.existing_version,
+                    added_scenario_keys=added_keys,
+                )
                 result = self._project(s, actor, pid, fresh, proposal)
                 self._save_file(self._preview_path(proposal.preview_id), proposal, create_only=True)
             self.assistant.ai.settle(usage_id, config, input_tokens, output_tokens, "succeeded")
@@ -686,7 +726,10 @@ class GraphGenerator:
     def _save_file(path, proposal, *, create_only=False):
         from .business_graphs import MAX_GRAPH_BYTES
 
-        raw = proposal.model_dump_json().encode()
+        exclude = None
+        if isinstance(proposal, StoredGraphProposal) and proposal.added_scenario_keys is None:
+            exclude = {"added_scenario_keys"}
+        raw = proposal.model_dump_json(exclude=exclude).encode()
         if len(raw) > MAX_GRAPH_BYTES:
             raise DomainError("VKS_LIMIT_EXCEEDED", "图谱资料超过保存上限，请缩小范围后重试", 413)
         try:
@@ -715,6 +758,8 @@ class GraphGenerator:
             project_id=pid, release_id=release.id, manifest_sha256=release.manifest_sha256, revisions=revisions,
         )
         for proposal in proposals:
+            # Append metadata governs the preview confirmation only.
+            proposal = proposal.model_copy(update={"added_scenario_keys": None})
             path = graph_revision_path(directory, release.id, proposal.graph.graph_key, proposal.preview_id)
             if not path.exists():
                 self._save_file(path, proposal, create_only=True)
@@ -728,17 +773,25 @@ class GraphGenerator:
 
         graph = proposal.graph
         evidence = self.graphs._evidence(s, actor, pid, target.choices, graph.evidence)
-        if len(evidence) != len(graph.evidence):
+        if len(evidence) != len(graph.evidence) or (
+            proposal.added_scenario_keys
+            and len(self.graphs._evidence(s, actor, pid, target.choices, proposal.inputs)) != len(proposal.inputs)
+        ):
             raise DomainError("VKS_INVALID_EVIDENCE", "原文章节发生变化，请重新生成预览", 422)
         projection = BusinessGraphProjection(graph, evidence)
-        allowed_refs = {(row.package_key, row.page_ref) for row in target.prototype_refs}
-        details = [
-            projection.scenario(scene, lambda ref: ref if (ref.package_key, ref.page_ref) in allowed_refs else None)
-            for scene in projection.scenarios()
-        ]
+        if proposal.added_scenario_keys:
+            resolve, resolve_impact = self.graphs.reference_resolvers(
+                s, actor, pid, target.analysis, target.release, target.choices,
+            )
+        else:
+            allowed_refs = {(row.package_key, row.page_ref) for row in target.prototype_refs}
+            resolve = lambda ref: ref if (ref.package_key, ref.page_ref) in allowed_refs else None
+            resolve_impact = None
+        details = [projection.scenario(scene, resolve, resolve_impact) for scene in projection.scenarios()]
         return GraphGenerationPreview(
             preview_id=proposal.preview_id, release_id=target.release.id, release_no=target.release.release_no,
             title=graph.title, step_count=len(graph.steps), has_existing_graph=target.has_existing_graph,
+            added_scenario_keys=proposal.added_scenario_keys,
             scenarios=[
                 GraphPreviewScenario(
                     key=scene.key, label=scene.label,
@@ -773,7 +826,7 @@ class GraphGenerator:
             active = load_generated_graph(self.graphs.directory, pid, target.release, key)
             if active is None or active.preview_id != proposal.preview_id:
                 self._verify_current(s, actor, pid, key, target, proposal.input_fingerprint, proposal.existing_version)
-                if target.has_existing_graph and not form.replace_existing:
+                if target.has_existing_graph and not proposal.added_scenario_keys and not form.replace_existing:
                     raise DomainError("VKS_STATE_CONFLICT", "请确认采用新图谱替换当前展示内容", 409)
                 self._project(s, actor, pid, target, proposal)
                 self._publish(pid, target, [proposal])

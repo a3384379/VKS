@@ -816,6 +816,20 @@ export default function BusinessGraphView({
     requestKey,
   );
   const generation = generationRequest.phase === "ready" ? generationRequest.data : undefined;
+  const appendRelease = summary?.scenarios.length ? summary.release_id : undefined;
+  const generationOpen = generationGraph === graphPath;
+  const sameGenerationRelease = !!appendRelease && "release_id" in generationScope && generationScope.release_id === appendRelease;
+  const appendRequest = useGraphResource<GraphGenerationAvailability>(
+    appendRelease && (generationOpen || generation?.can_generate === false || generationRequest.phase === "failed")
+      && !sameGenerationRelease
+      ? `${generationEndpoint}?${new URLSearchParams({ release_id: appendRelease })}`
+      : "",
+    requestKey,
+  );
+  const appendStatus = !appendRelease ? undefined : sameGenerationRelease
+    ? generation
+    : appendRequest.phase === "ready" ? appendRequest.data : undefined;
+  const canGenerate = generation?.can_generate || appendStatus?.can_generate;
   const scenarioKey = route.scenario || summary?.default_scenario_key || "";
   const scenarioKnown = summary?.scenarios.some(
     (row) => row.key === scenarioKey,
@@ -967,7 +981,7 @@ export default function BusinessGraphView({
           </div>
           {summary && (
             <div className="business-graph-top-actions">
-              {generation?.can_generate && (
+              {canGenerate && (
                 <button type="button" className="primary" onClick={() => setGenerationGraph(graphPath)}>
                   <Sparkles size={15} aria-hidden="true" />
                   AI 生成图谱
@@ -1033,10 +1047,10 @@ export default function BusinessGraphView({
         {summary && !summary.scenarios.length && (
           <p role="status">该模块暂无可查看的图谱资料。</p>
         )}
-        {generation && !generation.can_generate && generation.reason && (
+        {generation && !canGenerate && generation.reason && (
           <p className="business-graph-generation-unavailable" role="status">{generation.reason}</p>
         )}
-        {generationRequest.phase === "failed" && (
+        {!canGenerate && generationRequest.phase === "failed" && (
           <p className="business-graph-generation-unavailable" role="status">
             无法读取图谱生成状态
             <button type="button" onClick={() => setRetry((value) => value + 1)}>重试</button>
@@ -1190,12 +1204,15 @@ export default function BusinessGraphView({
             ))}
           </aside>
         </div>
-        {generationGraph === graphPath && generation?.can_generate && summary && (
+        {generationOpen && summary && (
           <BusinessGraphGeneration
             route={route}
             endpoint={generationEndpoint}
             scope={generationScope}
             status={generation}
+            appendRelease={appendRelease}
+            appendStatus={appendStatus}
+            appendFailed={appendRequest.phase === "failed" || (sameGenerationRelease && generationRequest.phase === "failed")}
             readReleaseNo={summary.release_no}
             onClose={() => setGenerationGraph("")}
             onSaved={(saved) => {

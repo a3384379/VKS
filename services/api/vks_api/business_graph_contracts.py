@@ -16,6 +16,7 @@ TransitionKind = Literal["next", "conditional", "async", "check", "retry"]
 GraphSupplementStatus = Literal["待验证", "待补资料", "已核实"]
 GraphGapStatus = Literal["未补资料", "待验证", "待补资料", "已核实"]
 MAX_SCENE_STEPS = 40
+MAX_GRAPH_SCENARIOS = 12
 
 
 class GraphRecord(BaseModel):
@@ -312,7 +313,7 @@ class BusinessGraphInput(GraphRecord):
     evidence_keys: RequiredEvidence
     menu: GraphMenuInput
     modules: list[GraphModule] = Field(min_length=1, max_length=60)
-    scenarios: list[GraphScenarioInput] = Field(min_length=1, max_length=12)
+    scenarios: list[GraphScenarioInput] = Field(min_length=1, max_length=MAX_GRAPH_SCENARIOS)
     steps: list[GraphStep] = Field(min_length=1, max_length=120)
     transitions: list[GraphTransition] = Field(max_length=240)
     data_objects: list[GraphDataObjectInput] = Field(max_length=100)
