@@ -201,9 +201,11 @@ export function OriginalRuntime({
 }) {
   const iframe = useRef<HTMLIFrameElement>(null),
     eventRef = useRef(onEvent),
-    failureRef = useRef(onFailure);
+    failureRef = useRef(onFailure),
+    materialRef = useRef(prefetchedMaterial);
   eventRef.current = onEvent;
   failureRef.current = onFailure;
+  materialRef.current = prefetchedMaterial;
   const [identity] = useState(() => crypto.randomUUID());
   const [status, setStatus] = useState("正在读取原始资料…");
   const configuredPort = document.querySelector<HTMLMetaElement>(
@@ -235,9 +237,10 @@ export function OriginalRuntime({
       setStatus(message);
       failureRef.current?.(message);
     };
-    const bytes = prefetchedMaterial
-      ? prefetchedMaterial.load()
-      : verifiedMaterial(url, digest, controller.signal, opaquePrototype);
+    // Refreshing a document or binding may replace the prefetch cache.
+    // The mounted frame follows the authorized material's URL and digest.
+    const bytes = materialRef.current?.load()
+      ?? verifiedMaterial(url, digest, controller.signal, opaquePrototype);
     void bytes.catch(failed);
     const send = (type: string, payload: unknown = {}) => {
       const request = crypto.randomUUID();
@@ -385,7 +388,6 @@ export function OriginalRuntime({
     url,
     digest,
     kind,
-    prefetchedMaterial,
     previewOnly,
     storageScope.accountId,
     storageScope.projectId,
