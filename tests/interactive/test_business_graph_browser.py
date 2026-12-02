@@ -412,10 +412,12 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             generation_button = page.get_by_role("button", name="AI 生成图谱", exact=True)
             dialog = page.get_by_role("dialog", name="AI 图谱生成", exact=True)
             generation_button.click()
+            expect(dialog.get_by_role("button", name="新增场景", exact=True)).to_have_attribute("aria-pressed", "true")
+            dialog.get_by_role("button", name="替换整张图谱", exact=True).click()
             expect(dialog.get_by_text(
                 f"生成依据 {next_release['release_no']} · 当前查看 {published['release_no']}", exact=True,
             )).to_be_visible()
-            assert generation_reads[-1] == {"analysis_set_id": [aid]}
+            assert {"analysis_set_id": [aid]} in generation_reads
             direction = dialog.get_by_role("textbox", name="生成方向（可选）", exact=True)
             direction.fill("资料不足")
             dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
@@ -437,12 +439,13 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             assert not replacements
             expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
             generation_button.click()
+            dialog.get_by_role("button", name="替换整张图谱", exact=True).click()
             dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
             dialog.get_by_role("checkbox", name="确认替换此版本的已有图谱", exact=True).check()
             dialog.get_by_role("button", name="替换图谱", exact=True).click()
             expect(dialog).to_have_count(0)
             assert replacements == [{"analysis_set_id": aid, "preview_id": "preview-1", "replace_existing": True}]
-            assert generated[1] == {"analysis_set_id": aid, "instruction": "核对退款条件"}
+            assert generated[1] == {"analysis_set_id": aid, "instruction": "核对退款条件", "operation": "replace"}
             expect(pilot_module).to_contain_text(next_release["release_no"])
             scenarios = page.get_by_role("group", name="业务场景")
             other_scenario = scenarios.get_by_role("button", name="初始场景", exact=True)
@@ -788,9 +791,10 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             gap_dialog.get_by_role("button", name="关闭图谱资料缺口", exact=True).click()
             generation_button.click()
             assert generation_reads[-1] == {"release_id": [release_id]}
+            dialog.get_by_role("button", name="替换整张图谱", exact=True).click()
             dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
             expect(dialog.get_by_role("region", name="图谱预览", exact=True)).to_be_visible()
-            assert generated[-1] == {"release_id": release_id, "instruction": ""}
+            assert generated[-1] == {"release_id": release_id, "instruction": "", "operation": "replace"}
             dialog.get_by_role("button", name="关闭", exact=True).click()
             with page.expect_response(lambda response: "/gaps/overview?" in response.url) as saved_directory:
                 top_directory.click()
