@@ -168,7 +168,7 @@ def test_generation_prefers_linked_nested_chapters_from_the_selected_release(pil
         assert response.status_code == 200, response.text
     assert not any("supplement" in item for item in seen[0])
     assert seen[1][0]["section_title"] == "可用于图谱的结论"
-    assert "人工记录，保留待验证。" in seen[1][0]["excerpt"]
+    assert any("人工记录，保留待验证。" in item["text"] for item in seen[1][0]["passages"])
     assert seen[1][0]["supplement"] == {"gap": "缺口 01 · 收费结果何时回写", "status": "待验证"}
     assert any("Public sample" in item["section_title"] for item in seen[1])
     with pilot["service"].db() as s:
@@ -176,7 +176,10 @@ def test_generation_prefers_linked_nested_chapters_from_the_selected_release(pil
         s.get(Artifact, revision.artifact_id).sensitivity = "confidential"
     response = web.post(endpoint, headers=headers, json={"release_id": source["id"]})
     assert response.status_code == 200, response.text
-    assert not any("supplement" in item or "人工记录" in item["excerpt"] for item in seen[2])
+    assert not any(
+        "supplement" in item or any("人工记录" in passage["text"] for passage in item["passages"])
+        for item in seen[2]
+    )
 
 
 def test_effective_status_updates_in_scenario_and_overview_with_reader_permissions(pilot):

@@ -690,26 +690,24 @@ def test_no_cross_project_or_release_fallback_and_secure_file(pilot, monkeypatch
     assert result.graph_key == "example"
 
 
-def graph_model_response(body, *, invalid_quote=False, insufficient=False):
+def graph_model_response(body, *, invalid_passage=False, insufficient=False):
     sources = json.loads(body["input"][1]["content"])["sources"]
     source = next((row for row in sources if "Public sample" in row["section_title"]), sources[0])
+    passage_key = "source-unknown" if invalid_passage else source["passages"][0]["key"]
     value = {
         "status": "ready", "reason": "", "default_scenario_key": "generated-main",
         "modules": [{"key": "module-menu", "label": "Do not trust a model menu title", "kind": "menu"}],
         "scenarios": [{
             "key": "generated-main", "label": "Generated preview", "applicability": "Visible chapter",
             "start_step": "start", "terminal_steps": ["start"], "main_path": ["start"],
-            "step_keys": ["start"], "transition_keys": [], "evidence_keys": [source["key"]],
+            "step_keys": ["start"], "transition_keys": [], "evidence_keys": [passage_key],
         }],
         "steps": [{
             "key": "start", "module_key": "module-menu", "label": "Read the public sample",
-            "action": "Consult the sample chapter", "evidence_keys": [source["key"]],
+            "action": "Consult the sample chapter", "evidence_keys": [passage_key],
         }],
         "transitions": [], "data_objects": [], "effects": [], "gaps": [],
-        "evidence": [{
-            "key": source["key"], "claim": "The example chapter supports this step.",
-            "quote": "An ungrounded model quote" if invalid_quote else source["excerpt"][:25],
-        }],
+        "evidence": [{"key": passage_key, "claim": "The example chapter supports this step."}],
     }
     if insufficient:
         value.update(status="insufficient", reason="Insufficient evidence", default_scenario_key=None)
@@ -756,6 +754,13 @@ def test_generation_preview_then_replaces_compare_and_swap(pilot, monkeypatch):
         content = json.loads(body["input"][1]["content"])
         assert content["menu_label"] == pilot["menu"]["label"]
         assert all("Private sample" not in row["section_title"] for row in content["sources"])
+        schema = body["text"]["format"]["schema"]
+        keys = [passage["key"] for row in content["sources"] for passage in row["passages"]]
+        assert schema["$defs"]["EvidencePassageKey"]["enum"] == keys
+        assert set(schema["$defs"]["ModelGraphEvidence"]["properties"]) == {"key", "claim"}
+        assert schema["$defs"]["GraphStep"]["properties"]["evidence_keys"]["items"] == {
+            "$ref": "#/$defs/EvidencePassageKey",
+        }
         return graph_model_response(body)
 
     monkeypatch.setattr(ai_gateway, "request_model", model)
@@ -768,6 +773,9 @@ def test_generation_preview_then_replaces_compare_and_swap(pilot, monkeypatch):
     assert preview["has_existing_graph"]
     assert preview["scenarios"][0]["main_path"] == ["Read the public sample"]
     assert preview["detail"][0]["modules"][0]["prototype_refs"] == [pilot["menu"]]
+    evidence = preview["detail"][0]["evidence"][0]
+    assert evidence["document_revision_id"] == pilot["raw"]["evidence"][0]["document_revision_id"]
+    assert evidence["section_revision_id"] == pilot["raw"]["evidence"][0]["section_revision_id"]
     graph_endpoint = f"{pilot['prefix']}/example"
     assert web.get(graph_endpoint, params=scope).json()["data"]["title"] == pilot["raw"]["title"]
     draft_confirm = {**scope, "preview_id": preview["preview_id"]}
@@ -795,10 +803,12 @@ def test_generation_rejects_insufficient_or_unverified_evidence(pilot, monkeypat
     original = pilot["path"].read_bytes()
     monkeypatch.setattr(
         ai_gateway, "request_model",
-        lambda _config, body: graph_model_response(body, insufficient=insufficient, invalid_quote=not insufficient),
+        lambda _config, body: graph_model_response(body, insufficient=insufficient, invalid_passage=not insufficient),
     )
     reply = pilot["web"].post(endpoint, json=pilot["scope"], headers=headers)
     assert reply.status_code == 422 and reply.json()["error"]["code"] == "VKS_INVALID_EVIDENCE"
+    if not insufficient:
+        assert reply.json()["error"]["details"]["reason"] == "unknown_passage"
     assert pilot["path"].read_bytes() == original
     assert not (pilot["path"].parent / "generated").exists()
     with pilot["service"].db() as s:

@@ -6,11 +6,34 @@ import pytest
 from sqlalchemy import select
 from vks_api import ai_gateway
 from vks_api.ai_gateway import ModelUsage
+from vks_api.business_graph_generation import PASSAGE_SIZE, model_body, model_schema, source_passages
 
 from tests.interactive import test_business_graphs as graph_fixtures
 
 materials = graph_fixtures.materials
 pilot = graph_fixtures.pilot
+
+
+@pytest.mark.parametrize("protocol", ["responses", "chat_completions"])
+def test_model_citation_options_are_bounded_to_passages_of_this_request(protocol):
+    original = ("2026 年新增月卡，生效日期晚于当前日期。\n" * 32) + "办理月卡须核对车牌。"
+    passages = source_passages("source-2", original)
+    assert len(passages) > 1
+    assert "".join(row["text"] for row in passages).replace("\n", "") == original.replace("\n", "")
+    assert all(8 <= len(row["text"]) <= PASSAGE_SIZE and row["text"] in original for row in passages)
+    assert not source_passages("source-3", " \n ")
+    source = {"document_title": "月卡", "section_title": "开通", "passages": passages}
+    config = {"model_id": "example", "protocol": protocol, "max_output_tokens": 800}
+    draft_schema = model_schema()
+    body = model_body(config, "账单中心", "月卡开通", [source], draft_schema)
+    format_ = body["text"]["format"] if protocol == "responses" else body["response_format"]["json_schema"]
+    schema = format_["schema"]
+    assert schema["$defs"]["EvidencePassageKey"]["enum"] == [row["key"] for row in passages]
+    assert all(
+        definition["properties"]["evidence_keys"]["items"] == {"$ref": "#/$defs/EvidencePassageKey"}
+        for definition in schema["$defs"].values() if "evidence_keys" in definition.get("properties", {})
+    )
+    assert "EvidencePassageKey" not in draft_schema["$defs"]
 
 
 @pytest.mark.parametrize(

@@ -80,17 +80,17 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
         assert body["model"] == ("codex-example" if codex else "example")
         request = json.loads(body["input"][1]["content"])
         assert request["menu_label"] == "收费项目"
-        source = next(row for row in request["sources"] if "选择计费类别" in row["excerpt"])
+        passage = next(
+            fragment for row in request["sources"] for fragment in row["passages"]
+            if "选择计费类别" in fragment["text"]
+        )
         if not calls:
             assert release_first_request.wait(timeout=12), "Studio never released the first model response"
-        calls.append(source["key"])
-        evidence = [source["key"]]
+        calls.append(passage["key"])
+        evidence = [passage["key"]]
         answer = {
             "status": "ready", "reason": "", "default_scenario_key": "create-item",
-            "evidence": [{
-                "key": source["key"], "claim": "填写项目名称并选择计费类别",
-                "quote": "填写收费项目名称并选择计费类别",
-            }],
+            "evidence": [{"key": passage["key"], "claim": "填写项目名称并选择计费类别"}],
             "modules": [{"key": "module-menu", "label": "收费项目", "kind": "menu"}],
             "scenarios": [{
                 "key": "create-item", "label": "新增收费项目", "applicability": "录入收费项目定义",
