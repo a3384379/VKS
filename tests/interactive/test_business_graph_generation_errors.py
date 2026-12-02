@@ -67,7 +67,11 @@ def test_generation_reports_invalid_provider_output(pilot, monkeypatch, reason, 
             graph.pop("steps")
             output["text"] = json.dumps(graph)
         elif reason == "graph_structure":
-            graph["default_scenario_key"] = "missing-scenario"
+            graph["scenarios"][0]["path"] = [{
+                "key": "advance", "to_step": "undefined-step", "kind": "next",
+                "condition": "Ready to proceed", "outcome": "Next",
+                "evidence_keys": graph["steps"][0]["evidence_keys"],
+            }]
             output["text"] = json.dumps(graph)
         return response
 
@@ -78,6 +82,8 @@ def test_generation_reports_invalid_provider_output(pilot, monkeypatch, reason, 
     assert error["code"] == "VKS_INVALID_INPUT"
     assert error["details"]["reason"] == reason
     assert message in error["message"]
+    if reason == "graph_structure":
+        assert error["details"]["diagnosis"] == "主流程引用了未定义的步骤"
     assert "private malformed output" not in response.text
     assert call_count == 1
     assert pilot["path"].read_bytes() == original

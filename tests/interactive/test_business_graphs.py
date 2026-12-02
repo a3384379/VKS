@@ -695,23 +695,21 @@ def graph_model_response(body, *, invalid_passage=False, insufficient=False):
     source = next((row for row in sources if "Public sample" in row["section_title"]), sources[0])
     passage_key = "source-unknown" if invalid_passage else source["passages"][0]["key"]
     value = {
-        "status": "ready", "reason": "", "default_scenario_key": "generated-main",
+        "status": "ready",
         "modules": [{"key": "module-menu", "label": "Do not trust a model menu title", "kind": "menu"}],
         "scenarios": [{
             "key": "generated-main", "label": "Generated preview", "applicability": "Visible chapter",
-            "start_step": "start", "terminal_steps": ["start"], "main_path": ["start"],
-            "step_keys": ["start"], "transition_keys": [], "evidence_keys": [passage_key],
+            "start_step": "start", "path": [], "branches": [],
         }],
         "steps": [{
             "key": "start", "module_key": "module-menu", "label": "Read the public sample",
             "action": "Consult the sample chapter", "evidence_keys": [passage_key],
         }],
-        "transitions": [], "data_objects": [], "effects": [], "gaps": [],
-        "evidence": [{"key": passage_key, "claim": "The example chapter supports this step."}],
+        "data_objects": [], "effects": [], "gaps": [],
     }
     if insufficient:
-        value.update(status="insufficient", reason="Insufficient evidence", default_scenario_key=None)
-        for key in ("modules", "scenarios", "steps", "evidence"):
+        value.update(status="insufficient")
+        for key in ("modules", "scenarios", "steps"):
             value[key] = []
     return {
         "status": "completed", "usage": {"input_tokens": 100, "output_tokens": 200},
@@ -757,7 +755,10 @@ def test_generation_preview_then_replaces_compare_and_swap(pilot, monkeypatch):
         schema = body["text"]["format"]["schema"]
         keys = [passage["key"] for row in content["sources"] for passage in row["passages"]]
         assert schema["$defs"]["EvidencePassageKey"]["enum"] == keys
-        assert set(schema["$defs"]["ModelGraphEvidence"]["properties"]) == {"key", "claim"}
+        assert "evidence" not in schema["properties"]
+        assert set(schema["$defs"]["ModelGraphScenario"]["properties"]) == {
+            "key", "label", "applicability", "start_step", "path", "branches",
+        }
         assert schema["$defs"]["GraphStep"]["properties"]["evidence_keys"]["items"] == {
             "$ref": "#/$defs/EvidencePassageKey",
         }
@@ -852,6 +853,57 @@ def test_generation_checks_policy_on_save_and_all_sent_sources_on_read(pilot, mo
     assert restricted["title"] == pilot["raw"]["title"]
     overview = project_get(pilot, "gaps/overview", actor="limited").json()["data"]
     assert overview["modules"][0]["scenarios"] == [{"key": "normal", "label": "scene normal"}]
+
+
+def test_generation_compiles_main_path_branch_retry_and_original_passage(pilot, monkeypatch):
+    headers = configure_graph_model(pilot)
+    endpoint = f"{pilot['prefix']}/example/generation"
+    selected_passage = []
+
+    def model(_config, body):
+        response = graph_model_response(body)
+        output = response["output"][0]["content"][0]
+        graph = json.loads(output["text"])
+        first = graph["steps"][0]
+        evidence = first["evidence_keys"]
+        sources = json.loads(body["input"][1]["content"])["sources"]
+        selected_passage.append(next(
+            passage["text"] for source in sources for passage in source["passages"]
+            if passage["key"] == evidence[0]
+        ))
+        graph["steps"].extend(
+            {**first, "key": key, "label": label}
+            for key, label in (("verify-card", "核对月卡"), ("complete", "完成办理"), ("wait", "等待确认"))
+        )
+        verified = {"condition": "已核对", "outcome": "继续", "evidence_keys": evidence}
+        graph["scenarios"][0].update(
+            path=[
+                {**verified, "key": "enter-verify", "kind": "next", "to_step": "verify-card"},
+                {**verified, "key": "enter-complete", "kind": "async", "to_step": "complete"},
+            ],
+            branches=[
+                {**verified, "key": "to-wait", "kind": "conditional", "from_step": "verify-card", "to_step": "wait"},
+                {**verified, "key": "try-again", "kind": "retry", "from_step": "wait", "to_step": "verify-card"},
+            ],
+        )
+        output["text"] = json.dumps(graph)
+        return response
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    response = pilot["web"].post(
+        endpoint, json={**pilot["scope"], "instruction": "只梳理月卡开通"}, headers=headers,
+    )
+    assert response.status_code == 200, response.json()
+    scene = response.json()["data"]["detail"][0]
+    assert scene["main_path"] == ["start", "verify-card", "complete"]
+    assert scene["terminal_steps"] == ["complete", "wait"]
+    assert [(edge["from_step"], edge["to_step"], edge["kind"]) for edge in scene["transitions"]] == [
+        ("start", "verify-card", "next"),
+        ("verify-card", "complete", "async"),
+        ("verify-card", "wait", "conditional"),
+        ("wait", "verify-card", "retry"),
+    ]
+    assert [ref["claim"] for ref in scene["evidence"]] == selected_passage
 
 
 def test_registered_menu_maps_current_prototype_to_saved_reference(pilot, monkeypatch):

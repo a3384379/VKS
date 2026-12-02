@@ -89,20 +89,17 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
         calls.append(passage["key"])
         evidence = [passage["key"]]
         answer = {
-            "status": "ready", "reason": "", "default_scenario_key": "create-item",
-            "evidence": [{"key": passage["key"], "claim": "填写项目名称并选择计费类别"}],
+            "status": "ready",
             "modules": [{"key": "module-menu", "label": "收费项目", "kind": "menu"}],
             "scenarios": [{
                 "key": "create-item", "label": "新增收费项目", "applicability": "录入收费项目定义",
-                "start_step": "enter-item", "terminal_steps": ["enter-item"],
-                "main_path": ["enter-item"], "step_keys": ["enter-item"],
-                "transition_keys": [], "evidence_keys": evidence,
+                "start_step": "enter-item", "path": [], "branches": [],
             }],
             "steps": [{
                 "key": "enter-item", "module_key": "module-menu", "label": "填写名称及类别",
                 "action": "录入收费项目名称并选择计费类别", "evidence_keys": evidence,
             }],
-            "transitions": [], "data_objects": [], "effects": [],
+            "data_objects": [], "effects": [],
             "gaps": [{
                 "target_key": "enter-item", "question": "收费项目怎样生效？",
                 "missing_evidence": "该资料只说明录入字段，待补生效规则。", "evidence_keys": evidence,
