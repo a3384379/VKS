@@ -413,7 +413,7 @@ async def test_library_analysis_mcp_uses_app_visibility_and_fixed_file(tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_codex_can_read_only_eligible_chapters_without_a_subscription(tmp_path):
+async def test_codex_reads_the_selected_export_without_a_subscription(tmp_path):
     from mcp.shared.memory import create_connected_server_and_client_session
     from vks_connect import library_mcp as mcp
 
@@ -425,29 +425,23 @@ async def test_codex_can_read_only_eligible_chapters_without_a_subscription(tmp_
     library = store.select(source)
     async with create_connected_server_and_client_session(mcp.create_library_server(store, "test")) as client:
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-        assert {name for name, tool in tools.items() if "model" in tool.meta["ui"]["visibility"]} == {
-            mcp.CONTEXT, mcp.SEARCH, mcp.SECTION,
-        }
+        model_tools = {name for name, tool in tools.items() if "model" in tool.meta["ui"]["visibility"]}
+        assert model_tools == {mcp.CONTEXT, mcp.SEARCH, mcp.SECTION, mcp.BINDINGS, mcp.REFERENCES, mcp.CHECK_REFERENCES}
+        assert all(tools[name].annotations.readOnlyHint for name in model_tools)
         context = (await client.call_tool(mcp.CONTEXT, {})).structuredContent["data"]
-        assert context["section_count"] == 1 and context["can_analyze"]
-        assert "binding_count" not in context
+        assert context["section_count"] == 2 and context["can_analyze"]
+        assert context["binding_count"] == 1
         scope = {"library_ref": library.ref}
         results = await client.call_tool(mcp.SEARCH, {**scope, "query": "收费标准"})
-        assert [row["section_id"] for row in results.structuredContent["data"]] == ["formula"]
-        assert "内部说明" not in results.content[0].text
-        assert "binding_count" not in results.structuredContent["data"][0]
+        assert {row["section_id"] for row in results.structuredContent["data"]} == {"formula", "other"}
         page = await client.call_tool(mcp.SECTION, {**scope, "section_id": "formula"})
         assert page.structuredContent["data"]["file_url"] == source.as_uri() + "#section=formula"
-        assert "binding_count" not in page.structuredContent["data"]
+        assert page.structuredContent["data"]["binding_count"] == 1
 
-        blocked = await client.call_tool(mcp.SECTION, {**scope, "section_id": "other"})
-        assert blocked.isError and blocked.structuredContent["error"]["code"] == "VKS_LIBRARY_ANALYSIS_SECTION_UNAVAILABLE"
-        private = await client.call_tool(mcp.LOCAL_SECTION, {**scope, "section_id": "other"})
-        assert "内部说明禁止发送" in private.structuredContent["data"]["content"]
         legacy = {"library_ref": store.select(old).ref}
         swapped = await client.call_tool(mcp.SEARCH, {**scope, "query": "收费标准"})
         assert swapped.isError and swapped.structuredContent["error"]["code"] == "VKS_LIBRARY_CHANGED"
-        unsupported = await client.call_tool(mcp.SEARCH, {**legacy, "query": "收费标准"})
-        assert unsupported.isError and unsupported.structuredContent["error"]["code"] == "VKS_LIBRARY_ANALYSIS_UNAVAILABLE"
-        local = await client.call_tool(mcp.LOCAL_SEARCH, {**legacy, "query": "收费标准"})
+        legacy_context = (await client.call_tool(mcp.CONTEXT, {})).structuredContent["data"]
+        assert not legacy_context["can_analyze"]
+        local = await client.call_tool(mcp.SEARCH, {**legacy, "query": "收费标准"})
         assert {row["section_id"] for row in local.structuredContent["data"]} == {"formula", "other"}

@@ -178,6 +178,7 @@ def test_report_layout_and_day_month_switch_use_the_real_endpoint(materials, tmp
             expect(report.locator(".token-report-metrics dd")).to_have_text(["1,474", "400", "1,000", "45"])
             expect(report.get_by_role("status")).to_have_text("其他 29")
             manager_panel = page.get_by_role("region", name="关联管理", exact=True)
+            expect(manager_panel.locator(".binding-table-wrap").get_by_text("新增收费项说明", exact=True)).to_be_visible()
             manager_box = manager_panel.bounding_box()
             batch = page.get_by_role("region", name="AI 预关联", exact=True)
             task_box, report_box = batch.bounding_box(), report.bounding_box()
@@ -208,7 +209,10 @@ def test_report_layout_and_day_month_switch_use_the_real_endpoint(materials, tmp
             expect(report.locator(".token-report-metrics dd")).to_have_text(["445", "400", "0", "45"])
             expect(report.get_by_role("status")).to_be_empty()
             assert layout() == desktop_layout
-            assert manager_panel.bounding_box() == manager_box
+            after_report = manager_panel.bounding_box()
+            assert [after_report[dimension] for dimension in ("x", "y", "width")] == [
+                manager_box[dimension] for dimension in ("x", "y", "width")
+            ]
             field_boxes = manager_panel.locator(".binding-filter-fields > *").evaluate_all(
                 "fields=>fields.map(field=>Math.round(field.getBoundingClientRect().top))"
             )

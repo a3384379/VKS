@@ -118,7 +118,7 @@ def test_studio_previews_document_and_attachment_links_and_restores_reading_posi
         assert availability.value.json()["data"]["paths"] == ["preview.java"]
         header = page.locator(".contextbar")
         overview = header.get_by_role("button", name="总览", exact=True)
-        go_back = header.get_by_role("button", name="返回上一步", exact=True)
+        go_back = header.get_by_role("button", name="返回引用", exact=True)
         reader = page.locator(".document-reader")
         expect(overview).to_be_visible()
         source = reader.get_by_text("Billing source", exact=True)
@@ -141,19 +141,18 @@ def test_studio_previews_document_and_attachment_links_and_restores_reading_posi
 
         link = reader.get_by_role("link", name="Internal rule", exact=True)
         link.click()
-        preview = page.get_by_role("dialog", name="文档预览", exact=True)
+        preview = page.get_by_role("dialog", name="引用预览", exact=True)
         expect(preview.get_by_text("Exact linked rule.", exact=True)).to_be_in_viewport()
-        expect(preview.get_by_text("Opening context.", exact=True)).to_have_count(1)
-        expect(preview.get_by_text("Closing context.", exact=True)).to_have_count(1)
+        expect(preview.get_by_text("Beta / Charge rule", exact=True)).to_be_visible()
         assert page.url == origin_url
         assert not downloads
         origin_top = reader.evaluate("element => element.scrollTop")
         assert origin_top > 300
-        preview.get_by_role("button", name="返回当前阅读", exact=True).click()
+        preview.get_by_role("button", name="关闭", exact=True).click()
         expect(link).to_be_focused()
         expect(go_back).to_have_count(0)
         link.click()
-        preview.get_by_role("button", name="打开文档原文", exact=True).click()
+        preview.get_by_role("button", name="打开原文章节", exact=True).click()
         expect(reader.locator("#user-content-custom-point")).to_have_count(1)
         expect(reader.get_by_text("Exact linked rule.", exact=True)).to_be_in_viewport()
         expect(reader.get_by_role("heading", name="Beta", exact=True).first).to_be_visible()
