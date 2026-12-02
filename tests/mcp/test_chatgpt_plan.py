@@ -426,7 +426,10 @@ async def test_codex_reads_the_selected_export_without_a_subscription(tmp_path):
     async with create_connected_server_and_client_session(mcp.create_library_server(store, "test")) as client:
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
         model_tools = {name for name, tool in tools.items() if "model" in tool.meta["ui"]["visibility"]}
-        assert model_tools == {mcp.CONTEXT, mcp.SEARCH, mcp.SECTION, mcp.BINDINGS, mcp.REFERENCES, mcp.CHECK_REFERENCES}
+        assert model_tools == {
+            mcp.CONTEXT, mcp.SEARCH, mcp.SECTION, mcp.BINDINGS, mcp.REFERENCES, mcp.CHECK_REFERENCES,
+            mcp.SCHEMA, mcp.VIEWS, mcp.EMBEDS, mcp.EVIDENCE,
+        }
         assert all(tools[name].annotations.readOnlyHint for name in model_tools)
         context = (await client.call_tool(mcp.CONTEXT, {})).structuredContent["data"]
         assert context["section_count"] == 2 and context["can_analyze"]
@@ -443,5 +446,8 @@ async def test_codex_reads_the_selected_export_without_a_subscription(tmp_path):
         assert swapped.isError and swapped.structuredContent["error"]["code"] == "VKS_LIBRARY_CHANGED"
         legacy_context = (await client.call_tool(mcp.CONTEXT, {})).structuredContent["data"]
         assert not legacy_context["can_analyze"]
+        assert legacy_context["capabilities"]["properties"] == "not_available"
+        rejected = await client.call_tool(mcp.SCHEMA, legacy)
+        assert rejected.isError and rejected.structuredContent["error"]["code"] == "VKS_CAPABILITY_UNAVAILABLE"
         local = await client.call_tool(mcp.SEARCH, {**legacy, "query": "收费标准"})
         assert {row["section_id"] for row in local.structuredContent["data"]} == {"formula", "other"}

@@ -117,9 +117,9 @@ def test_a07_relation_with_only_hidden_evidence_is_absent_in_every_export(audit_
     real_pdf = exports.pdf_report
     pdf_relations = []
 
-    def pdf(*args):
+    def pdf(*args, **kwargs):
         pdf_relations.extend(r["id"] for r in args[-1])
-        return real_pdf(*args)
+        return real_pdf(*args, **kwargs)
 
     monkeypatch.setattr(exports, "pdf_report", pdf)
     for format in ("markdown_bundle", "pdf", "vksbundle"):

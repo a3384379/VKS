@@ -103,6 +103,14 @@ import {
   type DocumentNavigation,
 } from "./DocumentNavigation";
 import { DocumentBackToTop, DocumentReadingFooter } from "./DocumentReadingFooter";
+import {
+  DocumentEmbedSplit,
+  DocumentLocalReferenceGraph,
+  useDocumentEmbeds,
+  useEmbedCards,
+  useSplitEmbed,
+  type ResolvedEmbed,
+} from "./DocumentEmbed";
 import { DocumentAttachmentPreview } from "./DocumentAttachmentPreview";
 import { DocumentPagePreview } from "./DocumentPagePreview";
 import {
@@ -310,6 +318,9 @@ const BindingsManager = lazy(() => import("./BindingsManager").then(({ BindingsM
 const BatchAssociations = lazy(() => import("./BatchAssociations").then(({ BatchAssociations }) => ({ default: BatchAssociations })));
 const ProjectTokenUsage = lazy(() => import("./ProjectTokenUsage").then(({ ProjectTokenUsage }) => ({ default: ProjectTokenUsage })));
 const BatchExplanations = lazy(() => import("./BatchExplanations").then(({ BatchExplanations }) => ({ default: BatchExplanations })));
+const KnowledgeWorkbench = lazy(() => import("./KnowledgeWorkbench").then(
+  ({ KnowledgeWorkbench }) => ({ default: KnowledgeWorkbench }),
+));
 const AssociationReview = lazy(() => import("./AssociationReview").then(({ AssociationReview }) => ({ default: AssociationReview })));
 const DocumentAssociation = lazy(() => import("./DocumentAssociation").then(({ DocumentAssociation }) => ({ default: DocumentAssociation })));
 const DocumentReferences = lazy(() => import("./DocumentReferences").then(({ DocumentReferences }) => ({ default: DocumentReferences })));
@@ -2408,7 +2419,9 @@ export default function Workspace({
   const [referencePanel, setReferencePanel] = useState("");
   const referenceToggle = useRef<HTMLButtonElement>(null);
   const [referenceSearch, setReferenceSearch] = useState<number | null>(null);
-  const [documentEditor, setDocumentEditor] = useState<{ workspace: string; document: Document; context: ReferenceContext }>();
+  const [documentEditor, setDocumentEditor] = useState<{
+    workspace: string; document: Document; context: ReferenceContext; embed?: ResolvedEmbed;
+  }>();
   const [referenceRepair, setReferenceRepair] = useState<{ workspace: string; item: DocumentReference; context: ReferenceContext }>();
   const [referenceSaved, setReferenceSaved] = useState<{ workspace: string; result: ReferenceSaveResult; undo?: ReferenceUndo }>();
   const rememberReadingPosition = useCallback(() => {
@@ -2429,18 +2442,50 @@ export default function Workspace({
   const openMarkdownReference = useCallback((link: MarkdownReferenceLink) => {
     if (viewDoc && referenceContext) void referencePreview.resolve(referenceContext, viewDoc, link);
   }, [viewDoc, referenceContext, referencePreview.resolve]);
-  function openReferenceLocation(location: ReferenceLocation) {
-    if (!catalog?.documents.some((doc) => doc.revision_id === location.document_revision_id)) return;
+  const openEmbedLocation = useCallback((location: ReferenceLocation, release?: string) => {
+    const foreignRelease = release && release !== route.release;
+    if (!foreignRelease && !catalog?.documents.some((doc) => doc.revision_id === location.document_revision_id)) return;
     const replacePreview = !!history.state?.vksReferencePreview;
     referencePreview.depart();
     setReferenceSearch(null);
     if (!replacePreview) rememberReadingPosition();
     navigate({
+      ...(foreignRelease ? { release, analysis: "" } : {}),
       view: "documents", doc: location.document_revision_id,
       section: location.section_revision_id || "",
       reader: handbookReader ? "handbook" : "standard", book: "",
     }, replacePreview, { vksReferenceOrigin: true });
-  }
+  }, [catalog?.documents, handbookReader, navigate, referencePreview.depart, rememberReadingPosition, route.release]);
+  const openReferenceLocation = useCallback((location: ReferenceLocation) => openEmbedLocation(location), [openEmbedLocation]);
+  const { projection: embedProjection, embedError, refresh: refreshEmbeds } = useDocumentEmbeds(
+    route.view === "documents" && !originalBook ? referenceContext : null, viewDoc,
+  );
+  const splitEmbed = useSplitEmbed(
+    `${workspaceReferenceKey}:${referenceContext?.version}:${viewDoc?.revision_id}`, embedProjection?.items,
+  );
+  const canEditEmbed = !!catalog?.editable && viewDoc?.row_version != null && !associationBlocked;
+  const editEmbed = useCallback((embed: ResolvedEmbed) => {
+    if (!referenceContext || !viewDoc || !canEditEmbed) return;
+    setDocumentEditor({ workspace: workspaceReferenceKey, document: viewDoc, context: referenceContext, embed });
+  }, [canEditEmbed, referenceContext, viewDoc, workspaceReferenceKey]);
+  const embedCards = useEmbedCards(
+    viewDoc?.partial ? undefined : embedProjection?.items, openEmbedLocation, splitEmbed.compare, refreshEmbeds,
+    0, canEditEmbed ? editEmbed : undefined,
+  );
+  useEffect(() => {
+    if (route.view !== "documents" || !referenceContext) return;
+    const quickOpen = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented || event.repeat || event.altKey || event.shiftKey ||
+        !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" ||
+        document.querySelector("dialog[open]")
+      ) return;
+      event.preventDefault();
+      setReferenceSearch(generation);
+    };
+    window.addEventListener("keydown", quickOpen);
+    return () => window.removeEventListener("keydown", quickOpen);
+  }, [generation, referenceContext, route.view]);
   function inspectReference(item: DocumentReference) {
     const replacePreview = !!history.state?.vksReferencePreview;
     referencePreview.depart();
@@ -2700,6 +2745,7 @@ export default function Workspace({
   const documentArticle = useMemo(
     () =>
       !originalBook && route.view === "documents" ? (
+        <DocumentEmbedSplit item={splitEmbed.item} onOpen={openEmbedLocation} onClose={splitEmbed.close}>
         <article className="document-reader" ref={reader} tabIndex={-1}>
           <div className="reader-label">
             工作区文档 <span>· 准确修订</span>
@@ -2710,6 +2756,12 @@ export default function Workspace({
             </h1>
             {titleChapter && chapterTools(titleChapter)}
           </div>
+          {viewDoc && referenceContext && (
+            <DocumentLocalReferenceGraph context={referenceContext} document={viewDoc}
+              section={route.section} embeds={embedProjection?.items} onOpen={openEmbedLocation} />
+          )}
+          {embedError && <p role="status" className="reference-muted">{embedError} <button type="button" onClick={refreshEmbeds}>重试嵌入读取</button></p>}
+          {embedProjection?.truncated && <p role="status" className="reference-muted">部分嵌入已达到本篇展开上限。</p>}
           {!viewDoc &&
             documentRef &&
             (documentError ? (
@@ -2777,6 +2829,7 @@ export default function Workspace({
               sections={documentMarkdownSections(viewDoc)}
               selectedSection={route.section}
               onReferenceLink={openMarkdownReference}
+              embedCards={embedCards}
               sectionHeadingActions={chapterTools}
               sectionActions={(s, position) =>
                 position === "before" &&
@@ -2797,9 +2850,18 @@ export default function Workspace({
             </>
           )}
         </article>
+        </DocumentEmbedSplit>
       ) : null,
     [
       originalBook,
+      splitEmbed.item,
+      splitEmbed.close,
+      openEmbedLocation,
+      referenceContext,
+      embedProjection,
+      embedError,
+      refreshEmbeds,
+      embedCards,
       handbookReader,
       standardNeighbors,
       openStandardDocument,
@@ -2896,6 +2958,40 @@ export default function Workspace({
       .catch((e) => setError(text(e)));
   }
   const currentView = route.view || "prototype";
+  const inKnowledgeWorkbench = currentView === "knowledge-workbench";
+  const [retainedWorkbench, setRetainedWorkbench] = useState<{
+    key: string;
+    project: string;
+    tab: string;
+    release: string;
+    scope: NonNullable<typeof referenceContext>["scope"];
+    catalog: Catalog;
+    focus: HTMLElement | null;
+    scroll: number;
+  }>();
+  const workbenchHost = useRef<HTMLElement>(null);
+  const visibleWorkbench = inKnowledgeWorkbench && route.project && referenceContext && catalog
+    ? {
+      key: workspaceReferenceKey, project: route.project, tab: route.knowledge_tab, release: route.release,
+      scope: referenceContext.scope, catalog,
+    } : undefined;
+  const returningWorkbench = Boolean(retainedWorkbench?.project === route.project
+    && (currentView === "documents" && history.state?.vksKnowledgeReturn
+      || inKnowledgeWorkbench && retainedWorkbench?.key === workspaceReferenceKey));
+  const workbench = visibleWorkbench || (returningWorkbench ? retainedWorkbench : undefined);
+  const restoreWorkbench = Boolean(visibleWorkbench && retainedWorkbench?.key === visibleWorkbench.key);
+  useEffect(() => {
+    if (!retainedWorkbench) return;
+    if (!returningWorkbench) setRetainedWorkbench(undefined);
+    if (restoreWorkbench) {
+      const frame = requestAnimationFrame(() => {
+        retainedWorkbench.focus?.focus({ preventScroll: true });
+        if (workbenchHost.current) workbenchHost.current.scrollTop = retainedWorkbench.scroll;
+        setRetainedWorkbench(undefined);
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [retainedWorkbench, returningWorkbench, restoreWorkbench]);
   const referencePanelOpen = currentView === "documents" && referencePanel === workspaceReferenceKey && !!viewDoc && !!referenceContext;
   const associationTab = route.reference_tab || associationPreference || "prototype";
   const [hasOpenedLinks, setHasOpenedLinks] = useState(false);
@@ -3218,7 +3314,7 @@ export default function Workspace({
           <b>
             知境 <span>Studio</span>
           </b>
-          <span className="version">4.0</span>
+          <span className="version">4.1</span>
         </div>
         <button
           className="project-center-trigger"
@@ -3245,6 +3341,7 @@ export default function Workspace({
           {[
             ["prototype", "原型"],
             ["documents", "文档"],
+            ["knowledge-workbench", "知识工作台"],
             ["materials", "资料管理"],
             ["links", "关联管理"],
             ["business-graphs", "关联图谱"],
@@ -3254,7 +3351,7 @@ export default function Workspace({
               key={v}
               className={currentView === v || v === "business-graphs" && inBusinessGraph ? "selected" : ""}
               aria-label={v === "business-graphs" ? "关联图谱目录" : undefined}
-              aria-current={v === "business-graphs" && (inBusinessGraph || inBusinessGraphDirectory) ? "page" : undefined}
+              aria-current={currentView === v || v === "business-graphs" && (inBusinessGraph || inBusinessGraphDirectory) ? "page" : undefined}
               onPointerEnter={hostedStudio && v === "prototype" && prototypeMaterial
                 ? () => void prototypeMaterial.load().catch(() => {})
                 : undefined}
@@ -3265,6 +3362,10 @@ export default function Workspace({
                 }
                 if (v === "business-graphs") {
                   openGraphDirectory();
+                  return;
+                }
+                if (v === "knowledge-workbench") {
+                  navigate({ view: v, knowledge_tab: "library" });
                   return;
                 }
                 if (v === "materials" && route.release) {
@@ -3320,7 +3421,7 @@ export default function Workspace({
       <div className="contextbar">
         <div>
           {currentView === "documents" && history.state?.vksReferenceOrigin && (
-            <button type="button" className="reference-context-return" onClick={returnFromReference}>返回引用</button>
+            <button type="button" className="reference-context-return" onClick={returnFromReference}>{history.state?.vksKnowledgeReturn || "返回引用"}</button>
           )}
           {!history.state?.vksReferenceOrigin && !canReturnToReading && previousRoute && (currentView === "documents" || currentView === "prototype") && (
             <button type="button" className="document-overview-action" disabled={editing} onClick={returnToPrevious}>
@@ -3336,6 +3437,7 @@ export default function Workspace({
           <span className="context-badge">
             {currentView === "prototype"
               ? "原始交互"
+              : inKnowledgeWorkbench ? "知识工作台"
               : inBusinessGraph || inBusinessGraphDirectory ? "关联图谱" : currentView === "documents"
                 ? "知识文档"
                 : currentView === "ai"
@@ -3350,6 +3452,7 @@ export default function Workspace({
           <span>
             {currentView === "prototype"
               ? target?.label || "在原页面操作，即可查看相关知识"
+              : inKnowledgeWorkbench ? route.release ? "固定保存版" : "当前工作草稿"
               : inBusinessGraph || inBusinessGraphDirectory ? inBusinessGraphDirectory ? "目录" : "业务知识" : currentView === "documents"
                 ? viewDoc?.name ||
                   (originalBook ? nativePackage?.name : "独立阅读与章节关联")
@@ -3433,7 +3536,7 @@ export default function Workspace({
           )}
           {currentView === "documents" && referenceContext && (
             <div className="reference-context-actions">
-              <button type="button" aria-label="检索知识" title="检索知识" onClick={() => setReferenceSearch(generation)}><Search size={16} /><span>检索</span></button>
+              <button type="button" aria-label="检索知识" title="检索知识（Ctrl+K / ⌘K）" onClick={() => setReferenceSearch(generation)}><Search size={16} /><span>检索</span></button>
               {viewDoc && <button type="button" ref={referenceToggle} aria-expanded={referencePanelOpen} aria-label="文档引用" title="文档引用" onClick={() => referencePanelOpen ? closeReferencePanel() : setReferencePanel(workspaceReferenceKey)}><Link2 size={16} /><span>引用</span></button>}
               {catalog?.editable && viewDoc?.row_version != null && !associationBlocked && <button type="button" aria-label="编辑草稿文档" title="编辑草稿文档" onClick={() => setDocumentEditor({ workspace: workspaceReferenceKey, document: viewDoc, context: referenceContext })}><FileText size={16} /><span>编辑</span></button>}
             </div>
@@ -3589,8 +3692,10 @@ export default function Workspace({
         </div>
       )}
       <main
+        ref={workbenchHost}
         className={
           "workspace " +
+          (inKnowledgeWorkbench ? "vks-workbench-active " : "") +
           (currentView === "links" ? "links-workspace " : "") +
           (referencePanelOpen ? "reference-sidebar-open " : "") +
           (knowledge &&
@@ -3753,6 +3858,36 @@ export default function Workspace({
           <Panel>
             <DocumentReferences context={referenceContext} document={viewDoc} section={route.section} drawer onClose={closeReferencePanel} onPreview={showReference} onCheck={inspectReference} onCopy={copyChapterReference} />
           </Panel>
+        )}
+        {workbench && (
+          <div hidden={!visibleWorkbench}>
+            <Panel key={workbench.key}>
+              <KnowledgeWorkbench
+                changeSetId={history.state?.vksWorkbenchChangeSet}
+                projectId={workbench.project}
+                scope={workbench.scope}
+                tab={workbench.tab}
+                selectionVersion={workbench.catalog.selection_version}
+                editable={Boolean(workbench.catalog.editable && !workbench.release && !associationBlocked)}
+                documents={workbench.catalog.documents}
+                onTab={(tab) => navigate({ knowledge_tab: tab })}
+                onOpenChangeSet={(id) => navigate({ knowledge_tab: "changes" }, false, { vksWorkbenchChangeSet: id })}
+                onOpen={(target, exact) => {
+                  if (!visibleWorkbench) return;
+                  setRetainedWorkbench({
+                    ...visibleWorkbench,
+                    focus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+                    scroll: workbenchHost.current?.scrollTop || 0,
+                  });
+                  navigate({
+                    view: "documents", doc: target.document_revision_id, section: target.section_revision_id || "",
+                    release: exact.release_id || "", analysis: exact.analysis_set_id || "", reader: "standard",
+                  }, false, { vksReferenceOrigin: true, vksKnowledgeReturn: route.knowledge_tab === "evidence" ? "返回证据检索" : "返回知识工作台" });
+                }}
+                onSaved={refreshReferenceWorkspace}
+              />
+            </Panel>
+          </div>
         )}
         <Panel key={currentView}>
           {inMaterials && !route.analysis && (
@@ -3974,7 +4109,7 @@ export default function Workspace({
       )}
       {catalog && documentEditor?.workspace === workspaceReferenceKey && currentView === "documents" && (
         <Panel>
-          <DraftDocumentEditor document={documentEditor.document} context={documentEditor.context} documents={catalog.documents} packages={catalog.packages} load={(revision) => documentCache.load(revision)} onClose={() => setDocumentEditor(undefined)} onSaved={(result) => void referenceChanged(result)} onRefresh={refreshDraftDocument} />
+          <DraftDocumentEditor document={documentEditor.document} embed={documentEditor.embed} context={documentEditor.context} documents={catalog.documents} packages={catalog.packages} load={(revision) => documentCache.load(revision)} onClose={() => setDocumentEditor(undefined)} onSaved={(result) => void referenceChanged(result)} onRefresh={refreshDraftDocument} />
         </Panel>
       )}
       {catalog && referenceRepair?.workspace === workspaceReferenceKey && currentView === "links" && (

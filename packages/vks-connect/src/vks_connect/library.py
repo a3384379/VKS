@@ -178,6 +178,9 @@ class Library:
         from .library_references import ReferenceIndex
 
         self.references = ReferenceIndex(self, payload, exact_documents=exact_documents)
+        from .library_workbench import LibraryWorkbench
+
+        self.workbench = LibraryWorkbench(self, payload)
 
     def context(self):
         return {
@@ -194,7 +197,7 @@ class Library:
             "can_analyze": bool(self.plan_sections),
             "vector_index": self.vectors.info() if self.vectors else None,
             "local_vector_index": self.local_vectors.info() if self.local_vectors else None,
-            "capabilities": self.references.capabilities(),
+            "capabilities": {**self.references.capabilities(), **self.workbench.capabilities()},
         }
 
     def section(self, section_id):

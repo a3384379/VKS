@@ -1151,6 +1151,110 @@
         }
       }
     },
+    "/api/v2/projects/{pid}/source-syncs/{job_id}/resolve": {
+      "post": {
+        "summary": "Resolve",
+        "operationId": "resolve_api_v2_projects__pid__source_syncs__job_id__resolve_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncResolution"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/projects/{pid}/source-syncs/{job_id}/conflicts": {
+      "get": {
+        "summary": "Conflicts",
+        "operationId": "conflicts_api_v2_projects__pid__source_syncs__job_id__conflicts_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v2/projects/{pid}/trajectory-options": {
       "get": {
         "summary": "Options",
@@ -1808,6 +1912,53 @@
   },
   "components": {
     "schemas": {
+      "AllConditions": {
+        "properties": {
+          "and": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/FilterPredicate"
+                },
+                {
+                  "$ref": "#/components/schemas/AllLeafConditions"
+                },
+                {
+                  "$ref": "#/components/schemas/AnyLeafConditions"
+                }
+              ]
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "And"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "and"
+        ],
+        "title": "AllConditions"
+      },
+      "AllLeafConditions": {
+        "properties": {
+          "and": {
+            "items": {
+              "$ref": "#/components/schemas/FilterPredicate"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "And"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "and"
+        ],
+        "title": "AllLeafConditions"
+      },
       "AnalysisInput": {
         "properties": {
           "name": {
@@ -1837,6 +1988,54 @@
           "name"
         ],
         "title": "AnalysisInput"
+      },
+      "AnyConditions": {
+        "properties": {
+          "or": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/FilterPredicate"
+                },
+                {
+                  "$ref": "#/components/schemas/AllLeafConditions"
+                },
+                {
+                  "$ref": "#/components/schemas/AnyLeafConditions"
+                }
+              ]
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Or"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "or"
+        ],
+        "title": "AnyConditions"
+      },
+      "AnyLeafConditions": {
+        "properties": {
+          "or": {
+            "items": {
+              "$ref": "#/components/schemas/FilterPredicate"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Or"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "or"
+        ],
+        "title": "AnyLeafConditions"
       },
       "AttachmentAvailability": {
         "properties": {
@@ -3402,6 +3601,11 @@
             "title": "Document Mode",
             "default": "project"
           },
+          "expand_embeds": {
+            "type": "boolean",
+            "title": "Expand Embeds",
+            "default": false
+          },
           "local_vectors": {
             "type": "boolean",
             "title": "Local Vectors",
@@ -3419,6 +3623,76 @@
           "release_id"
         ],
         "title": "ExportInput"
+      },
+      "FilterPredicate": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "maxLength": 112,
+            "minLength": 1,
+            "title": "Field"
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "eq",
+              "ne",
+              "contains",
+              "contains_any",
+              "contains_all",
+              "range",
+              "exists",
+              "missing"
+            ],
+            "title": "Op"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "field",
+          "op"
+        ],
+        "title": "FilterPredicate"
       },
       "GrantInput": {
         "properties": {
@@ -5599,6 +5873,70 @@
             "minimum": 0.0,
             "title": "Max Related",
             "default": 6
+          },
+          "reference_depth": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 3.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Depth"
+          },
+          "view_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 36,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "View Id"
+          },
+          "view_row_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "View Row Version"
+          },
+          "dependency_scope": {
+            "type": "string",
+            "enum": [
+              "within_view",
+              "within_release"
+            ],
+            "title": "Dependency Scope",
+            "default": "within_release"
+          },
+          "property_filter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FilterPredicate"
+              },
+              {
+                "$ref": "#/components/schemas/AllConditions"
+              },
+              {
+                "$ref": "#/components/schemas/AnyConditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Property Filter"
           }
         },
         "additionalProperties": false,
@@ -5762,6 +6100,21 @@
             "maxLength": 2000,
             "title": "Change Note",
             "default": "保存知识版本"
+          },
+          "saved_views": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SnapshotView"
+                },
+                "type": "array",
+                "maxItems": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved Views"
           }
         },
         "additionalProperties": false,
@@ -5770,6 +6123,27 @@
           "analysis_set_id"
         ],
         "title": "SnapshotInput"
+      },
+      "SnapshotView": {
+        "properties": {
+          "view_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "View Id"
+          },
+          "row_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Row Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "view_id",
+          "row_version"
+        ],
+        "title": "SnapshotView"
       },
       "SourceDiagnostics": {
         "properties": {
@@ -5977,6 +6351,37 @@
           "snapshot_sha256"
         ],
         "title": "SyncInput"
+      },
+      "SyncResolution": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "expected_document_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Expected Document Revision Id"
+          },
+          "choice": {
+            "type": "string",
+            "enum": [
+              "keep_source",
+              "keep_vks",
+              "merged"
+            ],
+            "title": "Choice"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_id",
+          "expected_document_revision_id",
+          "choice"
+        ],
+        "title": "SyncResolution"
       },
       "Target": {
         "properties": {

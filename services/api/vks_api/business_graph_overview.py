@@ -273,7 +273,10 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 **menu_position(plan.page),
             ))
         if targets:
+            from .knowledge_assessments import project_assessment_states
+
             GraphSupplements(graphs).apply_statuses(s, actor, pid, targets)
+            project_assessment_states(graphs.previews.service, s, actor, pid, targets)
         closed = sum(gap.status == "已核实" for row in modules for gap in row.gaps)
         return GraphGapOverview(
             analysis_set_id=aid, release_id=release_id, release_no=release.release_no if release else None,

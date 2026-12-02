@@ -27,6 +27,15 @@ const modes = {
 };
 type Mode = keyof typeof modes;
 
+function assessmentText(item: NonNullable<GraphGapItem["assessment_state"]>) {
+  const outcome = {
+    answerable: ["service_model", "external_agent"].includes(item.origin) ? "资料可回答（AI 判断）" : "资料可回答",
+    insufficient: "资料不足", conflicting: "依据冲突", unknown: "待判断",
+  }[item.answerability];
+  const validity = { current: "依据有效", stale: "依据已变化", unavailable: "依据不可读取", unknown: "依据待核对" }[item.validity];
+  return `${outcome} · ${validity}`;
+}
+
 function gapsInMode(module: GraphGapModule, mode: Mode): GraphGapItem[] | null {
   const gaps = module.gaps.filter(({ status }) => status !== "已核实");
   switch (mode) {
@@ -108,6 +117,7 @@ function ModuleGaps({
             <li key={gap.key}>
               <small>{targetKinds[gap.target_kind]} · {gap.target_label}</small>
               <h4>{gap.question}</h4>
+              {gap.assessment_state && <p>{assessmentText(gap.assessment_state)}</p>}
               <p>{gap.missing_evidence}</p>
               {gap.locations.length > 0 && (
                 <div className="graph-gap-overview-locations">

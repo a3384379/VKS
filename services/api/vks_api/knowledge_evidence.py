@@ -1,0 +1,430 @@
+"""Collect and read exact, permission-checked passages without a model call."""
+
+import json
+from base64 import urlsafe_b64decode, urlsafe_b64encode
+from hmac import compare_digest
+from hmac import digest as hmac_digest
+from typing import Annotated, Literal
+from uuid import NAMESPACE_URL, UUID, uuid5
+
+from fastapi import Depends, Query, Request
+from pydantic import BaseModel, Field
+
+from .document_reference_contracts import Digest, ReferenceBaseline
+from .documents import DocumentService
+from .knowledge_workbench_contracts import EvidenceRef, Scope
+from .knowledge_workbench_scope import resolve_scope
+from .models import KnowledgeEvidencePack
+from .prototype_contracts import PrototypeEnvelope
+from .prototype_read import selected_id
+from .reading import ReadingService
+from .service import Actor, DomainError, canonical, sha
+
+MAX_PAGE_BYTES = 56 * 1024
+EVIDENCE_VERSION = "vks.evidence-pack/1"
+
+
+class EvidenceCollect(ReferenceBaseline):
+    question: str = Field(min_length=1, max_length=1000)
+    view_id: UUID | None = None
+    view_row_version: int | None = Field(default=None, ge=1, strict=True)
+    reference_depth: int = Field(default=2, ge=0, le=3, strict=True)
+    dependency_scope: Literal["within_view", "within_release"] = "within_release"
+    max_items: int = Field(default=40, ge=1, le=40, strict=True)
+    max_total_chars: int = Field(default=24000, ge=1, le=24000, strict=True)
+    page_size: int = Field(default=8, ge=1, le=40, strict=True)
+    max_page_chars: int = Field(default=6000, ge=1, le=6000, strict=True)
+
+
+class EvidenceItem(BaseModel):
+    item_id: str
+    source: EvidenceRef
+    quote: str
+    quote_range: dict
+    retrieval_origin: Literal["direct", "reference"]
+    reference_ids: list[str]
+    traversal: dict | None = None
+
+
+class EvidencePage(BaseModel):
+    pack_id: UUID
+    schema_version: Literal["vks.evidence-pack/1"]
+    question: str
+    scope: Scope
+    fingerprint: Digest
+    items: list[EvidenceItem]
+    assessment: None = None
+    gaps: list[dict]
+    next_cursor: str | None = None
+    truncated: bool
+    stop_reasons: list[str]
+    scope_limited: Literal["current_access"] = "current_access"
+
+
+def _stale():
+    return DomainError("VKS_EVIDENCE_STALE", "证据依据已变化，请重新收集", 412)
+
+
+def _missing():
+    return DomainError("VKS_TARGET_UNAVAILABLE", "当前范围内无法读取此证据", 404)
+
+
+def _selected_scope(service, s, actor, pid, baseline):
+    if baseline["project_id"] != pid:
+        raise _missing()
+    scopes = s.info.setdefault("vks_evidence_scope", {}) if s.info.get("vks_read_only") else {}
+    cache_key = actor, pid, canonical(baseline)
+    if cache_key in scopes:
+        return scopes[cache_key]
+    analysis, release, actual = resolve_scope(service, s, actor, pid, baseline)
+    if {key: value for key, value in baseline.items() if key != "generation"} != actual:
+        raise _stale()
+    choices, _ = ReadingService(service).selections(s, analysis, release)
+    result = analysis, release, choices
+    scopes[cache_key] = result
+    return result
+
+
+def _entire_document_visible(service, s, actor, pid, choices, entity, document):
+    sections = DocumentService._sections(s, entity, document)
+    return bool(sections) and all(
+        choices.get(row.entity_id) == row.id and service._visible_revision(s, actor, pid, row) for row in sections
+    )
+
+
+def _embed_fingerprint(service, s, actor, analysis, release, entity, document, section):
+    from .document_embeds import document_embeds, may_have_embeds
+
+    if not may_have_embeds(document):
+        return None
+
+    return document_embeds(
+        service,
+        s,
+        actor,
+        analysis,
+        release,
+        document.id,
+        section_revision_id=section.id if section else None,
+        include_content=False,
+    )["composite_content_fingerprint"]
+
+
+def validate_evidence_ref(service, s, actor, pid, ref):
+    """Check identity, authorization, original quotation, and current inputs."""
+    source = EvidenceRef.model_validate(ref).model_dump(mode="json", exclude_none=True)
+    analysis, release, choices = _selected_scope(service, s, actor, pid, source["source_scope"])
+    entity, doc = selected_id(s, service, actor, pid, choices, source["document_revision_id"], "document")
+    if entity.id != source["document_id"] or source.get("document_key", entity.stable_key) != entity.stable_key:
+        raise _missing()
+    section = None
+    if sid := source.get("section_revision_id"):
+        child, section = selected_id(s, service, actor, pid, choices, sid, "section")
+        if child.stable_key != source["section_key"] or sid not in DocumentService.section_members(
+            s, entity, doc, {sid}
+        ):
+            raise _missing()
+    original = section or doc
+    if original.semantic_content_sha256 != source["content_sha256"]:
+        raise _stale()
+    span = source.get("source_span")
+    if span:
+        if section is None and not _entire_document_visible(service, s, actor, pid, choices, entity, doc):
+            raise _missing()
+        if span["end"] > len(original.content) or (
+            "quote" in source and original.content[span["start"] : span["end"]] != source["quote"]
+        ):
+            raise _stale()
+    if _embed_fingerprint(service, s, actor, analysis, release, entity, doc, section) != source.get(
+        "composite_content_fingerprint"
+    ):
+        raise _stale()
+    return doc, section
+
+
+def _pack_payload(service, s, actor, pid, pack_id):
+    service.require(s, actor, pid)
+    row = s.get(KnowledgeEvidencePack, pack_id)
+    if not row or row.project_id != pid or row.actor_id != actor.id:
+        raise _missing()
+    try:
+        raw = (service.data_dir / "objects" / row.object_key).read_bytes()
+        if sha(raw) != row.object_key:
+            raise ValueError("hash")
+        return json.loads(raw)
+    except (OSError, ValueError) as exc:
+        raise DomainError("VKS_INTEGRITY_ERROR", "证据包校验失败", 409) from exc
+
+
+def _check_traversal(service, s, actor, pid, choices, traversal):
+    for step in traversal.get("steps", []):
+        for prefix in ("source", "target"):
+            selected = choices
+            if prefix == "target" and "source_scope" in step:
+                _, _, selected = _selected_scope(service, s, actor, pid, step["source_scope"])
+            entity, doc = selected_id(
+                s, service, actor, pid, selected, step[prefix + "_document_revision_id"], "document"
+            )
+            if sid := step.get(prefix + "_section_revision_id"):
+                selected_id(s, service, actor, pid, selected, sid, "section")
+                if sid not in DocumentService.section_members(s, entity, doc, {sid}):
+                    raise _missing()
+
+
+def _check_view(service, s, actor, pid, guard):
+    if not guard:
+        return
+    from .knowledge_views import resolve_view_selection
+
+    try:
+        _, _, _, current = resolve_view_selection(service, s, actor, pid, guard["request"])
+    except DomainError as error:
+        if error.code in {"VKS_VERSION_CONFLICT", "VKS_VIEW_INCOMPATIBLE", "VKS_TARGET_UNAVAILABLE"}:
+            raise _stale() from error
+        raise
+    if current != guard["fingerprint"]:
+        raise _stale()
+
+
+def require_current_evidence_pack(service, s, actor, pid, pack_id):
+    pack = _pack_payload(service, s, actor, pid, pack_id)
+    analysis, release, choices = _selected_scope(service, s, actor, pid, pack["scope"])
+    if generation := pack["scope"].get("generation"):
+        from .document_references import _index_data
+
+        _, actual, _, _ = _index_data(service, s, analysis, release, metadata_only=True)
+        if actual != generation:
+            raise _stale()
+    _check_view(service, s, actor, pid, pack.get("_view_guard"))
+    for item in pack["items"]:
+        validate_evidence_ref(service, s, actor, pid, item["source"])
+        _check_traversal(service, s, actor, pid, choices, item.get("traversal") or {})
+    return pack
+
+
+def _cursor(service, pack, offset):
+    payload = canonical([EVIDENCE_VERSION, pack["pack_id"], pack["fingerprint"], offset]).encode()
+    signature = hmac_digest(service.bootstrap_token.encode(), payload, "sha256")
+    return urlsafe_b64encode(signature + payload).decode().rstrip("=")
+
+
+def _cursor_offset(service, pack, cursor):
+    if not cursor:
+        return 0
+    try:
+        raw = urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+        version, pack_id, fingerprint, offset = json.loads(raw[32:])
+        if (
+            (version, pack_id, fingerprint) != (EVIDENCE_VERSION, pack["pack_id"], pack["fingerprint"])
+            or type(offset) is not int
+            or not 0 < offset < len(pack["items"])
+            or not compare_digest(cursor, _cursor(service, pack, offset))
+        ):
+            raise ValueError
+        return offset
+    except (ValueError, TypeError, UnicodeError) as exc:
+        raise DomainError("VKS_CURSOR_STALE", "证据续读位置已失效，请重新打开证据包", 409) from exc
+
+
+def _page(service, pack, cursor=None):
+    index = _cursor_offset(service, pack, cursor)
+    data = {
+        key: value for key, value in pack.items() if key not in {"items", "page_size", "max_page_chars", "_view_guard"}
+    }
+    data.update(items=[], next_cursor=None)
+    chars = 0
+    for item in pack["items"][index : index + pack["page_size"]]:
+        quote_chars = len(item["quote"])
+        if chars + quote_chars > pack["max_page_chars"]:
+            break
+        data["items"].append(item)
+        if len(canonical(data).encode()) > MAX_PAGE_BYTES - 1024:
+            data["items"].pop()
+            break
+        chars += quote_chars
+    end = index + len(data["items"])
+    if end < len(pack["items"]):
+        if end == index:
+            raise DomainError("VKS_BUDGET_EXCEEDED", "证据条目超过单页大小", 413)
+        data["next_cursor"] = _cursor(service, pack, end)
+    return data
+
+
+def _collect_items(service, s, actor, pid, hits, scope, max_items, max_chars, max_page_chars):
+    root = _selected_scope(service, s, actor, pid, scope)
+    items, used = [], 0
+    for hit in hits:
+        if len(items) == max_items or used == max_chars:
+            break
+        row = hit["entity"]
+        did = hit.get("document_revision_id") or (row["entity_revision_id"] if row["type"] == "document" else None)
+        sid = hit.get("target_section_revision_id") or (row["entity_revision_id"] if row["type"] == "section" else None)
+        quote = hit.get("excerpt", "")[: min(max_page_chars, max_chars - used)]
+        if not did or not quote.strip() or row["type"] not in {"document", "section"}:
+            continue
+        pinned_scope = hit.get("target_scope")
+        analysis, release, choices = _selected_scope(service, s, actor, pid, pinned_scope) if pinned_scope else root
+        entity, document = selected_id(s, service, actor, pid, choices, did, "document")
+        section = section_key = None
+        if sid:
+            subject, section = selected_id(s, service, actor, pid, choices, sid, "section")
+            if sid not in DocumentService.section_members(s, entity, document, {sid}):
+                continue
+            section_key = subject.stable_key
+        elif not _entire_document_visible(service, s, actor, pid, choices, entity, document):
+            continue
+        original = section or document
+        start = original.content.find(quote)
+        if start < 0:
+            continue
+        span = {"start": start, "end": start + len(quote)}
+        source = EvidenceRef(
+            document_id=entity.id,
+            document_revision_id=did,
+            document_key=entity.stable_key,
+            section_revision_id=sid,
+            section_key=section_key,
+            content_sha256=original.semantic_content_sha256,
+            composite_content_fingerprint=_embed_fingerprint(
+                service, s, actor, analysis, release, entity, document, section
+            ),
+            source_scope=pinned_scope or scope,
+            scope_relation="pinned_dependency" if pinned_scope else "root",
+            source_span={**span, "unit": "unicode_codepoint"},
+            quote=quote,
+        ).model_dump(mode="json", exclude_none=True)
+        traversal = hit.get("traversal")
+        if traversal:
+            _check_traversal(service, s, actor, pid, root[2], traversal)
+        item = {
+            "item_id": sha(canonical(source)),
+            "source": source,
+            "quote": quote,
+            "quote_range": {
+                "basis": "section_unicode_codepoints" if sid else "document_unicode_codepoints",
+                **span,
+            },
+            "retrieval_origin": hit.get("retrieval_origin", "direct"),
+            "reference_ids": [step["reference_id"] for step in traversal["steps"]] if traversal else [],
+        }
+        if traversal:
+            item["traversal"] = traversal
+        items.append(item)
+        used += len(quote)
+    return items
+
+
+def collect_evidence(service, actor, pid, request, *, control=None):
+    question = request["question"].strip()
+    if not question:
+        raise DomainError("VKS_INVALID_INPUT", "请输入需要检索的问题")
+    from .knowledge_search import SearchControl
+
+    control = control or SearchControl()
+    output, meta = {}, {}
+    output.update(
+        {
+            key: request[key]
+            for key in (
+                "release_id",
+                "analysis_set_id",
+                "view_id",
+                "view_row_version",
+                "reference_depth",
+                "dependency_scope",
+            )
+            if key in request
+        }
+    )
+    output.update(query=question, retrieval_mode="keyword", kinds=["section", "document"], limit=20)
+    hits = service.search(actor, pid, output, metadata=meta, control=control)
+    scope = meta["scope"]
+    guard = None
+    if meta.get("view_fingerprint"):
+        guard = {
+            "request": {
+                key: output[key]
+                for key in ("analysis_set_id", "release_id", "view_id", "view_row_version")
+                if key in output
+            },
+            "fingerprint": meta["view_fingerprint"],
+        }
+    with service.db() as s:
+        _check_view(service, s, actor, pid, guard)
+        items = _collect_items(
+            service,
+            s,
+            actor,
+            pid,
+            hits,
+            scope,
+            request["max_items"],
+            request["max_total_chars"],
+            request["max_page_chars"],
+        )
+        reasons = meta["retrieval"].get("stop_reasons", [])
+        gaps = []
+        if not items:
+            gaps.append(
+                {"kind": "missing_evidence", "message": "当前范围没有匹配的准确原文，可调整问题或接入缺少的来源。"}
+            )
+        if "index_unavailable" in reasons:
+            gaps.append(
+                {"kind": "reference_index_unavailable", "message": "引用索引暂不可用，当前结果只包含可读取的原文。"}
+            )
+        pack = {
+            "schema_version": EVIDENCE_VERSION,
+            "question": question,
+            "scope": scope,
+            "items": items,
+            "assessment": None,
+            "gaps": gaps,
+            "truncated": meta["retrieval"]["truncated"] or len(items) >= request["max_items"],
+            "stop_reasons": reasons,
+            "scope_limited": "current_access",
+            "page_size": request["page_size"],
+            "max_page_chars": request["max_page_chars"],
+        }
+        if guard:
+            pack["_view_guard"] = guard
+        fingerprint = sha(canonical(pack))
+        pack_id = str(uuid5(NAMESPACE_URL, f"vks-evidence:{pid}:{actor.id}:{fingerprint}"))
+        pack.update(pack_id=pack_id, fingerprint=fingerprint)
+        control.check()
+        service._idempotency_lock(s, actor, pid, "evidence.collect", pack_id)
+        if not s.get(KnowledgeEvidencePack, pack_id):
+            key = service._put_object(canonical(pack).encode())
+            s.add(
+                KnowledgeEvidencePack(
+                    id=pack_id,
+                    project_id=pid,
+                    actor_id=actor.id,
+                    fingerprint=fingerprint,
+                    object_key=key,
+                )
+            )
+        return _page(service, pack)
+
+
+def install_knowledge_evidence_routes(app, service, actor, envelope):
+    prefix = "/api/v4/projects/{pid}/knowledge/evidence-packs"
+    actor_dep = Depends(actor)
+
+    @app.post(prefix, response_model=PrototypeEnvelope[EvidencePage], response_model_exclude_unset=True)
+    def collect(pid: str, form: EvidenceCollect, request: Request, a: Annotated[Actor, actor_dep]):
+        return envelope(request, collect_evidence(service, a, pid, form.model_dump(mode="json", exclude_none=True)))
+
+    @app.get(prefix + "/{pack_id}", response_model=PrototypeEnvelope[EvidencePage], response_model_exclude_unset=True)
+    def read(
+        pid: str,
+        pack_id: UUID,
+        request: Request,
+        a: Annotated[Actor, actor_dep],
+        cursor: str | None = Query(default=None, min_length=1, max_length=512),
+        release_id: UUID | None = None,
+    ):
+        with ReadingService(service).db() as s:
+            data = require_current_evidence_pack(service, s, a, pid, str(pack_id))
+            if release_id and data["scope"].get("release_id") != str(release_id):
+                raise _missing()
+            return envelope(request, _page(service, data, cursor))

@@ -80,7 +80,10 @@ def collect_windows(root):
         # Hold every real ancestor against rename/junction replacement.
         for parent in reversed(root.parents):
             ancestors.enter_context(opened(parent, True, ancestor=True))
-        with opened(root, True) as (_, _, allowed):
+        with opened(root, True) as (_, source, allowed):
+            index = (source.index_high << 32) | source.index_low
+            created = (source.created.dwHighDateTime << 32) | source.created.dwLowDateTime
+            identity = (source.volume, index, created) if index else None
 
             def visit(directory, prefix="", depth=0):
                 nonlocal visited
@@ -139,4 +142,4 @@ def collect_windows(root):
 
             visit(root)
     records = [dict(path=p, sha256=sha256(raw).hexdigest(), size_bytes=len(raw)) for p, raw in files.items()]
-    return Snapshot("local", source_digest(records), files, issues)
+    return Snapshot("local", source_digest(records), files, issues, identity)

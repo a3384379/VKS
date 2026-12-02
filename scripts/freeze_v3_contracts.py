@@ -26,10 +26,11 @@ def mcp_document():
         DocumentPage,
         DocumentRead,
         DocumentWrite,
+        FilteredWorkspaceDocuments,
         LegacyDocument,
         ToolContext,
         WorkspaceDocumentList,
-        WorkspaceDocumentQuery,
+        QueryPage,
         WorkspaceExport,
     )
     from vks_api.prototype_contracts import PrototypeBindingResult, PrototypeContext, PrototypeEnvelope
@@ -156,9 +157,9 @@ def mcp_document():
         tool(
             "list_workspace_documents",
             "查找当前资料的文档",
-            "在指定当前工作区按标题或路径分页查找有权读取的文档。返回文档 ID、所选修订 ID 和行版本。",
-            WorkspaceDocumentQuery,
-            result=WorkspaceDocumentList,
+            "按标题或路径查找可读文档。可在固定版、带准确版本的保存视图或属性筛选中查询并用游标分页。",
+            FilteredWorkspaceDocuments,
+            result=WorkspaceDocumentList | QueryPage,
         ),
         tool(
             "save_workspace_snapshot",
@@ -212,6 +213,8 @@ def mcp_document():
             result=PreviewResult,
         ),
     ]
+    document_tool = next(tool for tool in additions if tool["name"] == "list_workspace_documents")
+    document_tool["inputSchema"]["oneOf"] = [{"required": ["analysis_set_id"]}, {"required": ["release_id"]}]
     return {
         "schema_version": "3.0-dev",
         "tools": [

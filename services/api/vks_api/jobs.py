@@ -192,6 +192,9 @@ def run_pending(service, *, run_pipeline=True):
     if dispatch_mode() == "celery":
         dispatch_pending(service)
         return
+    from .knowledge_maintenance import dispatch_events
+
+    dispatch_events(service)
     if run_pipeline:
         run_local_pipeline(service)
     with service.db() as s:
@@ -200,7 +203,7 @@ def run_pending(service, *, run_pipeline=True):
                 select(Job.id)
                 .where(
                     Job.state == "queued",
-                    Job.kind.not_in(("reassociation_preview", "explanation_batch")),
+                    Job.kind.not_in(("reassociation_preview", "explanation_batch", "knowledge_change_prepare")),
                     (Job.kind != "associate_all") | Job.input_json["scan_pipeline"].as_boolean().is_not(True),
                 )
                 .order_by(Job.created_at)
@@ -239,7 +242,7 @@ def run_local_pipeline(service):
                         .where(
                             Job.state == "queued",
                             ((Job.kind == "associate_all") & Job.input_json["scan_pipeline"].as_boolean().is_(True))
-                            | Job.kind.in_(("reassociation_preview", "explanation_batch")),
+                            | Job.kind.in_(("reassociation_preview", "explanation_batch", "knowledge_change_prepare")),
                             Job.id.not_in(list(service.pipeline_futures)),
                         )
                         .order_by(Job.created_at, Job.id)
@@ -265,16 +268,21 @@ def publish_job(job_id, kind):
         "vks-browser"
         if kind in ("capture", "prototype_preview")
         else "vks-model"
-        if kind in ("generate_documents", "knowledge_task", "material_migrate", "associate_all", "reassociation_preview", "explanation_batch")
+        if kind in (
+            "generate_documents", "knowledge_task", "material_migrate", "associate_all", "reassociation_preview",
+            "explanation_batch", "knowledge_change_prepare",
+        )
         else "vks-index"
     )
     celery.send_task("vks.execute_job", args=[job_id], queue=queue, serializer="json", retry=False)
 
 
 def dispatch_pending(service, publisher=None, limit=10):
+    from .knowledge_maintenance import dispatch_events
     from .models import Outbox
     from .service import future
 
+    dispatch_events(service)
     publisher = publisher or publish_job
     due = []
     with service.db() as s:
@@ -369,6 +377,10 @@ def _processor_version():
         root / "packages/analyzers/studio_manifest.py",
         root / "packages/analyzers/document_references.py",
         root / "packages/analyzers/reference_bundle.py",
+        root / "packages/analyzers/embed_bundle.py",
+        root / "packages/analyzers/portable_embed_origins.py",
+        root / "packages/collector/empty_directory.py",
+        root / "packages/contracts/document_embed_manifest.schema.json",
         root / "packages/contracts/studio_manifest.schema.json",
         root / "packages/contracts/document_reference_manifest.schema.json",
         root / "services/api/vks_api/studio_bundle.py",
@@ -426,6 +438,7 @@ def load_parse_checkpoint(service, job_id, input_hash):
             analysis_metrics=payload.get("analysis_metrics", {}),
             studio_manifest=payload.get("studio_manifest"),
             studio_descriptors=payload.get("studio_descriptors", {}),
+            knowledge_property_definitions=payload.get("knowledge_property_definitions"),
         )
     except (OSError, KeyError, ValueError, TypeError):
         return None
@@ -446,7 +459,7 @@ def save_parse_checkpoint(service, job_id, attempt, input_hash, parsed):
         name: getattr(parsed, name)
         for name in (
             "manifest", "sources", "entities", "evidence", "relations", "issues", "analysis_metrics",
-            "studio_manifest", "studio_descriptors",
+            "studio_manifest", "studio_descriptors", "knowledge_property_definitions",
         )
     }
     payload["artifacts"] = artifacts
@@ -638,6 +651,10 @@ def _execute_job(service, jid):
                     from .document_references import prepare_rebuild_job
 
                     reference_output = prepare_rebuild_job(service, principal, pid, payload)
+                if kind in ("knowledge_change_prepare", "knowledge_change_batch_prepare"):
+                    from .document_change_set_jobs import ChangeSetJob
+
+                    change_set_output = ChangeSetJob(service).prepare(jid, attempt, principal, pid, payload, kind)
                 if kind == "material_migrate":
                     from .materials import migrate_job
 
@@ -658,6 +675,10 @@ def _execute_job(service, jid):
                     from .readonly_export import prepare_job
 
                     readonly_output = prepare_job(service, jid, processing_cancelled, report=export_progress)
+                if kind == "knowledge_maintenance_run":
+                    from .knowledge_maintenance_run import MaintenanceExecutor
+
+                    maintenance_output = MaintenanceExecutor(service, jid, attempt).run()
                 if kind == "knowledge_task":
                     from .knowledge_tasks import KnowledgeTaskService
 
@@ -680,7 +701,19 @@ def _execute_job(service, jid):
                                 ) from e
                             if len(data) != upload_size or sha(data) != object_key:
                                 raise DomainError("VKS_INTEGRITY_ERROR", "上传对象完整性校验失败", 409)
-                            parsed = service._parse(data, project_key)
+                            source_sync = payload.get("_source_sync", {})
+                            if source_sync.get("empty_directory"):
+                                from packages.analyzers.vks_ingest import BundleError, _read_zip
+                                from packages.collector.empty_directory import parse_empty_receipt
+
+                                try:
+                                    parsed = parse_empty_receipt(
+                                        _read_zip(data), project_key, source_sync["previous_snapshot_sha256"],
+                                    )
+                                except BundleError as exc:
+                                    raise DomainError(exc.code, exc.message, 422) from exc
+                            else:
+                                parsed = service._parse(data, project_key)
                         save_parse_checkpoint(service, jid, attempt, input_hash, parsed)
             with service.db() as s:
                 s.scalar(select(Project).where(Project.id == pid).with_for_update())
@@ -746,6 +779,8 @@ def _execute_job(service, jid):
                     from .ai_gateway import AiService
 
                     result = AiService(service).finalize_document(s, job, document_output)
+                elif kind == "knowledge_maintenance_run":
+                    result = maintenance_output
                 elif kind == "knowledge_task":
                     from .knowledge_tasks import KnowledgeTaskService
 
@@ -754,6 +789,10 @@ def _execute_job(service, jid):
                     from .document_references import finish_rebuild_job
 
                     result = finish_rebuild_job(service, s, principal, pid, payload, reference_output)
+                elif kind in ("knowledge_change_prepare", "knowledge_change_batch_prepare"):
+                    from .document_change_set_jobs import ChangeSetJob
+
+                    result = ChangeSetJob(service).finish(s, job, change_set_output)
                 elif kind == "material_migrate":
                     result = material_output
                 elif kind == "associate_all":

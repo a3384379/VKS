@@ -19,6 +19,7 @@ import { api, mutation, date } from "../../web/src/api";
 import { uploadMaterialFiles } from "./materialUpload";
 import { useTransientNotice } from "./useTransientNotice";
 import { TaskTiming, type Timing } from "./TaskTiming";
+import { LocalDirectorySync } from "./LocalDirectorySync";
 
 
 type PackageVersion = {
@@ -668,6 +669,7 @@ export function Materials({
           {data ? `${active.length} 个已启用资料包` : "正在读取项目资料…"}
         </span>
       </div>
+      {data?.editable && <LocalDirectorySync project={project} analysis={analysis} />}
       <section className="management-panel" aria-label="只读成品库导出">
         <div className="management-panel-title">
           <Download size={19} />

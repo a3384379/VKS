@@ -10,6 +10,7 @@ from uuid import uuid4, UUID
 import re
 import httpx
 
+from .empty_directory import empty_receipt
 from .snapshots import CollectionError, bundle_bytes
 from .sync import atomic_private, collect_authorized, inventory, snapshot_delta
 
@@ -198,23 +199,43 @@ class LocalCollectorAgent:
             if (base / "cursor.json").exists()
             else {"files": {}, "consent_sha256": profile.consent_sha256}
         )
-        snapshot = collect_authorized(profile.root, profile.root, profile.provider, profile.revision)
+        try:
+            snapshot = collect_authorized(profile.root, profile.root, profile.provider, profile.revision)
+        except OSError:
+            raise CollectionError("VKS_SOURCE_READ_FAILED", "授权目录或来源暂不可读取；保留上次同步游标") from None
         current = inventory(snapshot)
-        delta = snapshot_delta(
-            previous["files"], current, scope_before=previous["consent_sha256"], scope_after=profile.consent_sha256
+        identity = list(snapshot.directory_identity) if snapshot.directory_identity else None
+        last_identity = previous.get("directory_identity")
+        if profile.provider == "directory" and last_identity and last_identity != identity:
+            raise CollectionError("VKS_SYNC_SCOPE_ANOMALY", "授权目录身份已变化，保留原资料和游标")
+        empty_directory = (
+            profile.provider == "directory" and not current and bool(previous["files"]) and not snapshot.issues
+            and bool(previous.get("snapshot_sha256")) and bool(previous.get("analysis_set_id"))
+            and identity is not None and identity == last_identity
         )
-        if delta["scope_anomaly"]:
-            raise CollectionError("VKS_SYNC_SCOPE_ANOMALY", "大量文件缺失；未上传或推进游标，请核对范围")
+        delta = snapshot_delta(
+            previous["files"], current, scope_before=previous["consent_sha256"], scope_after=profile.consent_sha256,
+            confirmed_empty=empty_directory,
+        )
+        if delta["scope_anomaly"] or (previous["files"] and not current and not empty_directory):
+            raise CollectionError("VKS_SYNC_SCOPE_ANOMALY", "无法核实目录范围内的全部缺失；保留原资料和游标")
         if current == previous["files"] and previous.get("revision") == snapshot.revision:
+            if current and identity and not last_identity:
+                # Older local cursors acquire an identity on an unchanged, complete nonempty scan.
+                previous["directory_identity"] = identity
+                atomic_private(base / "cursor.json", (json.dumps(previous, ensure_ascii=False, indent=2) + "\n").encode())
             return dict(state="unchanged", delta=delta, revision=snapshot.revision)
         baseline = "sync-" + profile.id[:8] + "-" + digest([current, snapshot.revision])[:24]
-        raw = bundle_bytes(snapshot, profile.project_key, baseline, source_key=profile.source_key)
-        from packages.analyzers.vks_ingest import BundleError, parse_bundle
+        if empty_directory:
+            raw = empty_receipt(profile.project_key, baseline, profile.source_key, previous["snapshot_sha256"])
+        else:
+            raw = bundle_bytes(snapshot, profile.project_key, baseline, source_key=profile.source_key)
+            from packages.analyzers.vks_ingest import BundleError, parse_bundle
 
-        try:
-            parse_bundle(raw, profile.project_key)
-        except BundleError as exc:
-            raise CollectionError(exc.code, "本机预检未通过，未上传资料；请检查秘密、材料格式或来源范围") from None
+            try:
+                parse_bundle(raw, profile.project_key)
+            except BundleError as exc:
+                raise CollectionError(exc.code, "本机预检未通过，未上传资料；请检查秘密、材料格式或来源范围") from None
         pending = dict(
             state="collected",
             consent_sha256=profile.consent_sha256,
@@ -222,6 +243,8 @@ class LocalCollectorAgent:
             revision=snapshot.revision,
             snapshot_sha256=sha256(raw).hexdigest(),
             previous_snapshot_sha256=previous.get("snapshot_sha256"),
+            directory_identity=identity,
+            **({"empty_directory": True} if empty_directory else {}),
             delta=delta,
             idempotency_key="sync-" + str(uuid4()),
         )
@@ -229,15 +252,15 @@ class LocalCollectorAgent:
         atomic_private(base / "pending.json", (json.dumps(pending, ensure_ascii=False, indent=2) + "\n").encode())
         return pending
 
-    def sync_once(self, profile, client, *, retry_failed=False):
+    def sync_once(self, profile, client, *, retry_failed=False, keep_target=False):
         if not self.lock.acquire(blocking=False):
             raise CollectionError("VKS_STATE_CONFLICT", "本机已有同步操作，请等待完成")
         try:
-            return self._sync(profile, client, retry_failed)
+            return self._sync(profile, client, retry_failed, keep_target)
         finally:
             self.lock.release()
 
-    def _sync(self, profile, client, retry_failed):
+    def _sync(self, profile, client, retry_failed, keep_target):
         pending = self.preview(profile)
         if pending["state"] == "unchanged":
             return pending
@@ -272,20 +295,27 @@ class LocalCollectorAgent:
             pending["state"] = "uploaded"
             save()
         if "request" not in pending:
-            preflight = client.request(
-                "POST",
-                prefix + "/imports/preflight",
-                json=dict(kind="bundle", artifact_ids=[pending["upload"]["artifact_id"]]),
-            )
-            if not preflight.get("valid"):
-                raise CollectionError("VKS_INVALID_INPUT", "资料未通过 VKS 格式预检")
+            if not pending.get("empty_directory"):
+                preflight = client.request(
+                    "POST",
+                    prefix + "/imports/preflight",
+                    json=dict(kind="bundle", artifact_ids=[pending["upload"]["artifact_id"]]),
+                )
+                if not preflight.get("valid"):
+                    raise CollectionError("VKS_INVALID_INPUT", "资料未通过 VKS 格式预检")
+            cursor = json.loads((base / "cursor.json").read_bytes()) if (base / "cursor.json").exists() else {}
+            target = profile.analysis_set_id
+            if (keep_target or pending.get("empty_directory")) and not target and (
+                cursor.get("consent_sha256") == profile.consent_sha256
+            ):
+                target = cursor.get("analysis_set_id")
             pending["request"] = dict(
                 profile_id=profile.id,
                 consent_sha256=profile.consent_sha256,
                 artifact_id=pending["upload"]["artifact_id"],
                 snapshot_sha256=pending["snapshot_sha256"],
                 previous_snapshot_sha256=pending["previous_snapshot_sha256"],
-                analysis_set_id=profile.analysis_set_id,
+                analysis_set_id=target,
                 detect_changes=profile.detect_changes,
             )
             pending["state"] = "import_intent"
@@ -302,9 +332,11 @@ class LocalCollectorAgent:
             save()
         job = client.request("GET", "/api/v1/jobs/" + pending["job_id"])
         if job["state"] in ("failed", "cancelled"):
+            pending["error_code"] = job.get("error", {}).get("code")
             if retry_failed:
                 client.request("POST", "/api/v1/jobs/" + pending["job_id"] + "/retry", json={})
                 pending["state"] = "queued"
+                pending.pop("error_code", None)
             else:
                 pending["state"] = job["state"]
             save()
@@ -317,6 +349,7 @@ class LocalCollectorAgent:
             consent_sha256=profile.consent_sha256,
             files=pending["files"],
             revision=pending["revision"],
+            directory_identity=pending.get("directory_identity"),
             snapshot_sha256=pending["snapshot_sha256"],
             job_id=pending["job_id"],
             analysis_set_id=job["result"]["analysis_set_id"],

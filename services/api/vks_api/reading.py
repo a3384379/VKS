@@ -502,6 +502,9 @@ class FrozenIndex:
     reference_snapshot: dict | None
     reference_details: dict
     reference_maps: dict | None
+    embed_by_document: dict | None
+    knowledge_property_schema: dict | None
+    knowledge_saved_views: list
 
     @classmethod
     def build(cls, manifest):
@@ -553,9 +556,14 @@ class FrozenIndex:
                             raise ValueError("Reference candidate leaves its frozen selection")
             except (AttributeError, KeyError, TypeError, ValueError):
                 maps = None
+        embeds = manifest.get("embed_snapshot")
+        embed_map = None
+        if isinstance(embeds, dict) and embeds.get("version") == 1 and isinstance(embeds.get("documents"), dict):
+            embed_map = embeds["documents"]
         return cls(
             selections, dict(outgoing), dict(incoming), evidence, {p: {rid: tuple(sorted(adjacent)) for rid, adjacent in v.items()} for p, v in neighbors.items()},
-            tuple(binding_edges), snapshot, details, maps,
+            tuple(binding_edges), snapshot, details, maps, embed_map,
+            manifest.get("knowledge_property_schema"), manifest.get("knowledge_saved_views", []),
         )
 
 
@@ -625,7 +633,11 @@ class ReadingService:
                 self.service.require(s, actor, pid, "knowledge:edit")
             return analysis, release
         if self.service._can(s, actor, pid, "knowledge:edit"):
-            analysis = s.scalar(select(Analysis).where(Analysis.project_id == pid).order_by(Analysis.created_at.desc()))
+            from .portable_embed_scope import normal_analysis
+
+            analysis = s.scalar(select(Analysis).where(
+                Analysis.project_id == pid, normal_analysis(),
+            ).order_by(Analysis.created_at.desc()))
             return analysis, s.scalar(release_query.where(Release.analysis_set_id == analysis.id)) if analysis else None
         if project.current_release_id:
             release = s.scalar(release_query.where(Release.id == project.current_release_id, Release.project_id == pid))
@@ -1538,14 +1550,16 @@ class ReadingService:
     def _search_match(query, name, stable_key, path, content, metadata, locator, canonical):
         direct = (name, stable_key, path)
         exact = any(query in value.casefold() for value in direct)
-        searchable = {key: value for key, value in metadata.items() if key not in (
-            "reference_sidecar", "reference_sidecar_sha256"
-        )} if "reference_sidecar" in metadata else metadata
+        private_sidecars = {
+            "reference_sidecar", "reference_sidecar_sha256", "document_embeds", "document_embeds_sha256",
+            "knowledge_properties",
+        }
+        searchable = {key: value for key, value in metadata.items() if key not in private_sidecars}
         if prototype := metadata.get("prototype_manifest"):
             # Anchor positions and action keys are only discoverable
             # through their own authorized action projection.
             searchable = {
-                **metadata,
+                **searchable,
                 "prototype_manifest": {
                     "routeAliases": prototype["routeAliases"],
                     "states": [
@@ -1566,10 +1580,9 @@ class ReadingService:
         from .documents import DocumentService
         from .service import DomainError, canonical
 
-        mode = payload.get("retrieval_mode", "legacy")
-        if mode != "legacy" or payload.get("include_references"):
-            from .knowledge_search import search
+        from .knowledge_search import enhanced_request, search
 
+        if enhanced_request(payload):
             return search(self, actor, pid, payload, metadata=metadata, control=control)
         query = payload["query"].strip().casefold()
         if not query:
@@ -1677,6 +1690,25 @@ class ReadingService:
 
     def job_dto(self, s, actor, job):
         dto = self.service.job_dto(job)
+        if job.kind in {"knowledge_change_prepare", "knowledge_change_batch_prepare"}:
+            from .document_change_sets import ChangeSetService
+
+            visible = job.created_by == actor.id and self.service._can(s, actor, job.project_id, "knowledge:edit")
+            if visible and job.result_json:
+                checks = ChangeSetService(self.service)
+                try:
+                    for plan_id in job.result_json.get("change_set_ids", []):
+                        checks._record(s, actor, job.project_id, plan_id)
+                except DomainError:
+                    visible = False
+            if not visible:
+                dto.pop("result", None)
+                dto.pop("issue_count", None)
+                dto["result_refs"] = []
+                dto["diagnostics_restricted"] = True
+                if "error" in dto:
+                    dto["error"] = {"code": "VKS_NOT_FOUND", "message": "当前身份无法查看任务结果", "retryable": False}
+            return dto
         if job.kind in {"reassociation_preview", "explanation_batch"}:
             # Its dedicated paginated endpoint reapplies current target and
             # candidate-source permissions before returning any count/name.

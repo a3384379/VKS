@@ -250,6 +250,1666 @@
         }
       }
     },
+    "/api/v4/projects/{pid}/knowledge/change-sets": {
+      "post": {
+        "summary": "Prepare",
+        "operationId": "prepare_api_v4_projects__pid__knowledge_change_sets_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ChangeSetPrepare"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ChangeSetBatch"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ChangeSetAI"
+                  }
+                ],
+                "title": "Form"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ChangeSetPlanEnvelope"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ChangeSetAcceptedEnvelope"
+                    }
+                  ],
+                  "title": "Response Prepare Api V4 Projects  Pid  Knowledge Change Sets Post"
+                }
+              }
+            }
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetAcceptedEnvelope"
+                }
+              }
+            },
+            "description": "Accepted"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/change-sets/{change_set_id}": {
+      "get": {
+        "summary": "Read",
+        "operationId": "read_api_v4_projects__pid__knowledge_change_sets__change_set_id__get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "change_set_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Change Set Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 20,
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 20,
+              "minimum": 1,
+              "default": 5,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "read_offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 256,
+              "minimum": 0,
+              "default": 0,
+              "title": "Read Offset"
+            }
+          },
+          {
+            "name": "reference_offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 256,
+              "minimum": 0,
+              "default": 0,
+              "title": "Reference Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetPlanEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/change-sets/{change_set_id}/contents/{document_id}": {
+      "get": {
+        "summary": "Contents",
+        "operationId": "contents_api_v4_projects__pid__knowledge_change_sets__change_set_id__contents__document_id__get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "change_set_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Change Set Id"
+            }
+          },
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Document Id"
+            }
+          },
+          {
+            "name": "part",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "enum": [
+                "before",
+                "after",
+                "write"
+              ],
+              "type": "string",
+              "title": "Part"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetContentEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/change-sets/{change_set_id}/apply": {
+      "post": {
+        "summary": "Apply",
+        "operationId": "apply_api_v4_projects__pid__knowledge_change_sets__change_set_id__apply_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "change_set_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Change Set Id"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeSetApply"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetResultEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/change-sets/{change_set_id}/revert": {
+      "post": {
+        "summary": "Revert",
+        "operationId": "revert_api_v4_projects__pid__knowledge_change_sets__change_set_id__revert_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "change_set_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Change Set Id"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeSetRevert"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetPlanEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/change-sets/{change_set_id}/cancel": {
+      "post": {
+        "summary": "Cancel",
+        "operationId": "cancel_api_v4_projects__pid__knowledge_change_sets__change_set_id__cancel_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "change_set_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Change Set Id"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeSetResultEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/evidence-packs": {
+      "post": {
+        "summary": "Collect",
+        "operationId": "collect_api_v4_projects__pid__knowledge_evidence_packs_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvidenceCollect"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_EvidencePage_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/evidence-packs/{pack_id}": {
+      "get": {
+        "summary": "Read",
+        "operationId": "read_api_v4_projects__pid__knowledge_evidence_packs__pack_id__get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "pack_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pack Id"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "release_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Release Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_EvidencePage_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/schema": {
+      "get": {
+        "summary": "Get Schema",
+        "operationId": "get_schema_api_v4_projects__pid__knowledge_schema_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 96
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Analysis Set Id"
+            }
+          },
+          {
+            "name": "release_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 96
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Release Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_PropertySchema_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Put Schema",
+        "operationId": "put_schema_api_v4_projects__pid__knowledge_schema_put",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PropertySchemaWrite"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_PropertySchema_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/properties": {
+      "post": {
+        "summary": "Get Properties",
+        "operationId": "get_properties_api_v4_projects__pid__knowledge_properties_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PropertyTarget"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_PropertyProjection_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/views": {
+      "get": {
+        "summary": "Get Views",
+        "operationId": "get_views_api_v4_projects__pid__knowledge_views_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 96
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Analysis Set Id"
+            }
+          },
+          {
+            "name": "release_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 96
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Release Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 96
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_SavedViewPage_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Write View",
+        "operationId": "write_view_api_v4_projects__pid__knowledge_views_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ViewWrite"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_SavedView_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/views/{view_id}/archive": {
+      "post": {
+        "summary": "Hide View",
+        "operationId": "hide_view_api_v4_projects__pid__knowledge_views__view_id__archive_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "view_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "title": "View Id"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ViewArchive"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_SavedView_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/views/{view_id}/query": {
+      "post": {
+        "summary": "Run View",
+        "operationId": "run_view_api_v4_projects__pid__knowledge_views__view_id__query_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "view_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "title": "View Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SavedViewQuery"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_QueryPage_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/query": {
+      "post": {
+        "summary": "Run Query",
+        "operationId": "run_query_api_v4_projects__pid__knowledge_query_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PropertyQuery"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_QueryPage_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/maintenance-rules": {
+      "get": {
+        "summary": "Get Rules",
+        "operationId": "get_rules_api_v4_projects__pid__knowledge_maintenance_rules_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_list_MaintenanceRule__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Put Rule",
+        "operationId": "put_rule_api_v4_projects__pid__knowledge_maintenance_rules_put",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MaintenanceRuleWrite"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_MaintenanceRule_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/maintenance-rules/{rule_id}/disable": {
+      "post": {
+        "summary": "Pause Rule",
+        "operationId": "pause_rule_api_v4_projects__pid__knowledge_maintenance_rules__rule_id__disable_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Rule Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleDisable"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_MaintenanceRule_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/maintenance-runs": {
+      "post": {
+        "summary": "Start Run",
+        "operationId": "start_run_api_v4_projects__pid__knowledge_maintenance_runs_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MaintenanceRunRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_MaintenanceRun_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "Get Runs",
+        "operationId": "get_runs_api_v4_projects__pid__knowledge_maintenance_runs_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 40,
+              "minimum": 1,
+              "default": 20,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_MaintenanceRunPage_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/maintenance-runs/{run_id}": {
+      "get": {
+        "summary": "Get Run",
+        "operationId": "get_run_api_v4_projects__pid__knowledge_maintenance_runs__run_id__get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_MaintenanceRun_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/maintenance-issues": {
+      "get": {
+        "summary": "Get Issues",
+        "operationId": "get_issues_api_v4_projects__pid__knowledge_maintenance_issues_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Analysis Set Id"
+            }
+          },
+          {
+            "name": "release_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Release Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_list_MaintenanceIssue__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/assessments": {
+      "post": {
+        "summary": "Submit",
+        "operationId": "submit_api_v4_projects__pid__knowledge_assessments_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssessmentInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_Assessment_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v4/projects/{pid}/knowledge/assessments/{assessment_id}": {
+      "get": {
+        "summary": "Read",
+        "operationId": "read_api_v4_projects__pid__knowledge_assessments__assessment_id__get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "assessment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Assessment Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_Assessment_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v4/projects/{pid}/map-context": {
       "get": {
         "summary": "Map Context",
@@ -436,6 +2096,1755 @@
   },
   "components": {
     "schemas": {
+      "AcknowledgementIntent": {
+        "properties": {
+          "source_document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Source Document Id"
+          },
+          "reference_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+            "title": "Reference Id"
+          },
+          "assessment_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Assessment Id"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 600,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_document_id",
+          "reference_id",
+          "assessment_id",
+          "reason"
+        ],
+        "title": "AcknowledgementIntent"
+      },
+      "AllConditions": {
+        "properties": {
+          "and": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/FilterPredicate"
+                },
+                {
+                  "$ref": "#/components/schemas/AllLeafConditions"
+                },
+                {
+                  "$ref": "#/components/schemas/AnyLeafConditions"
+                }
+              ]
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "And"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "and"
+        ],
+        "title": "AllConditions"
+      },
+      "AllLeafConditions": {
+        "properties": {
+          "and": {
+            "items": {
+              "$ref": "#/components/schemas/FilterPredicate"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "And"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "and"
+        ],
+        "title": "AllLeafConditions"
+      },
+      "AnyConditions": {
+        "properties": {
+          "or": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/FilterPredicate"
+                },
+                {
+                  "$ref": "#/components/schemas/AllLeafConditions"
+                },
+                {
+                  "$ref": "#/components/schemas/AnyLeafConditions"
+                }
+              ]
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Or"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "or"
+        ],
+        "title": "AnyConditions"
+      },
+      "AnyLeafConditions": {
+        "properties": {
+          "or": {
+            "items": {
+              "$ref": "#/components/schemas/FilterPredicate"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Or"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "or"
+        ],
+        "title": "AnyLeafConditions"
+      },
+      "Assessment": {
+        "properties": {
+          "assessment_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Assessment Id"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "service_model",
+              "external_agent",
+              "manual",
+              "legacy"
+            ],
+            "title": "Origin"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/AssessmentSubject"
+          },
+          "input_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Fingerprint"
+          },
+          "answerability": {
+            "type": "string",
+            "enum": [
+              "answerable",
+              "insufficient",
+              "conflicting",
+              "unknown"
+            ],
+            "title": "Answerability"
+          },
+          "validity": {
+            "type": "string",
+            "enum": [
+              "current",
+              "stale",
+              "unavailable",
+              "unknown"
+            ],
+            "title": "Validity"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 6000,
+            "title": "Reason"
+          },
+          "quotes": {
+            "items": {
+              "$ref": "#/components/schemas/AssessmentQuote"
+            },
+            "type": "array",
+            "maxItems": 40,
+            "title": "Quotes"
+          },
+          "evidence_refs": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRef"
+            },
+            "type": "array",
+            "maxItems": 40,
+            "title": "Evidence Refs"
+          },
+          "evaluator_version": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Evaluator Version"
+          },
+          "model_config_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Config Fingerprint"
+          },
+          "actor_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Actor Id"
+          },
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "assessment_id",
+          "origin",
+          "subject",
+          "answerability",
+          "validity",
+          "reason",
+          "evaluator_version",
+          "actor_id",
+          "run_id",
+          "created_at"
+        ],
+        "title": "Assessment"
+      },
+      "AssessmentInput": {
+        "properties": {
+          "graph_release_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Graph Release Id"
+          },
+          "graph_key": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Graph Key"
+          },
+          "gap_key": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Gap Key"
+          },
+          "pack_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Pack Id"
+          },
+          "answerability": {
+            "type": "string",
+            "enum": [
+              "answerable",
+              "insufficient",
+              "conflicting",
+              "unknown"
+            ],
+            "title": "Answerability"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 1500,
+            "minLength": 1,
+            "title": "Reason"
+          },
+          "quotes": {
+            "items": {
+              "$ref": "#/components/schemas/AssessmentQuote"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Quotes"
+          },
+          "evaluator_version": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Evaluator Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "graph_release_id",
+          "graph_key",
+          "gap_key",
+          "pack_id",
+          "answerability",
+          "reason",
+          "evaluator_version"
+        ],
+        "title": "AssessmentInput"
+      },
+      "AssessmentQuote": {
+        "properties": {
+          "pack_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Pack Id"
+          },
+          "item_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Item Id"
+          },
+          "quote": {
+            "type": "string",
+            "maxLength": 6000,
+            "minLength": 1,
+            "title": "Quote"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "pack_id",
+          "item_id",
+          "quote"
+        ],
+        "title": "AssessmentQuote"
+      },
+      "AssessmentSubject": {
+        "properties": {
+          "graph_key": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Graph Key"
+          },
+          "gap_key": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Gap Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "graph_key",
+          "gap_key"
+        ],
+        "title": "AssessmentSubject"
+      },
+      "ChangeSetAI": {
+        "properties": {
+          "analysis_set_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Analysis Set Id"
+          },
+          "source_scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Scope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expected_selection_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Selection Version"
+          },
+          "expected_property_schema_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Property Schema Version"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "dependency_groups",
+              "atomic"
+            ],
+            "title": "Mode",
+            "default": "dependency_groups"
+          },
+          "generation": {
+            "type": "string",
+            "const": "existing_ai_job",
+            "title": "Generation"
+          },
+          "instruction": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Instruction"
+          },
+          "evidence_pack_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Evidence Pack Ids"
+          },
+          "document_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Document Ids"
+          },
+          "automatic_acknowledgement": {
+            "type": "string",
+            "enum": [
+              "disabled",
+              "handled_exact_targets"
+            ],
+            "title": "Automatic Acknowledgement",
+            "default": "disabled"
+          },
+          "reference_operations": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeSetAcknowledgement"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Reference Operations"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id",
+          "expected_selection_version",
+          "generation",
+          "instruction",
+          "evidence_pack_ids",
+          "document_ids"
+        ],
+        "title": "ChangeSetAI"
+      },
+      "ChangeSetAccepted": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Job Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "knowledge_change_prepare",
+              "knowledge_change_batch_prepare"
+            ],
+            "title": "Kind"
+          },
+          "state": {
+            "type": "string",
+            "const": "queued",
+            "title": "State"
+          },
+          "change_set_id": {
+            "type": "null",
+            "title": "Change Set Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "kind",
+          "state"
+        ],
+        "title": "ChangeSetAccepted"
+      },
+      "ChangeSetAcceptedEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ChangeSetAccepted"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ChangeSetAcceptedEnvelope"
+      },
+      "ChangeSetAcknowledgement": {
+        "properties": {
+          "source_document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Source Document Id"
+          },
+          "reference_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+            "title": "Reference Id"
+          },
+          "op": {
+            "type": "string",
+            "const": "acknowledge_content",
+            "title": "Op"
+          },
+          "expected_source_declaration_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Expected Source Declaration Sha256"
+          },
+          "expected_target_before": {
+            "$ref": "#/components/schemas/EvidenceRef"
+          },
+          "expected_target_after": {
+            "$ref": "#/components/schemas/FinalTarget"
+          },
+          "assessment_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Assessment Id"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 600,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_document_id",
+          "reference_id",
+          "op",
+          "expected_source_declaration_sha256",
+          "expected_target_before",
+          "expected_target_after",
+          "assessment_id",
+          "reason"
+        ],
+        "title": "ChangeSetAcknowledgement"
+      },
+      "ChangeSetApply": {
+        "properties": {
+          "plan_fingerprint": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Plan Fingerprint"
+          },
+          "expected_selection_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Selection Version"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "dependency_groups",
+                  "atomic"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "plan_fingerprint",
+          "expected_selection_version"
+        ],
+        "title": "ChangeSetApply"
+      },
+      "ChangeSetBatch": {
+        "properties": {
+          "analysis_set_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Analysis Set Id"
+          },
+          "source_scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Scope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expected_selection_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Selection Version"
+          },
+          "expected_property_schema_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Property Schema Version"
+          },
+          "mode": {
+            "type": "string",
+            "const": "dependency_groups",
+            "title": "Mode",
+            "default": "dependency_groups"
+          },
+          "generation": {
+            "type": "string",
+            "const": "batch_job",
+            "title": "Generation"
+          },
+          "writes": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeSetWrite"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Writes"
+          },
+          "reference_operations": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeSetAcknowledgement"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "title": "Reference Operations"
+          },
+          "acknowledgement_intents": {
+            "items": {
+              "$ref": "#/components/schemas/AcknowledgementIntent"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "title": "Acknowledgement Intents"
+          },
+          "read_set": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRef"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "title": "Read Set"
+          },
+          "invariant_groups": {
+            "items": {
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Invariant Groups"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id",
+          "expected_selection_version",
+          "generation",
+          "writes"
+        ],
+        "title": "ChangeSetBatch"
+      },
+      "ChangeSetContent": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "part": {
+            "type": "string",
+            "enum": [
+              "before",
+              "after",
+              "write"
+            ],
+            "title": "Part"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "content_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Content Sha256"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          },
+          "total_chars": {
+            "type": "integer",
+            "title": "Total Chars"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          }
+        },
+        "type": "object",
+        "required": [
+          "document_id",
+          "part",
+          "content",
+          "content_sha256",
+          "offset",
+          "total_chars",
+          "next_offset"
+        ],
+        "title": "ChangeSetContent"
+      },
+      "ChangeSetContentEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ChangeSetContent"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ChangeSetContentEnvelope"
+      },
+      "ChangeSetDiff": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "before_markdown": {
+            "type": "string",
+            "title": "Before Markdown"
+          },
+          "final_body_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Final Body Sha256"
+          },
+          "content_paged": {
+            "type": "boolean",
+            "title": "Content Paged",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "document_id",
+          "title",
+          "before_markdown",
+          "final_body_sha256"
+        ],
+        "title": "ChangeSetDiff"
+      },
+      "ChangeSetGroup": {
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "title": "Group Id"
+          },
+          "document_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Document Ids"
+          },
+          "dependency_kind": {
+            "type": "string",
+            "enum": [
+              "weak_component",
+              "explicit_invariant"
+            ],
+            "title": "Dependency Kind"
+          },
+          "final_content_fingerprint": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Final Content Fingerprint"
+          }
+        },
+        "type": "object",
+        "required": [
+          "group_id",
+          "document_ids",
+          "dependency_kind",
+          "final_content_fingerprint"
+        ],
+        "title": "ChangeSetGroup"
+      },
+      "ChangeSetPlan": {
+        "properties": {
+          "change_set_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Change Set Id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "prepared",
+              "applying",
+              "applied",
+              "partially_applied",
+              "conflict",
+              "cancelled",
+              "failed"
+            ],
+            "title": "State"
+          },
+          "base_selection_version": {
+            "type": "integer",
+            "title": "Base Selection Version"
+          },
+          "current_selection_version": {
+            "type": "integer",
+            "title": "Current Selection Version"
+          },
+          "receipts": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeSetReceipt"
+            },
+            "type": "array",
+            "title": "Receipts"
+          },
+          "acknowledged_references": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Acknowledged References"
+          },
+          "reprepare_group_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reprepare Group Ids"
+          },
+          "schema_version": {
+            "type": "string",
+            "const": "vks.change-set/1",
+            "title": "Schema Version"
+          },
+          "plan_fingerprint": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Plan Fingerprint"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "read_set": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRef"
+            },
+            "type": "array",
+            "title": "Read Set"
+          },
+          "writes": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeSetWrite"
+            },
+            "type": "array",
+            "title": "Writes"
+          },
+          "reference_operations": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeSetAcknowledgement"
+            },
+            "type": "array",
+            "title": "Reference Operations"
+          },
+          "dependency_groups": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeSetGroup"
+            },
+            "type": "array",
+            "title": "Dependency Groups"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "dependency_groups",
+              "atomic"
+            ],
+            "title": "Mode"
+          },
+          "origin_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Run Id"
+          },
+          "origin_event": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OriginEvent"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reverts_change_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reverts Change Set Id"
+          },
+          "diffs": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeSetDiff"
+            },
+            "type": "array",
+            "title": "Diffs"
+          },
+          "write_offset": {
+            "type": "integer",
+            "title": "Write Offset"
+          },
+          "write_total": {
+            "type": "integer",
+            "title": "Write Total"
+          },
+          "next_write_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Write Offset"
+          },
+          "read_offset": {
+            "type": "integer",
+            "title": "Read Offset"
+          },
+          "read_total": {
+            "type": "integer",
+            "title": "Read Total"
+          },
+          "next_read_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Read Offset"
+          },
+          "reference_offset": {
+            "type": "integer",
+            "title": "Reference Offset"
+          },
+          "reference_total": {
+            "type": "integer",
+            "title": "Reference Total"
+          },
+          "next_reference_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Reference Offset"
+          }
+        },
+        "type": "object",
+        "required": [
+          "change_set_id",
+          "state",
+          "base_selection_version",
+          "current_selection_version",
+          "receipts",
+          "acknowledged_references",
+          "reprepare_group_ids",
+          "schema_version",
+          "plan_fingerprint",
+          "scope",
+          "read_set",
+          "writes",
+          "reference_operations",
+          "dependency_groups",
+          "mode",
+          "diffs",
+          "write_offset",
+          "write_total",
+          "next_write_offset",
+          "read_offset",
+          "read_total",
+          "next_read_offset",
+          "reference_offset",
+          "reference_total",
+          "next_reference_offset"
+        ],
+        "title": "ChangeSetPlan"
+      },
+      "ChangeSetPlanEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ChangeSetPlan"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ChangeSetPlanEnvelope"
+      },
+      "ChangeSetPrepare": {
+        "properties": {
+          "analysis_set_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Analysis Set Id"
+          },
+          "source_scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Scope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expected_selection_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Selection Version"
+          },
+          "expected_property_schema_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Property Schema Version"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "dependency_groups",
+              "atomic"
+            ],
+            "title": "Mode",
+            "default": "dependency_groups"
+          },
+          "generation": {
+            "type": "string",
+            "const": "provided",
+            "title": "Generation",
+            "default": "provided"
+          },
+          "writes": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeSetWrite"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Writes"
+          },
+          "reference_operations": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeSetAcknowledgement"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "title": "Reference Operations"
+          },
+          "acknowledgement_intents": {
+            "items": {
+              "$ref": "#/components/schemas/AcknowledgementIntent"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "title": "Acknowledgement Intents"
+          },
+          "read_set": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRef"
+            },
+            "type": "array",
+            "maxItems": 256,
+            "title": "Read Set"
+          },
+          "invariant_groups": {
+            "items": {
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "type": "array"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Invariant Groups"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id",
+          "expected_selection_version",
+          "writes"
+        ],
+        "title": "ChangeSetPrepare"
+      },
+      "ChangeSetReceipt": {
+        "properties": {
+          "group_id": {
+            "type": "string",
+            "title": "Group Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "applied",
+              "conflict",
+              "failed",
+              "cancelled",
+              "no_op"
+            ],
+            "title": "Status"
+          },
+          "new_revision_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "New Revision Ids"
+          },
+          "selection_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Version"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "conflict_document_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conflict Document Id"
+          },
+          "current_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Revision Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "group_id",
+          "status",
+          "new_revision_ids",
+          "selection_version",
+          "error_code"
+        ],
+        "title": "ChangeSetReceipt"
+      },
+      "ChangeSetResult": {
+        "properties": {
+          "change_set_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Change Set Id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "prepared",
+              "applying",
+              "applied",
+              "partially_applied",
+              "conflict",
+              "cancelled",
+              "failed"
+            ],
+            "title": "State"
+          },
+          "base_selection_version": {
+            "type": "integer",
+            "title": "Base Selection Version"
+          },
+          "current_selection_version": {
+            "type": "integer",
+            "title": "Current Selection Version"
+          },
+          "receipts": {
+            "items": {
+              "$ref": "#/components/schemas/ChangeSetReceipt"
+            },
+            "type": "array",
+            "title": "Receipts"
+          },
+          "acknowledged_references": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Acknowledged References"
+          },
+          "reprepare_group_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reprepare Group Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "change_set_id",
+          "state",
+          "base_selection_version",
+          "current_selection_version",
+          "receipts",
+          "acknowledged_references",
+          "reprepare_group_ids"
+        ],
+        "title": "ChangeSetResult"
+      },
+      "ChangeSetResultEnvelope": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ChangeSetResult"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ChangeSetResultEnvelope"
+      },
+      "ChangeSetRevert": {
+        "properties": {
+          "plan_fingerprint": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Plan Fingerprint"
+          },
+          "expected_selection_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Selection Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "plan_fingerprint",
+          "expected_selection_version"
+        ],
+        "title": "ChangeSetRevert"
+      },
+      "ChangeSetWrite": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "base_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Base Revision Id"
+          },
+          "row_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Row Version"
+          },
+          "expected_body_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Expected Body Sha256"
+          },
+          "markdown": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Markdown"
+          },
+          "section_identity_map": {
+            "items": {
+              "$ref": "#/components/schemas/SectionIdentity"
+            },
+            "type": "array",
+            "maxItems": 10000,
+            "title": "Section Identity Map"
+          },
+          "property_patches": {
+            "items": {
+              "$ref": "#/components/schemas/PropertyPatch"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Property Patches"
+          },
+          "reference_patches": {
+            "items": {
+              "$ref": "#/components/schemas/ReferencePatch"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Reference Patches"
+          },
+          "embed_patches": {
+            "items": {
+              "$ref": "#/components/schemas/EmbedPatch"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Embed Patches"
+          },
+          "evidence_pack_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Evidence Pack Ids"
+          },
+          "assessment_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Assessment Ids"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 600,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_id",
+          "base_revision_id",
+          "row_version",
+          "expected_body_sha256",
+          "reason"
+        ],
+        "title": "ChangeSetWrite"
+      },
+      "DynamicScope": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "dynamic",
+            "title": "Mode"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "DynamicScope"
+      },
+      "EffectiveProperty": {
+        "properties": {
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "source",
+              "document",
+              "section",
+              "blocked"
+            ],
+            "title": "Origin"
+          },
+          "inherited": {
+            "type": "boolean",
+            "title": "Inherited",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "origin"
+        ],
+        "title": "EffectiveProperty"
+      },
+      "EmbedPatch": {
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": [
+              "set",
+              "remove"
+            ],
+            "title": "Op"
+          },
+          "embed_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+            "title": "Embed Id"
+          },
+          "reference_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.:-]{1,96}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Id"
+          },
+          "source_range": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EmbedRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "follow_scope",
+                  "pinned"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EmbedTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "render": {
+            "$ref": "#/components/schemas/EmbedRender"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "op",
+          "embed_id"
+        ],
+        "title": "EmbedPatch"
+      },
+      "EmbedRange": {
+        "properties": {
+          "basis": {
+            "type": "string",
+            "const": "document_markdown_unicode_codepoints",
+            "title": "Basis",
+            "default": "document_markdown_unicode_codepoints"
+          },
+          "start_offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Start Offset"
+          },
+          "end_offset": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "End Offset"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "start_offset",
+          "end_offset"
+        ],
+        "title": "EmbedRange"
+      },
+      "EmbedRender": {
+        "properties": {
+          "collapsed": {
+            "type": "boolean",
+            "title": "Collapsed",
+            "default": false
+          },
+          "show_source": {
+            "type": "boolean",
+            "title": "Show Source",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "EmbedRender"
+      },
+      "EmbedTarget": {
+        "properties": {
+          "document_key": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Document Key"
+          },
+          "section_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Key"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "document_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_key"
+        ],
+        "title": "EmbedTarget"
+      },
       "Envelope_MapContext_": {
         "properties": {
           "data": {
@@ -472,6 +3881,606 @@
         ],
         "title": "Envelope[list[MapEntry]]"
       },
+      "EvidenceCollect": {
+        "oneOf": [
+          {
+            "required": [
+              "release_id"
+            ]
+          },
+          {
+            "required": [
+              "analysis_set_id"
+            ]
+          }
+        ],
+        "properties": {
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "analysis_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Set Id"
+          },
+          "question": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Question"
+          },
+          "view_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "View Id"
+          },
+          "view_row_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "View Row Version"
+          },
+          "reference_depth": {
+            "type": "integer",
+            "maximum": 3.0,
+            "minimum": 0.0,
+            "title": "Reference Depth",
+            "default": 2
+          },
+          "dependency_scope": {
+            "type": "string",
+            "enum": [
+              "within_view",
+              "within_release"
+            ],
+            "title": "Dependency Scope",
+            "default": "within_release"
+          },
+          "max_items": {
+            "type": "integer",
+            "maximum": 40.0,
+            "minimum": 1.0,
+            "title": "Max Items",
+            "default": 40
+          },
+          "max_total_chars": {
+            "type": "integer",
+            "maximum": 24000.0,
+            "minimum": 1.0,
+            "title": "Max Total Chars",
+            "default": 24000
+          },
+          "page_size": {
+            "type": "integer",
+            "maximum": 40.0,
+            "minimum": 1.0,
+            "title": "Page Size",
+            "default": 8
+          },
+          "max_page_chars": {
+            "type": "integer",
+            "maximum": 6000.0,
+            "minimum": 1.0,
+            "title": "Max Page Chars",
+            "default": 6000
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question"
+        ],
+        "title": "EvidenceCollect"
+      },
+      "EvidenceItem": {
+        "properties": {
+          "item_id": {
+            "type": "string",
+            "title": "Item Id"
+          },
+          "source": {
+            "$ref": "#/components/schemas/EvidenceRef"
+          },
+          "quote": {
+            "type": "string",
+            "title": "Quote"
+          },
+          "quote_range": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Quote Range"
+          },
+          "retrieval_origin": {
+            "type": "string",
+            "enum": [
+              "direct",
+              "reference"
+            ],
+            "title": "Retrieval Origin"
+          },
+          "reference_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Reference Ids"
+          },
+          "traversal": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Traversal"
+          }
+        },
+        "type": "object",
+        "required": [
+          "item_id",
+          "source",
+          "quote",
+          "quote_range",
+          "retrieval_origin",
+          "reference_ids"
+        ],
+        "title": "EvidenceItem"
+      },
+      "EvidencePage": {
+        "properties": {
+          "pack_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Pack Id"
+          },
+          "schema_version": {
+            "type": "string",
+            "const": "vks.evidence-pack/1",
+            "title": "Schema Version"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Fingerprint"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "assessment": {
+            "type": "null",
+            "title": "Assessment"
+          },
+          "gaps": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Gaps"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          },
+          "stop_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Stop Reasons"
+          },
+          "scope_limited": {
+            "type": "string",
+            "const": "current_access",
+            "title": "Scope Limited",
+            "default": "current_access"
+          }
+        },
+        "type": "object",
+        "required": [
+          "pack_id",
+          "schema_version",
+          "question",
+          "scope",
+          "fingerprint",
+          "items",
+          "gaps",
+          "truncated",
+          "stop_reasons"
+        ],
+        "title": "EvidencePage"
+      },
+      "EvidenceRef": {
+        "properties": {
+          "evidence_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Id"
+          },
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "document_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Revision Id"
+          },
+          "document_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Key"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          },
+          "section_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Key"
+          },
+          "content_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Content Sha256"
+          },
+          "source_span": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceSpan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "quote": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 24000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote"
+          },
+          "composite_content_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Composite Content Fingerprint"
+          },
+          "source_scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "scope_relation": {
+            "type": "string",
+            "enum": [
+              "root",
+              "pinned_dependency"
+            ],
+            "title": "Scope Relation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_id",
+          "document_revision_id",
+          "content_sha256",
+          "source_scope",
+          "scope_relation"
+        ],
+        "title": "EvidenceRef"
+      },
+      "ExpectedReferenceTarget": {
+        "properties": {
+          "document_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          },
+          "content_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_revision_id"
+        ],
+        "title": "ExpectedReferenceTarget"
+      },
+      "FacetValue": {
+        "properties": {
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "value",
+          "count"
+        ],
+        "title": "FacetValue"
+      },
+      "FilterPredicate": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "maxLength": 112,
+            "minLength": 1,
+            "title": "Field"
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "eq",
+              "ne",
+              "contains",
+              "contains_any",
+              "contains_all",
+              "range",
+              "exists",
+              "missing"
+            ],
+            "title": "Op"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "field",
+          "op"
+        ],
+        "title": "FilterPredicate"
+      },
+      "FinalTarget": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "section_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Key"
+          },
+          "content_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Content Sha256"
+          },
+          "composite_content_fingerprint": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Composite Content Fingerprint"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_id",
+          "content_sha256",
+          "composite_content_fingerprint"
+        ],
+        "title": "FinalTarget"
+      },
+      "FrozenScope": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "frozen",
+            "title": "Mode"
+          },
+          "release_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Release Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "release_id"
+        ],
+        "title": "FrozenScope"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -484,6 +4493,558 @@
         },
         "type": "object",
         "title": "HTTPValidationError"
+      },
+      "MaintenanceConditions": {
+        "properties": {
+          "assessment_origin": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "service_model",
+                "external_agent"
+              ]
+            },
+            "type": "array",
+            "maxItems": 2,
+            "minItems": 1,
+            "title": "Assessment Origin"
+          },
+          "answerability": {
+            "items": {
+              "type": "string",
+              "const": "answerable"
+            },
+            "type": "array",
+            "maxItems": 1,
+            "minItems": 1,
+            "title": "Answerability"
+          },
+          "validity": {
+            "type": "string",
+            "const": "current",
+            "title": "Validity",
+            "default": "current"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "MaintenanceConditions"
+      },
+      "MaintenanceIssue": {
+        "properties": {
+          "graph_release_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Graph Release Id"
+          },
+          "graph_key": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Graph Key"
+          },
+          "gap_key": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Gap Key"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "missing_evidence": {
+            "type": "string",
+            "title": "Missing Evidence"
+          },
+          "assessment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Assessment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "graph_release_id",
+          "graph_key",
+          "gap_key",
+          "question",
+          "missing_evidence"
+        ],
+        "title": "MaintenanceIssue"
+      },
+      "MaintenanceLimits": {
+        "properties": {
+          "max_documents": {
+            "type": "integer",
+            "maximum": 20.0,
+            "minimum": 1.0,
+            "title": "Max Documents",
+            "default": 20
+          },
+          "max_model_calls": {
+            "type": "integer",
+            "maximum": 8.0,
+            "minimum": 0.0,
+            "title": "Max Model Calls",
+            "default": 8
+          },
+          "max_rounds": {
+            "type": "integer",
+            "maximum": 3.0,
+            "minimum": 1.0,
+            "title": "Max Rounds",
+            "default": 3
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "MaintenanceLimits"
+      },
+      "MaintenanceRule": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": false
+          },
+          "scope": {
+            "$ref": "#/components/schemas/MaintenanceScope"
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "referenced_content_changed",
+              "source_imported",
+              "assessment_current",
+              "manual"
+            ],
+            "title": "Trigger"
+          },
+          "conditions": {
+            "$ref": "#/components/schemas/MaintenanceConditions"
+          },
+          "actions": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "collect_evidence",
+                "reevaluate",
+                "prepare_document_changes",
+                "apply_changes",
+                "acknowledge_handled_references",
+                "save_snapshot"
+              ]
+            },
+            "type": "array",
+            "maxItems": 6,
+            "minItems": 1,
+            "title": "Actions"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "plan_only",
+              "automatic"
+            ],
+            "title": "Mode",
+            "default": "plan_only"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/MaintenanceLimits"
+          },
+          "rule_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Rule Id"
+          },
+          "row_version": {
+            "type": "integer",
+            "title": "Row Version"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "scope",
+          "trigger",
+          "actions",
+          "rule_id",
+          "row_version",
+          "updated_at"
+        ],
+        "title": "MaintenanceRule"
+      },
+      "MaintenanceRuleWrite": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": false
+          },
+          "scope": {
+            "$ref": "#/components/schemas/MaintenanceScope"
+          },
+          "trigger": {
+            "type": "string",
+            "enum": [
+              "referenced_content_changed",
+              "source_imported",
+              "assessment_current",
+              "manual"
+            ],
+            "title": "Trigger"
+          },
+          "conditions": {
+            "$ref": "#/components/schemas/MaintenanceConditions"
+          },
+          "actions": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "collect_evidence",
+                "reevaluate",
+                "prepare_document_changes",
+                "apply_changes",
+                "acknowledge_handled_references",
+                "save_snapshot"
+              ]
+            },
+            "type": "array",
+            "maxItems": 6,
+            "minItems": 1,
+            "title": "Actions"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "plan_only",
+              "automatic"
+            ],
+            "title": "Mode",
+            "default": "plan_only"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/MaintenanceLimits"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rule Id"
+          },
+          "row_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "scope",
+          "trigger",
+          "actions"
+        ],
+        "title": "MaintenanceRuleWrite"
+      },
+      "MaintenanceRun": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Run Id"
+          },
+          "job_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Job Id"
+          },
+          "rule_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Rule Id"
+          },
+          "rule_version": {
+            "type": "integer",
+            "title": "Rule Version"
+          },
+          "event_kind": {
+            "type": "string",
+            "title": "Event Kind"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/OriginEvent"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "prepared",
+              "completed",
+              "waiting_input",
+              "conflict",
+              "failed",
+              "cancelled",
+              "skipped"
+            ],
+            "title": "State"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/RunStep"
+            },
+            "type": "array",
+            "title": "Steps"
+          },
+          "change_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change Set Id"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "assessment_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Assessment Ids"
+          },
+          "new_revision_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "New Revision Ids"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "run_id",
+          "job_id",
+          "rule_id",
+          "rule_version",
+          "event_kind",
+          "origin",
+          "state",
+          "steps",
+          "created_at"
+        ],
+        "title": "MaintenanceRun"
+      },
+      "MaintenanceRunPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MaintenanceRun"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Before"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "MaintenanceRunPage"
+      },
+      "MaintenanceRunRequest": {
+        "properties": {
+          "rule_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Rule Id"
+          },
+          "expected_rule_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Rule Version"
+          },
+          "analysis_set_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Analysis Set Id"
+          },
+          "expected_selection_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Selection Version"
+          },
+          "event_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "rule_id",
+          "expected_rule_version",
+          "analysis_set_id",
+          "expected_selection_version"
+        ],
+        "title": "MaintenanceRunRequest"
+      },
+      "MaintenanceScope": {
+        "properties": {
+          "view_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "View Id"
+          },
+          "view_row_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "View Row Version"
+          },
+          "graph_release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Graph Release Id"
+          },
+          "graph_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Graph Key"
+          },
+          "gap_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Key"
+          },
+          "target_document_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Target Document Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "MaintenanceScope"
       },
       "MapContext": {
         "properties": {
@@ -623,6 +5184,57 @@
         ],
         "title": "Metadata"
       },
+      "OriginEvent": {
+        "properties": {
+          "root_event_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Root Event Id"
+          },
+          "rule_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Rule Id"
+          },
+          "rule_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Rule Version"
+          },
+          "input_fingerprint": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Input Fingerprint"
+          },
+          "origin_run_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Origin Run Id"
+          },
+          "parent_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Run Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "root_event_id",
+          "rule_id",
+          "rule_version",
+          "input_fingerprint",
+          "origin_run_id"
+        ],
+        "title": "OriginEvent"
+      },
       "ParsedSectionIdentity": {
         "properties": {
           "ordinal": {
@@ -672,6 +5284,586 @@
           "title"
         ],
         "title": "PreviousSectionIdentity"
+      },
+      "PropertyDefinition": {
+        "properties": {
+          "property_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$",
+            "title": "Property Id"
+          },
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,63}$",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "text",
+              "number",
+              "date",
+              "boolean",
+              "select",
+              "multi_select"
+            ],
+            "title": "Type"
+          },
+          "inherit_to_sections": {
+            "type": "boolean",
+            "title": "Inherit To Sections",
+            "default": true
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/PropertyOption"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Options"
+          },
+          "retired": {
+            "type": "boolean",
+            "title": "Retired",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "property_id",
+          "key",
+          "label",
+          "type"
+        ],
+        "title": "PropertyDefinition"
+      },
+      "PropertyOption": {
+        "properties": {
+          "option_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$",
+            "title": "Option Id"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "retired": {
+            "type": "boolean",
+            "title": "Retired",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "option_id",
+          "label"
+        ],
+        "title": "PropertyOption"
+      },
+      "PropertyPatch": {
+        "properties": {
+          "section_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Key"
+          },
+          "property_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$",
+            "title": "Property Id"
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "set",
+              "unset_override",
+              "block_inheritance"
+            ],
+            "title": "Op"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "property_id",
+          "op"
+        ],
+        "title": "PropertyPatch"
+      },
+      "PropertyProjection": {
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "document_id": {
+            "type": "string",
+            "title": "Document Id"
+          },
+          "document_revision_id": {
+            "type": "string",
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          },
+          "section_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Key"
+          },
+          "row_version": {
+            "type": "integer",
+            "title": "Row Version"
+          },
+          "content_sha256": {
+            "type": "string",
+            "title": "Content Sha256"
+          },
+          "schema": {
+            "$ref": "#/components/schemas/PropertySchema"
+          },
+          "values": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/EffectiveProperty"
+            },
+            "type": "object",
+            "title": "Values"
+          },
+          "fallback_values": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Fallback Values"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "scope",
+          "document_id",
+          "document_revision_id",
+          "section_revision_id",
+          "section_key",
+          "row_version",
+          "content_sha256",
+          "schema",
+          "values",
+          "fallback_values"
+        ],
+        "title": "PropertyProjection"
+      },
+      "PropertyQuery": {
+        "properties": {
+          "analysis_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 96,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Set Id"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 96,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "definition": {
+            "$ref": "#/components/schemas/ViewDefinition"
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 30
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 96
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
+          "facets": {
+            "items": {
+              "type": "string",
+              "maxLength": 112,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 4,
+            "title": "Facets"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "PropertyQuery"
+      },
+      "PropertySchema": {
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "title": "Schema Version"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "properties": {
+            "items": {
+              "$ref": "#/components/schemas/PropertyDefinition"
+            },
+            "type": "array",
+            "title": "Properties"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "schema_version",
+          "sha256",
+          "properties",
+          "available"
+        ],
+        "title": "PropertySchema"
+      },
+      "PropertySchemaWrite": {
+        "properties": {
+          "expected_schema_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Expected Schema Version"
+          },
+          "properties": {
+            "items": {
+              "$ref": "#/components/schemas/PropertyDefinition"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Properties"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_schema_version",
+          "properties"
+        ],
+        "title": "PropertySchemaWrite"
+      },
+      "PropertyTarget": {
+        "properties": {
+          "analysis_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 96,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Set Id"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 96,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "document_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Document Id"
+          },
+          "document_revision_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 96,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_id",
+          "document_revision_id"
+        ],
+        "title": "PropertyTarget"
+      },
+      "PrototypeEnvelope_Assessment_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/Assessment"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[Assessment]"
+      },
+      "PrototypeEnvelope_EvidencePage_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/EvidencePage"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[EvidencePage]"
+      },
+      "PrototypeEnvelope_MaintenanceRule_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/MaintenanceRule"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[MaintenanceRule]"
+      },
+      "PrototypeEnvelope_MaintenanceRunPage_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/MaintenanceRunPage"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[MaintenanceRunPage]"
+      },
+      "PrototypeEnvelope_MaintenanceRun_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/MaintenanceRun"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[MaintenanceRun]"
+      },
+      "PrototypeEnvelope_PropertyProjection_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PropertyProjection"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[PropertyProjection]"
+      },
+      "PrototypeEnvelope_PropertySchema_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PropertySchema"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[PropertySchema]"
+      },
+      "PrototypeEnvelope_QueryPage_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/QueryPage"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[QueryPage]"
       },
       "PrototypeEnvelope_ReferenceCheckPage_": {
         "properties": {
@@ -745,6 +5937,42 @@
         ],
         "title": "PrototypeEnvelope[ReferencePage]"
       },
+      "PrototypeEnvelope_SavedViewPage_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SavedViewPage"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[SavedViewPage]"
+      },
+      "PrototypeEnvelope_SavedView_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SavedView"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[SavedView]"
+      },
       "PrototypeEnvelope_SectionIdentityPreviewResult_": {
         "properties": {
           "data": {
@@ -762,6 +5990,246 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[SectionIdentityPreviewResult]"
+      },
+      "PrototypeEnvelope_list_MaintenanceIssue__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/MaintenanceIssue"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[list[MaintenanceIssue]]"
+      },
+      "PrototypeEnvelope_list_MaintenanceRule__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/MaintenanceRule"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[list[MaintenanceRule]]"
+      },
+      "QueryItem": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "title": "Document Id"
+          },
+          "document_revision_id": {
+            "type": "string",
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          },
+          "section_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Key"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "document_title": {
+            "type": "string",
+            "title": "Document Title"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "row_version": {
+            "type": "integer",
+            "title": "Row Version"
+          },
+          "values": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Values"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_id",
+          "document_revision_id",
+          "section_revision_id",
+          "section_key",
+          "title",
+          "document_title",
+          "path",
+          "row_version",
+          "values"
+        ],
+        "title": "QueryItem"
+      },
+      "QueryPage": {
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/QueryItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "query_sha256": {
+            "type": "string",
+            "title": "Query Sha256"
+          },
+          "schema": {
+            "$ref": "#/components/schemas/PropertySchema"
+          },
+          "definition": {
+            "$ref": "#/components/schemas/ViewDefinition"
+          },
+          "facets": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/FacetValue"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Facets"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/FacetValue"
+            },
+            "type": "array",
+            "title": "Groups"
+          },
+          "view_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "View Id"
+          },
+          "view_row_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "View Row Version"
+          },
+          "definition_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Definition Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "scope",
+          "items",
+          "total",
+          "next_cursor",
+          "query_sha256",
+          "schema",
+          "definition",
+          "facets",
+          "groups"
+        ],
+        "title": "QueryPage"
       },
       "ReferenceCheck": {
         "oneOf": [
@@ -1565,6 +7033,21 @@
             ],
             "title": "Role"
           },
+          "presentation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "embed",
+                  "link"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Presentation"
+          },
           "origin": {
             "anyOf": [
               {
@@ -1812,6 +7295,78 @@
           "truncated"
         ],
         "title": "ReferencePage"
+      },
+      "ReferencePatch": {
+        "if": {
+          "properties": {
+            "op": {
+              "const": "bind"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "target"
+          ]
+        },
+        "else": {
+          "not": {
+            "required": [
+              "target"
+            ]
+          }
+        },
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": [
+              "bind",
+              "unbind",
+              "exclude",
+              "restore",
+              "acknowledge_content"
+            ],
+            "title": "Op"
+          },
+          "reference_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+            "title": "Reference Id"
+          },
+          "expected_source_declaration_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Expected Source Declaration Sha256"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expect_target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpectedReferenceTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "op",
+          "reference_id",
+          "expected_source_declaration_sha256"
+        ],
+        "title": "ReferencePatch"
       },
       "ReferenceQuery": {
         "oneOf": [
@@ -2123,6 +7678,33 @@
         ],
         "title": "ReferenceSummary"
       },
+      "ReferenceTarget": {
+        "properties": {
+          "document_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_revision_id"
+        ],
+        "title": "ReferenceTarget"
+      },
       "ReferenceText": {
         "properties": {
           "revision_id": {
@@ -2152,6 +7734,388 @@
           "offset"
         ],
         "title": "ReferenceText"
+      },
+      "RuleDisable": {
+        "properties": {
+          "row_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Row Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "row_version"
+        ],
+        "title": "RuleDisable"
+      },
+      "RunStep": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "skipped",
+              "waiting_input",
+              "conflict",
+              "failed"
+            ],
+            "title": "State"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Code"
+          },
+          "assessment_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assessment Id"
+          },
+          "pack_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pack Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action",
+          "state"
+        ],
+        "title": "RunStep"
+      },
+      "SavedView": {
+        "properties": {
+          "view_id": {
+            "type": "string",
+            "title": "View Id"
+          },
+          "row_version": {
+            "type": "integer",
+            "title": "Row Version"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "visibility": {
+            "type": "string",
+            "enum": [
+              "private",
+              "project"
+            ],
+            "title": "Visibility"
+          },
+          "definition": {
+            "$ref": "#/components/schemas/ViewDefinition"
+          },
+          "definition_sha256": {
+            "type": "string",
+            "title": "Definition Sha256"
+          },
+          "editable": {
+            "type": "boolean",
+            "title": "Editable"
+          },
+          "archived": {
+            "type": "boolean",
+            "title": "Archived"
+          },
+          "compatible": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compatible"
+          },
+          "incompatibility": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Incompatibility"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "view_id",
+          "row_version",
+          "name",
+          "visibility",
+          "definition",
+          "definition_sha256",
+          "editable",
+          "archived",
+          "updated_at"
+        ],
+        "title": "SavedView"
+      },
+      "SavedViewPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SavedView"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "SavedViewPage"
+      },
+      "SavedViewQuery": {
+        "properties": {
+          "analysis_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 96,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Set Id"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 96,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "view_row_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "View Row Version"
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 30
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 96
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
+          "facets": {
+            "items": {
+              "type": "string",
+              "maxLength": 112,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 4,
+            "title": "Facets"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "view_row_version"
+        ],
+        "title": "SavedViewQuery"
+      },
+      "Scope": {
+        "oneOf": [
+          {
+            "required": [
+              "release_id"
+            ]
+          },
+          {
+            "required": [
+              "analysis_set_id"
+            ]
+          }
+        ],
+        "properties": {
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "analysis_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Set Id"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "selection_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Version"
+          },
+          "manifest_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Sha256"
+          },
+          "scope_fingerprint": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Scope Fingerprint"
+          },
+          "generation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "scope_fingerprint"
+        ],
+        "title": "Scope"
+      },
+      "SectionIdentity": {
+        "properties": {
+          "new_heading_ordinal": {
+            "type": "integer",
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "New Heading Ordinal"
+          },
+          "section_key": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Section Key"
+          },
+          "expected_section_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Expected Section Revision Id"
+          },
+          "new_section_content_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "New Section Content Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "new_heading_ordinal",
+          "section_key",
+          "expected_section_revision_id",
+          "new_section_content_sha256"
+        ],
+        "title": "SectionIdentity"
       },
       "SectionIdentityPreview": {
         "properties": {
@@ -2220,6 +8184,58 @@
         ],
         "title": "SectionIdentityPreviewResult"
       },
+      "SortField": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "maxLength": 112,
+            "minLength": 1,
+            "title": "Field"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "title": "Direction",
+            "default": "asc"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "field"
+        ],
+        "title": "SortField"
+      },
+      "SourceSpan": {
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Start"
+          },
+          "end": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "End"
+          },
+          "unit": {
+            "type": "string",
+            "const": "unicode_codepoint",
+            "title": "Unit"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "start",
+          "end",
+          "unit"
+        ],
+        "title": "SourceSpan"
+      },
       "ValidationError": {
         "properties": {
           "loc": {
@@ -2259,6 +8275,228 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "ViewArchive": {
+        "properties": {
+          "row_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Row Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "row_version"
+        ],
+        "title": "ViewArchive"
+      },
+      "ViewDefinition": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "const": 1,
+            "title": "Version",
+            "default": 1
+          },
+          "scope": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DynamicScope"
+              },
+              {
+                "$ref": "#/components/schemas/FrozenScope"
+              }
+            ],
+            "title": "Scope",
+            "default": {
+              "mode": "dynamic"
+            },
+            "discriminator": {
+              "propertyName": "mode",
+              "mapping": {
+                "dynamic": "#/components/schemas/DynamicScope",
+                "frozen": "#/components/schemas/FrozenScope"
+              }
+            }
+          },
+          "object_kind": {
+            "type": "string",
+            "enum": [
+              "document",
+              "section"
+            ],
+            "title": "Object Kind",
+            "default": "document"
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 160,
+            "title": "Query",
+            "default": ""
+          },
+          "filter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FilterPredicate"
+              },
+              {
+                "$ref": "#/components/schemas/AllConditions"
+              },
+              {
+                "$ref": "#/components/schemas/AnyConditions"
+              }
+            ],
+            "title": "Filter"
+          },
+          "columns": {
+            "items": {
+              "type": "string",
+              "maxLength": 112,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Columns"
+          },
+          "sort": {
+            "items": {
+              "$ref": "#/components/schemas/SortField"
+            },
+            "type": "array",
+            "maxItems": 4,
+            "title": "Sort"
+          },
+          "group_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 112,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group By"
+          },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "table",
+              "list"
+            ],
+            "title": "Layout",
+            "default": "table"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ViewDefinition"
+      },
+      "ViewWrite": {
+        "properties": {
+          "operation": {
+            "type": "string",
+            "const": "save",
+            "title": "Operation",
+            "default": "save"
+          },
+          "view_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 96,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "View Id"
+          },
+          "row_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Version"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "visibility": {
+            "type": "string",
+            "enum": [
+              "private",
+              "project"
+            ],
+            "title": "Visibility",
+            "default": "private"
+          },
+          "definition": {
+            "$ref": "#/components/schemas/ViewDefinition"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkspaceScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name",
+          "definition"
+        ],
+        "title": "ViewWrite"
+      },
+      "WorkspaceScope": {
+        "properties": {
+          "analysis_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 96,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Set Id"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 96,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "WorkspaceScope"
       }
     }
   }

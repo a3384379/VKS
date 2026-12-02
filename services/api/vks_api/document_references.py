@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 from base64 import b64decode, urlsafe_b64encode
 from bisect import bisect_right
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from html import unescape
 from itertools import islice
+from pathlib import PurePosixPath
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
@@ -22,6 +24,7 @@ from packages.analyzers.document_references import (
     MAX_REFERENCE_HREF_CHARS,
     SOURCE_PARSER_VERSION,
     declarations_for_links,
+    embedded_href,
     extract,
     heading_aliases,
     selector,
@@ -231,12 +234,23 @@ def _load_documents(service, s, analysis, choices=None):
     return documents, warnings
 
 
+def _wiki_names(document):
+    return {
+        unicodedata.normalize("NFC", name).strip()
+        for name in (getattr(document.revision, "name", ""), PurePosixPath(document.path).stem)
+        if name
+    }
+
+
 class Resolver:
     def __init__(self, documents):
         self.documents = {document.entity.stable_key: document for document in documents}
         self.by_path = defaultdict(list)
-        for document in documents:
+        self.by_wiki = defaultdict(list)
+        for document in self.documents.values():
             self.by_path[(document.namespace, document.path)].append(document)
+            for name in _wiki_names(document):
+                self.by_wiki[(document.namespace, name)].append(document)
 
     def resolve(self, source, declaration):
         binding = declaration["binding"]
@@ -264,7 +278,12 @@ class Resolver:
             return "unsupported", "section" if "#" in declaration["href"] else "document", None, None, []
         fragment = pick.get("fragment")
         kind = "section" if fragment else "document"
-        matches = [source] if pick.get("same_document") else self.by_path[(source.namespace, pick["path"])]
+        if pick.get("same_document"):
+            matches = [source]
+        elif "wiki_title" in pick:
+            matches = self.by_wiki[(source.namespace, pick["wiki_title"])]
+        else:
+            matches = self.by_path[(source.namespace, pick["path"])]
         if not matches:
             return "missing_document", kind, None, None, []
         if len(matches) > 1:
@@ -581,20 +600,29 @@ def _edited_anchors(previous, source, anchors):
     return result
 
 
-def prepare_edit(service, s, actor, analysis, source, previous, patches, *, unchanged):
-    documents, _ = _load_documents(service, s, analysis)
-    key = source.entity.stable_key
-    before = Resolver([document for document in documents if document.entity.stable_key != key] + [previous])
-    after = Resolver([document for document in documents if document.entity.stable_key != key] + [source])
+def prepare_source_declarations(source, previous, *, unchanged):
     old_rows = _declarations(previous)
     if unchanged:
-        rows = [dict(row) for row in old_rows]
-        anchor_meta = {}
-    else:
-        declarations, anchors = _make_declarations(source)
-        rows = _carry(old_rows, declarations, previous, source, inherit_native=True)
-        anchor_meta = {"reference_native_anchors": _edited_anchors(previous, source, anchors)}
-        source.revision.metadata_json = dict(source.revision.metadata_json, **anchor_meta)
+        return old_rows, [dict(row) for row in old_rows], {}
+    declarations, anchors = _make_declarations(source)
+    rows = _carry(old_rows, declarations, previous, source, inherit_native=True)
+    anchor_meta = {"reference_native_anchors": _edited_anchors(previous, source, anchors)}
+    source.revision.metadata_json = dict(source.revision.metadata_json, **anchor_meta)
+    return old_rows, rows, anchor_meta
+
+
+def prepare_edit(service, s, actor, analysis, source, previous, patches, *, unchanged,
+                 before=None, after=None, acknowledge=None, prepared=None):
+    if before is None or after is None:
+        documents, _ = _load_documents(service, s, analysis)
+        key = source.entity.stable_key
+        other_documents = [document for document in documents if document.entity.stable_key != key]
+        before = Resolver([*other_documents, previous])
+        after = Resolver([*other_documents, source])
+    if prepared is None:
+        prepared = prepare_source_declarations(source, previous, unchanged=unchanged)
+    old_rows, projected_rows, anchor_meta = prepared
+    rows = [dict(row) for row in projected_rows]
     old_by_id = {row["id"]: row for row in old_rows}
     by_id = {row["id"]: row for row in rows}
     requested_ids = set()
@@ -635,6 +663,11 @@ def prepare_edit(service, s, actor, analysis, source, previous, patches, *, unch
                     basis_target_content_sha256=body_hash(section or target.revision),
                 )
             else:
+                status, _, resolved, resolved_section, _ = after.resolve(source, current)
+                if status != "resolved" or _bind(resolved, resolved_section) != keys:
+                    fail("VKS_VERSION_CONFLICT", "源引用已指向另一目标，请重新核对", 412)
+                if acknowledge:
+                    acknowledge(old, target, section, post_target, post_section, patch)
                 if current["binding"] is None:
                     current.update(binding=keys, binding_origin="inferred")
                 current["basis_target_content_sha256"] = body_hash(post_section or post_target.revision)
@@ -742,7 +775,7 @@ def _endpoint(document, section, *, basis=None):
     }
 
 
-def _project(documents, warnings, *, affected=None, existing=()):
+def _project(documents, warnings, *, affected=None, existing=(), infer_bindings=True):
     resolver = Resolver(documents)
     rows = [payload["reference"] for payload in existing]
     details = {payload["reference"]["id"]: payload["detail"] for payload in existing}
@@ -778,7 +811,7 @@ def _project(documents, warnings, *, affected=None, existing=()):
                 warnings.append(_warning("REFERENCE_INDEX_PARTIAL", "引用表达超出支持的长度。", document.revision.id))
                 continue
             state, kind, target_doc, target_section, candidates = resolver.resolve(document, declaration)
-            if state == "resolved" and declaration["binding"] is None and document.artifact is not None:
+            if infer_bindings and state == "resolved" and declaration["binding"] is None and document.artifact is not None:
                 declaration = _bind_resolved(declaration, target_doc, target_section)
                 bound[declaration["id"]] = declaration
             if state == "ambiguous":
@@ -839,6 +872,8 @@ def _lookup_selector(document, declaration):
         return signature(["stable", pick["document_key"]])
     if "path" in pick:
         return signature(["path", document.namespace, pick["path"]])
+    if "wiki_title" in pick:
+        return signature(["wiki", document.namespace, pick["wiki_title"]])
     return signature(["unsupported"])
 
 
@@ -866,6 +901,12 @@ def _source_lookups(s, facts, revision_ids, loaded):
             loaded[row.id] = _document(s, entity, row, ())
     lookups.update(
         signature(["path", doc.namespace, doc.path]) for rid in revision_ids if (doc := loaded.get(rid)) is not None
+    )
+    lookups.update(
+        signature(["wiki", doc.namespace, name])
+        for rid in revision_ids
+        if (doc := loaded.get(rid)) is not None
+        for name in _wiki_names(doc)
     )
     return lookups
 
@@ -925,12 +966,13 @@ def _affected_sources(s, analysis, current, previous, loaded):
     return old_ids | new_ids | _dependent_sources(s, analysis, old_ids, lookups)
 
 
-def _build(service, s, analysis, facts, previous=None, previous_count=0):
+def _build(service, s, analysis, facts, previous=None, previous_count=0, *, infer_bindings=True):
     documents, warnings = _load_documents(service, s, analysis, facts)
     by_id = {doc.revision.id: doc for doc in documents}
     affected = None if previous is None else _affected_sources(s, analysis, facts, previous, dict(by_id))
     _preload_source_bodies(s, documents, affected)
-    refs, details, warnings, sidecars = _project(documents, warnings, affected=affected)
+    projection_options = {} if infer_bindings else {"infer_bindings": False}
+    refs, details, warnings, sidecars = _project(documents, warnings, affected=affected, **projection_options)
     if affected is not None and sidecars:
         # Metadata-only adoptions may be the target of another existing link.
         # Those edges keep the same semantics but must point at the new exact
@@ -947,7 +989,7 @@ def _build(service, s, analysis, facts, previous=None, previous_count=0):
     if affected is not None and len(refs) + previous_count - len(existing) > MAX_REFERENCES:
         # Preserve deterministic truncation when the complete scope exceeds its
         # occurrence budget. A partial generation always rebuilds from scratch.
-        return _build(service, s, analysis, facts)
+        return _build(service, s, analysis, facts, infer_bindings=infer_bindings)
     refs.sort(key=lambda item: item["id"])
     warning_map = {signature(item): item for item in warnings}
     warnings = [warning_map[key] for key in sorted(warning_map)]
@@ -1056,7 +1098,7 @@ def _sync_relations(s, analysis, references, sources=None):
         s.execute(insert(Relation), relation_values)
 
 
-def refresh_index(service, s, analysis, *, force=False, sync_relations=True, prepared=None):
+def refresh_index(service, s, analysis, *, force=False, sync_relations=True, prepared=None, infer_bindings=True):
     """Replace the visible occurrence generation within the caller's transaction."""
     s.flush()
     facts = _selection_facts(s, analysis)
@@ -1088,6 +1130,7 @@ def refresh_index(service, s, analysis, *, force=False, sync_relations=True, pre
             facts,
             previous["selections"] if incremental else None,
             previous_count,
+            infer_bindings=infer_bindings,
         )
         if sidecars:
             _apply_sidecars(service, s, analysis, sidecars, references, details, warnings)
@@ -1188,13 +1231,24 @@ def initialize_imported_documents(service, s, analysis, revisions, previous=None
         replaced_namespaces = {document.namespace for document in inputs}
         active = [document for document in active if document.namespace not in replaced_namespaces]
     prepared = prepare_imported_documents(service, s, inputs, extra_documents=active, prior_by_entity=prior_views)
+    from .document_embeds import carry_imported_embeds
+    from .knowledge_properties import freeze_property_schema, prepare_imported_properties
+
+    property_schema = freeze_property_schema(s, analysis.project_id)
     document_service = DocumentService(service)
     result = {}
     for source in inputs:
-        if source.revision.id not in prepared:
-            continue
         original = source.revision
-        metadata = dict(original.metadata_json, **prepared[original.id])
+        properties = prepare_imported_properties(
+            s, analysis.project_id, source, prior_views.get(source.entity.id), schema=property_schema,
+        )
+        reference_metadata = prepared.get(original.id, {})
+        embeds = carry_imported_embeds(
+            service, s, analysis, source, prior_views.get(source.entity.id), reference_metadata,
+        )
+        if not reference_metadata and not properties and not embeds:
+            continue
+        metadata = dict(original.metadata_json, **reference_metadata, **properties, **embeds)
         revision = document_service._revision(
             s,
             source.entity,
@@ -1425,11 +1479,12 @@ def _draft_search_occurrences(s, analysis_id, document_id, section_id, check):
         .where(
             index.analysis_set_id == analysis_id,
             index.source_document_revision_id == document_id,
-            index.source_section_revision_id == section_id,
         )
         .order_by(index.reference_id)
         .limit(RELATED_SCAN_PAGE)
     )
+    if section_id is not None:
+        statement = statement.where(index.source_section_revision_id == section_id)
     cursor = ""
     while True:
         check()
@@ -1480,6 +1535,7 @@ def _item(service, scope, row, detail, visible, direction):
         "raw_href": row["raw_href"],
         **({"href": row["href"]} if "href" in row else {}),
         "role": row["role"],
+        **({"presentation": "embed"} if embedded_href(row.get("href", row["raw_href"])) else {}),
         "origin": row["origin"],
         "occurrence_key": row["occurrence_key"],
         "source_range": row["source_range"],

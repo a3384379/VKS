@@ -23,8 +23,11 @@ const fields = [
   "edge",
   "effect",
   "impact",
+  "knowledge_tab",
 ] as const;
-const views = ["prototype", "documents", "projects", "materials", "links", "ai", "business-graph", "business-graphs"];
+const views = ["prototype", "documents", "projects", "materials", "links", "ai", "business-graph", "business-graphs", "knowledge-workbench"];
+export const knowledgeTabs = ["library", "evidence", "changes", "maintenance", "directory"] as const;
+export type KnowledgeTab = (typeof knowledgeTabs)[number];
 const referenceTabs = ["prototype", "documents", "check"];
 const readers = ["auto", "standard", "source", "original", "handbook"];
 export const graphPanels = ["flow", "impact", "data"] as const;
@@ -59,6 +62,9 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
     ) ||
     (!!route.view && !views.includes(route.view)) ||
     (!!route.reader && !readers.includes(route.reader)) ||
+    (!!route.knowledge_tab && (route.view !== "knowledge-workbench" ||
+      !knowledgeTabs.some((tab) => tab === route.knowledge_tab))) ||
+    (route.view === "knowledge-workbench" && graphDirectoryExcludedFields.some((field) => !!route[field])) ||
     (!!route.reference_tab && !referenceTabs.includes(route.reference_tab)) ||
     (graphView && referenceFields.some((field) => !!route[field])) ||
     (!!route.reference_problem && (!route.reference_document || route.reference_tab !== "check")) ||
@@ -184,8 +190,9 @@ export function useStudioNavigation() {
       for (const field of referenceFields) next[field] = "";
     if (next.view !== "business-graph")
       for (const field of graphFields) next[field] = "";
-    if (next.view === "business-graphs")
+    if (next.view === "business-graphs" || next.view === "knowledge-workbench")
       for (const field of graphDirectoryExcludedFields) next[field] = "";
+    if (next.view !== "knowledge-workbench") next.knowledge_tab = "";
     history[replace ? "replaceState" : "pushState"](
       { ...(sameWorkspace(previous, next) && { vksReturnKey: history.state?.vksReturnKey }),
         ...state, vksInternal: true }, "", routeHash(next),

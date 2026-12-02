@@ -5,7 +5,13 @@ from typing import Annotated, Literal
 from fastapi import Depends, Header, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .document_embed_contracts import EmbedPatch
 from .document_reference_contracts import ReferenceEdit
+from .knowledge_properties import PropertyPatch
+from .knowledge_views import (
+    FilterExpression, PropertyProjection, PropertyQuery, PropertyTarget, QueryPage, SavedViewQuery, ViewDefinition,
+    WorkspaceScope, query_views,
+)
 from .interactive import InteractiveBindingOutput
 from .interactive_ai import AssistanceInput, InteractiveAssistant
 from .knowledge_locator import DocumentSectionLocator, PrototypeBindingLocator, binding_reference, section_reference
@@ -24,6 +30,9 @@ class DocumentRead(Input):
     section_revision_ids: list[Ref] | None = Field(default=None, min_length=1, max_length=32)
     max_chars: int | None = Field(default=None, ge=100, le=30000)
     offset: int = Field(default=0, ge=0)
+    include_properties: bool = False
+    include_embeds: bool = False
+    include_resolved_content: bool = False
 
 
 class DocumentSlice(BaseModel):
@@ -36,7 +45,12 @@ class DocumentSlice(BaseModel):
     studio_url: str | None = None
 
 
-class DocumentPage(BaseModel):
+class DocumentWorkbenchFields(BaseModel):
+    properties: PropertyProjection | None = None
+    embeds: dict | None = None
+
+
+class DocumentPage(DocumentWorkbenchFields):
     document_id: str
     entity_revision_id: str
     row_version: int
@@ -46,7 +60,7 @@ class DocumentPage(BaseModel):
     truncated: bool
 
 
-class LegacyDocument(BaseModel):
+class LegacyDocument(DocumentWorkbenchFields):
     model_config = ConfigDict(extra="allow")
 
     document_id: str
@@ -73,7 +87,16 @@ class DocumentWrite(ReferenceEdit):
     document_id: Ref
     base_revision_id: Ref
     row_version: int = Field(ge=1)
-    markdown: str = Field(max_length=1_000_000)
+    markdown: str | None = Field(default=None, max_length=1_000_000)
+    property_patches: list[PropertyPatch] = Field(default_factory=list, max_length=100)
+    expected_property_schema_version: int | None = Field(default=None, ge=1, strict=True)
+    embed_patches: list[EmbedPatch] = Field(default_factory=list, max_length=100)
+
+    @model_validator(mode="after")
+    def has_changes(self):
+        if self.markdown is None and not (self.reference_patches or self.property_patches or self.embed_patches):
+            raise ValueError("请提供正文、属性、引用或嵌入修改")
+        return self
 
 
 class WorkspaceDocumentQuery(Input):
@@ -81,6 +104,27 @@ class WorkspaceDocumentQuery(Input):
     query: str = Field(default="", max_length=160)
     limit: int = Field(default=50, ge=1, le=100)
     offset: int = Field(default=0, ge=0, le=100000)
+
+
+class FilteredWorkspaceDocuments(WorkspaceScope):
+    query: str = Field(default="", max_length=160)
+    limit: int = Field(default=30, ge=1, le=100)
+    cursor: str | None = Field(default=None, max_length=96)
+    view_id: Ref | None = None
+    view_row_version: int | None = Field(default=None, ge=1, strict=True)
+    property_filter: FilterExpression | None = None
+    offset: int = Field(default=0, ge=0, le=100000)
+
+    @model_validator(mode="after")
+    def exact_pagination(self):
+        if bool(self.view_id) != bool(self.view_row_version):
+            raise ValueError("查看保存视图需要准确 ID 和版本")
+        extended = bool(self.release_id or self.cursor or self.view_id or self.property_filter)
+        if extended and self.offset:
+            raise ValueError("按条件查询时请使用返回的游标")
+        if self.view_id and (self.query or self.property_filter):
+            raise ValueError("运行保存视图需沿用其范围和筛选条件")
+        return self
 
 
 class WorkspaceDocumentItem(BaseModel):
@@ -171,7 +215,7 @@ class ProjectTools:
         from .prototype_read import missing, selected_id
 
         with self.links.reader.reading.db() as s:
-            _, release, choices, _ = self.links.reader.scope(s, actor, pid, form.analysis_set_id, form.release_id)
+            analysis, release, choices, _ = self.links.reader.scope(s, actor, pid, form.analysis_set_id, form.release_id)
             entity, document = selected_id(s, self.service, actor, pid, choices, form.revision_id, "document")
             if entity.id != form.document_id:
                 raise missing()
@@ -181,13 +225,31 @@ class ProjectTools:
                 for row in chapters
                 if choices.get(row.entity_id) == row.id and self.service._visible_revision(s, actor, pid, row)
             ]
+            projected = {}
+            one_section = form.section_revision_ids[0] if len(form.section_revision_ids or ()) == 1 else None
+            if form.include_properties:
+                from .knowledge_views import _property_target
+
+                projected["properties"] = _property_target(
+                    self.service, s, actor, pid,
+                    PropertyTarget(analysis_set_id=form.analysis_set_id, release_id=form.release_id,
+                                   document_id=entity.id, document_revision_id=document.id,
+                                   section_revision_id=one_section),
+                )
+            if form.include_embeds or form.include_resolved_content:
+                from .document_embeds import document_embeds
+
+                projected["embeds"] = document_embeds(
+                    self.service, s, actor, analysis, release, document.id,
+                    section_revision_id=one_section, include_content=form.include_resolved_content,
+                )
             if form.max_chars is None and form.section_revision_ids is None and not form.offset:
                 legacy = self.links.documents._dto(s, entity, document, sections=visible)
                 if len(visible) != len(chapters):
                     legacy.update(
                         markdown="\n\n".join(row.content for row in visible), identity_ambiguities=[], partial=True
                     )
-                return legacy
+                return {**legacy, **projected}
             if form.section_revision_ids is not None:
                 requested = set(form.section_revision_ids)
                 if len(requested) != len(form.section_revision_ids):
@@ -195,7 +257,8 @@ class ProjectTools:
                 visible = [row for row in visible if row.id in requested]
                 if len(visible) != len(requested):
                     raise missing()
-            return self._page_document(pid, release, document, visible, form.offset, form.max_chars or 8000)
+            page = self._page_document(pid, release, document, visible, form.offset, form.max_chars or 8000)
+            return {**page, **projected}
 
     def _page_document(self, pid, release, document, sections, offset, budget):
         total = sum(len(row.content) for row in sections)
@@ -261,7 +324,7 @@ class ProjectTools:
             offset=offset,
             next_offset=page_end if page_end < total else None,
             truncated=page_end < total,
-        ).model_dump(mode="json")
+        ).model_dump(mode="json", exclude_unset=True)
 
     def save_document(self, actor, pid, form, key, *, validate=None, generation=None):
         from .documents import DocumentService
@@ -275,6 +338,12 @@ class ProjectTools:
                 raise DomainError("VKS_NOT_FOUND", "未找到文档", 404)
 
             def write():
+                if form.expected_property_schema_version is not None:
+                    from .knowledge_properties import property_schema_version
+
+                    project = service.require(s, actor, pid, "knowledge:edit")
+                    s.refresh(project, with_for_update=True)
+                    service._version(property_schema_version(s, pid), form.expected_property_schema_version)
                 _document, _, _, current = DocumentService(service)._selected_document(
                     s, actor, form.document_id, form.analysis_set_id
                 )
@@ -383,13 +452,28 @@ def install_project_tools(app, service, actor, envelope, assistant):
     def context(pid: str, payload: AssistanceInput, request: Request, a: ActorDep):
         return envelope(request, tools.context(a, pid, payload))
 
-    @app.post(prefix + "/document", response_model=PrototypeEnvelope[DocumentPage | LegacyDocument])
+    @app.post(prefix + "/document", response_model=PrototypeEnvelope[DocumentPage | LegacyDocument],
+              response_model_exclude_unset=True)
     def document(pid: str, payload: DocumentRead, request: Request, a: ActorDep):
         return envelope(request, tools.document(a, pid, payload))
 
     @app.get(prefix + "/documents", response_model=PrototypeEnvelope[WorkspaceDocumentList])
     def workspace_documents(pid: str, form: Annotated[WorkspaceDocumentQuery, Query()], request: Request, a: ActorDep):
         return envelope(request, tools.workspace_documents(a, pid, form))
+
+    @app.post(prefix + "/documents/query", response_model=PrototypeEnvelope[QueryPage])
+    def filtered_documents(pid: str, form: FilteredWorkspaceDocuments, request: Request, a: ActorDep):
+        scope = form.model_dump(include={"analysis_set_id", "release_id", "cursor", "limit"}, exclude_none=True)
+        if form.view_id:
+            data = query_views(
+                service, a, pid, SavedViewQuery(**scope, view_row_version=form.view_row_version), view_id=form.view_id,
+            )
+        else:
+            definition = ViewDefinition(
+                query=form.query, **({"filter": form.property_filter} if form.property_filter else {}),
+            )
+            data = query_views(service, a, pid, PropertyQuery(**scope, definition=definition))
+        return envelope(request, data)
 
     @app.post(prefix + "/document/save", response_model=PrototypeEnvelope[dict])
     def save_document(

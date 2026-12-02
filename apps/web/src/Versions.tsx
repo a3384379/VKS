@@ -141,7 +141,7 @@ export function Versions() {
                 </Button>
               )}
               {canExport &&
-                ["markdown_bundle", "pdf", "vksbundle", "readonly_html"].map(
+                ["markdown_bundle", "expanded_markdown", "pdf", "vksbundle", "readonly_html"].map(
                   (format) => (
                     <Button
                       key={format}
@@ -153,7 +153,8 @@ export function Versions() {
                               `/projects/${w.project.id}/exports`,
                               mutation("POST", {
                                 release_id: row.id,
-                                format,
+                                format: format === "expanded_markdown" ? "markdown_bundle" : format,
+                                ...(format === "expanded_markdown" && { expand_embeds: true }),
                                 include_source: true,
                               }),
                             ),
@@ -164,11 +165,13 @@ export function Versions() {
                       导出{" "}
                       {format === "markdown_bundle"
                         ? "Markdown"
-                        : format === "pdf"
-                          ? "PDF"
-                          : format === "readonly_html"
-                            ? "只读 HTML"
-                            : "可回导包"}
+                        : format === "expanded_markdown"
+                          ? "展开版 Markdown"
+                          : format === "pdf"
+                            ? "PDF"
+                            : format === "readonly_html"
+                              ? "只读 HTML"
+                              : "可回导包"}
                     </Button>
                   ),
                 )}

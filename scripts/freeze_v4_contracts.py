@@ -14,24 +14,139 @@ def mcp_document():
     from vks_api.document_reference_contracts import ReferenceCheck, ReferenceCheckPage, ReferencePage, ReferenceQuery
     from vks_api.prototype_contracts import PrototypeEnvelope
 
-    def tool(name, description, model, result):
-        inputs = model.model_json_schema()
-        inputs["properties"]["project_id"] = {"type": "string", "format": "uuid"}
-        inputs["required"] = [*inputs.get("required", []), "project_id"]
+    from pydantic import BaseModel, Field
+    from typing import Literal
+    from uuid import UUID
+
+    from vks_api.document_change_set_contracts import (
+        ChangeSetAccepted, ChangeSetAI, ChangeSetApply, ChangeSetBatch, ChangeSetPlan, ChangeSetPrepare,
+        ChangeSetResult, ChangeSetRevert,
+    )
+    from vks_api.knowledge_evidence import EvidenceCollect, EvidencePage
+    from vks_api.knowledge_maintenance_contracts import MaintenanceRule, MaintenanceRuleWrite, MaintenanceRun, MaintenanceRunRequest
+    from vks_api.knowledge_properties import PropertySchema, PropertySchemaWrite
+    from vks_api.knowledge_views import SavedView, SavedViewPage, ViewArchive, ViewWrite, WorkspaceScope
+    from vks_api.schemas import SearchInput
+
+    class ViewsRead(WorkspaceScope):
+        limit: int = Field(default=50, ge=1, le=100)
+        cursor: str | None = Field(default=None, max_length=96)
+
+    class PackRead(BaseModel):
+        operation: Literal["read"]
+        pack_id: UUID
+        release_id: UUID | None = None
+        cursor: str | None = Field(default=None, max_length=512)
+
+    class PackCollect(EvidenceCollect):
+        operation: Literal["collect"]
+
+    class SaveViewArchive(ViewArchive):
+        operation: Literal["archive"]
+        view_id: UUID
+
+    class ApplyChange(ChangeSetApply):
+        operation: Literal["apply"]
+        change_set_id: UUID
+
+    class RevertChange(ChangeSetRevert):
+        operation: Literal["revert"]
+        change_set_id: UUID
+
+    class ReadMaintenance(BaseModel):
+        operation: Literal["get"]
+
+    class SaveMaintenance(MaintenanceRuleWrite):
+        operation: Literal["save"]
+
+    class DisableMaintenance(BaseModel):
+        operation: Literal["disable"]
+        rule_id: UUID
+        row_version: int = Field(ge=1, strict=True)
+
+    def operation_tool(name, description, models, result, *, write=False, keyless=()):
+        # Keep project and key at the top level for gateway profile binding.
+        properties = {"project_id": {"type": "string", "format": "uuid"}}
+        common = ["project_id"]
+        if write:
+            properties["idempotency_key"] = {"type": "string", "minLength": 1, "maxLength": 128}
+            if not keyless:
+                common.append("idempotency_key")
+        branches, definitions = [], {}
+        all_fields = set().union(*(set(model.model_fields) for model in models))
+        for model in models:
+            schema = model.model_json_schema()
+            definitions.update(schema.pop("$defs", {}))
+            fields = schema["properties"]
+            for field, definition in fields.items():
+                properties[field] = definition if field not in properties or properties[field] == definition else {}
+            required = schema.get("required", [])
+            if write and keyless and model not in keyless:
+                required = [*required, "idempotency_key"]
+            extra = sorted(all_fields - fields.keys())
+            branches.append({
+                "properties": fields,
+                "required": required,
+                **({"oneOf": schema["oneOf"]} if "oneOf" in schema else {}),
+                **({"not": {"anyOf": [{"required": [key]} for key in extra]}} if extra else {}),
+            })
         return {
             "name": name,
             "description": description,
-            "required_scopes": ["knowledge:read"],
+            "required_scopes": ["knowledge:edit" if write else "knowledge:read"],
+            "inputSchema": {
+                "type": "object", "additionalProperties": False,
+                "properties": properties, "required": common, "oneOf": branches, "$defs": definitions,
+            },
+            "outputSchema": PrototypeEnvelope[result].model_json_schema(),
+            "annotations": {"readOnlyHint": not write, "openWorldHint": False,
+                            **({"idempotentHint": True} if write else {})},
+        }
+
+    search = SearchInput.model_json_schema()
+    search_properties = {key: search["properties"][key] for key in
+                         ("reference_depth", "view_id", "view_row_version", "property_filter", "dependency_scope")}
+
+    def tool(name, description, model, result, *, write=False, exact_scope=False):
+        inputs = model.model_json_schema()
+        inputs["properties"]["project_id"] = {"type": "string", "format": "uuid"}
+        inputs["required"] = [*inputs.get("required", []), "project_id"]
+        if write:
+            inputs["properties"]["idempotency_key"] = {"type": "string", "minLength": 1, "maxLength": 128}
+            inputs["required"].append("idempotency_key")
+        if exact_scope:
+            inputs["oneOf"] = [{"required": ["analysis_set_id"]}, {"required": ["release_id"]}]
+        return {
+            "name": name,
+            "description": description,
+            "required_scopes": ["knowledge:edit" if write else "knowledge:read"],
             "inputSchema": inputs,
             "outputSchema": PrototypeEnvelope[result].model_json_schema(),
-            "annotations": {"readOnlyHint": True, "openWorldHint": False},
+            "annotations": {"readOnlyHint": not write, "openWorldHint": False,
+                            **({"idempotentHint": True} if write else {})},
         }
 
     return {
-        "schema_version": "4.0-dev",
+        "schema_version": "4.1-dev",
+        "search_properties": {"properties": search_properties, "$defs": search.get("$defs", {})},
         "tools": [
             tool("get_document_references", "读取准确文档或章节的引用与被引用。", ReferenceQuery, ReferencePage),
             tool("check_document_references", "检查当前范围内引用的定位状态与原文内容变化。", ReferenceCheck, ReferenceCheckPage),
+            tool("get_knowledge_schema", "读取指定保存版本或草稿的属性定义。", WorkspaceScope, PropertySchema, exact_scope=True),
+            tool("save_knowledge_schema", "按准确 schema 版本保存属性定义。", PropertySchemaWrite, PropertySchema, write=True),
+            tool("list_knowledge_views", "读取当前身份可见的视图及准确版本。", ViewsRead, SavedViewPage, exact_scope=True),
+            operation_tool("save_knowledge_view", "保存、更新或归档一个知识视图。", [ViewWrite, SaveViewArchive], SavedView, write=True),
+            operation_tool("collect_knowledge_evidence", "确定性收集准确原文与引用路径，或分页续读证据包。",
+                           [PackCollect, PackRead], EvidencePage),
+            operation_tool("prepare_knowledge_changes", "按准确范围准备提供的正文、模型任务或大批次变更。",
+                           [ChangeSetPrepare, ChangeSetAI, ChangeSetBatch], ChangeSetPlan | ChangeSetAccepted, write=True),
+            operation_tool("apply_knowledge_changes", "按计划摘要应用变更或准备可撤销的补偿计划。",
+                           [ApplyChange, RevertChange], ChangeSetPlan | ChangeSetResult, write=True),
+            tool("run_knowledge_maintenance", "按准确规则版本和草稿范围启动有界维护。",
+                 MaintenanceRunRequest, MaintenanceRun, write=True),
+            operation_tool("configure_knowledge_maintenance", "读取、保存或停用项目的内置维护规则。",
+                           [ReadMaintenance, SaveMaintenance, DisableMaintenance],
+                           MaintenanceRule | list[MaintenanceRule], write=True, keyless=(ReadMaintenance,)),
         ],
     }
 

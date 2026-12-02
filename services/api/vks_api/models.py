@@ -162,8 +162,18 @@ class DocumentReferenceIndex(Base):
     __tablename__ = "document_reference_index"
     __table_args__ = (
         UniqueConstraint("analysis_set_id", "source_document_revision_id", "occurrence_key"),
-        Index("ix_document_reference_source", "analysis_set_id", "source_document_revision_id", "source_section_revision_id"),
-        Index("ix_document_reference_target", "analysis_set_id", "target_document_revision_id", "target_section_revision_id"),
+        Index(
+            "ix_document_reference_source",
+            "analysis_set_id",
+            "source_document_revision_id",
+            "source_section_revision_id",
+        ),
+        Index(
+            "ix_document_reference_target",
+            "analysis_set_id",
+            "target_document_revision_id",
+            "target_section_revision_id",
+        ),
         Index("ix_document_reference_selector", "analysis_set_id", "selector_sha256"),
     )
 
@@ -299,3 +309,47 @@ def relation_payload(value):
     legacy = row.pop("review_status", None)
     row.setdefault("excluded", legacy == "rejected")
     return row
+
+
+class KnowledgePropertySchema(Base):
+    __tablename__ = "knowledge_property_schema"
+    project_id: Mapped[str] = mapped_column(ForeignKey("project.id"), primary_key=True)
+    schema_version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    definitions_json: Mapped[list] = mapped_column(JSON)
+    sha256: Mapped[str] = mapped_column(String(64))
+    created_by: Mapped[str] = mapped_column(String(36))
+    created_at: Mapped[str] = mapped_column(String(40), default=now)
+
+
+class KnowledgeSavedView(Identified, Base):
+    __tablename__ = "knowledge_saved_view"
+    __table_args__ = (Index("ix_knowledge_saved_view_project", "project_id", "archived", "id"),)
+    project_id: Mapped[str] = mapped_column(ForeignKey("project.id"))
+    owner_id: Mapped[str] = mapped_column(String(36))
+    visibility: Mapped[str] = mapped_column(String(20))
+    row_version: Mapped[int] = mapped_column(Integer, default=1)
+    name: Mapped[str] = mapped_column(String(160))
+    definition_json: Mapped[dict] = mapped_column(JSON)
+    updated_at: Mapped[str] = mapped_column(String(40), default=now)
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)
+    __mapper_args__ = {"version_id_col": row_version}
+
+
+class KnowledgeEvidencePack(Identified, Base):
+    __tablename__ = "knowledge_evidence_pack"
+    project_id: Mapped[str] = mapped_column(ForeignKey("project.id"), index=True)
+    actor_id: Mapped[str] = mapped_column(String(36))
+    fingerprint: Mapped[str] = mapped_column(String(64))
+    object_key: Mapped[str] = mapped_column(String(64))
+
+
+class KnowledgeOriginEvent(Identified, Base):
+    __tablename__ = "knowledge_origin_event"
+    __table_args__ = (Index("ix_knowledge_origin_pending", "processed", "created_at", "id"),)
+    project_id: Mapped[str] = mapped_column(ForeignKey("project.id"))
+    analysis_set_id: Mapped[str] = mapped_column(ForeignKey("analysis_set.id"))
+    actor_id: Mapped[str] = mapped_column(String(36))
+    kind: Mapped[str] = mapped_column(String(48))
+    input_sha256: Mapped[str] = mapped_column(String(64))
+    inputs_json: Mapped[dict] = mapped_column(JSON)
+    processed: Mapped[bool] = mapped_column(Boolean, default=False)

@@ -15,6 +15,7 @@ MAX_STAGE_BYTES = 32 * 1024 * 1024
 def processor_version():
     files = (
         "knowledge_tasks.py",
+        "document_change_set_jobs.py",
         "task_checkpoints.py",
         "task_planning.py",
         "module_discovery.py",

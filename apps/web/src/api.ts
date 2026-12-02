@@ -95,7 +95,12 @@ async function request<T>(
 ): Promise<{ data?: T; meta?: ApiMeta }> {
   const revision = sessionRevision;
   const response = await apiResponse(path, init);
-  const json = await response.json().catch(() => ({}));
+  const json = await response.json().catch((error: unknown) => {
+    init.signal?.throwIfAborted();
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    return {};
+  });
+  init.signal?.throwIfAborted();
   checkSessionRevision(revision);
   return json;
 }

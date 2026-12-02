@@ -28,6 +28,31 @@ MAX_TOTAL = 6000
 MAX_DATA_BYTES = 56 * 1024
 
 
+def enhanced_request(payload):
+    return (
+        payload.get("retrieval_mode", "legacy") != "legacy"
+        or bool(payload.get("include_references"))
+        or any(key in payload for key in ("reference_depth", "view_id", "view_row_version", "property_filter",
+                                          "dependency_scope"))
+    )
+
+
+def reference_depth(payload):
+    depth = payload.get("reference_depth")
+    old = payload.get("include_references", False)
+    if depth is None:
+        return int(old)
+    if type(depth) is not int or not 0 <= depth <= 3 or (
+        "include_references" in payload and depth != int(old)
+    ):
+        raise DomainError("VKS_INVALID_INPUT", "引用跳数与 include_references 参数不一致")
+    return depth
+
+
+def _uses_filter(payload):
+    return payload.get("view_id") is not None or payload.get("property_filter") is not None
+
+
 class SearchControl:
     def __init__(self, *, reauthenticate=None):
         self.deadline = monotonic() + SEARCH_SECONDS
@@ -150,6 +175,30 @@ def _authorized_view(reader, session, actor, pid, payload):
         if not credential or credential.revoked or credential.expires_at <= now():
             raise DomainError("VKS_UNAUTHENTICATED", "会话或令牌已失效", 401)
     return reader._search_context(session, actor, pid, payload)
+
+
+def _filter_scope(reader, s, actor, pid, payload):
+    if (payload.get("view_id") is None) != (payload.get("view_row_version") is None):
+        raise DomainError("VKS_INVALID_INPUT", "保存视图需要准确的 ID 和版本")
+    if not _uses_filter(payload):
+        return payload, None, None
+
+    from .knowledge_views import resolve_view_selection
+
+    scope, documents, sections, fingerprint = resolve_view_selection(reader.service, s, actor, pid, payload)
+    selected = {*documents, *sections}
+    args = {k: v for k, v in payload.items() if k not in {"analysis_set_id", "release_id"}}
+    for key in ("analysis_set_id", "release_id"):
+        if key in scope:
+            args[key] = scope[key]
+    return args, selected, fingerprint
+
+
+def _apply_filter(view, selected):
+    if selected is None:
+        return view
+    analysis, release, choices, index, visible, endpoints = view
+    return analysis, release, choices, index, {eid: rid for eid, rid in visible.items() if rid in selected}, endpoints
 
 
 def _scope_key(reader, session, actor, pid, view):
@@ -563,6 +612,124 @@ def _expand_references(reader, s, actor, pid, view, rows, ranked, query, terms, 
     return limited, truncated or partial or scan_truncated, state
 
 
+def _expand_traversal(reader, s, actor, pid, view, selected, rows, ranked, query, terms, semantic, payload, control):
+    from .knowledge_locator import section_reference
+    from .knowledge_reference_traversal import related_paths
+    from .models import Release, Revision
+
+    analysis, release, choices, _, visible, endpoints = view
+    limit = payload.get("limit", 8)
+    depth = reference_depth(payload)
+    slots = min(payload.get("max_related", 6), limit // 2)
+    direct, ranked_truncated = _ranked_hits(rows, ranked, limit)
+    primary = direct[:limit - slots]
+    direct_by_node = {}
+    for rid, hit in primary:
+        if hit.get("source_kind") == "original_section":
+            direct_by_node[(hit["document_revision_id"], rid)] = hit
+        elif hit["entity"]["type"] == "document":
+            direct_by_node[(hit["entity"]["entity_revision_id"], None)] = hit
+    scope_limited = selected if payload.get("dependency_scope") == "within_view" else None
+    extra = {
+        "requested_depth": depth,
+        "reached_depth": 0,
+        "scope_limited": "current_access",
+        "stop_reasons": [],
+    }
+    if not analysis or not direct_by_node or not slots:
+        found, truncated = _budget(rows, ranked, query, terms, semantic, payload)
+        return found, truncated, "not_available" if not analysis else None, None, extra
+
+    allowed = endpoints if selected is not None else set(visible.values())
+    kinds = set(payload.get("kinds") or ("section", "document"))
+
+    def eligible(endpoint, revision, *, pinned):
+        # Document-level targets keep their identity and can contribute actual
+        # outgoing section edges on a subsequent hop.
+        kind = "section" if endpoint.get("section_revision_id") else "document"
+        return (
+            kind in kinds and (pinned or revision.id in allowed and endpoint["document_revision_id"] in endpoints)
+        )
+
+    state, generation, graph = related_paths(
+        reader.service, s, actor, pid, analysis, release, seeds=direct_by_node, existing=direct_by_node,
+        depth=depth, slots=slots, eligible=eligible, check=control.check, within_view=scope_limited,
+    )
+    if graph is None:
+        extra["stop_reasons"].append("index_unavailable")
+        found, truncated = _budget(rows, ranked, query, terms, semantic, payload)
+        return found, truncated, state, generation, extra
+
+    revision_ids = {sid or did for did, sid in graph.added}
+    matching_revisions = {eid: rid for eid, rid in choices.items() if rid in revision_ids}
+    pinned_revisions = {}
+    for did, sid in graph.added:
+        last = graph.paths[(did, sid)][0].edges[-1]
+        if last.leaf:
+            # Different saved scopes can point to exact revisions of one identity.
+            rid = sid or did
+            pinned_revisions[rid] = rid
+
+    def search_targets(revisions):
+        return {row[0]: row for row in reader._search_rows(s, pid, revisions, payload, check=control.check)}
+
+    targets = {rid: row for rid, row in search_targets(matching_revisions).items() if rid in endpoints}
+    targets.update(search_targets(pinned_revisions))
+    additions, related_content = [], {}
+
+    def attach_paths(hit, paths, *, primary_hit=False):
+        if not paths:
+            return
+        hit["traversal"] = paths[0].dto()
+        if len(paths) > 1:
+            hit["traversal_paths"] = [item.dto() for item in paths[1:]]
+        if primary_hit:
+            hit["retrieval_origin"] = "direct"
+
+    for node, hit in direct_by_node.items():
+        hit["retrieval_origin"] = "direct"
+        attach_paths(hit, graph.paths.get(node, ()), primary_hit=True)
+    for did, sid in graph.added:
+        rid = sid or did
+        if rid not in targets:
+            continue
+        paths = graph.paths[(did, sid)]
+        first = paths[0]
+        edge = {**first.edges[-1].step, "resolution_status": "resolved"}
+        pinned = edge.get("source_scope")
+        origin = s.get(Release, pinned["release_id"]) if pinned else release
+        hit, content = _reference_hit(rid, targets[rid], edge, pid, analysis, origin, reader.service.studio_base_url)
+        if len(first.edges) != 1:
+            hit.pop("reference_path")
+        if pinned:
+            hit["target_scope"] = pinned
+            if sid is None:
+                content = s.get(Revision, did).content
+            else:
+                hit.update(section_reference(
+                    reader.service.studio_base_url, pid, origin.id, s.get(Revision, did), s.get(Revision, sid),
+                ))
+        elif sid is None:
+            content = _visible_document_contents(s, did, targets[rid][1], endpoints)
+        if selected is not None and (pinned or rid not in selected):
+            hit["outside_view"] = True
+        attach_paths(hit, paths)
+        related_content[rid] = content
+        additions.append((rid, hit))
+
+    emitted = {hit["entity"]["entity_revision_id"] for _, hit in primary + additions}
+    combined = primary + additions
+    combined.extend((rid, hit) for rid, hit in direct[len(primary):] if hit["entity"]["entity_revision_id"] not in emitted)
+    found, partial = _fit_reference_excerpts(
+        combined[:limit], rows, related_content, query, terms, semantic, payload,
+    )
+    extra["reached_depth"] = graph.reached_depth
+    extra["stop_reasons"] = graph.stop_reasons
+    if partial:
+        extra["stop_reasons"].append("response_budget")
+    return found, ranked_truncated or partial or bool(graph.stop_reasons), state, generation, extra
+
+
 def _cap_serialized_hits(hits):
     """Enforce a second budget on the JSON actually returned to the caller."""
     result, size, truncated = [], 2, False
@@ -596,14 +763,19 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
         or not 1 <= payload.get("max_total_chars", MAX_TOTAL) <= MAX_TOTAL
     ):
         raise DomainError("VKS_INVALID_INPUT", "请输入 1–1000 字符的检索词并使用有效的结果和摘要预算", 422)
+    depth = reference_depth(payload)
+    workbench = "reference_depth" in payload or _uses_filter(payload) or "dependency_scope" in payload
     control = control or SearchControl()
     terms = tokens(query)
     service = reader.service
     assistant = getattr(service, "_search_assistant", None)
     with reader.db() as s:
-        view = _authorized_view(reader, s, actor, pid, payload)
+        args, selected, filter_fingerprint = _filter_scope(reader, s, actor, pid, payload)
+        view = _authorized_view(reader, s, actor, pid, args)
         baseline = _scope_key(reader, s, actor, pid, view)
-        rows, chapters = _collect(reader, s, actor, pid, payload, query.casefold(), view, control, legacy=legacy)
+        rows, chapters = _collect(
+            reader, s, actor, pid, args, query.casefold(), _apply_filter(view, selected), control, legacy=legacy,
+        )
         corpus = sha(canonical([pid, [
             (c["revision_id"], c["document_revision_id"], c["document_name"], c["revision_sha256"])
             for c in chapters
@@ -614,6 +786,14 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
         if _scope_key(reader, s, actor, pid, fresh) != baseline:
             raise DomainError("VKS_VERSION_CONFLICT", "知识检索期间资料范围或权限已变化，请重新检索", 412)
 
+    def fresh_scope(s):
+        args, newest_selected, newest_fingerprint = _filter_scope(reader, s, actor, pid, payload)
+        fresh = _authorized_view(reader, s, actor, pid, args)
+        check_baseline(s, fresh)
+        if selected != newest_selected or filter_fingerprint != newest_fingerprint:
+            raise DomainError("VKS_VERSION_CONFLICT", "检索视图已变化，请重新检索", 412)
+        return fresh
+
     def check_authentication():
         control.check()
         if control.reauthenticate and control.reauthenticate() != actor:
@@ -622,7 +802,7 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
     def validate_scope():
         check_authentication()
         with reader.db() as s:
-            check_baseline(s, _authorized_view(reader, s, actor, pid, payload))
+            fresh_scope(s)
 
     lexical = []
     if not legacy:
@@ -660,30 +840,49 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
         ))
     check_authentication()
     with reader.db() as s:
-        fresh = _authorized_view(reader, s, actor, pid, payload)
-        check_baseline(s, fresh)
+        fresh = fresh_scope(s)
         analysis, release, choices, index, _, endpoints = fresh
-        expand = payload.get("include_references", False)
-        if expand:
+        reference_state = generation = None
+        traversal = {}
+        if workbench and depth:
+            found, truncated, reference_state, generation, traversal = _expand_traversal(
+                reader, s, actor, pid, fresh, selected, rows, ranked, query, terms, semantic, payload, control,
+            )
+        elif depth:
             found, truncated, reference_state = _expand_references(
                 reader, s, actor, pid, fresh, rows, ranked, query, terms, semantic, payload, control
             )
         else:
             found, truncated = _budget(rows, ranked, query, terms, semantic, payload)
-        hits = reader._search_references(s, actor, pid, analysis, release, choices, index, endpoints, found)
+        root_hits = [(rid, hit) for rid, hit in found if "target_scope" not in hit]
+        reader._search_references(s, actor, pid, analysis, release, choices, index, endpoints, root_hits)
+        hits = [hit for _, hit in found]
         hits, capped = _cap_serialized_hits(hits)
         control.check()
         if metadata is not None:
             retrieval = {"requested_mode": mode, "used_mode": used, "truncated": truncated or capped}
-            if expand:
+            if workbench:
+                retrieval.update({
+                    "requested_depth": depth, "reached_depth": 0, "scope_limited": "current_access",
+                    "stop_reasons": [], **traversal,
+                })
+                if capped and "response_budget" not in retrieval["stop_reasons"]:
+                    retrieval["stop_reasons"].append("response_budget")
+            if depth:
                 retrieval["reference_index_state"] = reference_state
                 retrieval["reference_result_count"] = sum(hit["match_kind"] == "reference" for hit in hits)
             if degraded:
                 retrieval["degraded_reason"] = degraded
             metadata["retrieval"] = retrieval
-            if release:
+            if filter_fingerprint is not None:
+                metadata["view_fingerprint"] = filter_fingerprint
+            if workbench and analysis:
+                from .knowledge_workbench_scope import build_scope
+
+                metadata["scope"] = build_scope(service, s, analysis, release, generation=generation)
+            elif release:
                 metadata["scope"] = saved_scope(service.release_dto(release))
-            elif expand and analysis:
+            elif depth and analysis:
                 metadata["scope"] = {
                     "project_id": pid, "analysis_set_id": analysis.id, "selection_version": analysis.selection_version,
                 }

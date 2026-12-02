@@ -5,7 +5,7 @@ from vks_api.models import Base
 from vks_api import knowledge, scenarios, jobs, identity  # noqa: F401 - register tables
 from vks_api import oauth, ai_gateway, documents, versions, relationships, modules, project_profile  # noqa: F401
 from vks_api import materials  # noqa: F401
-from vks_api import document_presentation  # noqa: F401
+from vks_api import document_change_set_models, document_presentation, knowledge_maintenance_models  # noqa: F401
 from vks_api import bulk_association  # noqa: F401
 from vks_api import prototype_scan  # noqa: F401
 from vks_api import scan_pipeline  # noqa: F401

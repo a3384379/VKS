@@ -1,0 +1,70 @@
+.knowledge-maintenance {
+  display: grid;
+  gap: 1rem;
+  padding: 1rem;
+  color: #223b31;
+  background: #f6f8f6;
+  min-width: 0;
+}
+.knowledge-maintenance :where(h2, h3, h4, p), .maintenance-dialog h3 { margin: 0; }
+.knowledge-maintenance header, .maintenance-dialog header, .maintenance-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: .5rem;
+}
+.maintenance-layout {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: .75rem;
+  align-items: start;
+}
+.maintenance-layout section, .maintenance-layout article {
+  min-width: 0;
+  border: 1px solid #e0e7e2;
+  border-radius: 8px;
+  padding: .75rem;
+  display: grid;
+  gap: .5rem;
+  background: #fff;
+  overflow-wrap: anywhere;
+}
+.maintenance-layout section > h3 { font-size: 1rem; }
+.maintenance-layout p { color: #51675d; }
+.maintenance-layout button { justify-self: start; }
+.maintenance-layout .maintenance-run { text-align: left; justify-self: stretch; }
+.maintenance-layout button[aria-pressed=true] { background: #e7f2ec; color: #176b57; }
+.maintenance-layout blockquote { margin: .5rem 0; padding: .5rem .75rem; border-inline-start: 3px solid #a7c9b7; background: #f6f8f6; }
+.maintenance-layout ol { margin: 0; padding-inline-start: 1.5rem; }
+.maintenance-layout li { padding: .25rem 0; }
+.maintenance-layout li button { margin-inline-start: .5rem; }
+.maintenance-dialog {
+  width: min(92vw, 36rem);
+  padding: 1rem;
+  border: 1px solid #e0e7e2;
+  border-radius: 10px;
+  max-height: 90dvh;
+  color: #223b31;
+}
+.maintenance-dialog::backdrop { background: #162b26a0; }
+.maintenance-rule-editor { display: grid; gap: .625rem; overflow-wrap: anywhere; }
+.maintenance-rule-editor label { display: grid; gap: .375rem; min-width: 0; }
+.maintenance-rule-editor label:has(> input[type=checkbox]) {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  min-height: 2rem;
+}
+.maintenance-rule-editor select, .maintenance-rule-editor input { max-width: 100%; }
+.maintenance-rule-editor fieldset, .maintenance-rule-editor details { min-width: 0; margin: 0; padding: .5rem; border: 1px solid #e0e7e2; border-radius: 6px; }
+.maintenance-rule-editor details[open] > :not(summary) { margin: .4rem 0; }
+.maintenance-limits { display: flex; flex-wrap: wrap; gap: .5rem; }
+.maintenance-limits input { width: 4rem; }
+.maintenance-dialog button[type=submit], .knowledge-maintenance > header button { background: #176b57; color: #fff; border-color: #176b57; }
+.knowledge-maintenance :where(button, input, select):focus-visible, .maintenance-dialog :where(button, input, select):focus-visible {
+  outline: 2px solid #176b57;
+  outline-offset: 2px;
+}
+@media (max-width: 736px) { .knowledge-maintenance { padding: .5rem; } }

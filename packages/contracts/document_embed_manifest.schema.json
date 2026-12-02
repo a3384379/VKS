@@ -1,0 +1,657 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:vks:contracts:document-embed-manifest:1",
+  "title": "VKSBundle portable document embed declarations",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": "1.0"
+    },
+    "projectKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "baselineKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000
+    },
+    "documents": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/document"
+      },
+      "maxItems": 5000
+    },
+    "dependencies": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/dependency"
+      },
+      "maxItems": 200000
+    },
+    "origins": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/origin"
+      },
+      "maxItems": 50,
+      "minItems": 0
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "projectKey",
+    "baselineKey",
+    "documents",
+    "dependencies"
+  ],
+  "$defs": {
+    "document": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "documentKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "artifactPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "artifactSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "markdownSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "declarations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/declaration"
+          },
+          "maxItems": 200000
+        },
+        "suppressedReferenceIds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,96}(?![\\s\\S])"
+          },
+          "maxItems": 200000
+        }
+      },
+      "required": [
+        "documentKey",
+        "artifactPath",
+        "artifactSha256",
+        "markdownSha256",
+        "declarations",
+        "suppressedReferenceIds"
+      ]
+    },
+    "declaration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reference_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,96}(?![\\s\\S])"
+        },
+        "embed_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,96}(?![\\s\\S])"
+        },
+        "mode": {
+          "enum": [
+            "pinned",
+            "follow_scope"
+          ]
+        },
+        "target": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "status": {
+                  "enum": [
+                    "unavailable",
+                    "out_of_scope",
+                    "missing_document",
+                    "missing_section",
+                    "ambiguous",
+                    "unsupported"
+                  ]
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "document_key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1000
+                },
+                "section_key": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1000
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "release_id": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+                },
+                "document_revision_id": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+                },
+                "section_revision_id": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "origin_manifest_sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "content_sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              },
+              "required": [
+                "document_key"
+              ]
+            }
+          ]
+        },
+        "render": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "collapsed": {
+              "type": "boolean"
+            },
+            "show_source": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "collapsed",
+            "show_source"
+          ]
+        }
+      },
+      "required": [
+        "reference_id",
+        "embed_id",
+        "mode",
+        "target",
+        "render"
+      ]
+    },
+    "dependency": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "origin_manifest_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "content_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "markdown": {
+          "type": "string",
+          "maxLength": 24000
+        }
+      },
+      "required": [
+        "origin_manifest_sha256",
+        "content_sha256",
+        "markdown"
+      ]
+    },
+    "originSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "revision_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "key": {
+          "type": "string",
+          "maxLength": 1000,
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 1000,
+          "minLength": 1
+        },
+        "markdown": {
+          "type": "string",
+          "maxLength": 120000,
+          "minLength": 0
+        },
+        "content_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "start_line": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "end_line": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000
+        },
+        "heading_path": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1
+          },
+          "maxItems": 32,
+          "minItems": 0
+        }
+      },
+      "required": [
+        "revision_id",
+        "key",
+        "title",
+        "markdown",
+        "content_sha256",
+        "start_line",
+        "end_line",
+        "heading_path"
+      ]
+    },
+    "originEdge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reference_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,96}(?![\\s\\S])"
+        },
+        "embed_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.:-]{1,96}(?![\\s\\S])"
+        },
+        "mode": {
+          "enum": [
+            "pinned",
+            "follow_scope"
+          ]
+        },
+        "render": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "collapsed": {
+              "type": "boolean"
+            },
+            "show_source": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "collapsed",
+            "show_source"
+          ]
+        },
+        "source_section_key": {
+          "oneOf": [
+            {
+              "type": "string",
+              "maxLength": 1000,
+              "minLength": 1
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_range": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "basis": {
+                  "const": "document_markdown_unicode_codepoints"
+                },
+                "start_offset": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "end_offset": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "basis",
+                "start_offset",
+                "end_offset"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "raw_href": {
+          "oneOf": [
+            {
+              "type": "string",
+              "maxLength": 4096,
+              "minLength": 0
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "resolution_status": {
+          "enum": [
+            "resolved",
+            "out_of_scope",
+            "unavailable",
+            "missing_document",
+            "missing_section",
+            "ambiguous",
+            "unsupported"
+          ]
+        },
+        "target": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "release_id": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+                },
+                "origin_manifest_sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "document_revision_id": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+                },
+                "document_key": {
+                  "type": "string",
+                  "maxLength": 1000,
+                  "minLength": 1
+                },
+                "section_revision_id": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "section_key": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "maxLength": 1000,
+                      "minLength": 1
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "content_sha256": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              },
+              "required": [
+                "release_id",
+                "origin_manifest_sha256",
+                "document_revision_id",
+                "document_key",
+                "section_revision_id",
+                "section_key",
+                "content_sha256"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "reference_id",
+        "embed_id",
+        "mode",
+        "render",
+        "source_section_key",
+        "source_range",
+        "raw_href",
+        "resolution_status",
+        "target"
+      ]
+    },
+    "originDocument": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "revision_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "key": {
+          "type": "string",
+          "maxLength": 1000,
+          "minLength": 1
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 1000,
+          "minLength": 1
+        },
+        "markdown": {
+          "type": "string",
+          "maxLength": 120000,
+          "minLength": 0
+        },
+        "content_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "artifact": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "type": "string",
+              "maxLength": 1024,
+              "minLength": 1
+            },
+            "encoding": {
+              "enum": [
+                "utf-8",
+                "utf-8-sig"
+              ]
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "base64": {
+              "type": "string",
+              "maxLength": 200000,
+              "minLength": 0
+            },
+            "requires_source_read": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "path",
+            "encoding",
+            "sha256",
+            "base64",
+            "requires_source_read"
+          ]
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/originSection"
+          },
+          "maxItems": 250,
+          "minItems": 1
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/originEdge"
+          },
+          "maxItems": 50,
+          "minItems": 0
+        },
+        "assets": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/originAsset"
+          }
+        }
+      },
+      "required": [
+        "revision_id",
+        "key",
+        "title",
+        "markdown",
+        "content_sha256",
+        "artifact",
+        "sections",
+        "edges"
+      ]
+    },
+    "origin": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "release_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "origin_project_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
+        },
+        "manifest_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "archive_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "release_no": {
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "documents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/originDocument"
+          },
+          "maxItems": 50,
+          "minItems": 1
+        }
+      },
+      "required": [
+        "release_id",
+        "origin_project_id",
+        "manifest_sha256",
+        "archive_sha256",
+        "release_no",
+        "documents"
+      ]
+    },
+    "originAsset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "media_type",
+        "sha256",
+        "base64",
+        "requires_source_read"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "media_type": {
+          "enum": [
+            "image/png",
+            "image/jpeg",
+            "image/webp",
+            "image/gif"
+          ]
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "base64": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200000
+        },
+        "requires_source_read": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

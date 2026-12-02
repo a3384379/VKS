@@ -16,9 +16,38 @@ from .config import default_directory
 from .credentials import CredentialError
 from .library import LibraryError, LibraryStore
 from .library_analysis import analyze_library, local_search, string
-from .library_mcp import choose_library_file, open_library_section
-from .library_references import CHECK_PROPERTIES, READ_PROPERTIES
+from .library_mcp import (
+    DEPENDENCY_FIELD,
+    DEPTH_FIELD,
+    EVIDENCE_FIELDS,
+    PROPERTY_FILTER_FIELD,
+    VIEW_FIELDS,
+    choose_library_file,
+    open_library_section,
+)
+from .library_references import CHECK_PROPERTIES, ID_PROPERTY, READ_PROPERTIES
 from .sidebar import markdown_assets
+
+SEARCH_PROPERTIES = {
+    **VIEW_FIELDS,
+    "question": EVIDENCE_FIELDS["question"],
+    "reference_depth": DEPTH_FIELD,
+    "dependency_scope": DEPENDENCY_FIELD,
+    "property_filter": PROPERTY_FILTER_FIELD,
+}
+OFFSET = {"type": "integer", "minimum": 0}
+
+
+def validate_options(data, properties, required=()):
+    try:
+        validate(data, {
+            "type": "object",
+            "properties": properties,
+            "required": list(required),
+            "additionalProperties": False,
+        })
+    except ValidationError:
+        raise ValueError("查询参数无效。") from None
 
 
 class LibraryReader:
@@ -28,6 +57,7 @@ class LibraryReader:
 
     def handle(self, action, data):
         library = self.store.current(self.library_ref)
+        workbench = library.workbench
         if action == "status":
             status = self.plan.status()
             status.pop("profile_id")
@@ -43,26 +73,60 @@ class LibraryReader:
         if action == "models":
             return self.plan.models(self.plan.status()["profile_id"])
         if action == "search":
+            if data.keys() & (SEARCH_PROPERTIES.keys() - {"question"}):
+                validate_options(data, SEARCH_PROPERTIES, ("question",))
+                selection = {key: data[key] for key in (*VIEW_FIELDS, "property_filter") if key in data}
+                docs, sections = workbench.selection(**selection)
+                rows = local_search(library, string(data, "question", 1000), 20, eligible=sections)
+                rows, retrieval = workbench.expand(
+                    rows, 20, 6, data.get("reference_depth", 0),
+                    allowed=docs | sections if docs is not None else None,
+                    within_view=data.get("dependency_scope") == "within_view",
+                )
+                self.store.current(self.library_ref)
+                return {"items": rows, "retrieval": retrieval}
             rows = local_search(library, string(data, "question", 1000))
             if data.get("include_references") is True:
                 rows, _ = library.references.expand_search(rows, 8, 6)
                 self.store.current(self.library_ref)
             return rows
+        if action == "workbench":
+            validate_options(data, {"offset": OFFSET})
+            views = workbench.view_list(**data) if workbench.views is not None else {"items": [], "next_offset": None}
+            self.store.current(self.library_ref)
+            return {
+                "properties": workbench.schema["properties"] if workbench.properties is not None else [],
+                "views": [
+                    {key: row[key] for key in ("view_id", "row_version", "name", "compatible")}
+                    for row in views["items"]
+                ],
+                "next_offset": views["next_offset"],
+            }
+        if action == "evidence":
+            validate_options(data, EVIDENCE_FIELDS, ("operation",))
+            result = workbench.evidence(**data)
+            self.store.current(self.library_ref)
+            return result
+        if action == "embeds":
+            validate_options(data, {
+                "document_revision_id": ID_PROPERTY, "section_id": ID_PROPERTY,
+                "reference_id": ID_PROPERTY, "offset": OFFSET,
+            }, ("document_revision_id",))
+            result = workbench.read_embeds(**data)
+            self.store.current(self.library_ref)
+            return result
         if action in {"references", "check-references"}:
             check = action == "check-references"
-            try:
-                validate(data, {
-                    "type": "object", "properties": CHECK_PROPERTIES if check else READ_PROPERTIES,
-                    "additionalProperties": False,
-                })
-            except ValidationError:
-                raise ValueError("引用查询参数无效。") from None
+            validate_options(data, CHECK_PROPERTIES if check else READ_PROPERTIES)
             result = library.references.check(**data) if check else library.references.read(**data)
             self.store.current(self.library_ref)
             return result
         if action == "chapter":
             page = library.read(string(data, "section_id", 96), 0, 64000)
-            return {**page, "file_url": library.url(page["section_id"])}
+            return {
+                **page, "file_url": library.url(page["section_id"]),
+                "document_revision_id": library.section(page["section_id"]).document_id,
+            }
         if action == "image":
             media, encoded = library.image(string(data, "section_id", 96), unquote(string(data, "path", 2048)))
             return {"url": f"data:{media};base64,{encoded}"}

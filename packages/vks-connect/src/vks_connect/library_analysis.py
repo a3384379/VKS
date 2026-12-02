@@ -34,7 +34,12 @@ def analyze_library(library, plan, data, check_scope):
     profile = plan.status()["profile_id"]
     if model not in {row["id"] for row in plan.models(profile)}:
         raise PlanError("VKS_CHATGPT_REQUEST", "请选择当前账号可用的模型。")
-    matches = local_search(library, question, 6, eligible=library.plan_sections)
+    eligible = library.plan_sections
+    selection = {key: data[key] for key in ("view_id", "view_row_version", "property_filter") if key in data}
+    if selection:
+        _, sections = library.workbench.selection(**selection)
+        eligible = set(eligible) & sections
+    matches = local_search(library, question, 6, eligible=eligible)
     if not matches:
         return {"answer": "没有找到足够的可用原文依据。", "sources": [], "used_model": False}
     evidence = []

@@ -49,7 +49,7 @@ from .sidebar import (
     sidebar_tool,
 )
 
-VERSION = "4.0.0-rc.1"
+VERSION = "4.1.0-rc.1"
 HTTP_TOKEN: ContextVar[str | None] = ContextVar("vks_mcp_http_token", default=None)
 CATALOG: dict = {}
 TOOLS: dict = {}
@@ -86,6 +86,9 @@ READONLY_TOOLS = (
     "get_prototype_preview",
     "get_document_references",
     "check_document_references",
+    "get_knowledge_schema",
+    "list_knowledge_views",
+    "collect_knowledge_evidence",
 )
 MAX_READONLY_RESULT_BYTES = 256 * 1024
 MAX_PREVIEW_API_BYTES = 320 * 1024
@@ -115,7 +118,8 @@ def tools_for_profile(profile):
         if name not in ("list_projects", "get_project_context"):
             properties.pop("analysis_set_id", None)
             properties["release_id"] = uuid
-            schema.pop("oneOf", None)
+            if name != "collect_knowledge_evidence":
+                schema.pop("oneOf", None)
             if "release_id" not in schema["required"]:
                 schema["required"].append("release_id")
         if name == "get_workspace_document":
@@ -172,8 +176,11 @@ class APIBridge:
         if_match=None,
         response_headers=None,
         response_limit=None,
+        read_timeout=30,
     ):
-        response, raw = await self._request_response(method, path, body, params, key, if_match, response_limit)
+        response, raw = await self._request_response(
+            method, path, body, params, key, if_match, response_limit, read_timeout=read_timeout,
+        )
         try:
             payload = json.loads(raw)
             if not isinstance(payload, dict):
@@ -188,7 +195,7 @@ class APIBridge:
             response_headers.update(response.headers)
         return payload
 
-    async def _request_response(self, method, path, body, params, key, if_match, response_limit):
+    async def _request_response(self, method, path, body, params, key, if_match, response_limit, *, read_timeout=30):
         token = HTTP_TOKEN.get()
         if token is None:
             token = self.token
@@ -206,7 +213,7 @@ class APIBridge:
         async with httpx.AsyncClient(
             base_url=self.base_url,
             transport=self.transport,
-            timeout=30,
+            timeout=httpx.Timeout(30, read=read_timeout),
             follow_redirects=False,
             trust_env=self.trust_env,
         ) as client:
@@ -249,6 +256,46 @@ class APIBridge:
         key = a.pop("idempotency_key", None)
         prefix = f"/projects/{project}"
         interactive = f"/api/v3/projects/{project}/interactive"
+        knowledge = f"/api/v4/projects/{project}/knowledge"
+        if name == "get_knowledge_schema":
+            return await self.request("GET", knowledge + "/schema", params=a)
+        if name == "save_knowledge_schema":
+            return await self.request("PUT", knowledge + "/schema", body=a, key=key)
+        if name == "list_knowledge_views":
+            return await self.request("GET", knowledge + "/views", params=a)
+        if name == "save_knowledge_view":
+            if a.get("operation") == "archive":
+                a.pop("operation")
+                view_id = a.pop("view_id")
+                return await self.request("POST", f"{knowledge}/views/{view_id}/archive", body=a, key=key)
+            return await self.request("POST", knowledge + "/views", body=a, key=key)
+        if name == "collect_knowledge_evidence":
+            operation = a.pop("operation")
+            if operation == "read":
+                pack_id = a.pop("pack_id")
+                return await self.request("GET", f"{knowledge}/evidence-packs/{pack_id}", params=a)
+            return await self.request("POST", knowledge + "/evidence-packs", body=a)
+        if name == "run_knowledge_maintenance":
+            return await self.request("POST", knowledge + "/maintenance-runs", body=a, key=key)
+        if name == "configure_knowledge_maintenance":
+            operation = a.pop("operation")
+            if operation == "get":
+                return await self.request("GET", knowledge + "/maintenance-rules")
+            if operation == "disable":
+                rule_id = a.pop("rule_id")
+                return await self.request("POST", f"{knowledge}/maintenance-rules/{rule_id}/disable", body=a, key=key)
+            return await self.request("PUT", knowledge + "/maintenance-rules", body=a, key=key)
+        if name == "prepare_knowledge_changes":
+            return await self.request("POST", knowledge + "/change-sets", body=a, key=key)
+        if name == "apply_knowledge_changes":
+            operation = a.pop("operation")
+            change_id = a.pop("change_set_id")
+            # Independent groups commit one at a time and update their index.
+            # A stalled client can retry the same checked request and key.
+            return await self.request(
+                "POST", f"{knowledge}/change-sets/{change_id}/{operation}",
+                body=a, key=key, read_timeout=90 if operation == "apply" else 30,
+            )
         if name == "get_interactive_context":
             return await self.request("POST", interactive + "/tools/context", body=a)
         if name == "get_prototype_preview":
@@ -268,6 +315,8 @@ class APIBridge:
         if name == "open_workspace":
             return await self.request("POST", f"/api/v3/projects/{project}/materials/open", body=a)
         if name == "list_workspace_documents":
+            if any(k in a for k in ("release_id", "view_id", "cursor", "property_filter")):
+                return await self.request("POST", interactive + "/tools/documents/query", body=a)
             return await self.request("GET", interactive + "/tools/documents", params=a)
         if name == "save_workspace_snapshot":
             return await self.request("POST", f"/api/v3/projects/{project}/materials/versions", body=a, key=key)
@@ -582,6 +631,7 @@ def create_server(bridge: APIBridge, profile=FULL, *, default_project_id=None, s
                 arguments.setdefault("max_chars", 4000)
             enhanced_search = name == "search_knowledge" and (
                 arguments.get("include_references") or arguments.get("retrieval_mode", "legacy") != "legacy"
+                or any(field in arguments for field in ("reference_depth", "view_id", "property_filter", "dependency_scope"))
             )
             if enhanced_search and isinstance(request := server.request_context.request, Request):
                 result = await _dispatch_http_search(bridge, arguments, request)

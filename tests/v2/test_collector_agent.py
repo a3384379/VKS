@@ -242,3 +242,267 @@ def test_server_enforces_cursor_scope_storm_and_impact_permission_even_when_agen
         )
     finally:
         client.close()
+
+
+def test_directory_watch_debounces_replacement_and_resumes_conflict(store, tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from vks_api.interactive import InteractiveKnowledgeService
+    from vks_api.models import KnowledgeOriginEvent
+    from vks_api.source_sync import SourceSyncService
+
+    from packages.collector import agent as agent_module
+    from packages.collector import directory_watch
+    from packages.collector.directory_watch import DirectoryWatch, local_directory_request
+
+    agent, profile, root, client, requests, _, _ = setup(store, tmp_path)
+    service, actor, pid, *_ = store
+    clock = [10.0]
+    origin = datetime(2026, 12, 2, tzinfo=UTC)
+
+    class WallClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (origin + timedelta(seconds=clock[0])).astimezone(tz)
+
+    hash_passes = []
+    snapshot = agent_module.collect_authorized
+
+    def observe_snapshot(*args, **kwargs):
+        hash_passes.append(clock[0])
+        return snapshot(*args, **kwargs)
+
+    monkeypatch.setattr(directory_watch, "datetime", WallClock)
+    monkeypatch.setattr(agent_module, "collect_authorized", observe_snapshot)
+    watch = DirectoryWatch(agent, profile, client, clock=lambda: clock[0])
+
+    def advance(seconds):
+        clock[0] += seconds
+        return watch.scan_once()
+
+    try:
+        assert advance(0)["state"] == "pending"
+        assert advance(0.8)["state"] == "pending"
+        assert not requests
+        first = advance(0.3)
+        service.process_job(first["job_id"])
+        assert advance(3)["state"] == "succeeded"
+        assert advance(3)["state"] == "succeeded" and len(hash_passes) == 1
+        status = local_directory_request(agent.directory, {
+            "project_id": pid, "analysis_set_id": watch.last_status["analysis_set_id"],
+        }, profile.base_url)["profiles"][0]
+        aid = watch.last_status["analysis_set_id"]
+        assert status["profile_id"] == profile.id and "base_url" not in status
+        assert local_directory_request(agent.directory, {
+            "project_id": pid, "analysis_set_id": aid, "action": "pause", "profile_id": profile.id,
+        }, profile.base_url)["queued"]
+        assert advance(1)["state"] == "paused"
+
+        catalog = InteractiveKnowledgeService(service)
+        [entry] = catalog.catalog(actor, pid, aid)["documents"]
+        source = catalog.document(actor, pid, entry["revision_id"], aid)
+        service.save_document(actor, entry["id"], {
+            "analysis_set_id": aid, "base_revision_id": source["revision_id"], "markdown": "# Original\n\nStudio edit",
+        }, str(source["row_version"]))
+        temp = root / "原子替换.tmp"
+        temp.write_text("# Original\n\nLocal edit")
+        temp.replace(root / "rules.md")
+        before = len(requests)
+        assert advance(200)["state"] == "paused"
+        assert len(requests) == before
+        assert local_directory_request(agent.directory, {
+            "project_id": pid, "analysis_set_id": aid, "action": "resume", "profile_id": profile.id,
+        }, profile.base_url)["queued"]
+        assert advance(1)["state"] == "pending"
+        pending = advance(1.1)
+        service.process_job(pending["job_id"])
+        blocked = advance(3)
+        assert blocked["state"] == "conflict"
+        assert blocked["error_code"] == "VKS_SYNC_DOCUMENT_CONFLICT"
+        before = len(requests)
+        assert advance(200)["state"] == "conflict" and len(requests) == before
+        [visible] = local_directory_request(
+            agent.directory, {"project_id": pid, "analysis_set_id": aid}, profile.base_url,
+        )["profiles"]
+        assert visible["checked_at"] == blocked["checked_at"]
+        assert json.loads((agent.paths(profile) / "cursor.json").read_bytes())["job_id"] == first["job_id"]
+        resolver = SourceSyncService(service)
+        [conflict] = resolver.conflicts(actor, pid, pending["job_id"])["items"]
+        assert "Local edit" in conflict["source_excerpt"]
+        assert "Studio edit" in conflict["studio_excerpt"]
+        resolver.resolve(actor, pid, pending["job_id"], {
+            "document_id": conflict["document_id"], "expected_document_revision_id": conflict["current_revision_id"],
+            "choice": "keep_source",
+        })
+        watch.scan_once(replay=True)
+        service.process_job(pending["job_id"])
+        result = advance(3)
+        assert result["state"] == "succeeded" and result["job_id"] == pending["job_id"]
+        entries = catalog.catalog(actor, pid, aid)["documents"]
+        assert len(entries) == 1
+        assert "Local edit" in catalog.document(actor, pid, entries[0]["revision_id"], aid)["content"]
+        with service.db() as s:
+            events = list(s.scalars(select(KnowledgeOriginEvent).where(KnowledgeOriginEvent.analysis_set_id == aid)))
+        # First import, Studio edit and the final local content each form one event.
+        assert len(events) == 3
+    finally:
+        watch.close()
+        client.close()
+
+
+def test_watch_move_preserves_document_identity_and_delete_keeps_history(store, tmp_path):
+    from vks_api.interactive import InteractiveKnowledgeService
+    from vks_api.models import Artifact, Revision
+    from vks_api.service import DomainError
+
+    agent, profile, root, client, *_ = setup(store, tmp_path)
+    service, actor, pid, *_ = store
+    (root / "keep.md").write_text("# Other\n\nStill selected")
+
+    def sync():
+        pending = agent.sync_once(profile, client, keep_target=True)
+        service.process_job(pending["job_id"])
+        result = agent.sync_once(profile, client, keep_target=True)
+        assert result["state"] == "succeeded", service.get_job(actor, pending["job_id"])
+        return result
+
+    try:
+        first = sync()
+        aid = first["analysis_set_id"]
+        library = InteractiveKnowledgeService(service)
+        host = next(row for row in library.catalog(actor, pid, aid)["documents"] if row["name"] == "Original")
+        with service.db() as s:
+            prior = s.get(Revision, host["revision_id"])
+            s.get(Artifact, prior.artifact_id).sensitivity = "confidential"
+        limited_credential = service.create_token(actor, pid, {
+            "name": "Limited document reader", "scopes": ["knowledge:read", "knowledge:edit"],
+        })["token"]
+        limited = service.authenticate(limited_credential, "token")
+        (root / "rules.md").rename(root / "移动规则.md")
+        second = sync()
+        assert second["analysis_set_id"] == aid and len(second["delta"]["moved"]) == 1
+        moved = next(row for row in library.catalog(actor, pid, aid)["documents"] if row["name"] == "Original")
+        assert moved["id"] == host["id"]
+        with pytest.raises(DomainError) as hidden:
+            service.get_document(limited, moved["id"], moved["revision_id"])
+        assert hidden.value.status == 404
+        (root / "移动规则.md").write_text("# Original\n\nEdited after the move")
+        assert sync()["delta"]["modified"] == ["移动规则.md"]
+        edited = next(row for row in library.catalog(actor, pid, aid)["documents"] if row["name"] == "Original")
+        assert edited["id"] == host["id"]
+        (root / "移动规则.md").unlink()
+        deleted = sync()
+        assert deleted["delta"]["removed"] == ["移动规则.md"]
+        assert not any(row["id"] == host["id"] for row in library.catalog(actor, pid, aid)["documents"])
+        historic = service.get_document(actor, host["id"], edited["revision_id"])
+        assert "Edited after the move" in historic["markdown"]
+        with pytest.raises(DomainError) as hidden:
+            service.get_document(limited, host["id"], edited["revision_id"])
+        assert hidden.value.status == 404
+    finally:
+        client.close()
+
+
+def test_directory_delta_distinguishes_ambiguous_move_from_add_and_delete():
+    from packages.collector.sync import snapshot_delta
+
+    result = snapshot_delta(
+        {"old.md": "digest", "unchanged.md": "digest"},
+        {"new.md": "digest", "unchanged.md": "digest"},
+        scope_before="same", scope_after="same",
+    )
+    assert result["moved"] == []
+    assert result["added"] == ["new.md"] and result["removed"] == ["old.md"]
+
+
+def test_tracked_empty_directory_removes_active_paths_and_keeps_saved_history(store, tmp_path):
+    from vks_api.interactive import InteractiveKnowledgeService
+    from vks_api.knowledge import KnowledgeService
+    from vks_api.materials import MaterialService
+    from vks_api.models import KnowledgeOriginEvent
+    from vks_api.service import DomainError
+    from vks_api.source_sync import SourceSyncService
+
+    from tests.prototype.test_v3_workflow import _upload
+
+    agent, profile, root, client, requests, _, token = setup(store, tmp_path)
+    service, actor, pid, *_ = store
+    for index in range(11):
+        (root / f"需要跟踪-{index}.md").write_text(f"# 资料 {index}\n\n验证正文。")
+
+    def sync():
+        pending = agent.sync_once(profile, client, keep_target=True)
+        service.process_job(pending["job_id"])
+        result = agent.sync_once(profile, client, keep_target=True)
+        assert result["state"] == "succeeded", service.get_job(actor, pending["job_id"])
+        return result
+
+    try:
+        first = sync()
+        aid = first["analysis_set_id"]
+        library = InteractiveKnowledgeService(service)
+        selected = library.catalog(actor, pid, aid)["documents"]
+        assert len(selected) == 12 and first["directory_identity"]
+        fixed = MaterialService(service).checkpoint(actor, pid, aid, "保留全部原文", "before-empty")
+
+        # A missing mount and a different accessible directory at the same
+        # path both fail without uploading a receipt or advancing the cursor.
+        displaced = root.with_name(root.name + "-displaced")
+        root.rename(displaced)
+        request_count = len(requests)
+        with pytest.raises(CollectionError) as missing:
+            agent.preview(profile)
+        assert missing.value.code == "VKS_SOURCE_READ_FAILED"
+        root.mkdir()
+        with pytest.raises(CollectionError) as replacement:
+            agent.preview(profile)
+        assert replacement.value.code == "VKS_SYNC_SCOPE_ANOMALY"
+        root.rmdir()
+        displaced.rename(root)
+        assert len(requests) == request_count
+        base = agent.paths(profile)
+        assert not (base / "pending.json").exists()
+        assert json.loads((base / "cursor.json").read_bytes())["snapshot_sha256"] == first["snapshot_sha256"]
+
+        for path in root.glob("*.md"):
+            path.unlink()
+        pending = agent.preview(profile)
+        assert pending["empty_directory"] and pending["delta"]["removed"] == sorted(first["files"])
+        raw = (base / "snapshot.zip").read_bytes()
+        with pytest.raises(DomainError):
+            service._parse(raw, "charge-demo")
+        wrong_draft = KnowledgeService(service).clone(actor, pid, aid, "Other target", "other-empty")["id"]
+        collector = service.authenticate(token, "token")
+        artifact_id = _upload(service, collector, pid, raw, "empty-scan.zip")
+        with pytest.raises(DomainError) as wrong:
+            SourceSyncService(service).create(collector, pid, {
+                "profile_id": profile.id,
+                "consent_sha256": profile.consent_sha256,
+                "snapshot_sha256": pending["snapshot_sha256"],
+                "previous_snapshot_sha256": first["snapshot_sha256"],
+                "analysis_set_id": wrong_draft,
+                "artifact_id": artifact_id,
+            }, "wrong-empty")
+        assert wrong.value.code == "VKS_VERSION_CONFLICT"
+
+        empty = sync()
+        assert empty["analysis_set_id"] == aid and empty["files"] == {}
+        assert library.catalog(actor, pid, aid)["documents"] == []
+        event_id = service.get_job(actor, empty["job_id"])["result"]["knowledge_event_id"]
+        with service.db() as s:
+            event = s.get(KnowledgeOriginEvent, event_id)
+            assert event.analysis_set_id == aid
+            assert set(event.inputs_json["revision_ids"]) == {row["revision_id"] for row in selected}
+        history = library.catalog(actor, pid, release_id=fixed["id"])["documents"]
+        assert {row["revision_id"] for row in selected} == {row["revision_id"] for row in history}
+        article = next(entry for entry in history if entry["name"] == "Original")
+        assert "Original bytes" in library.document(actor, pid, article["revision_id"], release_id=fixed["id"])["content"]
+        assert agent.sync_once(profile, client, keep_target=True)["state"] == "unchanged"
+        assert sum(url.endswith("/source-syncs") for _, url in requests) == 2
+
+        (root / "rules.md").write_text("# Original\n\nReturned file")
+        recovered = sync()
+        [restored] = library.catalog(actor, pid, aid)["documents"]
+        assert recovered["analysis_set_id"] == aid and restored["id"] == article["id"]
+    finally:
+        client.close()

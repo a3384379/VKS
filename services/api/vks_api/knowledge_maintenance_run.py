@@ -1,0 +1,666 @@
+"""Execute bounded knowledge-maintenance jobs using evidence and change sets."""
+
+from __future__ import annotations
+
+import re
+
+from sqlalchemy import select
+
+from .business_graph_gap_ai import evaluate_gap_materials, gap_model_config
+from .business_graph_supplements import GraphSupplements
+from .document_change_sets import ChangeSetService
+from .document_embeds import document_embeds, may_have_embeds
+from .document_references import _index_data, _visible_endpoints, _visible_reference, body_hash
+from .documents import DocumentService
+from .knowledge_assessments import (
+    EVALUATOR_VERSION,
+    graph_question,
+    latest_assessment,
+    model_fingerprint,
+    require_current_assessment,
+    save_assessment,
+)
+from .knowledge_evidence import EvidenceCollect, collect_evidence, require_current_evidence_pack
+from .knowledge_maintenance import JOB_KIND, _event_access, _missing, list_issues, run_origin
+from .knowledge_maintenance_contracts import MaintenanceRuleFields
+from .knowledge_maintenance_models import KnowledgeMaintenanceRule, KnowledgeMaintenanceRun
+from .knowledge_views import resolve_view_selection
+from .knowledge_workbench_contracts import OriginEvent
+from .knowledge_workbench_scope import resolve_scope
+from .models import Entity, Job, KnowledgeOriginEvent, Revision, now
+from .reading import ReadingService
+from .service import DomainError, canonical, sha
+
+WAIT_CODES = {"VKS_MODEL_NOT_CONFIGURED", "VKS_INVALID_EVIDENCE", "VKS_TARGET_UNAVAILABLE"}
+CONFLICT_CODES = {"VKS_EVIDENCE_STALE", "VKS_CHANGESET_STALE", "VKS_VERSION_CONFLICT"}
+
+
+def _step(action, state="completed", *, code=None, **refs):
+    return {"action": action, "state": state, **({"code": code} if code else {}), **refs}
+
+
+def _markdown_text(text):
+    return re.sub(r"([\\`*_\[\]{}<>&#!|])", r"\\\1", text)
+
+
+def _append_assessment(text, assessment):
+    marker = f"<!-- vks:assessment:{assessment['input_fingerprint']} -->"
+    if marker in text:
+        return text
+    quoted = "\n\n".join(
+        "\n".join("> " + _markdown_text(line) for line in item["quote"].splitlines()) for item in assessment["quotes"]
+    )
+    return (
+        text.rstrip()
+        + "\n\n## 资料依据补充\n\n"
+        + marker
+        + "\n\n"
+        + _markdown_text(assessment["reason"]).replace("\n", " ")
+        + "\n\n"
+        + quoted
+        + f"\n\n判断回执：`{assessment['assessment_id']}`。\n"
+    )
+
+
+def _root_budget(s, run, key, limit, amount):
+    s.get(KnowledgeOriginEvent, run.root_event_id, with_for_update=True)
+    existing = sum(
+        row.checkpoint_json.get(key, 0)
+        for row in s.scalars(
+            select(KnowledgeMaintenanceRun).where(KnowledgeMaintenanceRun.root_event_id == run.root_event_id)
+        )
+    )
+    return existing + amount <= limit
+
+
+class MaintenanceExecutor:
+    def __init__(self, service, job_id, attempt):
+        self.service = service
+        self.reader = ReadingService(service)
+        self.job_id = job_id
+        self.attempt = attempt
+
+    def _fence(self, s, *, lock=False):
+        from .jobs import current_actor
+
+        job = s.get(Job, self.job_id, populate_existing=True, with_for_update=lock)
+        if (
+            job is None
+            or job.kind != JOB_KIND
+            or job.state != "running"
+            or job.attempt != self.attempt
+            or job.cancel_requested
+            or (job.lease_until and job.lease_until <= now())
+        ):
+            raise DomainError("VKS_CANCELLED", "维护任务已取消或租约已变化", 409)
+        run = s.get(KnowledgeMaintenanceRun, job.input_json["run_id"], populate_existing=True, with_for_update=lock)
+        if not run or run.job_id != job.id:
+            raise _missing()
+        actor = current_actor(self.service, job.created_by, job.project_id, s, job=job)
+        self.service.require(s, actor, run.project_id, "knowledge:edit")
+        rule = s.get(KnowledgeMaintenanceRule, run.rule_id, populate_existing=True, with_for_update=lock)
+        if not rule or rule.row_version != run.rule_version or rule.owner_id != run.owner_id:
+            raise DomainError("VKS_VERSION_CONFLICT", "维护规则已变化，请按新版本重新运行", 412)
+        return job, run, actor, MaintenanceRuleFields.model_validate(rule.definition_json)
+
+    def _validate_job(self, s):
+        self._fence(s)
+
+    def _change(self, fn):
+        with self.service.db() as s:
+            job, run, actor, config = self._fence(s, lock=True)
+            checkpoint = dict(run.checkpoint_json)
+            result = fn(s, job, run, actor, config, checkpoint)
+            run.checkpoint_json = checkpoint
+            return result
+
+    def _read_context(self):
+        with self.reader.db() as s:
+            job, run, actor, config = self._fence(s)
+            event = s.get(KnowledgeOriginEvent, run.event_id)
+            if event is None or not _event_access(self.service, s, actor, run.project_id, event):
+                raise _missing()
+            pid, aid = run.project_id, run.analysis_set_id
+            analysis, _, scope = resolve_scope(self.service, s, actor, pid, {"analysis_set_id": aid})
+            self.service._version(analysis.selection_version, job.input_json["expected_selection_version"])
+            view = config.scope.model_dump(mode="json", include={"view_id", "view_row_version"}, exclude_none=True)
+            if view:
+                resolved_scope, document_revs, _, selection_hash = resolve_view_selection(
+                    self.service,
+                    s,
+                    actor,
+                    pid,
+                    {"analysis_set_id": aid, **view},
+                )
+                if resolved_scope != scope:
+                    raise DomainError("VKS_VERSION_CONFLICT", "维护视图不再对应当前工作草稿", 412)
+                selected = set(document_revs)
+            else:
+                selection_hash = scope["scope_fingerprint"]
+                selected = None
+            choices, _ = self.reader.selections(s, analysis, None)
+            explicit = {choices[str(eid)] for eid in config.scope.target_document_ids if str(eid) in choices}
+            if selected is not None:
+                explicit &= selected
+            filtered = bool(config.scope.target_document_ids)
+            targets, changed = self._targets(s, actor, pid, analysis, scope, selected, explicit, filtered, config)
+            graph_key, gap_key = config.scope.graph_key, config.scope.gap_key
+            graph_release = str(config.scope.graph_release_id) if config.scope.graph_release_id else None
+            if event.kind == "assessment_current":
+                graph_key = graph_key or event.inputs_json.get("graph_key")
+                gap_key = gap_key or event.inputs_json.get("gap_key")
+                graph_release = graph_release or event.inputs_json.get("graph_release_id")
+            issues = list_issues(
+                self.service,
+                s,
+                actor,
+                pid,
+                None if graph_release else aid,
+                release_id=graph_release,
+                graph_key=graph_key,
+                gap_key=gap_key,
+                limit=max(1, config.limits.max_model_calls + config.limits.max_documents),
+            )
+            return pid, aid, actor, config, scope, view, selection_hash, run_origin(run), targets, changed, issues
+
+    def _targets(self, s, actor, pid, analysis, scope, selected, explicit, filtered, config):
+        wants_refs = (
+            config.trigger == "referenced_content_changed" or "acknowledge_handled_references" in config.actions
+        )
+        if not wants_refs:
+            return explicit, []
+        _, _, refs, details = _index_data(self.service, s, analysis, None)
+        candidates = [
+            row
+            for row in refs
+            if row["content_status"] == "changed"
+            and row["resolution_status"] == "resolved"
+            and not row["excluded"]
+            and (selected is None or row["source"]["document_revision_id"] in selected)
+            and (not filtered or row["source"]["document_revision_id"] in explicit)
+        ]
+        visible = _visible_endpoints(self.service, s, actor, pid, candidates, load_body=False)
+        changed = []
+        sources = set()
+        for row in candidates:
+            projected = _visible_reference(row, visible, details.get(row["id"]))
+            if projected is None or projected["resolution_status"] != "resolved":
+                continue
+            endpoint = projected["target"]
+            doc_id = endpoint["document_revision_id"]
+            sid = endpoint["section_revision_id"]
+            doc = visible[doc_id]
+            revision = visible.get(sid) or doc
+            entity = s.get(Entity, doc.entity_id)
+            if not entity:
+                continue
+            embeds = (
+                document_embeds(
+                    self.service, s, actor, analysis, None, doc_id, section_revision_id=sid, include_content=False
+                )
+                if may_have_embeds(doc)
+                else {
+                    "truncated": False,
+                    "items": [],
+                    "composite_content_fingerprint": None,
+                    "final_content_fingerprint": None,
+                }
+            )
+            if embeds["truncated"] or any(item["resolution_status"] != "resolved" for item in embeds["items"]):
+                continue
+            target = {
+                "document_id": entity.id,
+                "document_revision_id": doc_id,
+                "document_key": entity.stable_key,
+                "section_revision_id": sid,
+                "section_key": s.get(Entity, revision.entity_id).stable_key if sid else None,
+                "content_sha256": body_hash(revision),
+                "composite_content_fingerprint": embeds["composite_content_fingerprint"],
+                "source_scope": scope,
+                "scope_relation": "root",
+            }
+            source_id = row["source"]["document_revision_id"]
+            sources.add(source_id)
+            changed.append((visible[source_id].entity_id, projected, target, embeds["final_content_fingerprint"]))
+            if len(changed) >= 96:
+                break
+        return (sources if config.trigger == "referenced_content_changed" else explicit or sources), changed
+
+    def _record_step(self, step, *, assessment_id=None):
+        def save(s, job, run, actor, config, checkpoint):
+            checkpoint["steps"] = [*checkpoint.get("steps", []), step]
+            if assessment_id:
+                checkpoint["assessment_ids"] = list(
+                    dict.fromkeys([*checkpoint.get("assessment_ids", []), assessment_id])
+                )
+            job.stage = "MAINTENANCE_" + step["action"].upper()
+
+        self._change(save)
+
+    def _claim_model(self, item, input_fingerprint):
+        def claim(s, job, run, actor, config, checkpoint):
+            calls = dict(checkpoint.get("evaluation_calls", {}))
+            if item in calls:
+                return calls[item] if calls[item] != "inflight" else None
+            if not _root_budget(s, run, "model_calls", config.limits.max_model_calls, 1):
+                return None
+            calls[item] = "inflight"
+            checkpoint["evaluation_calls"] = calls
+            checkpoint["model_calls"] = checkpoint.get("model_calls", 0) + 1
+            checkpoint["evaluation_input_sha256"] = input_fingerprint
+            return True
+
+        return self._change(claim)
+
+    def _assessment(self, pid, aid, actor, config, scope, view, origin, selected):
+        release_id, graph_key, gap = selected
+        subject = (release_id, graph_key, gap.key)
+        try:
+            with self.reader.db() as s:
+                current = latest_assessment(self.service, s, actor, pid, *subject)
+            if (
+                current
+                and current["validity"] == "current"
+                and current["origin"] in config.conditions.assessment_origin
+            ):
+                self._record_step(
+                    _step("assessment", assessment_id=current["assessment_id"]), assessment_id=current["assessment_id"]
+                )
+                return current
+        except DomainError as error:
+            if error.code not in WAIT_CODES:
+                raise
+        if "collect_evidence" not in config.actions:
+            self._record_step(_step("collect_evidence", "skipped", code="NO_CURRENT_ASSESSMENT"))
+            return None
+        request = EvidenceCollect(
+            analysis_set_id=aid,
+            question=gap.question[:1000],
+            max_items=16,
+            max_total_chars=8000,
+            page_size=8,
+            max_page_chars=3600,
+            **view,
+        ).model_dump(mode="json", exclude_none=True)
+        page = collect_evidence(self.service, actor, pid, request)
+        pack_id = page["pack_id"]
+        self._record_step(_step("collect_evidence", pack_id=pack_id))
+        if not page["items"] or "reevaluate" not in config.actions:
+            return None
+        try:
+            settings = gap_model_config(self.service, actor, pid)
+            with self.reader.db() as s:
+                pack = require_current_evidence_pack(self.service, s, actor, pid, pack_id)
+                checked_gap, supporting = graph_question(self.service, s, actor, pid, *subject)
+                if (
+                    pack["scope"]["scope_fingerprint"] != scope["scope_fingerprint"]
+                    or checked_gap.question != gap.question
+                ):
+                    raise DomainError("VKS_EVIDENCE_STALE", "维护范围已变化", 412)
+                eligible = self._approved(s, actor, pid, settings, supporting, pack["items"])
+            if not eligible:
+                self._record_step(_step("reevaluate", "waiting_input", code="NO_EXPORTABLE_EVIDENCE", pack_id=pack_id))
+                return None
+            fingerprint = sha(canonical([subject, pack["fingerprint"], model_fingerprint(settings)]))
+            permit = self._claim_model(gap.key, fingerprint)
+            if permit is None:
+                self._record_step(_step("reevaluate", "waiting_input", code="MODEL_CALL_LIMIT_OR_INTERRUPTED"))
+                return None
+            if isinstance(permit, str):
+                with self.reader.db() as s:
+                    return require_current_assessment(self.service, s, actor, pid, permit, current=False)
+
+            def preflight():
+                with self.reader.db() as s:
+                    self._fence(s)
+                    pack = require_current_evidence_pack(self.service, s, actor, pid, pack_id)
+                    current_gap, evidence = graph_question(self.service, s, actor, pid, *subject)
+                    if (
+                        current_gap.question != gap.question
+                        or self._approved(
+                            s,
+                            actor,
+                            pid,
+                            settings,
+                            evidence,
+                            pack["items"],
+                        )
+                        != eligible
+                    ):
+                        raise DomainError("VKS_EVIDENCE_STALE", "模型分析输入已变化", 412)
+
+            decision = evaluate_gap_materials(
+                self.service,
+                actor,
+                pid,
+                [
+                    {
+                        "key": gap.key,
+                        "question": gap.question,
+                        "missing": gap.missing_evidence,
+                        "excerpts": [item["quote"] for item in eligible],
+                    }
+                ],
+                preflight=preflight,
+                expected_config=settings,
+                structured=True,
+            )[gap.key]
+            quotes, used = [], set()
+            for quotation in decision["quotes"]:
+                item = next(
+                    (entry for entry in eligible if quotation in entry["quote"] and entry["item_id"] not in used),
+                    None,
+                )
+                if not item:
+                    raise DomainError("VKS_INVALID_EVIDENCE", "评估引文无法回到实际发送的原文", 422)
+                quotes.append({"pack_id": pack_id, "item_id": item["item_id"], "quote": quotation})
+                used.add(item["item_id"])
+            supplied = dict(
+                decision,
+                quotes=quotes,
+                graph_release_id=release_id,
+                graph_key=graph_key,
+                gap_key=gap.key,
+                pack_id=pack_id,
+                evaluator_version=EVALUATOR_VERSION,
+            )
+
+            def install(s, job, run, principal, policy, checkpoint):
+                if settings != gap_model_config(self.service, principal, pid, session=s):
+                    raise DomainError("VKS_EVIDENCE_STALE", "模型配置已变化", 412)
+
+                def confirm(session, final_gap, evidence, items):
+                    if (
+                        final_gap.question != gap.question
+                        or self._approved(session, principal, pid, settings, evidence, list(items.values())) != eligible
+                    ):
+                        raise DomainError("VKS_EVIDENCE_STALE", "保存前模型输入已变化", 412)
+
+                receipt = save_assessment(
+                    self.service,
+                    s,
+                    principal,
+                    pid,
+                    supplied,
+                    model_config=settings,
+                    run_id=run.id,
+                    origin=OriginEvent.model_validate(origin),
+                    used_item_ids={item["item_id"] for item in eligible},
+                    permission_check=confirm,
+                )
+                rid = receipt["assessment_id"]
+                checkpoint["evaluation_calls"] = {**checkpoint["evaluation_calls"], gap.key: rid}
+                checkpoint["assessment_ids"] = [*checkpoint.get("assessment_ids", []), rid]
+                checkpoint["steps"] = [
+                    *checkpoint.get("steps", []),
+                    _step("reevaluate", assessment_id=rid, pack_id=pack_id),
+                ]
+                return receipt
+
+            return self._change(install)
+        except DomainError as error:
+            if error.code in WAIT_CODES:
+                self._record_step(_step("reevaluate", "waiting_input", code=error.code, pack_id=pack_id))
+                return None
+            raise
+
+    def _approved(self, s, actor, pid, config, supporting, items):
+        def can_send(rid):
+            row = s.get(Revision, rid)
+            return self.service._visible_revision(s, actor, pid, row) and GraphSupplements._may_send(
+                s,
+                pid,
+                row,
+                config["allow_source"],
+            )
+
+        if not all(
+            can_send(item["document_revision_id"]) and can_send(item["section_revision_id"]) for item in supporting
+        ):
+            return []
+        return [
+            item
+            for item in items
+            if can_send(item["source"]["document_revision_id"])
+            and (not item["source"].get("section_revision_id") or can_send(item["source"]["section_revision_id"]))
+        ]
+
+    @staticmethod
+    def _target_matches(assessment, target):
+        fields = "document_revision_id", "section_revision_id", "content_sha256", "composite_content_fingerprint"
+        return any(all(ref.get(field) == target.get(field) for field in fields) for ref in assessment["evidence_refs"])
+
+    def _prepare(self, pid, aid, actor, config, scope, origin, targets, changed, assessments):
+        if not assessments or not targets or "prepare_document_changes" not in config.actions:
+            return None
+        writes, operations = [], []
+        with self.reader.db() as s:
+            self._fence(s)
+            rows = [row for rid in sorted(targets) if (row := s.get(Revision, rid)) is not None]
+            for row in rows:
+                if len(writes) >= config.limits.max_documents:
+                    break
+                if not self.service._visible_revision(s, actor, pid, row):
+                    continue
+                entity = s.get(Entity, row.entity_id)
+                if not entity or entity.type != "document":
+                    continue
+                chapters = DocumentService._sections(s, entity, row, aid)
+                if any(not self.service._visible_revision(s, actor, pid, chapter) for chapter in chapters):
+                    continue
+                refs = [(ref, target, final) for doc_id, ref, target, final in changed if doc_id == entity.id]
+                findings = [
+                    assessment
+                    for assessment in assessments
+                    if (not refs and config.trigger != "referenced_content_changed")
+                    or any(
+                        self._target_matches(assessment, target) and target["document_id"] != entity.id
+                        for _, target, _ in refs
+                    )
+                ]
+                if not findings:
+                    continue
+                content = row.content
+                for assessment in findings:
+                    require_current_assessment(self.service, s, actor, pid, assessment["assessment_id"])
+                    content = _append_assessment(content, assessment)
+                if content == row.content:
+                    continue
+                writes.append(
+                    {
+                        "document_id": entity.id,
+                        "base_revision_id": row.id,
+                        "row_version": row.metadata_json.get("row_version", 1),
+                        "expected_body_sha256": body_hash(row),
+                        "markdown": content,
+                        "assessment_ids": [item["assessment_id"] for item in findings],
+                        "reason": "用当前图谱评估的准确依据补充说明",
+                    }
+                )
+                if "acknowledge_handled_references" in config.actions:
+                    for ref, target, final in refs:
+                        if target["document_id"] == entity.id:
+                            continue
+                        assessment = next((value for value in findings if self._target_matches(value, target)), None)
+                        if not assessment:
+                            continue
+                        operations.append(
+                            {
+                                "source_document_id": entity.id,
+                                "reference_id": ref["id"],
+                                "op": "acknowledge_content",
+                                "expected_source_declaration_sha256": ref["declaration_sha256"],
+                                "expected_target_before": target,
+                                "expected_target_after": {
+                                    "document_id": target["document_id"],
+                                    "section_key": target["section_key"],
+                                    "content_sha256": target["content_sha256"],
+                                    "composite_content_fingerprint": final or target["content_sha256"],
+                                },
+                                "assessment_id": assessment["assessment_id"],
+                                "reason": "具备当前证据，确认已处理引用",
+                            }
+                        )
+        if not writes:
+            return None
+        # An evidence producer edited in the same plan cannot be assumed
+        # unchanged. Leave that occurrence for the next accurately based run.
+        edited_ids = {write["document_id"] for write in writes}
+        operations = [op for op in operations if op["expected_target_before"]["document_id"] not in edited_ids]
+        return ChangeSetService(self.service).prepare(
+            actor,
+            pid,
+            {
+                "analysis_set_id": aid,
+                "expected_selection_version": scope["selection_version"],
+                "writes": writes,
+                "reference_operations": operations,
+                "mode": "atomic",
+            },
+            "maintenance-prepare." + origin["origin_run_id"],
+            origin=origin,
+        )
+
+    def _complete(self, *, state, code=None):
+        if code:
+            self._record_step(
+                _step(
+                    "maintenance", state if state in {"conflict", "waiting_input", "failed"} else "skipped", code=code
+                )
+            )
+
+        def finish(s, job, run, actor, config, checkpoint):
+            checkpoint["state"] = state
+            return {
+                "result_refs": [{"kind": "maintenance_run", "id": run.id}],
+                "issues": [{"code": code or "VKS_MAINTENANCE_INCOMPLETE"}]
+                if state in {"conflict", "waiting_input", "failed"}
+                else [],
+            }
+
+        return self._change(finish)
+
+    def _apply(self, plan, actor, pid, config, origin, *, aid, selection_hash, view):
+        service = self.service
+        should_apply = config.mode == "automatic" and "apply_changes" in config.actions
+        if not should_apply:
+            return self._complete(state="prepared")
+
+        def reserve(s, job, run, principal, policy, checkpoint):
+            if not checkpoint.get("reserved_documents"):
+                if not _root_budget(s, run, "reserved_documents", policy.limits.max_documents, plan["write_total"]):
+                    raise DomainError("VKS_LIMIT_EXCEEDED", "本次因果链文档写入额度已耗尽", 413)
+                checkpoint["reserved_documents"] = plan["write_total"]
+
+        self._change(reserve)
+
+        def validate(s):
+            self._validate_job(s)
+            if view:
+                _, _, _, fingerprint = resolve_view_selection(service, s, actor, pid, {"analysis_set_id": aid, **view})
+                if fingerprint != selection_hash:
+                    raise DomainError("VKS_CHANGESET_STALE", "维护视图的当前匹配范围已变化", 412)
+
+        result = ChangeSetService(service).apply(
+            actor,
+            pid,
+            plan["change_set_id"],
+            {
+                "plan_fingerprint": plan["plan_fingerprint"],
+                "expected_selection_version": plan["base_selection_version"],
+                "mode": "atomic",
+            },
+            "maintenance-apply." + origin["origin_run_id"],
+            validate=validate,
+        )
+        if result["state"] != "applied":
+            return self._complete(state="conflict", code="VKS_CHANGESET_STALE")
+        applied = [rid for receipt in result["receipts"] for rid in receipt["new_revision_ids"]]
+
+        def record(s, job, run, principal, policy, checkpoint):
+            checkpoint["new_revision_ids"] = applied
+            checkpoint["current_selection_version"] = result["current_selection_version"]
+            checkpoint["steps"] = [*checkpoint.get("steps", []), _step("apply_changes")]
+            if result["acknowledged_references"]:
+                checkpoint["steps"].append(_step("acknowledge_handled_references"))
+
+        self._change(record)
+        if "save_snapshot" in config.actions and applied:
+            from .materials import MaterialService
+
+            def snapshot(s, job, run, principal, policy, checkpoint):
+                release = MaterialService(service).checkpoint(
+                    principal,
+                    pid,
+                    aid,
+                    "自动维护 · " + config.name,
+                    "maintenance." + run.id,
+                    expected_selection_version=result["current_selection_version"],
+                    session=s,
+                )
+                checkpoint["release_id"] = release["id"]
+                checkpoint["steps"] = [*checkpoint.get("steps", []), _step("save_snapshot")]
+
+            self._change(snapshot)
+        return self._complete(state="completed")
+
+    def run(self):
+        try:
+            with self.reader.db() as s:
+                _job, row, actor, config = self._fence(s)
+                origin = run_origin(row)
+                aid, pid = row.analysis_set_id, row.project_id
+                checkpoint = dict(row.checkpoint_json)
+                existing = checkpoint.get("change_set_id")
+            if existing:
+                plan = ChangeSetService(self.service).read(actor, pid, existing)
+                return self._apply(
+                    plan,
+                    actor,
+                    pid,
+                    config,
+                    origin,
+                    aid=aid,
+                    selection_hash=checkpoint["view_fingerprint"],
+                    view=checkpoint["view"],
+                )
+            pid, aid, actor, config, scope, view, view_hash, origin, targets, changed, issues = self._read_context()
+            if config.trigger == "referenced_content_changed" and not changed:
+                return self._complete(state="skipped", code="NO_CHANGED_REFERENCES")
+            if not issues:
+                return self._complete(state="waiting_input", code="NO_VISIBLE_GRAPH_ISSUE")
+            decisions = []
+            conflicting = False
+            for issue in issues:
+                assessment = self._assessment(pid, aid, actor, config, scope, view, origin, issue)
+                if assessment and assessment["validity"] == "current":
+                    if assessment["answerability"] == "conflicting":
+                        conflicting = True
+                    if (
+                        assessment["origin"] in config.conditions.assessment_origin
+                        and assessment["answerability"] == "answerable"
+                    ):
+                        decisions.append(assessment)
+            if conflicting:
+                return self._complete(state="conflict", code="EVIDENCE_CONFLICT")
+            plan = self._prepare(pid, aid, actor, config, scope, origin, targets, changed, decisions)
+            if plan is None:
+                return self._complete(
+                    state="completed" if decisions and not targets else "waiting_input",
+                    code="NO_APPLICABLE_CURRENT_ASSESSMENT" if not decisions or targets else None,
+                )
+
+            def remember(s, job, row, principal, policy, state):
+                state["change_set_id"] = plan["change_set_id"]
+                state["view_fingerprint"] = view_hash
+                state["view"] = view
+                state["steps"] = [*state.get("steps", []), _step("prepare_document_changes")]
+
+            self._change(remember)
+            return self._apply(plan, actor, pid, config, origin, aid=aid, selection_hash=view_hash, view=view)
+        except DomainError as error:
+            if error.code in CONFLICT_CODES:
+                return self._complete(state="conflict", code=error.code)
+            if error.code in WAIT_CODES | {"VKS_LIMIT_EXCEEDED"}:
+                return self._complete(state="waiting_input", code=error.code)
+            raise

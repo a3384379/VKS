@@ -74,7 +74,8 @@ type SourceRange = {
 };
 export type DocumentReference = {
   reference_id: string;
-  direction: ReferenceDirection;
+  direction: ReferenceDirection | "both";
+  presentation?: "embed" | "link";
   source_document_id: string;
   source_document_revision_id: string;
   source_section_revision_id?: string | null;
@@ -84,6 +85,7 @@ export type DocumentReference = {
   source_declaration_sha256?: string;
   declaration_sha256?: string;
   target_document_revision_id?: string | null;
+  target_document_id?: string | null;
   target_section_revision_id?: string | null;
   target_document_title?: string | null;
   target_section_title?: string | null;

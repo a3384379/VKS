@@ -65,6 +65,7 @@ class Snapshot:
     revision: str
     files: dict[str, bytes]
     issues: list[dict] = field(default_factory=list)
+    directory_identity: tuple[int, ...] | None = None
 
 
 def included(path):
@@ -154,13 +155,19 @@ def collect_directory(root: Path) -> Snapshot:
                 raise CollectionError("VKS_SOURCE_READ_FAILED", "读取期间文件发生变化，请重新采集") from None
             _limits(files)
 
+    def identity(info):
+        return info.st_dev, info.st_ino, getattr(info, "st_birthtime_ns", 0)
+
     root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
+        original = identity(os.fstat(root_fd))
         visit(root_fd)
+        if not stat.S_ISDIR((after := root.stat(follow_symlinks=False)).st_mode) or identity(after) != original:
+            raise CollectionError("VKS_SOURCE_READ_FAILED", "读取期间授权目录发生变化，请重新采集")
     finally:
         os.close(root_fd)
     records = [{"path": p, "sha256": sha256(b).hexdigest(), "size_bytes": len(b)} for p, b in files.items()]
-    return Snapshot("local", source_digest(records), files, issues)
+    return Snapshot("local", source_digest(records), files, issues, original if original[1] else None)
 
 
 def collect_git(root: Path, revision: str) -> Snapshot:

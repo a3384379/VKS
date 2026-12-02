@@ -39,7 +39,12 @@ def resolve_schema(value: object, document: dict, seen: tuple[str, ...] = ()) ->
         result = resolve_schema(copy.deepcopy(target), target_document, (*seen, reference))
         result.update(resolve_schema({k: v for k, v in value.items() if k != "$ref"}, document, seen))
         return result
-    return {key: resolve_schema(item, document, seen) for key, item in value.items()}
+    # References are fully inlined above. Definitions and OpenAPI discriminator
+    # mappings duplicate the model and no longer describe live anchors.
+    return {
+        key: resolve_schema(item, document, seen)
+        for key, item in value.items() if key not in {"$defs", "discriminator"}
+    }
 
 
 def build() -> dict:
@@ -56,15 +61,25 @@ def build() -> dict:
         catalog["tools"].extend(extension["tools"])
     if len({tool["name"] for tool in catalog["tools"]}) != len(catalog["tools"]):
         raise ValueError("Duplicate MCP tool name")
-    catalog["schema_version"] = "4.0-dev"
+    catalog["schema_version"] = "4.1-dev"
+    search = next(item for item in catalog["tools"] if item["name"] == "search_knowledge")
+    additions = extension["search_properties"]
+    search["inputSchema"]["properties"].update(resolve_schema(additions["properties"], additions))
+    search["inputSchema"]["if"]["anyOf"].extend(
+        {"required": [key]} for key in additions["properties"]
+    )
+    search["description"] += " 指定 reference_depth 可在同一预算内追踪 0–3 跳，并选择属性筛选或保存视图。"
 
     def extend_job_enums(value):
         if isinstance(value, dict):
             enum = value.get("enum", [])
             if "generate_documents" in enum and "suggest_links" in enum and "knowledge_task" not in enum:
                 enum.append("knowledge_task")
-            if "generate_documents" in enum and "suggest_links" in enum and "document_reference_rebuild" not in enum:
-                enum.append("document_reference_rebuild")
+            if "generate_documents" in enum and "suggest_links" in enum:
+                enum.extend(kind for kind in (
+                    "document_reference_rebuild", "knowledge_change_prepare", "knowledge_change_batch_prepare",
+                    "knowledge_maintenance_run",
+                ) if kind not in enum)
             if all(state in enum for state in ("queued", "running", "succeeded", "failed")) and "paused" not in enum:
                 enum.append("paused")
             if "page" in enum and "action" in enum and "scenario" in enum and "journey" not in enum:

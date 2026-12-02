@@ -246,6 +246,7 @@ class ReferenceItem(BaseModel):
     raw_href: str
     href: str | None = None
     role: Literal["content", "navigation"] | None = None
+    presentation: Literal["embed", "link"] | None = None
     origin: Literal["markdown", "html", "explicit_binding"] | None = None
     binding_origin: Literal["inferred", "explicit"] | None = None
     occurrence_key: str | None = None

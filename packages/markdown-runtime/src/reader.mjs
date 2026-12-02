@@ -409,6 +409,73 @@ function parseWithReferences(source, sources = []) {
   return candidates.every((entry) => found.has(entry.key)) ? parsed : original;
 }
 
+const wikiPattern = /!?\[\[([^\[\]\r\n]{1,4096})\]\]/gu;
+
+function wikiTokens(source, node) {
+  const base = node.position?.start?.offset;
+  if (base === undefined || node.value !== source.slice(base, node.position.end.offset)) return [];
+  return [...node.value.matchAll(wikiPattern)].flatMap((match) => {
+    if (!match[1].trim()) return [];
+    const encoded = encodeURIComponent(match[1]).replace(/[!'()*]/g, (char) =>
+      "%" + char.codePointAt(0).toString(16).toUpperCase());
+    return [{
+      start: base + match.index, end: base + match.index + match[0].length, rawHref: match[1],
+      href: (match[0].startsWith("!") ? "vks:embed/wiki/" : "vks:wiki/") + encoded,
+    }];
+  });
+}
+
+function decorateOccurrences(source, root, options) {
+  if (!options.embedCard && !source.includes("[[")) return;
+  const inline = new Set(["p", "div", "li", "td", "th", "blockquote"]);
+  function visit(parent) {
+    const canPlace = parent.type === "root" || inline.has(parent.tagName);
+    const children = parent.children.flatMap((node) => {
+      if (node.type === "element") {
+        const card = canPlace && node.tagName === "a" && options.embedCard?.(node.position);
+        if (card) return [{ type: "embedCard", card, position: node.position }];
+        return ["a", "pre", "code", "math"].includes(node.tagName) || literalHtml.has(node.tagName) ? [node] : visit(node);
+      }
+      if (node.type !== "text" || !node.value.includes("[[")) return [node];
+      const parts = [];
+      const base = node.position?.start?.offset;
+      let last = 0;
+      for (const match of wikiTokens(source, node)) {
+        const start = match.start - base, end = match.end - base;
+        if (start > last) parts.push({ type: "text", value: node.value.slice(last, start) });
+        const position = { start: { offset: match.start, line: node.position.start.line }, end: { offset: match.end } };
+        const card = canPlace && options.embedCard?.(position);
+        parts.push(card ? { type: "embedCard", card, position } : {
+          type: "element", tagName: "a", properties: { href: match.href }, position,
+          children: [{ type: "text", value: match.rawHref }],
+        });
+        last = end;
+      }
+      if (!last) return [node];
+      if (last < node.value.length) parts.push({ type: "text", value: node.value.slice(last) });
+      return parts;
+    });
+    if (parent.tagName === "p" && children.some((node) => node.type === "embedCard")) {
+      const ordered = [];
+      let paragraph = [];
+      const flush = () => {
+        if (paragraph.some((node) => node.type !== "text" || node.value.trim()))
+          ordered.push({ ...parent, children: paragraph });
+        paragraph = [];
+      };
+      for (const node of children) {
+        if (node.type === "embedCard") { flush(); ordered.push(node); }
+        else paragraph.push(node);
+      }
+      flush();
+      return ordered;
+    }
+    parent.children = children;
+    return [parent];
+  }
+  visit(root);
+}
+
 function render(source, options = {}) {
   const prefix = "vks-md-" + ++sequence + "-";
   const referenceSources =
@@ -417,6 +484,7 @@ function render(source, options = {}) {
   const ast = parseWithReferences(String(source || ""), referenceSources);
   const tree = convert.runSync(ast),
     root = element("div", { class: "rich-markdown" });
+  decorateOccurrences(String(source || ""), tree, options);
   const ids = new Map();
   const collect = (node) => {
     if (node.properties?.id)
@@ -469,6 +537,7 @@ function render(source, options = {}) {
     return visible.map((child) => nodeToDom(child, plain));
   };
   const nodeToDom = (node, plain = false) => {
+    if (node.type === "embedCard") return node.card();
     if (node.type === "text")
       return plain
         ? document.createTextNode(node.value)
@@ -741,7 +810,10 @@ function documentLinkPositions(source, previousSyntax = false) {
   const syntax = (previousSyntax ? previousReferenceParser : referenceParser).parse(source);
   const footnotes = new Map(), usedFootnotes = new Set();
   let hasHtml = false;
-  function visit(node) {
+  function visit(node, insideLink = false) {
+    if (!previousSyntax && !insideLink && node.type === "text" && node.value.includes("[[")) {
+      for (const link of wikiTokens(source, node)) links.set(link.start, link);
+    }
     if (node.type === "footnoteDefinition") {
       if (!footnotes.has(node.identifier)) footnotes.set(node.identifier, node);
       return;
@@ -755,7 +827,7 @@ function documentLinkPositions(source, previousSyntax = false) {
     } else if (node.type === "linkReference") references.push(node);
     else if (node.type === "definition" && !definitions.has(node.identifier)) definitions.set(node.identifier, node);
     else if (node.type === "html" && /<(?:a|code|pre|script|style|template|textarea|iframe|noscript|object)\b/i.test(node.value)) hasHtml = true;
-    for (const child of node.children || []) visit(child);
+    for (const child of node.children || []) visit(child, insideLink || ["link", "linkReference"].includes(node.type));
   }
   visit(syntax);
   for (const id of usedFootnotes) {

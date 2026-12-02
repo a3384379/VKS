@@ -1,0 +1,43 @@
+"""Record maintenance inputs in the transaction that changes the draft."""
+
+from .knowledge_workbench_contracts import OriginEvent
+from .models import KnowledgeOriginEvent, uid
+from .reading import ReadingService
+from .service import canonical, sha
+
+
+def record_document_change(
+    service,
+    s,
+    actor,
+    analysis,
+    *,
+    change_set_id=None,
+    origin=None,
+    revision_ids,
+    kind="documents_changed",
+):
+    revision_ids = sorted(set(revision_ids))
+    if not revision_ids:
+        return None
+    revisions = ReadingService(service).revision_rows(s, revision_ids)
+    if any(row.project_id != analysis.project_id for row in revisions) or len(revisions) != len(revision_ids):
+        raise ValueError("event revisions must belong to the draft project")
+    inputs = {
+        "revision_ids": revision_ids,
+        "selection_version": analysis.selection_version,
+        "change_set_id": change_set_id,
+        "origin": OriginEvent.model_validate(origin).model_dump(mode="json") if origin is not None else None,
+    }
+    fingerprint = sha(canonical([analysis.id, kind, revision_ids]))
+    event = KnowledgeOriginEvent(
+        id=uid(),
+        project_id=analysis.project_id,
+        analysis_set_id=analysis.id,
+        actor_id=actor.id,
+        kind=kind,
+        input_sha256=fingerprint,
+        inputs_json=inputs,
+    )
+    s.add(event)
+    return event.id
