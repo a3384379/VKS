@@ -3,6 +3,7 @@ import "./DocumentNavigation.css";
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -510,6 +511,7 @@ export function DocumentLibrary({
     term,
   ]);
   const [pageChoice, setPageChoice] = useState({ key: "", page: 0 });
+  const pendingPageFocus = useRef(false);
   const selectedIndex = term
     ? 0
     : Math.max(
@@ -530,18 +532,20 @@ export function DocumentLibrary({
     () => pageTree(rows.slice(start, start + directoryPageSize)),
     [rows, start],
   );
-  const focusList = () =>
-    requestAnimationFrame(() => {
-      const button = sidebar.current?.querySelector<HTMLButtonElement>(
-        ".document-folder, .document-open, .document-search-results button",
-      );
-      button?.focus();
-    });
+  useLayoutEffect(() => {
+    if (!pendingPageFocus.current) return;
+    pendingPageFocus.current = false;
+    const list = sidebar.current;
+    if (pageChoice.key !== pageKey || !list) return;
+    list.scrollTop = 0;
+    list.querySelector<HTMLButtonElement>(
+      ".document-folder, .document-open, .document-search-results button",
+    )?.focus();
+  }, [pageChoice, pageKey]);
   const goToPage = (next: number) => {
     if (next < 0 || next >= pages || next === page) return;
+    pendingPageFocus.current = true;
     setPageChoice({ key: pageKey, page: next });
-    focusList();
-    if (sidebar.current) sidebar.current.scrollTop = 0;
   };
   const pageKeys = (event: KeyboardEvent) => {
     if (event.altKey || event.metaKey || event.ctrlKey) return;
