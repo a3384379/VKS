@@ -172,7 +172,7 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             expect(canvas.locator(".business-graph-canvas-edge-label[data-kind=branch]")).to_be_visible()
             canvas.locator(".business-graph-canvas-edge-label[data-kind=feedback]").click()
             expect(inspector.get_by_text("补齐后重新确认", exact=True)).to_be_visible()
-            canvas.get_by_role("button", name=re.compile("确认收费项目")).click()
+            canvas.get_by_role("button", name="确认收费项目，收费项目", exact=True).click()
             expect(inspector.get_by_text("回看录入内容", exact=True)).to_be_visible()
             expect(dialog.get_by_text("流转条件", exact=True)).to_be_hidden()
             scenarios = dialog.get_by_role("group", name="预览业务场景", exact=True)
