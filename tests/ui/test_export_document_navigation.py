@@ -1,11 +1,13 @@
 """Platform article pagination follows imported navigation in an isolated file reader."""
 
 from base64 import b64decode
+from copy import deepcopy
 
 import pytest
 from playwright.sync_api import expect, sync_playwright
 from vks_api.documents import parse_sections
 from vks_api.readonly_export import html_library
+from vks_connect.library import decode_envelope
 
 from tests.ui.test_frontend_browser import chromium_path
 
@@ -118,8 +120,15 @@ flowchart LR
         },
     }
     path = tmp_path / "navigation.html"
+    source_documents = deepcopy(payload["documents"])
     path.write_bytes(html_library(payload))
-    return path, payload
+    assert payload["documents"] == source_documents
+    _, stored_payload = decode_envelope(path.read_bytes())
+    assert [
+        {key: value for key, value in document.items() if key != "diagram_count"}
+        for document in stored_payload["documents"]
+    ] == source_documents
+    return path, stored_payload
 
 
 @pytest.fixture
