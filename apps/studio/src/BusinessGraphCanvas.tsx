@@ -419,10 +419,11 @@ type Props = {
   impactKey: string;
   effectKey: string;
   showImpacts: boolean;
+  readableStart?: boolean;
   onSelectStep: (key: string) => void;
   onSelectEdge: (key: string) => void;
-  onSelectImpact: (key: string) => void;
-  onSelectEffect: (key: string) => void;
+  onSelectImpact?: (key: string) => void;
+  onSelectEffect?: (key: string) => void;
   restoreViewport?: Viewport;
   onViewportChange?: (viewport: Viewport) => void;
   onViewportChangeEnd?: () => void;
@@ -656,6 +657,7 @@ export default function BusinessGraphCanvas({
   impactKey,
   effectKey,
   showImpacts,
+  readableStart = false,
   onSelectStep,
   onSelectEdge,
   onSelectImpact,
@@ -674,9 +676,19 @@ export default function BusinessGraphCanvas({
   useLayoutEffect(() => {
     handlers.current = { onSelectStep, onSelectEdge, onSelectImpact, onSelectEffect, onViewportChange, onViewportChangeEnd };
   });
-  const activate = useCallback((handler: SelectionHandler, key: string) => handlers.current[handler](key), []);
+  const activate = useCallback((handler: SelectionHandler, key: string) => handlers.current[handler]?.(key), []);
   const model = useMemo(() => buildCanvas(scene, showImpacts, activate), [scene, showImpacts, activate]);
   const { bands, bounds, path } = model;
+  const initialViewport = useCallback((fit: Viewport, height: number) => {
+    const saved = savedViewport.current;
+    if (usableViewport(saved, fit.zoom * wheelFloorRatio)) return saved;
+    const zoom = 0.75;
+    if (!readableStart || fit.zoom >= zoom) return fit;
+    const start = model.byId.get(`step:${scene.start_step}`);
+    if (!start) return fit;
+    const box = nodeBounds(start);
+    return { x: 20 - box.x * zoom, y: (height - box.height * zoom) / 2 - box.y * zoom, zoom };
+  }, [model, readableStart, scene.start_step]);
   const selectedId = edgeKey ? `edge:${edgeKey}` : effectKey ? `effect:${effectKey}`
     : impactKey ? `impact:${impactKey}` : `step:${stepKey}`;
   const nodes = useMemo(() => model.nodes.map(node =>
@@ -729,8 +741,7 @@ export default function BusinessGraphCanvas({
       const instance = flow.current;
       if (!instance) return;
       if (!previous) {
-        const saved = savedViewport.current;
-        void instance.setViewport(usableViewport(saved, floor) ? saved : fit);
+        void instance.setViewport(initialViewport(fit, element.clientHeight));
         return;
       }
       const active = instance.getViewport();
@@ -742,7 +753,7 @@ export default function BusinessGraphCanvas({
     const observer = new ResizeObserver(updateFit);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [boundsX, boundsY, boundsWidth, boundsHeight]);
+  }, [boundsX, boundsY, boundsWidth, boundsHeight, initialViewport]);
   if (!path.length) return <p>当前版本中没有可读取的流程步骤。</p>;
 
   return (
@@ -790,8 +801,7 @@ export default function BusinessGraphCanvas({
               flow.current = instance;
               const fit = priorFit.current;
               if (!fit) return;
-              const saved = savedViewport.current;
-              void instance.setViewport(usableViewport(saved, fit.zoom * wheelFloorRatio) ? saved : fit);
+              void instance.setViewport(initialViewport(fit, pane.current?.clientHeight ?? 0));
             }}
             minZoom={minimumZoom}
             maxZoom={maximumZoom}

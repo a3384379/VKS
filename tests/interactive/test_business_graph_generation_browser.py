@@ -88,16 +88,33 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             assert release_first_request.wait(timeout=12), "Studio never released the first model response"
         calls.append(passage["key"])
         evidence = [passage["key"]]
+        links = {"condition": "资料齐备", "outcome": "继续办理", "evidence_keys": evidence}
         answer = {
             "status": "ready",
             "modules": [{"key": "module-menu", "label": "收费项目", "kind": "menu"}],
             "scenarios": [{
                 "key": "create-item", "label": "新增收费项目", "applicability": "录入收费项目定义",
-                "start_step": "enter-item", "path": [], "branches": [],
+                "start_step": "enter-item",
+                "path": [{**links, "key": "to-complete", "kind": "next", "to_step": "complete-item"}],
+                "branches": [
+                    {**links, "key": "to-wait", "kind": "conditional", "from_step": "enter-item",
+                     "to_step": "wait-item", "condition": "资料待补"},
+                    {**links, "key": "retry-entry", "kind": "retry", "from_step": "wait-item",
+                     "to_step": "enter-item", "condition": "补齐后重新确认"},
+                ],
+            }, {
+                "key": "review-item", "label": "回查收费项目", "applicability": "回看项目录入结果",
+                "start_step": "complete-item", "path": [], "branches": [],
             }],
             "steps": [{
                 "key": "enter-item", "module_key": "module-menu", "label": "填写名称及类别",
                 "action": "录入收费项目名称并选择计费类别", "evidence_keys": evidence,
+            }, {
+                "key": "complete-item", "module_key": "module-menu", "label": "确认收费项目",
+                "action": "回看录入内容", "evidence_keys": evidence,
+            }, {
+                "key": "wait-item", "module_key": "module-menu", "label": "等待补齐资料",
+                "action": "补齐后办理", "evidence_keys": evidence,
             }],
             "data_objects": [], "effects": [],
             "gaps": [{
@@ -140,9 +157,28 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             expect(generate).to_be_disabled()
             release_first_request.set()
             expect(pending).to_have_count(0)
-            expect(dialog.get_by_text("填写名称及类别", exact=False)).to_be_visible()
+            canvas = dialog.get_by_role("region", name="业务流程节点画布", exact=True)
+            inspector = dialog.get_by_role("region", name="预览选中项", exact=True)
+            expect(canvas).to_be_visible()
+            expect(inspector.get_by_role("heading", name="填写名称及类别", exact=True)).to_be_visible()
+            expect(canvas.locator(".react-flow__edge")).to_have_count(3)
+            expect(canvas.locator(".business-graph-canvas-edge-label[data-kind=branch]")).to_be_visible()
+            canvas.locator(".business-graph-canvas-edge-label[data-kind=feedback]").click()
+            expect(inspector.get_by_text("补齐后重新确认", exact=True)).to_be_visible()
+            canvas.get_by_role("button", name=re.compile("确认收费项目")).click()
+            expect(inspector.get_by_text("回看录入内容", exact=True)).to_be_visible()
+            expect(dialog.get_by_text("流转条件", exact=True)).to_be_hidden()
+            scenarios = dialog.get_by_role("group", name="预览业务场景", exact=True)
+            scenarios.get_by_role("button", name="回查收费项目", exact=True).click()
+            expect(canvas.locator(".react-flow__node")).to_have_count(1)
+            scenarios.get_by_role("button", name="新增收费项目", exact=True).click()
+            expect(canvas.locator(".react-flow__edge")).to_have_count(3)
+            page.set_viewport_size({"width": 390, "height": 844})
+            expect(canvas).to_be_visible()
+            assert dialog.bounding_box()["width"] <= 390
+            page.set_viewport_size({"width": 1320, "height": 860})
             expect(dialog.get_by_text("收费项目怎样生效？", exact=False)).to_be_visible()
-            assert f"release={saved['id']}" in dialog.get_by_role("link", name="收费项目", exact=False).get_attribute("href")
+            assert f"release={saved['id']}" in inspector.get_by_role("link", name="收费项目", exact=False).get_attribute("href")
             assert len(calls) == 1
             empty = page.request.get(
                 url + f"/api/v3/projects/{pid}/business-graphs/fee-items",

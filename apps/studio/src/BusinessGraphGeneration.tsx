@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Sparkles } from "lucide-react";
 import { api, mutation } from "../../web/src/api";
 import {
+  type GraphEvidence,
   type GraphGenerationAvailability,
   type GraphGenerationPreview,
   type GraphScope,
@@ -13,16 +14,27 @@ import { TaskTiming } from "./TaskTiming";
 import { exactLocationUrl, type Route } from "./studioNavigation";
 
 const operations = { read: "读取", create: "新建", update: "更新", derive: "衍生" };
+const BusinessGraphCanvas = lazy(() => import("./BusinessGraphCanvas"));
 
-function ScenarioPreview({
-  scene,
-  initiallyOpen,
-  route,
-}: {
-  scene: GraphScenario;
-  initiallyOpen: boolean;
-  route: Route;
-}) {
+function EvidenceLinks({ evidence, route }: { evidence: GraphEvidence[]; route: Route }) {
+  return (
+    <ul>
+      {evidence.map((source) => (
+        <li key={source.key}>
+          <a href={exactLocationUrl(route, {
+            view: "documents", doc: source.document_revision_id,
+            section: source.section_revision_id, reader: "standard",
+          })} target="_blank" rel="noopener noreferrer">
+            {source.document_label} · {source.label}
+          </a>
+          {source.claim && <small>{source.claim}</small>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function ScenarioText({ scene, route }: { scene: GraphScenario; route: Route }) {
   const steps = new Map(scene.steps.map((step) => [step.key, step]));
   const modules = new Map(scene.modules.map((module) => [module.key, module.label]));
   const objects = new Map(scene.data_objects.map((object) => [object.key, object.label]));
@@ -40,22 +52,21 @@ function ScenarioPreview({
   }
 
   return (
-    <details className="business-graph-generation-scenario" open={initiallyOpen || undefined}>
-      <summary>{scene.label}</summary>
-      <p>{scene.applicability}</p>
-      <h4>主路径</h4>
+    <details className="business-graph-generation-scenario">
+      <summary>流程文字明细</summary>
+      <h5>主路径</h5>
       <ol>
         {scene.main_path.map((key) => steps.get(key)).filter((step) => step !== undefined).map(renderStep)}
       </ol>
       {branchSteps.length > 0 && (
         <>
-          <h4>分支步骤</h4>
+          <h5>分支步骤</h5>
           <ul>{branchSteps.map(renderStep)}</ul>
         </>
       )}
       {scene.transitions.length > 0 && (
         <>
-          <h4>流转条件</h4>
+          <h5>流转条件</h5>
           <ul>
             {scene.transitions.map((link) => (
               <li key={link.key}>
@@ -69,7 +80,7 @@ function ScenarioPreview({
       )}
       {scene.effects.length > 0 && (
         <>
-          <h4>数据变化</h4>
+          <h5>数据变化</h5>
           <ul>
             {scene.effects.map((effect) => (
               <li key={effect.key}>
@@ -84,23 +95,73 @@ function ScenarioPreview({
       )}
       {scene.evidence.length > 0 && (
         <>
-          <h4>依据章节</h4>
-          <ul>
-            {scene.evidence.map((source) => (
-              <li key={source.key}>
-                <a href={exactLocationUrl(route, {
-                  view: "documents", doc: source.document_revision_id,
-                  section: source.section_revision_id, reader: "standard",
-                })} target="_blank" rel="noopener noreferrer">
-                  {source.document_label} · {source.label}
-                </a>
-                {source.claim && <small>{source.claim}</small>}
-              </li>
-            ))}
-          </ul>
+          <h5>依据章节</h5>
+          <EvidenceLinks evidence={scene.evidence} route={route} />
         </>
       )}
     </details>
+  );
+}
+
+function ScenarioPreview({ scene, route }: { scene: GraphScenario; route: Route }) {
+  const [selection, setSelection] = useState({
+    step: scene.steps.find(({ key }) => key === scene.start_step)?.key || scene.steps[0]?.key || "",
+    edge: "",
+  });
+  const step = scene.steps.find(({ key }) => key === selection.step);
+  const edge = scene.transitions.find(({ key }) => key === selection.edge);
+  const module = step && scene.modules.find(({ key }) => key === step.module_key);
+  const idToLabel = (id: string) => scene.steps.find(({ key }) => key === id)?.label || id;
+  const evidence = scene.evidence.filter(({ key }) => (edge || step)?.evidence_keys?.includes(key));
+
+  return (
+    <div className="business-graph-generation-flow">
+      <h4>{scene.label}</h4>
+      <p>{scene.applicability}</p>
+      <Suspense fallback={<p role="status">正在载入流程画布…</p>}>
+        <BusinessGraphCanvas
+          scene={scene}
+          stepKey={selection.step}
+          edgeKey={selection.edge}
+          effectKey=""
+          impactKey=""
+          showImpacts={false}
+          readableStart
+          onSelectStep={(key) => setSelection({ step: key, edge: "" })}
+          onSelectEdge={(key) => setSelection({ step: "", edge: key })}
+        />
+      </Suspense>
+      {(step || edge) && (
+        <section className="business-graph-generation-selection" aria-label="预览选中项">
+          <h5>{edge ? `${idToLabel(edge.from_step)} → ${idToLabel(edge.to_step)}` : step?.label}</h5>
+          {module && <small>{module.label}</small>}
+          <p>{edge?.condition || step?.action}</p>
+          {edge?.outcome && <p>{edge.outcome}</p>}
+          {evidence.length > 0 && <EvidenceLinks evidence={evidence} route={route} />}
+        </section>
+      )}
+      <ScenarioText scene={scene} route={route} />
+    </div>
+  );
+}
+
+function PreviewScenes({ preview, route }: { preview: GraphGenerationPreview; route: Route }) {
+  const [sceneKey, setSceneKey] = useState(preview.detail[0]?.key);
+  const active = preview.detail.find(({ key }) => key === sceneKey);
+  return (
+    <>
+      {preview.detail.length > 1 && (
+        <div className="business-graph-generation-scenarios" role="group" aria-label="预览业务场景">
+          {preview.detail.map((scene) => (
+            <button key={scene.key} type="button" aria-pressed={scene.key === sceneKey}
+              onClick={() => setSceneKey(scene.key)}>
+              {scene.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {active && <ScenarioPreview key={active.key} scene={active} route={route} />}
+    </>
   );
 }
 
@@ -184,6 +245,7 @@ export default function BusinessGraphGeneration({
   return (
     <dialog
       className="business-graph-generation"
+      data-has-preview={!!preview}
       ref={modal}
       aria-labelledby="business-graph-generation-title"
       onCancel={(event) => {
@@ -244,14 +306,11 @@ export default function BusinessGraphGeneration({
         <section ref={result} tabIndex={-1} className="business-graph-generation-preview" aria-label="图谱预览">
           <h3>{preview.title}</h3>
           <p>{preview.release_no} · {preview.scenarios.length} 个业务场景 · {preview.step_count} 个步骤</p>
-          {preview.detail.map((scene, index) => (
-            <ScenarioPreview
-              key={scene.key}
-              scene={scene}
-              initiallyOpen={index === 0}
-              route={{ ...route, analysis: "", release: preview.release_id }}
-            />
-          ))}
+          <PreviewScenes
+            key={preview.preview_id}
+            preview={preview}
+            route={{ ...route, analysis: "", release: preview.release_id }}
+          />
           {preview.gaps.length > 0 && (
             <section className="business-graph-gaps" aria-label="资料缺口">
               <h3>资料缺口</h3>
