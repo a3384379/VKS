@@ -388,21 +388,21 @@ def _visible_document_contents(s, rid, eid, endpoints):
     return document.content
 
 
-def _related_candidates(reader, s, actor, pid, view, seeds, payload, control):
+def _related_candidates(reader, s, actor, pid, view, seeds, existing_ids, payload, control):
     from .document_references import DocumentReferenceService
     from .knowledge import SourceSnapshot
     from .models import Artifact
 
     analysis, release, choices, _, visible, endpoints = view
     if analysis is None and release is None:
-        return "not_available", [], {}
+        return "not_available", [], {}, False
     allowed_ids = set(visible.values())
     kinds = set(payload.get("kinds") or ("section", "document"))
     service_key = payload.get("service_key")
 
     def eligible(endpoint, revision):
         kind = "section" if endpoint["section_revision_id"] else "document"
-        if kind not in kinds or revision.id not in allowed_ids:
+        if kind not in kinds or revision.id not in allowed_ids or endpoint["document_revision_id"] not in endpoints:
             return False
         if not service_key:
             return True
@@ -413,20 +413,22 @@ def _related_candidates(reader, s, actor, pid, view, seeds, payload, control):
             source = snapshot.service_key if snapshot and snapshot.project_id == pid else None
         return source == service_key
 
-    state, edges = DocumentReferenceService(reader.service).related_in_scope(
-        s, actor, pid, analysis=analysis, release=release, section_revision_ids=seeds,
-        limit=payload.get("limit", 8) + payload.get("max_related", 6), deadline=control.deadline, eligible=eligible,
+    state, edges, truncated = DocumentReferenceService(reader.service).related_in_scope(
+        s, actor, pid, analysis=analysis, release=release, seed_documents=seeds,
+        existing_ids=existing_ids, limit=payload.get("limit", 8) + payload.get("max_related", 6),
+        eligible=eligible, check=control.check,
     )
     target_ids = {
         edge.get("target_section_revision_id") or edge.get("target_document_revision_id")
         for edge in edges
     }
     selected = {eid: rid for eid, rid in visible.items() if rid in target_ids}
-    return state, edges, {
+    targets = {
         row[0]: row
         for row in reader._search_rows(s, pid, selected, payload, check=control.check)
         if row[10] in {"document", "section"} and row[0] in endpoints and choices.get(row[1]) == row[0]
     }
+    return state, edges, targets, truncated
 
 
 def _reference_hit(rid, target, edge, pid, analysis, release, base_url):
@@ -506,8 +508,12 @@ def _expand_references(reader, s, actor, pid, view, rows, ranked, query, terms, 
     direct, truncated = _ranked_hits(rows, ranked, limit)
     analysis, release, _, _, _, endpoints = view
     primary = direct[:limit - slots]
-    seeds = tuple(rid for rid, hit in primary if slots and hit.get("source_kind") == "original_section")
-    state, edges, targets = _related_candidates(reader, s, actor, pid, view, seeds, payload, control)
+    seeds = {
+        rid: hit["document_revision_id"]
+        for rid, hit in primary if slots and hit.get("source_kind") == "original_section"
+    }
+    seen = {hit["entity"]["entity_revision_id"]: hit for _, hit in primary}
+    state, edges, targets, scan_truncated = _related_candidates(reader, s, actor, pid, view, seeds, seen, payload, control)
     queues = {seed: deque() for seed in seeds}
     for edge in sorted(edges, key=lambda edge: edge["reference_id"]):
         source = edge.get("source_section_revision_id")
@@ -518,7 +524,6 @@ def _expand_references(reader, s, actor, pid, view, rows, ranked, query, terms, 
             and edge["target_document_revision_id"] in endpoints
         ):
             queues[source].append((rid, edge))
-    seen = {hit["entity"]["entity_revision_id"]: hit for _, hit in primary}
     additions, related_content = [], {}
     while queues:
         for seed, queue in list(queues.items()):
@@ -555,7 +560,7 @@ def _expand_references(reader, s, actor, pid, view, rows, ranked, query, terms, 
     final = primary + additions
     final.extend((rid, hit) for rid, hit in direct[len(primary):] if hit["entity"]["entity_revision_id"] not in seen)
     limited, partial = _fit_reference_excerpts(final[:limit], rows, related_content, query, terms, semantic, payload)
-    return limited, truncated or partial, state
+    return limited, truncated or partial or scan_truncated, state
 
 
 def _cap_serialized_hits(hits):

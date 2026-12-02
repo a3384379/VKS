@@ -154,6 +154,17 @@ class BusinessGraphProjection:
         # visibility must not make the combined summary discoverable.
         return all(key in self.evidence for key in record.evidence_keys)
 
+    def gap_evidence(self, evidence=None):
+        evidence = self.evidence if evidence is None else evidence
+        sources = defaultdict(dict)
+        for gap in self.graph.gaps:
+            if self.supported(gap):
+                visible = sources[graph_gap_key(self.graph.graph_key, gap)]
+                for key in gap.evidence_keys:
+                    row = evidence[key]
+                    visible.setdefault((row.document_revision_id, row.section_revision_id), row)
+        return {key: list(rows.values()) for key, rows in sources.items()}
+
     def scenarios(self):
         return [
             scene
@@ -599,7 +610,9 @@ class BusinessGraphService:
             resolve, resolve_impact = self.reference_resolvers(s, actor, pid, analysis, release, choices)
             result = projection.scenario(scene, resolve, resolve_impact)
             if result.gaps:
-                target = GraphSupplementTarget(release, graph_key, projection.graph.menu.page_ref, result.gaps)
+                target = GraphSupplementTarget(
+                    release, graph_key, projection.graph.menu.page_ref, result.gaps, projection.gap_evidence(),
+                )
                 GraphSupplements(self).apply_statuses(s, actor, pid, [target])
             return result
 

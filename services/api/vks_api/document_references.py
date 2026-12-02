@@ -8,7 +8,7 @@ from bisect import bisect_right
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from html import unescape
-from time import monotonic
+from itertools import islice
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
@@ -49,6 +49,9 @@ from .service import DomainError
 
 RESOLVER_VERSION = "document-references-v1"
 MAX_REFERENCES = 200_000
+RELATED_SCAN_LIMIT = 2_048
+RELATED_SCAN_PAGE = 64
+RELATED_PATH_LIMIT = 64
 REBUILD_INLINE_LIMIT = 2_000
 RESPONSE_BUDGET = 192 * 1024
 EMPTY_TARGET = {
@@ -623,11 +626,18 @@ def prepare_edit(service, s, actor, analysis, source, previous, patches, *, unch
             )
             if post_target is None or (section is not None and post_section is None):
                 fail("VKS_VERSION_CONFLICT", "目标章节会被本次文档修改移除，请重新选择", 412)
+            # Binding records the selected revision. Acknowledgement accepts
+            # the target body saved in this transaction.
             if op == "bind":
-                current.update(binding=keys, binding_origin="explicit")
-            elif current["binding"] is None:
-                current.update(binding=keys, binding_origin="inferred")
-            current["basis_target_content_sha256"] = body_hash(section or target.revision)
+                current.update(
+                    binding=keys,
+                    binding_origin="explicit",
+                    basis_target_content_sha256=body_hash(section or target.revision),
+                )
+            else:
+                if current["binding"] is None:
+                    current.update(binding=keys, binding_origin="inferred")
+                current["basis_target_content_sha256"] = body_hash(post_section or post_target.revision)
         else:
             fail("VKS_INVALID_INPUT", "不支持的引用修复操作")
     rows = [_infer(after, source, row) for row in by_id.values()]
@@ -1252,7 +1262,7 @@ def _release_extension(service, s, release):
     )
 
 
-def _visible_endpoints(service, s, actor, pid, rows, details=(), extra_ids=()):
+def _visible_endpoints(service, s, actor, pid, rows, details=(), extra_ids=(), *, load_body=True):
     ids = set(extra_ids)
     for row in rows:
         for endpoint in (row["source"], row["target"]):
@@ -1261,7 +1271,8 @@ def _visible_endpoints(service, s, actor, pid, rows, details=(), extra_ids=()):
         for endpoint in detail.get("candidate_endpoints", []):
             ids.update(endpoint[key] for key in ("document_revision_id", "section_revision_id") if endpoint[key])
     reading = ReadingService(service)
-    revisions = [row for row in reading.revision_rows(s, ids) if row.project_id == pid]
+    rows = reading.revision_rows(s, ids) if load_body else _revisions_without_body(s, ids).values()
+    revisions = [row for row in rows if row.project_id == pid]
     reading.preload(s, revisions)
     return {row.id: row for row in revisions if service._visible_revision(s, actor, pid, row)}
 
@@ -1405,6 +1416,37 @@ def _index_data(service, s, analysis, release, *, condition=None, metadata_only=
         [item["reference"] for item in rows],
         {item["reference"]["id"]: item["detail"] for item in rows},
     )
+
+
+def _draft_search_occurrences(s, analysis_id, document_id, section_id, check):
+    index = DocumentReferenceIndex
+    statement = (
+        select(index.reference_id, index.payload)
+        .where(
+            index.analysis_set_id == analysis_id,
+            index.source_document_revision_id == document_id,
+            index.source_section_revision_id == section_id,
+        )
+        .order_by(index.reference_id)
+        .limit(RELATED_SCAN_PAGE)
+    )
+    cursor = ""
+    while True:
+        check()
+        page = s.execute(statement.where(index.reference_id > cursor)).all()
+        for cursor, item in page:
+            yield item["reference"], item["detail"]
+        if len(page) < RELATED_SCAN_PAGE:
+            return
+
+
+def _round_robin_occurrences(queues):
+    while queues:
+        source = queues.popleft()
+        item = next(source, None)
+        if item is not None:
+            queues.append(source)
+            yield item
 
 
 def _description(endpoint, visible):
@@ -1735,65 +1777,77 @@ class DocumentReferenceService:
             return result
 
     def related_in_scope(
-        self, s, actor, project_id, *, analysis, release, section_revision_ids, limit=6, deadline=None, eligible=None
+        self, s, actor, project_id, *, analysis, release, seed_documents, existing_ids, limit,
+        eligible, check,
     ):
-        seeds = dict.fromkeys(section_revision_ids)
-        inactive = not seeds or limit < 1 or (deadline is not None and monotonic() >= deadline)
-        state, _, rows, details = _index_data(
-            self.service,
-            s,
-            analysis,
-            release,
-            saved_filter=("outgoing", (), seeds),
-            condition=and_(
-                DocumentReferenceIndex.source_section_revision_id.in_(seeds),
-                DocumentReferenceIndex.resolution_status == "resolved",
-                DocumentReferenceIndex.excluded.is_(False),
-            ),
-            metadata_only=inactive,
-        )
-        if inactive:
-            return state, []
+        check()
+        if release:
+            extension, details, maps = _release_extension(self.service, s, release)
+            if extension is None:
+                return "not_available", [], False
+            state = extension["index_state"]
+            outgoing = maps["source", "section"]
+            queues = deque(
+                ((row, details.get(row["id"], {})) for row in outgoing.get(seed, ())) for seed in seed_documents
+            )
+        else:
+            state, generation, _, _ = _index_data(self.service, s, analysis, None, metadata_only=True)
+            if not generation:
+                return state, [], False
+            queues = deque(
+                _draft_search_occurrences(s, analysis.id, document, seed, check)
+                for seed, document in seed_documents.items()
+            )
+        if not queues or limit < 1:
+            return state, [], False
+
+        # Count outgoing occurrences from the already authorized source seeds.
+        # Whether the budget is exhausted is independent of target visibility.
+        rows = list(islice(_round_robin_occurrences(queues), RELATED_SCAN_LIMIT + 1))
+        truncated = len(rows) > RELATED_SCAN_LIMIT
         candidates = [
-            row
-            for row in rows
-            if row["source"]["section_revision_id"] in seeds
+            (row, detail) for row, detail in rows[:RELATED_SCAN_LIMIT]
+            if seed_documents.get(row["source"]["section_revision_id"]) == row["source"]["document_revision_id"]
             and row["role"] == "content"
             and not row["excluded"]
             and row["resolution_status"] == "resolved"
         ]
-        visible = _visible_endpoints(self.service, s, actor, project_id, candidates)
+        visible = _visible_endpoints(
+            self.service, s, actor, project_id, (row for row, _ in candidates), load_body=False,
+        )
+        check()
         scope = _scope(analysis, release)
-        queues = {seed: deque() for seed in seeds}
+        found, selected = [], set(existing_ids)
+        paths = Counter()
+        added = attribution = 0
         seen_pairs = set()
-        for row in candidates:
+        for number, (row, detail) in enumerate(candidates):
+            if number % 128 == 0:
+                check()
             source_id = row["source"]["section_revision_id"]
             endpoint = row["target"]["section_revision_id"] or row["target"]["document_revision_id"]
+            key = source_id, endpoint
             if (
-                (source_id, endpoint) not in seen_pairs
-                and _endpoint_visible(row["source"], visible)
-                and _endpoint_visible(row["target"], visible)
-                and (eligible is None or eligible(row["target"], visible[endpoint]))
+                key in seen_pairs
+                or endpoint not in visible
+                or not _endpoint_visible(row["source"], visible)
+                or not _endpoint_visible(row["target"], visible)
+                or not eligible(row["target"], visible[endpoint])
             ):
-                queues[source_id].append((endpoint, row))
-                seen_pairs.add((source_id, endpoint))
-
-        found, selected = [], set()
-        while len(found) < 64 and any(queues.values()):
-            for queue in queues.values():
-                if not queue:
+                continue
+            seen_pairs.add(key)
+            if endpoint not in selected:
+                if added >= limit:
                     continue
-                if deadline is not None and monotonic() >= deadline:
-                    return state, found
-                endpoint, row = queue.popleft()
-                if endpoint not in seeds and endpoint not in selected:
-                    if len(selected) >= limit:
-                        continue
-                    selected.add(endpoint)
-                found.append(_item(self.service, scope, row, details.get(row["id"], {}), visible, "outgoing"))
-                if len(found) >= 64:
-                    break
-        return state, found
+                selected.add(endpoint)
+                added += 1
+            else:
+                if attribution >= RELATED_PATH_LIMIT or paths[endpoint] >= 6:
+                    continue
+                paths[endpoint] += 1
+                attribution += 1
+            found.append(_item(self.service, scope, row, detail, visible, "outgoing"))
+        return state, found, truncated
 
     def rebuild(self, actor, pid, analysis_set_id):
         with self.service.db() as s:

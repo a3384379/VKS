@@ -122,7 +122,7 @@ def project_business_graphs(
             if error.code != "VKS_DOCUMENT_SECTIONS_UNRESOLVED":
                 raise
             return None
-        return target, shared_sections & source_revision_ids(rid)
+        return target, shared_sections & source_revision_ids(rid), source.name
 
     def equivalent_sections(rid, did):
         match = equivalent_export_document(rid, did)
@@ -138,13 +138,13 @@ def project_business_graphs(
                 and selected.get(doc.entity_id) == did and selected.get(section.entity_id) == sid
                 and not any(row.metadata_json.get("status") == "removed" for row in (doc, section))
             ):
-                return did, doc.name, section.name
+                return did, doc.name, section.name, doc.name
             return None
 
         equivalent = equivalent_export_document(rid, did)
         if equivalent is None or sid not in equivalent[1]:
             return None
-        doc, _ = equivalent
+        doc, _, original_name = equivalent
         section = s.get(Revision, sid)
         _, selected = source_scope(rid)
         if (
@@ -152,14 +152,16 @@ def project_business_graphs(
             and selected.get(section.entity_id) == sid and choices.get(section.entity_id) == sid
             and section.metadata_json.get("status") != "removed" and service._visible_revision(s, actor, pid, section)
         ):
-            return doc.id, doc.name, section.name
+            return doc.id, doc.name, section.name, original_name
         return None
 
-    def evidence(rid, refs):
+    def evidence(rid, refs, *, remap=True):
         visible = {}
         for ref in refs:
             if found := evidence_record(rid, str(ref.document_revision_id), str(ref.section_revision_id), ref.content_sha256):
-                document_id, document_label, label = found
+                document_id, document_label, label, original_name = found
+                if not remap:
+                    document_id, document_label = ref.document_revision_id, original_name
                 visible[ref.key] = GraphEvidence(
                     key=ref.key, label=label, document_label=document_label, claim=ref.claim,
                     document_revision_id=document_id, section_revision_id=ref.section_revision_id,
@@ -242,7 +244,12 @@ def project_business_graphs(
         gaps = {gap.key: gap for scene in scenarios for gap in scene.gaps}
         rendered.append((saved, source_page, graph, scenarios, gaps))
         if gaps:
-            gap_targets.append(GraphSupplementTarget(saved, graph.graph_key, graph.menu.page_ref, list(gaps.values())))
+            # Coverage was assessed against the saved graph's original evidence,
+            # even when equivalent document metadata was reissued for this export.
+            original_evidence = evidence(saved.id, graph.evidence, remap=False)
+            gap_targets.append(GraphSupplementTarget(
+                saved, graph.graph_key, graph.menu.page_ref, list(gaps.values()), projection.gap_evidence(original_evidence),
+            ))
 
     if gap_targets:
         GraphSupplements(graphs).apply_statuses(

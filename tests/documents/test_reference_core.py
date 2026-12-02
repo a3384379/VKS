@@ -582,6 +582,50 @@ def patch_for(row, op, **extra):
     )
 
 
+@pytest.mark.parametrize("href", ["source.md", "#Details"], ids=["document", "section"])
+@pytest.mark.parametrize("operation", ["acknowledge_content", "bind"])
+def test_reference_patch_during_self_target_edit_preserves_snapshot(workspace, href, operation):
+    service, actor, pid, aid, manager = workspace
+    markdown = f"# Source\n\n[details]({href})\n\n## Details\n\nOld text.\n"
+    install(workspace, {"source.md": markdown})
+    source = documents(workspace)["Source"]
+    snapshot = manager.checkpoint(actor, pid, aid, "Before edit", "reference-before-edit")
+    frozen = reference_query(workspace, source, release=snapshot["id"], direction="outgoing")
+    before = reference_query(workspace, source, direction="outgoing")["items"][0]
+    assert before["resolution_status"] == "resolved" and before["content_status"] == "unchanged"
+    target = {
+        "document_revision_id": before["target_document_revision_id"],
+        "section_revision_id": before["target_section_revision_id"],
+    }
+    assert bool(target["section_revision_id"]) == (href == "#Details")
+    patch = patch_for(
+        before,
+        operation,
+        expect_target=dict(target, content_sha256=before["target_content_sha256"]),
+        **({"target": target} if operation == "bind" else {}),
+    )
+    edited = markdown.replace("Old text.", "New text.")
+    result = edit_source(workspace, source, "edit-and-patch", edited, reference_patches=[patch])
+    current = documents(workspace)["Source"]
+    after = reference_query(workspace, current, direction="outgoing")["items"][0]
+    assert current["entity_id"] == source["entity_id"]
+    assert after["reference_id"] == before["reference_id"]
+    assert after["target_document_revision_id"] == result["entity_revision_id"]
+    assert after["target_section_stable_key"] == before["target_section_stable_key"]
+    assert after["target_content_sha256"] != before["target_content_sha256"]
+    assert after["resolution_status"] == "resolved"
+    if operation == "acknowledge_content":
+        assert after["basis_target_content_sha256"] == after["target_content_sha256"]
+        assert after["content_status"] == "unchanged"
+    else:
+        assert after["binding_origin"] == "explicit"
+        assert after["basis_target_content_sha256"] == before["target_content_sha256"]
+        assert after["content_status"] == "changed"
+    assert service.get_document(actor, source["entity_id"], source["entity_revision_id"])["markdown"] == markdown
+    assert service.get_document(actor, current["entity_id"], current["entity_revision_id"])["markdown"] == edited
+    assert reference_query(workspace, source, release=snapshot["id"], direction="outgoing") == frozen
+
+
 @pytest.mark.parametrize("separator", [" ", "\n\n"])
 def test_duplicate_append_and_truncate_preserve_only_the_surviving_occurrences(workspace, separator):
     link = "[rule](rules.md)"

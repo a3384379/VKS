@@ -2,7 +2,7 @@
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
 from pathlib import PurePosixPath
@@ -17,7 +17,9 @@ from sqlalchemy import select
 
 from packages.private_files import write_private_file
 
-from .business_graph_contracts import GraphDigest, GraphGapState, GraphKey, GraphRecord, GraphSupplementStatus
+from .business_graph_contracts import (
+    GraphDigest, GraphEvidence, GraphGapState, GraphKey, GraphRecord, GraphSupplementStatus,
+)
 from .business_graph_generation import GraphGenerator
 from .business_graph_overview import gap_overview, project_gaps
 from .business_graphs import MAX_GRAPH_BYTES, load_graph_file, missing
@@ -151,6 +153,7 @@ class GraphSupplementTarget:
     graph_key: str
     page_ref: str
     gaps: Sequence[GraphGapState]
+    gap_evidence: Mapping[str, Sequence[GraphEvidence]]
 
 
 @dataclass(frozen=True)
@@ -442,14 +445,16 @@ class GraphSupplements:
     def _match_targets(refs, targets):
         selected = {
             (target.release.id, target.graph_key): (
-                target.release.manifest_sha256, target.page_ref, {gap.key: gap for gap in target.gaps},
+                target.release.manifest_sha256, target.page_ref,
+                {gap.key: (gap, target.gap_evidence[gap.key]) for gap in target.gaps},
             )
             for target in targets
         }
         for ref in refs:
             match = selected.get((str(ref.release_id), ref.graph_key))
             if match and match[:2] == (ref.manifest_sha256, ref.page_ref) and ref.gap_key in match[2]:
-                yield ref, match[2][ref.gap_key]
+                gap, evidence = match[2][ref.gap_key]
+                yield ref, gap, evidence
 
     def _visible_sources(self, s, actor, pid, references):
         by_release = defaultdict(list)
@@ -509,23 +514,46 @@ class GraphSupplements:
         binding = sha(canonical(ref.model_dump(mode="json")))
         return self.graphs.directory / "supplement-coverage" / str(UUID(pid)) / f"{binding}.json"
 
-    def _coverage(self, s, actor, pid, ref, source, *, allowed_sections=None):
+    @staticmethod
+    def _coverage_fingerprint(ref, release, gap, evidence, inputs, excerpts):
+        return sha(canonical([
+            ref.model_dump(mode="json"), release.manifest_sha256, gap.question, gap.missing_evidence,
+            [row.model_dump(mode="json") for row in evidence], inputs, excerpts,
+        ]))
+
+    def _saved_coverage(self, pid, ref, release):
         result = load_graph_file(self._coverage_path(pid, ref), GraphGapCoverage)
+        return result if result and result.source_manifest_sha256 == release.manifest_sha256 else None
+
+    def _coverage(self, s, actor, pid, ref, source, gap, evidence, *, allowed_sections=None):
         release, doc, _ = source
-        if not result or result.source_manifest_sha256 != release.manifest_sha256:
+        result = self._saved_coverage(pid, ref, release)
+        if result is None:
             return None
-        # Exact readable source inputs are also required for the derived result.
-        for sid, digest in result.inputs:
-            if allowed_sections is not None and (doc.id, str(sid)) not in allowed_sections:
+        # The source release freezes the cited document and its ordered sections.
+        # Rebuild the fingerprint from the current question/evidence and only the
+        # recorded inputs, avoiding a full document scan on each status read.
+        inputs, excerpts = [], []
+        remaining = _COVERAGE_CHARS
+        for stored_id, digest in result.inputs:
+            sid = str(stored_id)
+            if allowed_sections is not None and (doc.id, sid) not in allowed_sections:
                 return None
-            section = s.get(Revision, str(sid))
+            section = s.get(Revision, sid)
             if (
                 not section or section.artifact_id != doc.artifact_id or section.content_sha256 != digest
                 or section.metadata_json.get("status") == "removed"
                 or not self.service._visible_revision(s, actor, pid, section)
             ):
                 return None
-        return result
+            excerpt = self._model_excerpt(section)[:remaining]
+            if not excerpt:
+                return None
+            inputs.append((sid, digest))
+            excerpts.append(excerpt)
+            remaining -= len(excerpt)
+        fingerprint = self._coverage_fingerprint(ref, release, gap, evidence, inputs, excerpts)
+        return result if result.fingerprint == fingerprint else None
 
     @staticmethod
     def _may_send(s, pid, revision, allow_source):
@@ -570,13 +598,16 @@ class GraphSupplements:
 
     def _coverage_items(self, s, actor, pid, refs, allow_source):
         graphs = {}
-        sources = self._visible_sources(s, actor, pid, refs)
         documents = {}
-        for ref in refs:
-            source = sources.get(_key(ref))
-            if source is None or self._coverage(s, actor, pid, ref, source) is not None:
-                continue
-            release, doc, anchor = source
+
+        def visible_refs():
+            for batch in chunks(refs, 16):
+                sources = self._visible_sources(s, actor, pid, batch)
+                for ref in batch:
+                    if (source := sources.get(_key(ref))) is not None:
+                        yield ref, source
+
+        for ref, (release, doc, anchor) in visible_refs():
             key = (ref.release_id, ref.graph_key)
             if key not in graphs:
                 graphs[key] = self._graph(s, actor, pid, *key)
@@ -587,25 +618,28 @@ class GraphSupplements:
             if (saved.manifest_sha256, menu.page_ref) != (ref.manifest_sha256, ref.page_ref):
                 continue
             gap = gaps.get(ref.gap_key)
+            if gap is None:
+                continue
             # These saved references are also the provenance of the question
             # and its expected missing information sent in the model request.
-            if gap is None or not all(
+            if not all(
                 self._may_send(s, pid, s.get(Revision, str(rid)), allow_source)
                 for e in gap.evidence for rid in (e.document_revision_id, e.section_revision_id)
             ):
                 continue
             if not self._may_send(s, pid, doc, allow_source):
                 continue
-            if doc.id not in documents:
+            document_key = (release.id, doc.id)
+            if document_key not in documents:
                 analysis, _ = self.graphs.reading.baseline(s, actor, pid, release_id=release.id)
                 choices, _ = self.graphs.reading.selections(s, analysis, release)
                 try:
-                    documents[doc.id] = self._sections(s, actor, pid, choices, s.get(Entity, doc.entity_id), doc)
+                    documents[document_key] = self._sections(s, actor, pid, choices, s.get(Entity, doc.entity_id), doc)
                 except DomainError as error:
                     if error.code != "VKS_DOCUMENT_SECTIONS_UNRESOLVED":
                         raise
-                    documents[doc.id] = ([], {})
-            ordered, visible = documents[doc.id]
+                    documents[document_key] = ([], set())
+            ordered, visible = documents[document_key]
             excerpts, inputs = [], []
             remaining = _COVERAGE_CHARS
             for section in self._gap_sections(ordered, anchor):
@@ -618,10 +652,12 @@ class GraphSupplements:
                     if not remaining or len(inputs) >= _COVERAGE_INPUTS:
                         break
             if excerpts:
-                fingerprint = sha(canonical([
-                    ref.model_dump(mode="json"), release.manifest_sha256, gap.question, gap.missing_evidence,
-                    [e.model_dump(mode="json") for e in gap.evidence], inputs, excerpts,
-                ]))
+                fingerprint = self._coverage_fingerprint(ref, release, gap, gap.evidence, inputs, excerpts)
+                saved = self._saved_coverage(pid, ref, release)
+                if saved and saved.fingerprint == fingerprint and [
+                    (str(sid), digest) for sid, digest in saved.inputs
+                ] == inputs:
+                    continue
                 yield GraphCoverageWork(
                     ref, fingerprint, gap.question, gap.missing_evidence, tuple(excerpts), tuple(inputs),
                     release.manifest_sha256,
@@ -652,11 +688,10 @@ class GraphSupplements:
                 and (scope is None or (ref.release_id, ref.graph_key) in scope)
             ]
             work = []
-            for batch in chunks(refs, 16):
-                for item in self._coverage_items(s, actor, pid, batch, allow_source):
-                    work.append(item)
-                    if len(work) >= limit:
-                        return work
+            for item in self._coverage_items(s, actor, pid, refs, allow_source):
+                work.append(item)
+                if len(work) >= limit:
+                    return work
             return work
 
     def _current_work(self, s, actor, pid, work, allow_source):
@@ -706,12 +741,13 @@ class GraphSupplements:
                 return
             raise
         matches = [
-            (ref, gap) for ref, gap in self._match_targets(store.links, targets)
+            (ref, gap, evidence) for ref, gap, evidence in self._match_targets(store.links, targets)
             if allowed_sections is None or equivalent_sections is not None
             or (str(ref.document_revision_id), str(ref.section_revision_id)) in allowed_sections
         ]
-        visible = self._visible_sources(s, actor, pid, (ref for ref, _ in matches))
-        for ref, gap in matches:
+        visible = self._visible_sources(s, actor, pid, (ref for ref, _, _ in matches))
+        overlays = {}
+        for ref, gap, evidence in matches:
             source = visible.get(_key(ref))
             if source is None:
                 continue
@@ -722,8 +758,12 @@ class GraphSupplements:
                 if sid not in shared:
                     continue
                 permitted = allowed_sections | {(did, section_id) for section_id in shared}
-            assessment = self._coverage(s, actor, pid, ref, source, allowed_sections=permitted)
-            gap.status = assessment.status if assessment else ref.status
+            assessment = self._coverage(s, actor, pid, ref, source, gap, evidence, allowed_sections=permitted)
+            overlays[_key(ref)] = (gap, ref.status, assessment)
+        # Projections share their gap objects with the rendered response.
+        # Validate all fingerprints before replacing any original gap wording.
+        for gap, status, assessment in overlays.values():
+            gap.status = assessment.status if assessment else status
             if assessment and not assessment.sufficient:
                 gap.missing_evidence = assessment.reason
 
@@ -747,12 +787,15 @@ class GraphSupplements:
                 old_page = self.graphs._menu_page(s, actor, pid, choices, menu)
                 if old_page is None or not self.graphs._same_menu_slot(target.page, old_page):
                     continue
-            targets.append(GraphSupplementTarget(release, graph_key, menu.page_ref, list(gaps.values())))
+            targets.append(GraphSupplementTarget(
+                release, graph_key, menu.page_ref, list(gaps.values()),
+                {key: gap.evidence for key, gap in gaps.items()},
+            ))
         matches = list(self._match_targets(refs, targets))
-        visible = self._visible_sources(s, actor, pid, (ref for ref, _ in matches))
+        visible = self._visible_sources(s, actor, pid, (ref for ref, _, _ in matches))
         groups = []
         documents = {}
-        for ref, _ in matches:
+        for ref, gap, evidence in matches:
             if (source := visible.get(_key(ref))) is None:
                 continue
             _, doc, anchor = source
@@ -762,7 +805,7 @@ class GraphSupplements:
                 section.id for section in self._gap_sections(documents[doc.id], anchor)
                 if section.id != anchor.id and (doc.id, section.id) in approved
             ]
-            assessment = self._coverage(s, actor, pid, ref, source)
+            assessment = self._coverage(s, actor, pid, ref, source, gap, evidence, allowed_sections=approved)
             status = assessment.status if assessment else ref.status
             groups.append(([*children, anchor.id], {"gap": anchor.name, "status": status}))
         result = {}
@@ -931,14 +974,16 @@ class GraphSupplements:
                 raise missing()
             release, menu, gaps = target
             refs = [ref for ref in self._store(pid).links if (ref.release_id, ref.graph_key) == (release_id, key)]
-            graph_target = GraphSupplementTarget(release, key, menu.page_ref, list(gaps.values()))
+            graph_target = GraphSupplementTarget(
+                release, key, menu.page_ref, list(gaps.values()), {key: gap.evidence for key, gap in gaps.items()},
+            )
             matches = list(self._match_targets(refs, [graph_target]))
-            visible = self._visible_sources(s, actor, pid, (ref for ref, _ in matches))
+            visible = self._visible_sources(s, actor, pid, (ref for ref, _, _ in matches))
             links = []
-            for ref, gap in matches:
+            for ref, gap, evidence in matches:
                 if (source := visible.get(_key(ref))) is None:
                     continue
-                assessment = self._coverage(s, actor, pid, ref, source)
+                assessment = self._coverage(s, actor, pid, ref, source, gap, evidence)
                 status = assessment.status if assessment else ref.status
                 links.append(self._link(ref, *source, gap, status=status))
             return GraphSupplementList(links=links)

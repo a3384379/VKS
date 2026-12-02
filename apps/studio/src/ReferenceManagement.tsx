@@ -47,6 +47,7 @@ export function ReferenceManagement({
 }) {
   const [pack, setPack] = useState("");
   const [documentId, setDocument] = useState(initialDocument || "");
+  const [readRetry, setReadRetry] = useState(0);
   const list = documents.filter((item) => !pack || item.package_id === pack);
   const nameCounts = new Map<string, number>();
   for (const item of list)
@@ -54,7 +55,7 @@ export function ReferenceManagement({
   const doc =
     list.find((item) => item.id === documentId) ||
     (check ? undefined : list[0]);
-  const read = useReferenceDocument(check ? undefined : doc?.revision_id, load);
+  const read = useReferenceDocument(check ? undefined : doc?.revision_id, load, readRetry);
   const docIds = doc
     ? [doc.id]
     : pack
@@ -148,8 +149,8 @@ export function ReferenceManagement({
           {read?.error && (
             <p role="alert">
               {read.error}{" "}
-              <button type="button" onClick={onRefresh}>
-                刷新工作区
+              <button type="button" onClick={() => setReadRetry((attempt) => attempt + 1)}>
+                重试读取
               </button>
             </p>
           )}
