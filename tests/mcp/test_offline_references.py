@@ -255,6 +255,64 @@ def test_html_reader_uses_frozen_link_at_unicode_occurrence_and_preserves_return
             browser.close()
 
 
+def test_reader_reference_open_scrolls_to_the_exact_chapter_and_source_occurrence(tmp_path, indexed_library):
+    source, target = (indexed_library["documents"][index] for index in (0, 9))
+    occurrence = "[修正后的引用](document-1.md#无效片段)"
+    for document, title, text in (
+        (source, "来源章节", "来源正文\n\n" + occurrence),
+        (target, "目标章节", "已冻结的目标正文"),
+    ):
+        prefix = "## 前序章节\n\n" + "\n\n".join(f"前序段落 {i}" for i in range(80))
+        chapter = document["sections"][0]
+        chapter.update(
+            title=title, content=f"## {title}\n\n{text}", heading_level=2, start_line=len(prefix.splitlines()) + 2,
+        )
+        document["markdown"] = prefix + "\n\n" + chapter["content"]
+        document["sections"].insert(0, {
+            "id": f'{document["id"]}-intro', "title": "前序章节", "content": prefix, "heading_level": 2, "start_line": 1,
+        })
+
+    extension = indexed_library["document_references"]
+    row = extension["references"][0]
+    extension["references"] = [row]
+    row["source"]["content_sha256"] = digest(source["markdown"])
+    row["target"]["content_sha256"] = digest(target["sections"][1]["content"])
+    start = source["markdown"].index(occurrence)
+    row["source_range"].update(start_offset=start, end_offset=start + len(occurrence))
+    indexed_library["reader_mode"] = "handbook"
+    file = tmp_path / "Handbook reference.html"
+    file.write_bytes(html_library(indexed_library))
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 1280, "height": 760}, offline=True)
+            page.goto(file.as_uri() + "#section=section-0")
+            expect(page.get_by_role("heading", name="来源章节", exact=True)).to_be_in_viewport()
+            chooser = page.get_by_role("dialog", name="文档引用")
+            preview = page.get_by_role("dialog", name="引用原文")
+            page.get_by_role("button", name="文档引用").click()
+            chooser.get_by_role("button", name="目标章节", exact=True).click()
+            expect(preview.get_by_role("heading", name="目标章节", exact=True)).to_be_visible()
+            assert page.url.endswith("#section=section-0")
+            preview.get_by_role("button", name="打开原文").click()
+            assert page.url.endswith("#section=section-9")
+            expect(page.get_by_role("heading", name="目标章节", exact=True)).to_be_in_viewport()
+
+            page.get_by_role("button", name="文档引用").click()
+            chooser.get_by_role("button", name="被引用").click()
+            chooser.get_by_role("button", name="来源章节", exact=True).click()
+            expect(preview.get_by_role("heading", name="来源章节", exact=True)).to_be_visible()
+            assert page.url.endswith("#section=section-9")
+            preview.get_by_role("button", name="打开原文").click()
+            assert page.url.endswith("#section=section-0")
+            occurrence = page.locator('#section-section-0 [data-vks-reference="ref-00"]')
+            expect(occurrence).to_be_in_viewport()
+            expect(occurrence).to_have_class("highlight")
+        finally:
+            browser.close()
+
+
 @pytest.mark.parametrize("mode", ["native", "markdown", "markdown-missing-occurrence"])
 def test_repeated_href_does_not_use_previously_selected_chapter(tmp_path, indexed_library, mode):
     native = mode == "native"

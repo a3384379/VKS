@@ -1438,7 +1438,7 @@
         else openDocument(endpoint.document_revision_id);
         if (incoming && row.source_range) requestAnimationFrame(() => {
           const occurrence = ui.docScroll.querySelector(`[data-vks-reference="${row.id}"]`);
-          occurrence?.scrollIntoView({ block: "center" });
+          scrollReadingPaneTo(occurrence, true);
           occurrence?.classList.add("highlight");
         });
       }));
@@ -1573,7 +1573,7 @@
         referenceReturn = null;
         if (section) openSection(section);
         else openDocument(previous);
-        requestAnimationFrame(() => { ui.docScroll.scrollTop = scroll; });
+        requestAnimationFrame(() => { ui.docScroll.scrollTo({ top: scroll, behavior: "instant" }); });
       }),
     );
   }
@@ -3032,6 +3032,20 @@
     ui.docScroll.scrollTop = 0;
     handbookView?.renderArticle();
   }
+  function scrollReadingPaneTo(node, center = false) {
+    if (!node) return;
+    const pane = ui.docScroll;
+    const target = node.getBoundingClientRect();
+    const margin = center
+      ? (pane.clientHeight - target.height) / 2
+      : Number.parseFloat(getComputedStyle(node).scrollMarginTop) || 0;
+    // The reading pane and chapter list scroll independently. A second smooth
+    // scroll for the list can cancel a pending scrollIntoView in the reading pane.
+    pane.scrollTo({
+      top: pane.scrollTop + target.top - pane.getBoundingClientRect().top - pane.clientTop - margin,
+      behavior: "instant",
+    });
+  }
   function openSection(id, updateHash = true) {
     const section = sectionMap.get(id);
     if (!section) return notify("该引用未包含在此版本中。");
@@ -3052,7 +3066,7 @@
     renderDocument();
     requestAnimationFrame(() => {
       const node = document.getElementById("section-" + id);
-      node?.scrollIntoView({ block: "start" });
+      scrollReadingPaneTo(node);
       node?.classList.add("highlight");
       ui.docList
         .querySelector(".chapter-link[aria-current='location']")
