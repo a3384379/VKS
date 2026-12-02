@@ -10,9 +10,11 @@ from fastapi.testclient import TestClient
 from vks_api import readonly_export
 from vks_api.business_graph_supplements import GraphSupplements
 from vks_api.business_graphs import BusinessGraphService
+from vks_api.document_references import _apply_sidecars
+from vks_api.documents import DocumentService
 from vks_api.interactive import InteractiveKnowledgeService
-from vks_api.materials import RestoreMaterialVersion
-from vks_api.models import Artifact, Entity, Revision, uid
+from vks_api.materials import MaterialService, RestoreMaterialVersion
+from vks_api.models import Analysis, Artifact, Entity, Revision, Selection, uid
 from vks_api.prototype_menu import read_menu_positions
 from vks_api.prototype_previews import PrototypePreviews
 from vks_api.reading import ReadingService
@@ -150,6 +152,63 @@ def test_linked_current_export_requires_unchanged_exact_prototype_and_evidence(p
     assert "business_graphs" not in projected(pilot, release=after_prototype["id"], linked=True)[0]
 
 
+def adopt_reference_metadata(service, aid, did, *, change_document_body=False):
+    with service.db() as session:
+        original = session.get(Revision, did)
+        analysis = session.get(Analysis, aid)
+        anchors = original.metadata_json.get("reference_native_anchors", {})
+        _apply_sidecars(service, session, analysis, {did: {"reference_native_anchors": anchors}}, [], {}, [])
+        selected = session.get(Selection, (aid, original.entity_id))
+        replacement = session.get(Revision, selected.entity_revision_id)
+        assert replacement.id != original.id and replacement.artifact_id == original.artifact_id
+        if change_document_body:
+            altered = DocumentService(service)._revision(
+                session, session.get(Entity, original.entity_id), session.get(Artifact, original.artifact_id),
+                replacement.name, replacement.content + "\nEdited document body.", replacement.locator,
+                replacement.metadata_json,
+            )
+            selected.entity_revision_id = altered.id
+        return selected.entity_revision_id
+
+
+@pytest.mark.parametrize("change_document_body", [False, True])
+def test_linked_export_retargets_only_unchanged_document_evidence(pilot, materials, change_document_body):
+    graph = pilot["raw"]
+    register(pilot, graph)
+    _, service, owner, manager, _ = materials
+    pid, aid = graph["project_id"], pilot["aid"]
+    source = graph["evidence"][0]
+    new_id = adopt_reference_metadata(
+        service, aid, source["document_revision_id"], change_document_body=change_document_body,
+    )
+
+    saved = manager.checkpoint(owner, pid, aid, "New document revisions", uid())
+    payload, dependencies, _ = projected(pilot, release=saved["id"], linked=True)
+    previous, _, _ = projected(pilot)
+    assert previous["business_graphs"][0]["scenarios"][0]["evidence"][0]["document_revision_id"] == (
+        source["document_revision_id"]
+    )
+    if change_document_body:
+        assert "business_graphs" not in payload
+        return
+
+    [visible] = payload["business_graphs"]
+    evidence = next(ref for ref in visible["scenarios"][0]["evidence"] if ref["key"] == "public")
+    assert evidence["document_revision_id"] == new_id
+    assert evidence["section_revision_id"] == source["section_revision_id"]
+    assert evidence["claim"] == source["claim"]
+    assert {new_id, source["section_revision_id"]} <= set(dependencies["_export_revision_ids"])
+    assert source["document_revision_id"] not in {doc["id"] for doc in payload["documents"]}
+
+    token = pilot["limited"]["Authorization"].removeprefix("Bearer ")
+    actor = service.authenticate(token, "token")
+    restricted, _, _ = projected(pilot, actor=actor, release=saved["id"], linked=True)
+    [allowed_graph] = restricted["business_graphs"]
+    [allowed_scene] = allowed_graph["scenarios"]
+    assert allowed_scene["main_path"] == ["start"]
+    assert allowed_scene["evidence"] == [evidence]
+
+
 def test_graph_gap_coverage_is_applied_only_with_the_exact_exported_supplement(pilot):
     raw = pilot["raw"]
     graph, pending = test_business_graph_supplements.current_gap(pilot, "Visible question")
@@ -181,6 +240,22 @@ def test_graph_gap_coverage_is_applied_only_with_the_exact_exported_supplement(p
         gap for gap in old["business_graphs"][0]["scenarios"][0]["gaps"] if gap["key"] == pending["key"]
     ]
     assert gap["status"] == "未补资料"
+
+    [link] = response.json()["data"]["links"]
+    aid = pilot["aid"]
+    new_id = adopt_reference_metadata(service, aid, link["document_revision_id"])
+    manager = MaterialService(service)
+    rereleased = manager.checkpoint(owner, pid, aid, "Evidence metadata indexed", uid())
+    after_metadata, _, _ = projected(pilot, release=rereleased["id"], linked=True)
+    assert after_metadata["business_graphs"] == known["business_graphs"]
+
+    adopt_reference_metadata(service, aid, new_id, change_document_body=True)
+    edited = manager.checkpoint(owner, pid, aid, "Supplement changed", uid())
+    after_edit, _, _ = projected(pilot, release=edited["id"], linked=True)
+    [reopened] = [
+        gap for gap in after_edit["business_graphs"][0]["scenarios"][0]["gaps"] if gap["key"] == pending["key"]
+    ]
+    assert reopened["status"] == "未补资料"
 
 
 def test_job_discards_graph_changes_while_building(pilot, monkeypatch):

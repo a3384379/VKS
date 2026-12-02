@@ -698,7 +698,7 @@ class GraphSupplements:
                 raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "资料分析结果暂时无法保存", 503) from error
             return len(proposals)
 
-    def apply_statuses(self, s, actor, pid, targets, *, allowed_sections=None):
+    def apply_statuses(self, s, actor, pid, targets, *, allowed_sections=None, equivalent_sections=None):
         try:
             store = self._store(pid)
         except DomainError as error:
@@ -707,14 +707,22 @@ class GraphSupplements:
             raise
         matches = [
             (ref, gap) for ref, gap in self._match_targets(store.links, targets)
-            if allowed_sections is None or (str(ref.document_revision_id), str(ref.section_revision_id)) in allowed_sections
+            if allowed_sections is None or equivalent_sections is not None
+            or (str(ref.document_revision_id), str(ref.section_revision_id)) in allowed_sections
         ]
         visible = self._visible_sources(s, actor, pid, (ref for ref, _ in matches))
         for ref, gap in matches:
             source = visible.get(_key(ref))
             if source is None:
                 continue
-            assessment = self._coverage(s, actor, pid, ref, source, allowed_sections=allowed_sections)
+            permitted = allowed_sections
+            did, sid = str(ref.document_revision_id), str(ref.section_revision_id)
+            if permitted is not None and (did, sid) not in permitted:
+                shared = equivalent_sections(source[0].id, did) if equivalent_sections is not None else ()
+                if sid not in shared:
+                    continue
+                permitted = allowed_sections | {(did, section_id) for section_id in shared}
+            assessment = self._coverage(s, actor, pid, ref, source, allowed_sections=permitted)
             gap.status = assessment.status if assessment else ref.status
             if assessment and not assessment.sufficient:
                 gap.missing_evidence = assessment.reason
