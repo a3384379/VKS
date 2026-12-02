@@ -297,7 +297,14 @@ def test_reader_reference_open_scrolls_to_the_exact_chapter_and_source_occurrenc
             assert page.url.endswith("#section=section-0")
             preview.get_by_role("button", name="打开原文").click()
             assert page.url.endswith("#section=section-9")
-            expect(page.get_by_role("heading", name="目标章节", exact=True)).to_be_in_viewport()
+            target_chapter = page.locator("#section-section-9")
+            expect(target_chapter).to_have_class("highlight")
+            # Once the chapter is highlighted, the reading pane must already show its heading.
+            assert target_chapter.evaluate("""node => {
+              const reading = document.querySelector(".doc-scroll").getBoundingClientRect();
+              const heading = node.querySelector("h2").getBoundingClientRect();
+              return heading.top >= reading.top && heading.bottom <= reading.bottom;
+            }""")
 
             page.get_by_role("button", name="文档引用").click()
             chooser.get_by_role("button", name="被引用").click()
