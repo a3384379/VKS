@@ -14,6 +14,47 @@ from tests.ui.test_frontend_browser import chromium_path
 materials = test_materials.materials
 
 
+def test_reference_management_retries_the_same_revision_after_a_transient_error(materials, tmp_path, monkeypatch):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    package = test_materials.stage(
+        service, owner, manager, pid, aid, "documents",
+        "# 重试手册\n\n[规则引用](#规则)\n\n## 规则\n\n重试后可读取。",
+        filename="retry.md",
+    )
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    [document] = InteractiveKnowledgeService(service).catalog(owner, pid, aid)["documents"]
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as playwright,
+        playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
+    ):
+        page = browser.new_page()
+        attempts = []
+
+        def load_document(route):
+            attempts.append(route.request.url)
+            if len(attempts) == 1:
+                route.fulfill(status=503, json={"error": {"message": "暂时无法读取原文"}})
+            else:
+                route.continue_()
+
+        page.route(f"**/interactive/documents/{document['revision_id']}?*", load_document)
+        page.goto(f"{url}/#project={pid}&analysis={aid}&view=links&reference_tab=documents")
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        panel = page.locator(".reference-management")
+        alert = panel.get_by_role("alert")
+        expect(alert).to_contain_text("暂时无法读取原文")
+        selected = panel.get_by_label("文档", exact=True)
+        expect(selected).to_have_value(document["id"])
+        alert.get_by_role("button", name="重试读取", exact=True).click()
+        expect(alert).to_have_count(0)
+        expect(panel).to_contain_text("规则引用")
+        expect(selected).to_have_value(document["id"])
+        assert len(attempts) == 2 and attempts[0] == attempts[1]
+
+
 def test_studio_reference_preview_incoming_repair_and_frozen_navigation(materials, tmp_path, monkeypatch):
     web, service, owner, manager, projects = materials
     pid, aid = projects[0]

@@ -118,6 +118,109 @@ async def test_readonly_reference_tools_and_one_hop_budget(paired, transport):
             assert private["retrieval"]["reference_result_count"] == 0
 
 
+def test_dense_direct_interlinks_do_not_crowd_out_new_reference_results(materials, monkeypatch):
+    from vks_api import document_references
+    from vks_api.project_tools import ProjectTools
+
+    from packages.analyzers.document_references import declarations_for_links, extract
+    from tests.documents.test_reference_core import documents, install, reference_query, write_doc
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    workspace = service, owner, pid, aid, manager
+    seed_count = 14
+    files = {}
+    for i in range(seed_count):
+        links = " ".join(f"[{j}](seed-{j}.md#Seed-{j})" for j in range(seed_count) if i != j)
+        files[f"seed-{i}.md"] = f"# Seed-{i}\n\nneedlecliquex\n\n{links}\n"
+        files[f"target-{i}.md"] = f"# Target-{i}\n\nEvidence for rule {i}.\n"
+    install(workspace, files)
+    seeds = documents(workspace)
+    writer = ProjectTools(service)
+    for i in range(seed_count):
+        source = seeds[f"Seed-{i}"]
+        internal = reference_query(workspace, source, direction="outgoing")["items"]
+        assert len(internal) == seed_count - 1
+        dense_prefix = sorted(item["reference_id"] for item in internal)[8]
+        keys = internal[0]
+        path = f"seed-{i}.md"
+        # Stable IDs determine traversal order. Nine earlier internal paths
+        # per seed saturate the old shared cap before any distinct target.
+        for nonce in range(10_000):
+            content = files[path] + f"\n[Rule {nonce}](target-{i}.md#Target-{i})\n"
+            links, _ = extract(content, path)
+            declarations = declarations_for_links(
+                links, keys["source_document_key"], lambda _line: keys["source_section_key"],
+            )
+            added = next(item for item in declarations if item["href"].startswith("target-"))
+            if added["id"] > dense_prefix:
+                break
+        else:
+            pytest.fail("Could not order the new target after the dense interlink prefix")
+        writer.save_document(owner, pid, write_doc(workspace, source, content), f"dense-append-{i}")
+
+    release = manager.checkpoint(owner, pid, aid, "Dense references", str(uuid4()))
+    reader = service.create_token(owner, pid, {"name": "dense reader", "scopes": ["knowledge:read"]})["token"]
+    editor = service.create_token(
+        owner, pid, {"name": "dense editor", "scopes": ["knowledge:read", "knowledge:edit"]}
+    )["token"]
+    path = f"/api/v1/projects/{pid}/search"
+    form = {"query": "needlecliquex", "retrieval_mode": "keyword", "kinds": ["section"], "limit": 20}
+    check = web.post(
+        f"/api/v4/projects/{pid}/document-references/check",
+        headers={"Authorization": "Bearer " + reader},
+        json={"release_id": release["id"]},
+    )
+    assert check.status_code == 200, check.text
+    summary = check.json()["data"]["summary"]
+    assert summary["checked_reference_count"] == seed_count ** 2
+    assert summary["unresolved_reference_count"] == summary["excluded_reference_count"] == 0
+
+    def search(**options):
+        token = editor if "analysis_set_id" in options else reader
+        response = web.post(path, headers={"Authorization": "Bearer " + token}, json=form | options)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    for scope in ({"release_id": release["id"]}, {"analysis_set_id": aid}):
+        direct = search(**scope)
+        expected = {hit["entity"]["entity_revision_id"] for hit in direct["data"]}
+        assert len(expected) == seed_count
+        assert all(hit["match_kind"] != "reference" for hit in direct["data"])
+
+        expanded = search(**scope, include_references=True)
+        original = [hit for hit in expanded["data"] if hit["match_kind"] != "reference"]
+        additions = [hit for hit in expanded["data"] if hit["match_kind"] == "reference"]
+        assert {hit["entity"]["entity_revision_id"] for hit in original} == expected
+        assert len(additions) == expanded["retrieval"]["reference_result_count"] == 6
+        assert len(expanded["data"]) == 20 and not expanded["retrieval"]["truncated"]
+        assert expanded["retrieval"]["reference_index_state"] == "ready"
+        assert len({hit["entity"]["entity_revision_id"] for hit in additions}) == 6
+        assert all(hit["reference_path"]["depth"] == 1 for hit in additions)
+        assert any(hit.get("reference_paths") for hit in original)
+        assert all(len(hit.get("reference_paths", [])) <= 6 for hit in expanded["data"])
+
+    visible_endpoints = document_references._visible_endpoints
+    verified_sources = []
+
+    def observe_permissions(service, session, actor, project, rows, *args, **kwargs):
+        rows = list(rows)
+        assert kwargs["load_body"] is False
+        verified_sources.append([row["source"]["section_revision_id"] for row in rows])
+        return visible_endpoints(service, session, actor, project, rows, *args, **kwargs)
+
+    monkeypatch.setattr(document_references, "_visible_endpoints", observe_permissions)
+    monkeypatch.setattr(document_references, "RELATED_SCAN_LIMIT", 4)
+    for scope in ({"release_id": release["id"]}, {"analysis_set_id": aid}):
+        bounded = search(**scope, include_references=True)
+        assert bounded["retrieval"]["truncated"]
+        assert bounded["retrieval"]["reference_index_state"] == "ready"
+        assert bounded["retrieval"]["reference_result_count"] == 0
+        assert len(bounded["data"]) == seed_count
+    assert len(verified_sources) == 2
+    assert all(len(sources) == len(set(sources)) == 4 for sources in verified_sources)
+
+
 def test_http_repair_requires_exact_identity_and_idempotently_preserves_markdown(paired):
     web, service, owner, _, pid, aid = paired
     docs, version = by_name(service, owner, pid, aid)

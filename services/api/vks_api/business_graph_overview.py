@@ -83,14 +83,7 @@ def targets_for_scene(title, graph_key, scene):
 
 def project_gaps(projection, resolve_impact=None):
     graph = projection.graph
-    sources = defaultdict(dict)
-    for gap in graph.gaps:
-        if projection.supported(gap):
-            for key in gap.evidence_keys:
-                source = projection.evidence[key]
-                sources[gap_identity(gap)].setdefault(
-                    (source.document_revision_id, source.section_revision_id), source,
-                )
+    sources = projection.gap_evidence()
     gaps = {}
     locations = defaultdict(set)
     for scenario in projection.scenarios():
@@ -105,7 +98,7 @@ def project_gaps(projection, resolve_impact=None):
                 gaps[identity] = GraphGapOverviewItem(
                     **gap.model_dump(),
                     target_kind=kind, target_label=label, locations=[],
-                    evidence=list(sources[identity].values()),
+                    evidence=sources[gap.key],
                 )
             gaps[identity].locations.append(GraphGapLocation(
                 scenario_key=scene.key, scenario_label=scene.label, **position,
@@ -264,7 +257,9 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             projection = linked[1] if linked else None
             gaps = project_gaps(projection, partial(visible_impact, saved.id)) if projection else []
             if include_supplement_status and gaps:
-                targets.append(GraphSupplementTarget(saved, plan.key, projection.graph.menu.page_ref, gaps))
+                targets.append(GraphSupplementTarget(
+                    saved, plan.key, projection.graph.menu.page_ref, gaps, {gap.key: gap.evidence for gap in gaps},
+                ))
             modules.append(GraphGapOverviewModule(
                 graph_key=plan.key, module_label=plan.menu.label,
                 menu=GraphMenu.model_validate(plan.menu.model_dump(exclude={"kind"})),

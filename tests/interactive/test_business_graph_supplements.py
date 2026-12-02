@@ -2,6 +2,7 @@
 
 import json
 from copy import deepcopy
+from types import SimpleNamespace
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -12,7 +13,7 @@ from vks_api.materials import MaterialService, MaterialTrash
 from vks_api.models import Artifact, Revision
 
 from tests.interactive import test_business_graphs, test_materials
-from tests.interactive.test_business_graph_authoring import writer
+from tests.interactive.test_business_graph_authoring import authoring, save, writer
 
 materials = test_business_graphs.materials
 pilot = test_business_graphs.pilot
@@ -292,6 +293,101 @@ def test_effective_status_updates_in_scenario_and_overview_with_reader_permissio
     assert assessment.save_coverage(owner, pid, [work], {work.key: {
         "sufficient": True, "reason": "旧材料", "quote": answer,
     }}) == 0
+
+
+def test_coverage_reopens_only_when_the_assessed_gap_inputs_change(pilot, monkeypatch):
+    graph, pending = current_gap(pilot, "Visible question")
+    release_id = graph["release_id"]
+    pid = pilot["raw"]["project_id"]
+    owner = pilot["owner"]
+    answer = "审批通过后回写同一笔原实收单。"
+    source = supplement_release(pilot, {
+        "answer.md": manifest("example", release_id, graph["release_no"], graph["menu"]["page_ref"])
+        + gap(pending["key"], "待验证").replace("人工记录，保留待验证。", answer),
+    })
+    headers = writer(pilot)
+    response = pilot["web"].post(pilot["prefix"] + "/supplements", headers=headers, json={
+        "source_release_id": source["id"], "filenames": ["answer.md"],
+    })
+    assert response.is_success, response.text
+
+    assessment = GraphSupplements(BusinessGraphService(pilot["service"]))
+    work_scope = {"release_id": release_id, "graph_key": "example"}
+    [original] = assessment.coverage_work(owner, pid, **work_scope)
+
+    def decision(item):
+        return {item.key: {"sufficient": True, "reason": "已说明回写条件", "quote": answer}}
+
+    def statuses():
+        _, summary = current_gap(pilot, pending["question"])
+        scenario = test_business_graphs.project_get(pilot, "example/scenarios/normal").json()["data"]
+        detail = next(row for row in scenario["gaps"] if row["key"] == pending["key"])
+        [link] = test_business_graphs.project_get(pilot, "example/supplements").json()["data"]["links"]
+        assert summary["key"] == detail["key"] == link["gap_key"] == pending["key"]
+        return (summary["status"], detail["status"], link["status"])
+
+    assert assessment.save_coverage(owner, pid, [original], decision(original)) == 1
+    assert statuses() == ("已核实",) * 3
+
+    anchor_id = str(original.ref.section_revision_id)
+    [answer_id] = [
+        sid for (sid, _), excerpt in zip(original.inputs, original.excerpts, strict=True) if answer in excerpt
+    ]
+    assert answer_id != anchor_id
+    chapters = [
+        {"document_revision_id": str(original.ref.document_revision_id), "revision_id": sid}
+        for sid in dict.fromkeys((anchor_id, *(sid for sid, _ in original.inputs)))
+    ]
+    with assessment.graphs.reading.db() as session:
+        _, menu, _ = assessment._graph(session, owner, pid, release_id, "example")
+        target = SimpleNamespace(menu=menu)
+        all_inputs = assessment.generation_sections(session, owner, pid, "example", target, chapters)
+        restricted_inputs = assessment.generation_sections(
+            session, owner, pid, "example", target, [row for row in chapters if row["revision_id"] != answer_id],
+        )
+    assert all_inputs[anchor_id]["status"] == "已核实"
+    assert answer_id not in restricted_inputs
+    assert restricted_inputs[anchor_id]["status"] == "待验证"
+
+    context = authoring(pilot, headers, release_id)
+    draft = deepcopy(context["graph"])
+    draft["scenarios"][0]["label"] = "Renamed without changing gap evidence"
+    renamed = save(pilot, headers, context, draft)
+    assert renamed.is_success, renamed.text
+    current = renamed.json()["data"]
+    assert current["graph_version"] != context["graph_version"]
+    assert assessment.coverage_work(owner, pid, **work_scope) == []
+    assert statuses() == ("已核实",) * 3
+
+    changed = deepcopy(current["graph"])
+    [key] = next(row for row in changed["gaps"] if row["question"] == pending["question"])["evidence_keys"]
+    next(row for row in changed["evidence"] if row["key"] == key)["claim"] = "Changed supporting evidence"
+    modified = save(pilot, headers, current, changed)
+    assert modified.is_success, modified.text
+    assert statuses() == ("待验证",) * 3
+    [replacement] = assessment.coverage_work(owner, pid, **work_scope)
+    assert replacement.key != original.key and replacement.ref == original.ref
+    assert replacement.inputs == original.inputs and replacement.excerpts == original.excerpts
+    assert not assessment.preflight_coverage(owner, pid, [original])
+    assert assessment.save_coverage(owner, pid, [original], decision(original)) == 0
+    assert assessment.preflight_coverage(owner, pid, [replacement])
+    assert assessment.save_coverage(owner, pid, [replacement], decision(replacement)) == 1
+    assert statuses() == ("已核实",) * 3
+    assert assessment.coverage_work(owner, pid, **work_scope) == []
+
+    may_send = assessment._may_send
+
+    def sending_policy(s, project_id, revision, allow_source):
+        return may_send(s, project_id, revision, allow_source) and (
+            revision.name != "现场待核对" or allow_source
+        )
+
+    monkeypatch.setattr(assessment, "_may_send", sending_policy)
+    [restricted] = assessment.coverage_work(owner, pid, **work_scope)
+    assert restricted.key != replacement.key and len(restricted.inputs) == len(replacement.inputs) - 1
+    assert assessment.save_coverage(owner, pid, [restricted], decision(restricted)) == 1
+    assert assessment.coverage_work(owner, pid, **work_scope) == []
+    assert assessment.coverage_work(owner, pid, **work_scope, allow_source=True) == [replacement]
 
 
 def test_ai_reports_missing_information_and_omits_confidential_material(pilot):
