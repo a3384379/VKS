@@ -15,7 +15,7 @@ from .documents import DocumentService
 from .knowledge_assessments import (
     EVALUATOR_VERSION,
     graph_question,
-    latest_assessment,
+    latest_assessments,
     model_fingerprint,
     require_current_assessment,
     save_assessment,
@@ -257,7 +257,7 @@ class MaintenanceExecutor:
         subject = (release_id, graph_key, gap.key)
         try:
             with self.reader.db() as s:
-                current = latest_assessment(self.service, s, actor, pid, *subject)
+                current = latest_assessments(self.service, s, actor, pid, [subject]).get(subject)
             if (
                 current
                 and current["validity"] == "current"
@@ -522,23 +522,23 @@ class MaintenanceExecutor:
         )
 
     def _complete(self, *, state, code=None):
-        if code:
-            self._record_step(
-                _step(
-                    "maintenance", state if state in {"conflict", "waiting_input", "failed"} else "skipped", code=code
-                )
-            )
-
         def finish(s, job, run, actor, config, checkpoint):
+            if code:
+                step_state = state if state in {"conflict", "waiting_input", "failed"} else "skipped"
+                checkpoint["steps"] = [*checkpoint.get("steps", []), _step("maintenance", step_state, code=code)]
             checkpoint["state"] = state
-            return {
-                "result_refs": [{"kind": "maintenance_run", "id": run.id}],
-                "issues": [{"code": code or "VKS_MAINTENANCE_INCOMPLETE"}]
-                if state in {"conflict", "waiting_input", "failed"}
-                else [],
-            }
+            return self._completion_result(run, checkpoint)
 
         return self._change(finish)
+
+    @staticmethod
+    def _completion_result(run, checkpoint):
+        issues = []
+        if checkpoint["state"] in {"conflict", "waiting_input", "failed"}:
+            steps = checkpoint.get("steps", [])
+            code = steps[-1].get("code") if steps and steps[-1]["action"] == "maintenance" else None
+            issues.append({"code": code or "VKS_MAINTENANCE_INCOMPLETE"})
+        return {"result_refs": [{"kind": "maintenance_run", "id": run.id}], "issues": issues}
 
     def _apply(self, plan, actor, pid, config, origin, *, aid, selection_hash, view):
         service = self.service
@@ -578,6 +578,8 @@ class MaintenanceExecutor:
         applied = [rid for receipt in result["receipts"] for rid in receipt["new_revision_ids"]]
 
         def record(s, job, run, principal, policy, checkpoint):
+            if "current_selection_version" in checkpoint:
+                return
             checkpoint["new_revision_ids"] = applied
             checkpoint["current_selection_version"] = result["current_selection_version"]
             checkpoint["steps"] = [*checkpoint.get("steps", []), _step("apply_changes")]
@@ -589,6 +591,8 @@ class MaintenanceExecutor:
             from .materials import MaterialService
 
             def snapshot(s, job, run, principal, policy, checkpoint):
+                if checkpoint.get("release_id"):
+                    return
                 release = MaterialService(service).checkpoint(
                     principal,
                     pid,
@@ -615,6 +619,8 @@ class MaintenanceExecutor:
                 event = s.get(KnowledgeOriginEvent, row.event_id)
                 if event is None or not _event_access(self.service, s, actor, pid, event):
                     raise _missing()
+                if checkpoint.get("state"):
+                    return self._completion_result(row, checkpoint)
                 matches = event_matches_subject(config, event)
             if not matches:
                 return self._complete(state="skipped", code="EVENT_OUTSIDE_RULE_SCOPE")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import islice
 from types import SimpleNamespace
 
 from sqlalchemy import select
@@ -9,7 +10,7 @@ from sqlalchemy import select
 from .business_graph_overview import gap_overview
 from .business_graphs import BusinessGraphService
 from .inference_pipeline import READ_SESSION
-from .knowledge_assessments import latest_assessment
+from .knowledge_assessments import latest_assessments
 from .knowledge_maintenance_contracts import MaintenanceRuleFields
 from .knowledge_maintenance_models import KnowledgeMaintenanceRule, KnowledgeMaintenanceRun
 from .models import Analysis, Job, KnowledgeOriginEvent, Revision, now, uid
@@ -40,7 +41,7 @@ def _rule_output(rule):
     return dict(rule.definition_json, rule_id=rule.id, row_version=rule.row_version, updated_at=rule.updated_at)
 
 
-def list_rules(service, actor, pid):
+def list_rules(service, actor, pid, *, offset=0, limit=100):
     with ReadingService(service).db() as s:
         service.require(s, actor, pid, "knowledge:edit")
         return [
@@ -52,7 +53,7 @@ def list_rules(service, actor, pid):
                     KnowledgeMaintenanceRule.owner_id == actor.id,
                 )
                 .order_by(KnowledgeMaintenanceRule.updated_at.desc(), KnowledgeMaintenanceRule.id)
-                .limit(100)
+                .offset(offset).limit(limit)
             )
         ]
 
@@ -425,7 +426,7 @@ def list_runs(service, actor, pid, *, before=None, limit=20):
         }
 
 
-def list_issues(service, s, actor, pid, analysis_set_id, *, release_id=None, graph_key=None, gap_key=None, limit=30):
+def list_issues(service, s, actor, pid, analysis_set_id, *, release_id=None, graph_key=None, gap_key=None, offset=0, limit=30):
     token = READ_SESSION.set((service, s))
     try:
         overview = gap_overview(
@@ -438,20 +439,26 @@ def list_issues(service, s, actor, pid, analysis_set_id, *, release_id=None, gra
         )
     finally:
         READ_SESSION.reset(token)
-    return [
+    visible = (
         (str(module.release_id), module.graph_key, gap)
         for module in overview.modules
         if module.release_id and (not graph_key or module.graph_key == graph_key)
         for gap in module.gaps
         if not gap_key or gap.key == gap_key
-    ][:limit]
+    )
+    return list(islice(visible, offset, offset + limit))
 
 
-def issues(service, actor, pid, form):
+def issues(service, actor, pid, form, *, offset=0, limit=30):
     from .knowledge_workbench_scope import resolve_scope
 
     with ReadingService(service).db() as s:
         _, _, scope = resolve_scope(service, s, actor, pid, form)
+        listed = list_issues(
+            service, s, actor, pid, scope.get("analysis_set_id"), release_id=scope.get("release_id"),
+            offset=offset, limit=limit,
+        )
+        assessments = latest_assessments(service, s, actor, pid, ((rid, key, gap.key) for rid, key, gap in listed))
         return [
             {
                 "graph_release_id": release,
@@ -459,14 +466,7 @@ def issues(service, actor, pid, form):
                 "gap_key": gap.key,
                 "question": gap.question,
                 "missing_evidence": gap.missing_evidence,
-                "assessment": latest_assessment(service, s, actor, pid, release, key, gap.key),
+                "assessment": assessments.get((release, key, gap.key)),
             }
-            for release, key, gap in list_issues(
-                service,
-                s,
-                actor,
-                pid,
-                scope.get("analysis_set_id"),
-                release_id=scope.get("release_id"),
-            )
+            for release, key, gap in listed
         ]

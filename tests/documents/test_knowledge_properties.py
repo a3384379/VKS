@@ -424,3 +424,168 @@ def test_reference_based_view_cursor_is_bound_to_the_index_generation(materials)
         row.generation = sha("a refreshed index with identical projected rows")
     stale = _post(web, url, header, {**request, "cursor": page["next_cursor"]})
     assert stale.status_code == 409 and stale.json()["error"]["code"] == "VKS_CURSOR_STALE"
+
+
+@pytest.mark.parametrize("transfer", ["refresh", "bundle", "configured_bundle"])
+def test_source_enum_ids_survive_renamed_reused_and_retired_labels(materials, tmp_path, transfer, monkeypatch):
+    from vks_api import knowledge_properties
+    from vks_api.exports import reimport_bundle, visible_release
+    from vks_api.knowledge_properties import (
+        PropertySchemaWrite,
+        effective_properties,
+        freeze_property_schema,
+        read_property_schema,
+        save_property_schema,
+    )
+    from vks_api.materials import MaterialService
+    from vks_api.service import Service
+
+    from packages.analyzers.vks_ingest import parse_bundle
+
+    web, service, owner, pid, aid, header, work = _fixture(materials)
+    prefix = f"/api/v4/projects/{pid}/knowledge"
+    schema = _data(web.get(prefix + "/schema", headers=header, params={"analysis_set_id": aid}))
+    fields = [
+        {"property_id": name, "key": name, "label": name, "type": kind,
+         "options": [{"option_id": "original", "label": "原标签"}, {"option_id": "unused", "label": "其他"}]}
+        for name, kind in (("priority", "select"), ("teams", "multi_select"), ("historical", "select"))
+    ]
+    initial = _data(web.put(prefix + "/schema", headers={**header, "Idempotency-Key": "configure"}, json={
+        "expected_schema_version": 1, "properties": [*schema["properties"], *fields],
+    }))
+    body = "---\npriority: 原标签\nteams: [原标签, 其他]\nhistorical: 原标签\n---\n# Rules\n\nOriginal."
+    parse_enum = knowledge_properties._imported_enum
+    # Generate a genuine immutable old-shape revision without optional token bindings.
+    with monkeypatch.context() as legacy:
+        legacy.setattr(knowledge_properties, "_imported_enum", lambda *args: {"value": parse_enum(*args)["value"]})
+        package = install(work, {"rules.md": body})
+    first = service.save_snapshot(owner, pid, {"analysis_set_id": aid}, "initial-snapshot")
+    cloned = KnowledgeService(service).clone(owner, pid, aid, "Enum edits", "enum-draft")["id"]
+    new_fields = [
+        {**field, "label": "新版 " + field["label"], "retired": field["key"] == "historical", "options": [
+            {"option_id": "original", "label": "新标签", "retired": True},
+            {"option_id": "unused", "label": "原标签"}, {"option_id": "new", "label": "新选项"},
+        ]} for field in fields
+    ]
+    new_builtin = [{**field, "label": "新模块名称"} if field["key"] == "module" else field for field in schema["properties"]]
+    _data(web.put(prefix + "/schema", headers={**header, "Idempotency-Key": "rename"}, json={
+        "expected_schema_version": initial["schema_version"], "properties": [*new_builtin, *new_fields],
+    }))
+
+    def values(revision, schema):
+        facts = effective_properties(revision, schema)
+        return {key: (facts[key]["value"], facts[key]["origin"]) for key in ("priority", "teams", "historical")}
+
+    expected = {"priority": ("original", "source"), "teams": (["original", "unused"], "source"),
+                "historical": ("original", "source")}
+    revision_id = documents(work, cloned)["Rules"]["revision_id"]
+    with service.db() as s:
+        historical = read_property_schema(service, s, pid, s.get(Release, first["id"]))
+        assert historical["properties"][-1]["label"] == "historical"
+        assert values(s.get(Revision, revision_id), historical) == expected
+        assert values(s.get(Revision, revision_id), freeze_property_schema(s, pid)) == expected
+    if transfer == "refresh":
+        content = body.replace("原标签, 其他", "原标签, 其他, 新选项").replace("Original.", "Updated body.")
+        expected["teams"] = (["original", "unused", "new"], "source")
+        install(work, {"rules.md": content, "fresh.md": "---\npriority: 原标签\nhistorical: 原标签\n---\n# Fresh"},
+                aid=cloned, package_id=package["package_id"])
+        with service.db() as s:
+            fresh = s.get(Revision, documents(work, cloned)["Fresh"]["revision_id"])
+            new_values = effective_properties(fresh, freeze_property_schema(s, pid))
+            assert new_values["priority"]["value"] == "unused" and "historical" not in new_values
+        updated = documents(work, cloned)["Rules"]
+        for field in ("priority", "historical"):
+            denied = _patch(web, service, pid, cloned, header, updated, [
+                {"property_id": field, "op": "set", "value": "original"},
+            ])
+            assert denied.status_code == 422
+        new_id = updated["revision_id"]
+        reading, project_id = service, pid
+    else:
+        content = body
+        snapshot = service.save_snapshot(owner, pid, {"analysis_set_id": cloned}, "renamed-snapshot")
+        caps = {"allowed_source": False, "allowed_trace": False, "allowed_confidential": False}
+        with service.db() as s:
+            release = s.get(Release, snapshot["id"])
+            archive, *_ = reimport_bundle(service, s, owner, release, caps, *visible_release(s, release, caps))
+        parsed = parse_bundle(archive, "material-0")
+        reading = Service(tmp_path / "destination")
+        _, importer = reading.login(reading.bootstrap_token)
+        project_id = reading.create_project(importer, {"key": "material-0", "name": "Destination"}, "new")["id"]
+        if transfer == "configured_bundle":
+            configured = [{**field, "label": "目标库 " + field["key"]} for field in new_fields]
+            save_property_schema(reading, importer, project_id, PropertySchemaWrite.model_validate({
+                "expected_schema_version": 1, "properties": [*schema["properties"], *configured],
+            }), "local-names")
+        with reading.db() as s:
+            mounted = reading._commit_bundle(s, project_id, importer.id, parsed, actor=importer)
+        new_id = documents((reading, importer, project_id, mounted["analysis_set_id"], MaterialService(reading)))["Rules"]["revision_id"]
+    try:
+        with reading.db() as s:
+            revision = s.get(Revision, new_id)
+            assert revision.content == content
+            current = freeze_property_schema(s, project_id)
+            assert values(revision, current) == expected
+            assert current["properties"][0]["label"] == ("业务模块" if transfer == "configured_bundle" else "新模块名称")
+            if transfer == "configured_bundle":
+                assert current["properties"][-1]["label"] == "目标库 historical"
+    finally:
+        if reading is not service:
+            reading.engine.dispose()
+
+
+def test_legacy_sidecar_reconstructs_source_and_corrupt_frozen_source_rolls_back(materials, tmp_path, monkeypatch):
+    from vks_api import knowledge_property_bundle
+    from vks_api.exports import reimport_bundle, visible_release
+    from vks_api.knowledge_properties import effective_properties, freeze_property_schema
+    from vks_api.materials import MaterialService
+    from vks_api.service import DomainError, Service
+
+    from packages.analyzers.vks_ingest import parse_bundle
+
+    web, service, owner, pid, aid, header, work = _fixture(materials)
+    install(work, {"doc.md": "---\nmodule: 原文标记\n---\n# Original"})
+    document = documents(work)["Original"]
+    _data(_patch(web, service, pid, aid, header, document, [
+        {"property_id": "prop_tags", "op": "set", "value": ["人工标签"]},
+    ]))
+    snapshot = service.save_snapshot(owner, pid, {"analysis_set_id": aid}, "source")
+    project = Service(tmp_path / "other")
+    _, actor = project.login(project.bootstrap_token)
+    target = project.create_project(actor, {"key": "material-0", "name": "Target"}, "new")["id"]
+    caps = {"allowed_source": False, "allowed_trace": False, "allowed_confidential": False}
+    original_projection = knowledge_property_bundle.portable_properties
+
+    def archive(*, legacy):
+        def alternative(*args):
+            value = original_projection(*args)
+            for doc in value["documents"]:
+                if legacy:
+                    doc.pop("imported")
+                else:
+                    # Copy to keep the immutable source revision unchanged.
+                    doc["imported"] = {**doc["imported"], "document": {"prop_module": {"value": "错误值"}}}
+            return value
+
+        with monkeypatch.context() as patch, service.db() as s:
+            patch.setattr(knowledge_property_bundle, "portable_properties", alternative)
+            release = s.get(Release, snapshot["id"])
+            payload, *_ = reimport_bundle(service, s, owner, release, caps, *visible_release(s, release, caps))
+        return parse_bundle(payload, "material-0")
+
+    try:
+        corrupt = archive(legacy=False)
+        for _ in range(2):
+            with pytest.raises(DomainError) as error, project.db() as s:
+                project._commit_bundle(s, target, actor.id, corrupt, actor=actor)
+            assert error.value.code == "VKS_INVALID_INPUT"
+        legacy = archive(legacy=True)
+        with project.db() as s:
+            mounted = project._commit_bundle(s, target, actor.id, legacy, actor=actor)
+        restored = documents((project, actor, target, mounted["analysis_set_id"], MaterialService(project)))["Original"]
+        with project.db() as s:
+            props = effective_properties(s.get(Revision, restored["revision_id"]), freeze_property_schema(s, target))
+            assert props["prop_module"] == {"value": "原文标记", "origin": "source", "inherited": False}
+            assert props["prop_tags"] == {"value": ["人工标签"], "origin": "document", "inherited": False}
+    finally:
+        project.engine.dispose()

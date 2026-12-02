@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { CheckCheck, FileDiff, FilePenLine, FileText, Plus, Search } from "lucide-react";
 import { ApiError, api, mutation } from "../../web/src/api";
 import { referencePosition, referenceQuery, type DocumentReference } from "./referenceModel";
 import "./document-change-sets.css";
@@ -59,6 +60,7 @@ type Acknowledgement = { source: string; reference: string; assessment: string; 
 const uuidPattern = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 type Props = {
+  variant?: "dialog" | "workspace";
   project: string;
   analysis: string;
   selectionVersion: number;
@@ -77,6 +79,9 @@ const labels: Record<Status, string> = {
 const planStates: Record<Result["state"], string> = {
   ...labels, prepared: "待提交", applying: "提交中", partially_applied: "部分已提交",
 };
+const changeStages = [
+  { icon: FilePenLine, label: "编辑文档" }, { icon: FileDiff, label: "预览计划" }, { icon: CheckCheck, label: "提交结果" },
+];
 
 function request(method: string, body: unknown, key: string, signal: AbortSignal): RequestInit {
   return { ...mutation(method, body), headers: { "Idempotency-Key": key }, signal };
@@ -116,7 +121,8 @@ function retainedLines(before: string, after: string) {
   return [range(left, leftEnd), range(right, rightEnd)];
 }
 
-function ChangesPanel({ project, analysis, selectionVersion, documents, initialChangeSetId, onApplied }: Props) {
+function ChangesPanel({ project, analysis, selectionVersion, documents, initialChangeSetId, onApplied, variant }: Props) {
+  const workspace = variant === "workspace";
   const [edits, setEdits] = useState<Edit[]>([]);
   const [documentId, setDocumentId] = useState("");
   const [query, setQuery] = useState("");
@@ -135,6 +141,7 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
   const [preparedSets, setPreparedSets] = useState<string[]>([]);
   const [plan, setPlan] = useState<Plan | null>(null);
   const summary = useRef<HTMLParagraphElement>(null);
+  const focusedPlan = useRef("");
   const [page, setPage] = useState<Plan | null>(null);
   const [index, setIndex] = useState(0);
   const [fullText, setFullText] = useState(false);
@@ -154,7 +161,7 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
     const filter = query.trim().toLocaleLowerCase();
     return documents.filter((doc) => !added.has(doc.id) && (!filter || (
       `${doc.name} ${doc.path || ""}`.toLocaleLowerCase().includes(filter)
-    ))).slice(0, 100);
+    )));
   }, [added, documents, query]);
   const edit = edits.find((row) => row.document.id === documentId);
   const changed = edits.filter((row) => (
@@ -175,10 +182,13 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
 
   useLayoutEffect(() => {
     const dialog = summary.current?.closest("dialog");
-    if (dialog?.open && (document.activeElement === document.body || document.activeElement === dialog)) {
+    const state = plan ? `${plan.change_set_id}:${plan.state}` : "";
+    if ((workspace && state && state !== focusedPlan.current)
+      || (dialog?.open && (document.activeElement === document.body || document.activeElement === dialog))) {
       summary.current?.focus();
     }
-  }, [plan?.change_set_id, plan?.state]);
+    focusedPlan.current = state;
+  }, [workspace, plan?.change_set_id, plan?.state]);
 
   useEffect(() => () => {
     active.current?.abort();
@@ -216,8 +226,8 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
     return api<DocumentHead>(`/api/v1/documents/${doc.id}/revisions/${doc.revision_id}`, { signal });
   }
 
-  function add() {
-    const doc = available.find((item) => item.id === pickId) ?? available[0];
+  function add(chosen?: DocumentChoice) {
+    const doc = chosen ?? available.find((item) => item.id === pickId) ?? available[0];
     if (!doc || edits.length >= (model ? 20 : 200)) return;
     void perform("正在读取正文", async (signal) => {
       const head = await readHead(doc, signal);
@@ -536,8 +546,16 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
   const documentLimit = model ? 20 : 200;
   const canApply = plan && (plan.state === "prepared" || plan.state === "applying");
   const hadChanges = plan?.receipts.some((row) => row.status === "applied");
+  const step = !plan ? 0 : canApply ? 1 : 2;
   return (
     <div className="document-change-sets">
+      {workspace && <header className="document-change-heading">
+        <h1>批量编辑</h1>
+        <ol aria-label="批量编辑进度">
+          {changeStages.map(({ icon: Icon, label }, index) => <li key={label}
+            aria-current={step === index ? "step" : undefined}><Icon size={15} aria-hidden="true" />{label}</li>)}
+        </ol>
+      </header>}
       <p className="document-change-base" ref={summary} tabIndex={-1} role="status">
         {plan?.reverts_change_set_id ? "恢复计划" : plan ? "变更计划" : "编辑草稿"}
         {" · "}选择版本 {plan?.base_selection_version ?? draftVersion}
@@ -552,15 +570,36 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
       {!plan ? (
         <div className="document-change-layout">
           <aside aria-label="批次中的文档">
-            <label>筛选文档<input type="search" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
-            <label>选择文档<select value={available.some((item) => item.id === pickId) ? pickId : available[0]?.id || ""}
+            {workspace && <h2>可选文档 <small>{available.length}</small></h2>}
+            <label className={workspace ? "document-change-filter" : undefined}>
+              {workspace ? <Search size={16} aria-hidden="true" /> : "筛选文档"}
+              <input type="search" aria-label="筛选文档" placeholder={workspace ? "搜索标题或路径" : undefined}
+                value={query} onChange={(event) => setQuery(event.target.value)} />
+            </label>
+            {workspace ? <>
+              {available.length ? <ul className="document-change-picker" aria-label="可选文档">
+                {available.slice(0, 100).map((doc) => <li key={doc.id}>
+                  <button type="button" aria-label={`加入批次：${doc.name}`}
+                    disabled={!!busy || edits.length >= documentLimit} onClick={() => add(doc)}>
+                    <FileText size={18} aria-hidden="true" />
+                    <span><strong>{doc.name}</strong>{doc.path && <small>{doc.path}</small>}</span>
+                    <Plus size={16} aria-hidden="true" />
+                  </button>
+                </li>)}
+              </ul> : <p className="document-change-hint">
+                {query.trim() ? "没有匹配的文档。" : documents.length ? "可选文档已全部加入批次。" : "当前草稿还没有文档。"}
+              </p>}
+              {available.length > 100 && <p className="document-change-hint">当前显示前 100 份，可搜索其余文档。</p>}
+              <h2 className="document-change-selection-title">本批次 <small>{edits.length} / {documentLimit}</small></h2>
+            </> : <><label>选择文档<select value={available.some((item) => item.id === pickId) ? pickId : available[0]?.id || ""}
               onChange={(event) => setPickId(event.target.value)}>
-              {available.length ? available.map((doc) => <option key={doc.id} value={doc.id}>{doc.name}</option>) :
+              {available.length ? available.slice(0, 100).map((doc) => <option key={doc.id} value={doc.id}>{doc.name}</option>) :
                 <option value="">没有匹配文档</option>}
             </select></label>
-            <button type="button" disabled={!!busy || !available.length || edits.length >= documentLimit} onClick={add}>加入批次</button>
-            <p>{edits.length} / {documentLimit} 份文档</p>
-            <ul>
+            <button type="button" disabled={!!busy || !available.length || edits.length >= documentLimit} onClick={() => add()}>加入批次</button>
+            <p>{edits.length} / {documentLimit} 份文档</p></>}
+            {workspace && !edits.length && <p className="document-change-hint">尚未选择文档。</p>}
+            <ul className="document-change-selected">
               {edits.map((row) => <li key={row.document.id}>
                 <button type="button" aria-pressed={documentId === row.document.id}
                   onClick={() => setDocumentId(row.document.id)}>{row.document.name}</button>
@@ -568,6 +607,7 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
             </ul>
           </aside>
           <section aria-label="编辑批次正文">
+            {workspace && <h2>{edit ? edit.document.name : "编辑正文"}</h2>}
             <label>准备方式<select value={model ? "model" : "manual"} disabled={!!busy} onChange={(event) => {
               setModel(event.target.value === "model");
               prepareKey.current = "";
@@ -575,6 +615,9 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
               <option value="manual">手动编辑正文</option>
               <option value="model">依据证据包生成</option>
             </select></label>
+            {workspace && !edit && <div className="document-change-empty">
+              <FilePenLine size={25} aria-hidden="true" /><p>加入一份文档后即可编辑正文。</p>
+            </div>}
             {edit && <>
               {!model && <label>正文 · {edit.document.name}
                 <textarea value={edit.markdown} rows={12} disabled={!!busy} onChange={(event) => {
@@ -620,7 +663,9 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
               setEvidencePacks(event.target.value);
               prepareKey.current = "";
             }} /></label>}
+            <div className="document-change-preparation">
             <label>{model ? "修改目标" : "修改说明"}<input value={reason} maxLength={model ? 4000 : 600}
+              placeholder={workspace ? (model ? "说明需要依据证据完成的修改" : "说明这批文档为什么需要修改") : undefined}
               disabled={!!busy} onChange={(event) => {
               setReason(event.target.value);
               prepareKey.current = "";
@@ -632,6 +677,7 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
               <option value="dependency_groups">按依赖组提交</option>
               <option value="atomic">整批一次提交</option>
             </select></label>
+            </div>
             {!model && changed.length > 20 && <p>超过 20 份文档时，后台会按完整依赖组准备多个变更集。</p>}
             <button type="button" className="primary" disabled={!!busy || !(model ? edits.length : changed.length)
               || (model && edits.length > 20) || !reason.trim()}
@@ -639,7 +685,7 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
           </section>
         </div>
       ) : (
-        <>
+        <div className={workspace ? "document-change-plan" : undefined}>
           {preparedSets.length > 1 && <label>变更集<select value={plan.change_set_id} disabled={!!busy}
             onChange={(event) => selectPlan(event.target.value)}>
             {preparedSets.map((id, number) => <option key={id} value={id}>第 {number + 1} 个变更集</option>)}
@@ -718,7 +764,7 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
             {hadChanges && <button type="button" disabled={!!busy} onClick={revert}>生成恢复计划</button>}
             <button type="button" disabled={!!busy} onClick={reread}>重新读取并编辑</button>
           </div>
-        </>
+        </div>
       )}
     </div>
   );
@@ -730,6 +776,9 @@ export function DocumentChangeSets(props: Props) {
   useEffect(() => {
     if (open && !dialog.current?.open) dialog.current?.showModal();
   }, [open]);
+  if (props.variant === "workspace") return <section aria-label="批量编辑" className="document-change-workspace">
+    <ChangesPanel key={`${props.project}:${props.analysis}`} {...props} />
+  </section>;
   return <>
     <button type="button" onClick={() => setOpen(true)}>批量编辑</button>
     {open && <dialog ref={dialog} aria-labelledby="document-change-title" className="document-change-dialog"

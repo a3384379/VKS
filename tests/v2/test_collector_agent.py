@@ -397,12 +397,17 @@ def test_watch_restart_retains_draft_and_recovers_an_unchanged_directory(store, 
         committed = advance(3)
         aid = committed["analysis_set_id"]
         assert aid and committed["state"] == "succeeded"
+        finished_at = client.request("GET", "/api/v1/jobs/" + submitted["job_id"])["updated_at"]
+        assert committed["last_synced_at"] == finished_at
         watch.close()
         watch = DirectoryWatch(agent, profile, client, clock=lambda: clock[0])
         same = watch.scan_once(force=True)
         wrong_draft = {"project_id": profile.project_id, "analysis_set_id": str(uuid4())}
         assert local_directory_request(agent.directory, wrong_draft, profile.base_url)["profiles"] == []
         assert same["analysis_set_id"] == aid and same["job_id"] == submitted["job_id"]
+
+        [visible] = local_directory_request(agent.directory, {"project_id": profile.project_id, "analysis_set_id": aid}, profile.base_url)["profiles"]
+        assert visible["last_synced_at"] == same["last_synced_at"] == finished_at
 
         before = list(requests)
         away = root.with_name("temporarily-away")

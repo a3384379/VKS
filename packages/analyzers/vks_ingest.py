@@ -1142,6 +1142,6 @@ def parse_bundle(data: bytes, expected_project_key: str) -> ParsedBundle:
         from .property_bundle import attach_property_manifest
 
         property_manifest = sidecars["knowledgePropertiesManifest"]
-        attach_property_manifest(property_manifest, result.entities)
+        attach_property_manifest(property_manifest, result.entities, artifacts)
         result.knowledge_property_definitions = property_manifest["definitions"]
     return result

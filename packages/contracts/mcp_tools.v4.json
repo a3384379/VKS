@@ -9968,6 +9968,20 @@
             "maxLength": 128
           },
           "operation": {},
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "limit": {
+            "default": 100,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
           "name": {
             "maxLength": 160,
             "minLength": 1,
@@ -10037,6 +10051,20 @@
                 "const": "get",
                 "title": "Operation",
                 "type": "string"
+              },
+              "offset": {
+                "default": 0,
+                "maximum": 2147483647,
+                "minimum": 0,
+                "title": "Offset",
+                "type": "integer"
+              },
+              "limit": {
+                "default": 100,
+                "maximum": 100,
+                "minimum": 1,
+                "title": "Limit",
+                "type": "integer"
               }
             },
             "required": [
@@ -10194,7 +10222,21 @@
               "actions",
               "operation",
               "idempotency_key"
-            ]
+            ],
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "limit"
+                  ]
+                },
+                {
+                  "required": [
+                    "offset"
+                  ]
+                }
+              ]
+            }
           },
           {
             "properties": {
@@ -10239,6 +10281,11 @@
                 },
                 {
                   "required": [
+                    "limit"
+                  ]
+                },
+                {
+                  "required": [
                     "limits"
                   ]
                 },
@@ -10250,6 +10297,11 @@
                 {
                   "required": [
                     "name"
+                  ]
+                },
+                {
+                  "required": [
+                    "offset"
                   ]
                 },
                 {

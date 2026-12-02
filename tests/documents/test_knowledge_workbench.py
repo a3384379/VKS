@@ -218,6 +218,71 @@ def test_evidence_reports_only_actual_budget_truncation(materials):
         assert limited["items"][0]["quote"] == whole["items"][0]["quote"][:5]
 
 
+def test_many_long_matches_keep_exact_quotes_and_batch_page_reauthorization(materials):
+    from sqlalchemy import event
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    files = {
+        f"guide-{i}.md": f"# Guide {i}\n\n" + ("singleprobe " if i == 0 else "") +
+        f"wideprobe 🙂 row {i} " + "long original passage " * 90
+        for i in range(12)
+    }
+    install((service, owner, pid, aid, manager), files)
+    release = manager.checkpoint(owner, pid, aid, "Many passages", str(uuid4()))
+    token = service.create_token(owner, pid, {"name": "Reader", "scopes": ["knowledge:read"]})["token"]
+    auth = {"Authorization": f"Bearer {token}"}
+    path = f"/api/v4/projects/{pid}/knowledge/evidence-packs"
+
+    def collect(question):
+        response = web.post(path, headers=auth, json={
+            "release_id": release["id"], "question": question, "reference_depth": 0, "page_size": 1,
+        })
+        assert response.is_success, response.text
+        return response.json()["data"]["pack_id"]
+
+    statements = []
+
+    def count_sql(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    def read_first(pack_id):
+        statements.clear()
+        event.listen(service.engine, "before_cursor_execute", count_sql)
+        try:
+            response = web.get(f"{path}/{pack_id}", headers=auth)
+        finally:
+            event.remove(service.engine, "before_cursor_execute", count_sql)
+        assert response.is_success, response.text
+        return response.json()["data"], len(statements)
+
+    single_id, full_id = collect("singleprobe"), collect("wideprobe")
+    _, single_queries = read_first(single_id)
+    page, full_queries = read_first(full_id)
+    seen = {}
+    while True:
+        [item] = page["items"]
+        source = item["source"]
+        span = source["source_span"]
+        with service.db() as s:
+            revision = s.get(Revision, source["section_revision_id"])
+            assert item["quote"] == revision.content[span["start"]:span["end"]]
+            assert "wideprobe" in item["quote"]
+            assert revision.id not in seen
+            seen[revision.id] = revision.artifact_id
+        if not page["next_cursor"]:
+            break
+        page = web.get(f"{path}/{full_id}", params={"cursor": page["next_cursor"]}, headers=auth).json()["data"]
+    assert len(seen) == len(files)
+    assert full_queries <= single_queries + 3
+    # The first page must reauthorize even the last passage before revealing anything.
+    with service.db() as s:
+        s.get(Artifact, next(reversed(seen.values()))).sensitivity = "confidential"
+    denied = web.get(f"{path}/{full_id}", headers=auth)
+    assert denied.status_code == 404
+    assert all(rid not in denied.text for rid in seen)
+
+
 def test_multiroute_evidence_advances_within_the_encoded_byte_budget():
     from types import SimpleNamespace
 

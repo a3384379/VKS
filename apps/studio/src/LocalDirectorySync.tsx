@@ -1,6 +1,6 @@
-import { FolderSync } from "lucide-react";
+import { Download, Folder, FolderSync, Pause, Play, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
-import { api, mutation } from "../../web/src/api";
+import { api, date, mutation } from "../../web/src/api";
 import { errorMessage } from "./referenceModel";
 import "./LocalDirectorySync.css";
 
@@ -9,6 +9,7 @@ type ProfileState = {
   source_key: string;
   state: string;
   checked_at: string;
+  last_synced_at?: string | null;
   error_code?: string;
   job_id?: string;
   changes?: Partial<Record<"added" | "modified" | "removed" | "moved", number>>;
@@ -44,8 +45,63 @@ const errors: Record<string, string> = {
   VKS_SYNC_SCOPE_ANOMALY: "目录中的文件大量缺失，请在本机核对授权范围。",
 };
 
-export function LocalDirectorySync({ project, analysis }: { project: string; analysis: string }) {
-  const [open, setOpen] = useState(false);
+type SyncProps = { project: string; analysis: string; variant?: "compact" | "workspace" };
+
+function SyncTime({ value }: { value: string }) {
+  return <time dateTime={value} title={new Date(value).toLocaleString()}>{date(value)}</time>;
+}
+
+function LastSync({ profile, project }: { profile: ProfileState; project: string }) {
+  const [receiptTime, setReceiptTime] = useState<string>();
+  const { last_synced_at, job_id } = profile;
+  const activeJob = ["queued", "running", "retry_wait"].includes(profile.state);
+  useEffect(() => {
+    // Earlier collector releases expose the last job without its successful timestamp.
+    if (last_synced_at || !job_id || activeJob) return;
+    const abort = new AbortController();
+    void api<{ state: string; updated_at: string }>(
+      `/jobs/${encodeURIComponent(job_id)}?project_id=${encodeURIComponent(project)}`, { signal: abort.signal },
+    ).then(job => {
+      if (!abort.signal.aborted && job.state === "succeeded") setReceiptTime(job.updated_at);
+    }).catch(() => {});
+    return () => abort.abort();
+  }, [project, job_id, last_synced_at, activeJob]);
+  const stamp = last_synced_at || receiptTime;
+  if (stamp) return <SyncTime value={stamp} />;
+  return job_id ? "暂无成功回执" : "尚未同步";
+}
+
+function DirectorySetup({ project, analysis, online, adding = false }: {
+  project: string; analysis: string; online: boolean; adding?: boolean;
+}) {
+  return <div className="directory-setup">
+    <section className="directory-setup-guide" aria-label="配置目录监听">
+      <div className="directory-section-title"><span className="directory-folder-icon"><FolderSync size={20} /></span>
+        <div><h2>连接本机目录</h2><p>{!online ? "请在资料所在的电脑上启动 Studio 本机运行时。" : adding
+          ? "在采集器中点击「新建授权配置」可以添加另一个目录。" : "当前草稿还没有正在监听的目录。"}</p></div>
+      </div>
+      <ol>
+        <li><strong>打开本机采集器</strong><span>在存放资料的电脑上解压采集器，按包内 README 启动。</span></li>
+        <li><strong>选择项目与目录</strong><span>输入 VKS 站点和专用项目令牌，读取并选择当前项目。填入已有草稿 ID，再点「选择目录」。</span></li>
+        <li><strong>授权并开启监听</strong><span>勾选只读采集授权和「监听本机目录」，保持采集器窗口打开。</span></li>
+      </ol>
+      <a className="directory-download" href="/api/v2/collector-agent" download><Download size={16} />下载本机采集器</a>
+    </section>
+    <section className="directory-setup-context" aria-label="采集器连接信息"><h2>连接信息</h2>
+      <dl><div><dt>VKS 站点</dt><dd>{location.origin}</dd></div>
+        <div><dt>项目 ID</dt><dd>{project}</dd></div><div><dt>已有草稿 ID</dt><dd>{analysis}</dd></div></dl>
+    </section>
+  </div>;
+}
+
+export function LocalDirectorySync(props: SyncProps) {
+  return <DirectoryPanel key={`${props.project}:${props.analysis}`} {...props} />;
+}
+
+function DirectoryPanel({ project, analysis, variant = "compact" }: SyncProps) {
+  const workspace = variant === "workspace";
+  const [expanded, setExpanded] = useState(false);
+  const open = workspace || expanded;
   const [profiles, setProfiles] = useState<ProfileState[]>();
   const [online, setOnline] = useState<boolean>();
   const [busy, setBusy] = useState("");
@@ -129,26 +185,42 @@ export function LocalDirectorySync({ project, analysis }: { project: string; ana
     }
   }
   return (
-    <section className="local-directory-sync" aria-label="本机目录同步">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+    <section className={`local-directory-sync directory-${variant}`} aria-label="本机目录同步">
+      {workspace ? <header className="directory-page-heading"><div><h1>目录同步</h1>
+        <p>查看当前草稿的来源目录、同步记录和文件变化。</p></div>
+        <span className="directory-status" data-tone={online ? "green" : online === false ? "amber" : "neutral"} role="status">
+          {online === undefined ? "正在连接本机运行时" : online ? "本机运行时已连接" : "本机运行时未连接"}
+        </span></header> : <button type="button" aria-expanded={open} onClick={() => setExpanded(!expanded)}>
         <FolderSync size={16} /> 本机目录同步
-      </button>
+      </button>}
       {open && (
         <>
-          {online === undefined && <p role="status">正在连接本机采集器…</p>}
-          {online === false && <p role="status">本机采集器未连接。请在本机采集器中选择目录并开启监听。</p>}
-          {online && !profiles?.length && <p role="status">此草稿暂无已授权的目录监听。</p>}
+          {workspace && online !== undefined && !profiles?.length && <DirectorySetup {...{ project, analysis, online }} />}
+          {!workspace && online === undefined && <p role="status">正在连接本机采集器…</p>}
+          {!workspace && online === false && <p role="status">本机采集器未连接。请在本机采集器中选择目录并开启监听。</p>}
+          {!workspace && online && !profiles?.length && <p role="status">此草稿暂无已授权的目录监听。</p>}
           {profiles?.map((profile) => (
-            <article key={profile.profile_id}>
-              <h3>{profile.source_key}</h3>
-              <p>{states[profile.state] || "正在同步"} · 最近检查 {new Date(profile.checked_at).toLocaleString()}</p>
-              <p>新增 {profile.changes?.added || 0} · 修改 {profile.changes?.modified || 0} · 删除 {profile.changes?.removed || 0} · 移动 {profile.changes?.moved || 0}</p>
+            <article className="directory-profile" key={profile.profile_id} aria-label={profile.source_key}>
+              <div className="directory-profile-heading">
+                <div className="directory-section-title"><span className="directory-folder-icon"><Folder size={20} /></span>
+                  <h2>{profile.source_key}</h2></div>
+                <span className="directory-status" data-tone={
+                  ["unavailable", "failed", "cancelled", "conflict"].includes(profile.state) ? "amber" : profile.state === "paused" ? "neutral" : "green"
+                }>{states[profile.state] || "状态待确认"}</span>
+              </div>
+              <dl className="directory-timestamps"><div><dt>上次同步</dt><dd><LastSync project={project} profile={profile} /></dd></div>
+                <div><dt>最近检查</dt><dd><SyncTime value={profile.checked_at} /></dd></div></dl>
+              {profile.changes && Object.keys(profile.changes).length > 0 && <dl className="directory-changes" aria-label="最近文件变化">
+                {([["added", "新增"], ["modified", "修改"], ["removed", "删除"], ["moved", "移动"]] as const).map(([key, label]) =>
+                  <div key={key}><dt>{label}</dt><dd>{profile.changes?.[key] ?? 0}</dd></div>)}
+              </dl>}
               {profile.error_code && errors[profile.error_code] && <p role="status">{errors[profile.error_code]}</p>}
-              <div>
+              <div className="directory-profile-actions">
+                <button type="button" disabled={!!busy} onClick={() => void control(profile, "scan")}><RefreshCw size={15} />立即扫描</button>
                 <button type="button" disabled={!!busy} onClick={() => void control(profile, profile.state === "paused" ? "resume" : "pause")}>
+                  {profile.state === "paused" ? <Play size={15} /> : <Pause size={15} />}
                   {profile.state === "paused" ? "继续监听" : "暂停监听"}
                 </button>
-                <button type="button" disabled={!!busy} onClick={() => void control(profile, "scan")}>立即扫描</button>
                 {profile.job_id && profile.error_code === "VKS_SYNC_DOCUMENT_CONFLICT" && (
                   <button type="button" disabled={!!busy} onClick={() => void readConflicts(profile.job_id!)}>查看正文冲突</button>
                 )}
@@ -175,7 +247,10 @@ export function LocalDirectorySync({ project, analysis }: { project: string; ana
               ))}
             </article>
           ))}
-          {notice && <p role="status">{notice}</p>}
+          {workspace && online && !!profiles?.length && <details className="directory-add"><summary>连接其他目录</summary>
+            <DirectorySetup {...{ project, analysis, online }} adding />
+          </details>}
+          {notice && <p className="directory-feedback" role="status">{notice}</p>}
         </>
       )}
     </section>

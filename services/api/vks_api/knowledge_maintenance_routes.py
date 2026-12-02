@@ -43,8 +43,12 @@ def install_knowledge_maintenance_routes(app, service, actor, envelope):
     Key = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=128)]
 
     @app.get(prefix + "/maintenance-rules", response_model=PrototypeEnvelope[list[MaintenanceRule]])
-    def get_rules(pid: UUID, request: Request, a: ActorDep):
-        return envelope(request, list_rules(service, a, str(pid)))
+    def get_rules(
+        pid: UUID, request: Request, a: ActorDep,
+        offset: Annotated[int, Query(ge=0, le=2147483647)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 100,
+    ):
+        return envelope(request, list_rules(service, a, str(pid), offset=offset, limit=limit))
 
     @app.put(prefix + "/maintenance-rules", response_model=PrototypeEnvelope[MaintenanceRule])
     def put_rule(pid: UUID, form: MaintenanceRuleWrite, request: Request, a: ActorDep, key: Key):
@@ -84,6 +88,8 @@ def install_knowledge_maintenance_routes(app, service, actor, envelope):
         a: ActorDep,
         analysis_set_id: UUID | None = None,
         release_id: UUID | None = None,
+        offset: Annotated[int, Query(ge=0, le=2147483647)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 30,
     ):
         return envelope(
             request,
@@ -95,6 +101,8 @@ def install_knowledge_maintenance_routes(app, service, actor, envelope):
                     "analysis_set_id": str(analysis_set_id) if analysis_set_id else None,
                     "release_id": str(release_id) if release_id else None,
                 },
+                offset=offset,
+                limit=limit,
             ),
         )
 

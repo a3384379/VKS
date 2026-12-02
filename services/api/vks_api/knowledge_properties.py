@@ -400,6 +400,34 @@ def _frontmatter(markdown):
     return values
 
 
+def _imported_enum(field, value, previous_value, previous_entry):
+    multi = field["type"] == "multi_select"
+    tokens = value if multi else [value]
+    if not isinstance(tokens, list) or len(tokens) > MAX_TEXT_LIST or not all(isinstance(t, str) for t in tokens):
+        fail("请选择属性定义中的有效选项", field=field["property_id"])
+    known = dict(previous_entry.get("option_bindings", {}))
+    if previous_entry and not known:
+        # Earlier 4.1 revisions recorded the ordered, deduplicated option IDs.
+        # Distinct source tokens and IDs of equal cardinality map in the same order.
+        old_tokens = previous_value if multi else [previous_value]
+        ids = previous_entry["value"] if multi else [previous_entry["value"]]
+        if isinstance(old_tokens, list) and all(isinstance(t, str) for t in old_tokens):
+            unique = list(dict.fromkeys(old_tokens))
+            if len(unique) == len(ids):
+                known = dict(zip(unique, ids, strict=True))
+    if previous_entry and previous_value == value and not known:
+        return previous_entry
+    single = {**field, "type": "select"}
+    bindings = {}
+    for token in tokens:
+        if token in known:
+            bindings[token] = normalize_value(single, known[token], allow_retired=True)
+        else:
+            bindings[token] = normalize_value(single, token, import_labels=True)
+    ids = list(dict.fromkeys(bindings.values()))
+    return {"value": ids if multi else ids[0], "option_bindings": bindings}
+
+
 def prepare_imported_properties(s, pid, source, prior, *, schema=None):
     """Carry explicit overrides forward while replacing only the source layer."""
     revision = source.revision
@@ -409,6 +437,17 @@ def prepare_imported_properties(s, pid, source, prior, *, schema=None):
     meta = revision.metadata_json
     current = meta.get("knowledge_properties")
     old = prior_revision.metadata_json.get("knowledge_properties") if prior_revision else None
+    if current and current.get("mapped_content_sha256") == revision.semantic_content_sha256:
+        # A portable record is bound to this exact parsed document. Its
+        # historical source IDs must not be relabelled using the destination schema.
+        if not old:
+            return {}
+        sections = dict(current.get("sections", {}))
+        for key, fields in old.get("sections", {}).items():
+            sections[key] = {**sections.get(key, {}), **fields}
+        return {"knowledge_properties": {
+            **current, "document": {**current.get("document", {}), **old.get("document", {})}, "sections": sections,
+        }}
     raw = _frontmatter(revision.content) if source.path.lower().endswith((".md", ".markdown", ".mdown")) else {}
     if not raw and not current and not old:
         return {}
@@ -416,13 +455,25 @@ def prepare_imported_properties(s, pid, source, prior, *, schema=None):
     # Existing revisions passed through an import refresh can carry their own
     # sidecar. Prior user overrides take precedence over newly parsed source data.
     sidecar = _sidecar(prior_revision if old else revision, schema["schema_version"])
+    previous_source = (old or {}).get("imported", {})
+    previous_raw = {}
+    if prior and prior.artifact and prior.artifact.sha256 == previous_source.get("source_content_sha256"):
+        previous_raw = _frontmatter(prior_revision.content)
     imported = {}
     for field in schema["properties"]:
-        key = field["key"]
+        key, field_id = field["key"], field["property_id"]
         value = raw.get(key)
-        if field["retired"] or value is None or isinstance(value, str) and not value.strip():
+        if value is None or isinstance(value, str) and not value.strip():
             continue
-        imported[field["property_id"]] = {"value": normalize_value(field, value, import_labels=True)}
+        previous_entry = previous_source.get("document", {}).get(field_id, {})
+        previous_value = previous_raw.get(key)
+        if field["retired"]:
+            if previous_entry and type(value) is type(previous_value) and value == previous_value:
+                imported[field_id] = previous_entry
+        elif field["type"] in {"select", "multi_select"} and field_id not in FREE_TEXT_PROPERTIES:
+            imported[field_id] = _imported_enum(field, value, previous_value, previous_entry)
+        else:
+            imported[field_id] = {"value": normalize_value(field, value, import_labels=True)}
     if imported and source.artifact:
         sidecar["imported"] = {"source_content_sha256": source.artifact.sha256, "document": imported}
     else:

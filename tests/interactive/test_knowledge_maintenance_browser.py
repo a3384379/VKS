@@ -3,8 +3,12 @@
 from playwright.sync_api import expect, sync_playwright
 from sqlalchemy import select
 from vks_api.jobs import execute_job
-from vks_api.models import Job
+from vks_api.knowledge_maintenance import request_run, save_rule
+from vks_api.knowledge_maintenance_contracts import MaintenanceRuleWrite, MaintenanceRunRequest
+from vks_api.knowledge_views import ViewWrite, save_view
+from vks_api.models import Job, uid
 
+from tests.documents.test_reference_core import install
 from tests.interactive import test_materials
 from tests.interactive.test_native_documents_browser import native_studio
 from tests.ui.test_frontend_browser import chromium_path
@@ -68,3 +72,261 @@ def test_studio_maintenance_rule_edit_run_and_mobile_layout(materials, tmp_path,
             expect(add_rule).to_be_focused()
         finally:
             browser.close()
+
+
+def open_maintenance(browser, url, pid, aid, width=390):
+    page = browser.new_page(viewport={"width": width, "height": 844})
+    page.goto(f"{url}/#project={pid}&analysis={aid}&view=knowledge-workbench&knowledge_tab=maintenance")
+    page.get_by_label("密码", exact=True).fill("owner")
+    page.get_by_role("button", name="打开交互工作台", exact=True).click()
+    panel = page.get_by_role("region", name="自动维护", exact=True)
+    return page, panel
+
+
+def rule_fields(name):
+    return {"name": name, "enabled": True, "trigger": "manual", "scope": {}, "actions": ["collect_evidence"]}
+
+
+def test_rule_scope_picker_reaches_later_views_and_documents_and_enforces_target_limit(materials, tmp_path, monkeypatch):
+    web, service, owner, manager, [(pid, aid), _] = materials
+    files = {f"{n:02d}.md": f"# 范围文档{n:02d}\n\n合成正文。" for n in range(61)}
+    install((service, owner, pid, aid, manager), files)
+    for n in range(51):
+        last_view = save_view(service, owner, pid, ViewWrite(
+            name=f"维护视图{n:02d}", workspace={"analysis_set_id": aid}, definition={},
+        ), uid())
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as pw,
+        pw.chromium.launch(executable_path=chromium_path(pw), headless=True) as browser,
+    ):
+        page, panel = open_maintenance(browser, url, pid, aid)
+        panel.get_by_role("button", name="新增规则").press("Enter")
+        dialog = page.get_by_role("dialog", name="维护规则")
+        dialog.get_by_label("规则名称").fill("维护后页范围")
+        view = dialog.get_by_label("维护视图")
+        expect(view.get_by_role("option", name="维护视图00", exact=False)).to_have_count(1)
+        later = view.get_by_role("option", name="维护视图50", exact=False)
+        expect(later).to_have_count(0)
+        dialog.get_by_role("button", name="更多维护视图").press("Enter")
+        expect(later).to_have_count(1)
+        view.select_option(last_view["view_id"])
+        dialog.get_by_text("目标文档（已选 0 份）").press("Enter")
+        documents = dialog.locator("details").get_by_role("checkbox")
+        expect(documents).to_have_count(60)
+        for box in documents.all()[:20]:
+            box.check()
+        expect(documents.nth(20)).to_be_disabled()
+        expect(dialog.get_by_text("最多可选 20 份目标文档。")).to_be_visible()
+        documents.first.uncheck()
+        dialog.get_by_role("button", name="更多目标文档").press("Enter")
+        expect(documents).to_have_count(61)
+        dialog.get_by_role("checkbox", name="范围文档60", exact=False).check()
+        with page.expect_request(lambda req: req.method == "PUT" and req.url.endswith("/maintenance-rules")) as write:
+            dialog.get_by_role("button", name="保存规则").press("Enter")
+        expect(dialog).to_be_hidden()
+        saved = write.value.post_data_json["scope"]
+        assert saved["view_id"] == last_view["view_id"]
+        assert len(saved["target_document_ids"]) == 20
+
+
+def test_rule_editor_preserves_pinned_view_and_explains_action_dependencies(materials, tmp_path, monkeypatch):
+    web, service, owner, _, [(pid, aid), _] = materials
+    view_fields = {"name": "初版视图", "workspace": {"analysis_set_id": aid}, "definition": {}}
+    first = save_view(service, owner, pid, ViewWrite(**view_fields), uid())
+    fields = rule_fields("绑定旧版视图的规则")
+    fields["scope"] = {"view_id": first["view_id"], "view_row_version": 1}
+    save_rule(service, owner, pid, MaintenanceRuleWrite(**fields), uid())
+    view_fields.update(name="当前新版视图", view_id=first["view_id"], row_version=1)
+    save_view(service, owner, pid, ViewWrite(**view_fields), uid())
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as pw,
+        pw.chromium.launch(executable_path=chromium_path(pw), headless=True) as browser,
+    ):
+        page, panel = open_maintenance(browser, url, pid, aid)
+        panel.get_by_role("button", name="编辑规则").press("Enter")
+        dialog = page.get_by_role("dialog", name="维护规则")
+        view = dialog.get_by_label("维护视图")
+        expect(view.get_by_role("option", name="当前新版视图", exact=False)).to_have_count(1)
+        expect(view.locator("option:checked")).to_contain_text("第 1 版")
+        view.select_option(first["view_id"])
+        expect(view.locator("option:checked")).to_contain_text("第 2 版")
+        save = dialog.get_by_role("button", name="保存规则")
+        collect = dialog.get_by_role("checkbox", name="收集证据")
+        dialog.get_by_role("checkbox", name="重新评估").check()
+        collect.uncheck()
+        expect(dialog.get_by_role("status")).to_contain_text("重新评估需要收集证据")
+        expect(save).to_be_disabled()
+        collect.check()
+        expect(save).to_be_enabled()
+        prepare = dialog.get_by_role("checkbox", name="准备文档变更")
+        dialog.get_by_role("checkbox", name="确认本次处理的引用").check()
+        expect(dialog.get_by_role("status")).to_contain_text("确认本次处理的引用需要先准备文档变更")
+        prepare.check()
+        dialog.get_by_label("运行方式").select_option("automatic")
+        dialog.get_by_role("checkbox", name="保存知识版本").check()
+        expect(dialog.get_by_role("status")).to_contain_text("保存知识版本需要先应用变更")
+        dialog.get_by_role("checkbox", name="应用变更").check()
+        prepare.uncheck()
+        expect(dialog.get_by_role("status")).to_contain_text("应用变更需要先准备文档变更")
+        expect(save).to_be_disabled()
+        prepare.check()
+        with page.expect_request(lambda req: req.method == "PUT" and req.url.endswith("/maintenance-rules")) as write:
+            save.press("Enter")
+        expect(dialog).to_be_hidden()
+        assert write.value.post_data_json["scope"]["view_row_version"] == 2
+
+
+def test_rule_target_search_enter_retries_failure_without_saving_or_showing_old_scope(materials, tmp_path, monkeypatch):
+    web, service, owner, manager, [(pid, aid), _] = materials
+    install((service, owner, pid, aid, manager), {"a.md": "# 开票资料\n\n甲。", "b.md": "# 退款资料\n\n乙。"})
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as pw,
+        pw.chromium.launch(executable_path=chromium_path(pw), headless=True) as browser,
+    ):
+        page, panel = open_maintenance(browser, url, pid, aid)
+        writes = []
+        page.on("request", lambda req: writes.append(req) if req.method == "PUT" and req.url.endswith("maintenance-rules") else None)
+        panel.get_by_role("button", name="新增规则").press("Enter")
+        dialog = page.get_by_role("dialog", name="维护规则")
+        dialog.get_by_label("规则名称").fill("按所选范围运行")
+        dialog.get_by_text("目标文档（已选 0 份）").press("Enter")
+        initial = dialog.get_by_role("checkbox", name="开票资料")
+        expect(initial).to_be_visible()
+        search = dialog.get_by_role("textbox", name="查找目标文档")
+        search.fill("退款")
+        page.route("**/knowledge/query", lambda route: route.fulfill(
+            status=503, json={"error": {"message": "目标查询暂时不可用"}},
+        ), times=1)
+        search.press("Enter")
+        expect(dialog).to_be_visible()
+        expect(dialog.get_by_role("alert")).to_contain_text("目标查询暂时不可用")
+        expect(initial).to_have_count(0)
+        assert not writes
+        dialog.get_by_role("button", name="查找", exact=True).press("Enter")
+        refund = dialog.get_by_role("checkbox", name="退款资料")
+        expect(refund).to_be_visible()
+        expect(dialog.get_by_role("alert")).to_have_count(0)
+        refund.check()
+        dialog.get_by_role("button", name="保存规则").press("Enter")
+        expect(dialog).to_be_hidden()
+        assert len(writes) == 1
+        assert len(writes[0].post_data_json["scope"]["target_document_ids"]) == 1
+
+
+def test_late_rule_save_keeps_reopened_editor_and_unsaved_name(materials, tmp_path, monkeypatch):
+    web, service, owner, _, [(pid, aid), _] = materials
+    for name in ("甲规则", "乙规则"):
+        save_rule(service, owner, pid, MaintenanceRuleWrite(**rule_fields(name)), uid())
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as pw,
+        pw.chromium.launch(executable_path=chromium_path(pw), headless=True) as browser,
+    ):
+        page, panel = open_maintenance(browser, url, pid, aid, width=1440)
+        dialog = page.get_by_role("dialog", name="维护规则")
+
+        def rule(name):
+            return panel.get_by_role("article").filter(has=page.get_by_text(name, exact=True))
+
+        rule("甲规则").get_by_role("button", name="编辑规则").press("Enter")
+        dialog.get_by_label("规则名称").fill("甲已更新")
+        held = []
+
+        def delay_write(route):
+            if route.request.method == "PUT":
+                held.append((route, route.fetch()))
+            else:
+                route.continue_()
+
+        page.route("**/maintenance-rules", delay_write)
+        with page.expect_request(lambda req: req.method == "PUT" and req.url.endswith("/maintenance-rules")):
+            dialog.get_by_role("button", name="保存规则").press("Enter")
+        expect(dialog.get_by_label("规则名称")).to_be_disabled()
+        expect(dialog.get_by_role("button", name="正在保存…")).to_be_disabled()
+        expect(dialog.get_by_role("button", name="关闭")).to_be_enabled()
+        page.keyboard.press("Escape")
+        rule("乙规则").get_by_role("button", name="编辑规则").press("Enter")
+        dialog.get_by_label("规则名称").fill("乙未保存的输入")
+        route, response = held.pop()
+        route.fulfill(response=response)
+        expect(page.locator(".maintenance-layout article strong").filter(has_text="甲已更新")).to_have_count(1)
+        expect(dialog).to_be_visible()
+        expect(dialog.get_by_label("规则名称")).to_have_value("乙未保存的输入")
+
+
+def test_poll_and_delayed_start_preserve_older_history_and_active_selection(materials, tmp_path, monkeypatch):
+    web, service, owner, _, [(pid, aid), _] = materials
+    selection = test_materials.selected(service, owner, pid, aid)["selection_version"]
+    fields = rule_fields("历史维护")
+    rule = None
+    for _ in range(21):
+        if rule:
+            fields.update(rule_id=rule["rule_id"], row_version=rule["row_version"])
+        rule = save_rule(service, owner, pid, MaintenanceRuleWrite(**fields), uid())
+        request_run(service, owner, pid, MaintenanceRunRequest(
+            analysis_set_id=aid, expected_selection_version=selection,
+            rule_id=rule["rule_id"], expected_rule_version=rule["row_version"],
+        ), uid())
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as pw,
+        pw.chromium.launch(executable_path=chromium_path(pw), headless=True) as browser,
+    ):
+        page, panel = open_maintenance(browser, url, pid, aid)
+        history = panel.get_by_role("region", name="执行记录")
+        rows = history.get_by_role("button", name="排队中 · 历史维护", exact=False)
+        expect(rows).to_have_count(20)
+        history.get_by_role("button", name="更早的记录").press("Enter")
+        expect(rows).to_have_count(21)
+        with page.expect_response(lambda res: "/maintenance-runs" in res.url and res.request.method == "GET"):
+            pass
+        expect(rows).to_have_count(21)
+        held = []
+
+        def delay_start(route):
+            if route.request.method == "POST":
+                held.append((route, route.fetch()))
+            else:
+                route.continue_()
+
+        page.route("**/maintenance-runs", delay_start)
+        with page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/maintenance-runs")):
+            panel.get_by_role("button", name="运行一次").press("Enter")
+        rows.last.press("Enter")
+        details = history.get_by_role("article", name="运行详情")
+        expect(details).to_contain_text("规则第 1 版")
+        route, response = held.pop()
+        with page.expect_response(lambda res: "/maintenance-runs" in res.url and res.request.method == "GET"):
+            route.fulfill(response=response)
+        expect(details).to_contain_text("规则第 1 版")
+        expect(rows.last).to_have_attribute("aria-pressed", "true")
+
+
+def test_maintenance_rule_pages_and_saved_version_draft_shortcut(materials, tmp_path, monkeypatch):
+    web, service, owner, manager, [(pid, aid), _] = materials
+    for i in range(31):
+        save_rule(service, owner, pid, MaintenanceRuleWrite.model_validate(rule_fields(f"分页规则 {i:02}")), uid())
+    install((service, owner, pid, aid, manager), {"example.md": "# 分页测试文档\n\n用于切换工作草稿。"})
+    release = manager.checkpoint(owner, pid, aid, "分页测试保存版", uid())
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as pw,
+        pw.chromium.launch(executable_path=chromium_path(pw), headless=True) as browser,
+    ):
+        page, panel = open_maintenance(browser, url, pid, aid)
+        rules = panel.get_by_role("region", name="规则", exact=True)
+        expect(rules.get_by_text("分页规则 30", exact=True)).to_be_visible()
+        rules.get_by_role("button", name="下一页").click()
+        expect(rules.get_by_text("分页规则 00", exact=True)).to_be_visible()
+        expect(rules.get_by_role("button", name="下一页")).to_be_disabled()
+        rules.get_by_role("button", name="上一页").click()
+        expect(rules.get_by_text("分页规则 30", exact=True)).to_be_visible()
+        page.goto(f"{url}/#project={pid}&release={release['id']}&view=knowledge-workbench&knowledge_tab=directory")
+        page.get_by_role("button", name="打开工作草稿").click()
+        expect(page.get_by_role("button", name="打开工作草稿")).to_have_count(0)
+        expect(page.get_by_role("navigation", name="知识工作台功能")
+               .get_by_role("button", name="目录同步")).to_have_attribute("aria-current", "page")
+        assert "analysis=" in page.url and "release=" not in page.url

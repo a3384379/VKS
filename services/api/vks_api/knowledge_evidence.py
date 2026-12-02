@@ -15,7 +15,7 @@ from .document_reference_contracts import Digest, ReferenceBaseline
 from .documents import DocumentService
 from .knowledge_workbench_contracts import EvidenceRef, Scope
 from .knowledge_workbench_scope import resolve_scope
-from .models import KnowledgeEvidencePack
+from .models import Entity, KnowledgeEvidencePack
 from .prototype_contracts import PrototypeEnvelope
 from .prototype_read import selected_id
 from .reading import ReadingService
@@ -75,10 +75,11 @@ def _missing():
     return DomainError("VKS_TARGET_UNAVAILABLE", "当前范围内无法读取此证据", 404)
 
 
-def _selected_scope(service, s, actor, pid, baseline):
+def _selected_scope(service, s, actor, pid, baseline, scopes=None):
     if baseline["project_id"] != pid:
         raise _missing()
-    scopes = s.info.setdefault("vks_evidence_scope", {}) if s.info.get("vks_read_only") else {}
+    if scopes is None:
+        scopes = s.info.setdefault("vks_evidence_scope", {}) if s.info.get("vks_read_only") else {}
     cache_key = actor, pid, canonical(baseline)
     if cache_key in scopes:
         return scopes[cache_key]
@@ -116,10 +117,10 @@ def _embed_fingerprint(service, s, actor, analysis, release, entity, document, s
     )["composite_content_fingerprint"]
 
 
-def validate_evidence_ref(service, s, actor, pid, ref):
+def validate_evidence_ref(service, s, actor, pid, ref, *, scopes=None):
     """Check identity, authorization, original quotation, and current inputs."""
     source = EvidenceRef.model_validate(ref).model_dump(mode="json", exclude_none=True)
-    analysis, release, choices = _selected_scope(service, s, actor, pid, source["source_scope"])
+    analysis, release, choices = _selected_scope(service, s, actor, pid, source["source_scope"], scopes)
     entity, doc = selected_id(s, service, actor, pid, choices, source["document_revision_id"], "document")
     if entity.id != source["document_id"] or source.get("document_key", entity.stable_key) != entity.stable_key:
         raise _missing()
@@ -162,22 +163,52 @@ def _pack_payload(service, s, actor, pid, pack_id):
         raise DomainError("VKS_INTEGRITY_ERROR", "证据包校验失败", 409) from exc
 
 
-def _check_paths(service, s, actor, pid, choices, item, checked):
+def _path_endpoints(item):
     paths = (item.get("traversal") or {}, *(item.get("traversal_paths") or ()))
     for step in (step for path in paths for step in path.get("steps", ())):
         for prefix in ("source", "target"):
             scope = step.get("source_scope") if prefix == "target" else None
-            did, sid = step[prefix + "_document_revision_id"], step.get(prefix + "_section_revision_id")
-            key = (scope["scope_fingerprint"] if scope else None, did, sid)
-            if key in checked:
-                continue
-            selected = _selected_scope(service, s, actor, pid, scope)[2] if scope else choices
-            entity, doc = selected_id(s, service, actor, pid, selected, did, "document")
+            yield scope, step[prefix + "_document_revision_id"], step.get(prefix + "_section_revision_id")
+
+
+def _prefetch_evidence(s, sources, items):
+    """Fetch only cited revisions and path endpoints before the per-endpoint checks."""
+    from .document_references import _revisions_without_body
+
+    documents, quoted, intermediates = set(), set(), set()
+    for did, sid in sources:
+        documents.add(did)
+        quoted.add(did)
+        if sid:
+            quoted.add(sid)
+    for item in items:
+        for _, did, sid in _path_endpoints(item):
+            documents.add(did)
+            intermediates.add(did)
             if sid:
-                selected_id(s, service, actor, pid, selected, sid, "section")
-                if sid not in DocumentService.section_members(s, entity, doc, {sid}):
-                    raise _missing()
-            checked.add(key)
+                intermediates.add(sid)
+    reader = ReadingService(None)
+    revisions = reader.revision_rows(s, quoted)
+    paths = _revisions_without_body(s, intermediates - quoted)
+    reader.preload(s, paths.values())
+    revisions.extend(paths.values())
+    DocumentService.prefetch_section_members(
+        s, [(s.get(Entity, row.entity_id), row) for row in revisions if row.id in documents]
+    )
+
+
+def _check_paths(service, s, actor, pid, choices, item, checked, scopes):
+    for scope, did, sid in _path_endpoints(item):
+        key = (scope["scope_fingerprint"] if scope else None, did, sid)
+        if key in checked:
+            continue
+        selected = _selected_scope(service, s, actor, pid, scope, scopes)[2] if scope else choices
+        entity, doc = selected_id(s, service, actor, pid, selected, did, "document")
+        if sid:
+            selected_id(s, service, actor, pid, selected, sid, "section")
+            if sid not in DocumentService.section_members(s, entity, doc, {sid}):
+                raise _missing()
+        checked.add(key)
 
 
 def _check_generation(service, s, analysis, release, scope):
@@ -206,13 +237,18 @@ def _check_view(service, s, actor, pid, guard):
 
 def require_current_evidence_pack(service, s, actor, pid, pack_id):
     pack = _pack_payload(service, s, actor, pid, pack_id)
-    analysis, release, choices = _selected_scope(service, s, actor, pid, pack["scope"])
+    scopes = {}
+    analysis, release, choices = _selected_scope(service, s, actor, pid, pack["scope"], scopes)
     _check_generation(service, s, analysis, release, pack["scope"])
     _check_view(service, s, actor, pid, pack.get("_view_guard"))
+    sources = (item["source"] for item in pack["items"])
+    _prefetch_evidence(
+        s, ((ref["document_revision_id"], ref.get("section_revision_id")) for ref in sources), pack["items"]
+    )
     checked = set()
     for item in pack["items"]:
-        validate_evidence_ref(service, s, actor, pid, item["source"])
-        _check_paths(service, s, actor, pid, choices, item, checked)
+        validate_evidence_ref(service, s, actor, pid, item["source"], scopes=scopes)
+        _check_paths(service, s, actor, pid, choices, item, checked, scopes)
     return pack
 
 
@@ -264,19 +300,28 @@ def _page(service, pack, cursor=None):
     return data
 
 
-def _collect_items(service, s, actor, pid, hits, scope, max_items, max_chars, max_page_chars):
-    root = _selected_scope(service, s, actor, pid, scope)
+def _collect_items(service, s, actor, pid, hits, scope, question, max_items, max_chars, max_page_chars):
+    from .interactive_ai import tokens
+    from .knowledge_search import MAX_EXCERPT, _excerpt
+
+    scopes = {}
+    root = _selected_scope(service, s, actor, pid, scope, scopes)
     _check_generation(service, s, root[0], root[1], scope)
+    terms = tokens(question)
     items, used, reasons, checked = [], 0, [], set()
+    candidates = []
     for hit in hits:
         row = hit["entity"]
         did = hit.get("document_revision_id") or (row["entity_revision_id"] if row["type"] == "document" else None)
         sid = hit.get("target_section_revision_id") or (row["entity_revision_id"] if row["type"] == "section" else None)
-        excerpt = hit.get("excerpt", "")
-        if not did or not excerpt.strip() or row["type"] not in {"document", "section"}:
+        if not did or row["type"] not in {"document", "section"}:
             continue
+        if hit.get("excerpt", "").strip() or hit.get("excerpt_truncated"):
+            candidates.append((did, sid, hit))
+    _prefetch_evidence(s, ((did, sid) for did, sid, _ in candidates), (hit for _, _, hit in candidates))
+    for did, sid, hit in candidates:
         pinned_scope = hit.get("target_scope")
-        analysis, release, choices = _selected_scope(service, s, actor, pid, pinned_scope) if pinned_scope else root
+        analysis, release, choices = _selected_scope(service, s, actor, pid, pinned_scope, scopes) if pinned_scope else root
         entity, document = selected_id(s, service, actor, pid, choices, did, "document")
         section = section_key = None
         if sid:
@@ -287,6 +332,16 @@ def _collect_items(service, s, actor, pid, hits, scope, max_items, max_chars, ma
         elif not _entire_document_visible(service, s, actor, pid, choices, entity, document):
             continue
         original = section or document
+        excerpt = hit.get("excerpt", "")
+        if not excerpt.strip():
+            # The ranked hit can survive search's 6,000-character response cap
+            # with no excerpt. Its authorized original still fits the pack's own budget.
+            if hit["match_kind"] == "reference":
+                excerpt = original.content[:MAX_EXCERPT]
+            else:
+                excerpt, _ = _excerpt(original.content, question, terms, None, MAX_EXCERPT)
+            if not excerpt.strip():
+                continue
         start = original.content.find(excerpt)
         if start < 0:
             continue
@@ -321,7 +376,7 @@ def _collect_items(service, s, actor, pid, hits, scope, max_items, max_chars, ma
             quote=quote,
         ).model_dump(mode="json", exclude_none=True)
         attribution = evidence_attribution(hit)
-        _check_paths(service, s, actor, pid, root[2], attribution, checked)
+        _check_paths(service, s, actor, pid, root[2], attribution, checked, scopes)
         item = {
             "item_id": sha(canonical(source)),
             "source": source,
@@ -382,6 +437,7 @@ def collect_evidence(service, actor, pid, request, *, control=None):
             pid,
             hits,
             scope,
+            question,
             request["max_items"],
             request["max_total_chars"],
             request["max_page_chars"],

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+from itertools import batched
 from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 
 from .business_graph_contracts import GraphAssessmentState
 from .business_graph_supplements import GraphSupplements
@@ -398,53 +399,46 @@ def require_current_assessment(service, s, actor, pid, assessment_id, *, target=
     return receipt
 
 
-def latest_assessment(service, s, actor, pid, graph_release_id, graph_key, gap_key):
-    candidates = s.scalars(
-        select(Artifact.id)
-        .where(
-            Artifact.project_id == pid,
-            Artifact.snapshot_id == graph_release_id,
-            Artifact.kind == ASSESSMENT_KIND,
-            Artifact.metadata_json["graph_key"].as_string() == graph_key,
-            Artifact.metadata_json["gap_key"].as_string() == gap_key,
-        )
-        .order_by(Artifact.created_at.desc(), Artifact.id.desc())
-        .limit(16)
-    )
-    for rid in candidates:
-        try:
-            return _project_receipt(service, s, actor, pid, rid)
-        except DomainError as error:
-            if error.code != "VKS_TARGET_UNAVAILABLE":
-                raise
-    return None
+def latest_assessments(service, s, actor, pid, subjects):
+    """Find the newest authorized receipt for each exact subject, across its full history."""
+    graph = Artifact.metadata_json["graph_key"].as_string()
+    gap = Artifact.metadata_json["gap_key"].as_string()
+    subject_key = tuple_(Artifact.snapshot_id, graph, gap)
+    position = tuple_(Artifact.created_at, Artifact.id)
+    found = {}
+    for batch in batched(dict.fromkeys(subjects), 128):
+        pending = set(batch)
+        before = None
+        while pending:
+            query = select(Artifact.id, Artifact.created_at, Artifact.snapshot_id, graph, gap).where(
+                Artifact.project_id == pid,
+                Artifact.kind == ASSESSMENT_KIND,
+                Artifact.snapshot_id.in_({key[0] for key in pending}),
+                subject_key.in_(pending),
+            )
+            if before:
+                query = query.where(position < before)
+            rows = s.execute(query.order_by(Artifact.created_at.desc(), Artifact.id.desc()).limit(64)).all()
+            for rid, _, release_id, graph_key, gap_key in rows:
+                key = (release_id, graph_key, gap_key)
+                if key in pending:
+                    try:
+                        found[key] = _project_receipt(service, s, actor, pid, rid)
+                    except DomainError as error:
+                        if error.code != "VKS_TARGET_UNAVAILABLE":
+                            raise
+                    else:
+                        pending.remove(key)
+            if len(rows) < 64:
+                break
+            before = (rows[-1].created_at, rows[-1].id)
+    return found
 
 
 def project_assessment_states(service, s, actor, pid, targets):
     by_key = {(target.release.id, target.graph_key, gap.key): gap for target in targets for gap in target.gaps}
-    if not by_key:
-        return
-    records = s.scalars(
-        select(Artifact)
-        .where(
-            Artifact.project_id == pid,
-            Artifact.kind == ASSESSMENT_KIND,
-            Artifact.snapshot_id.in_({key[0] for key in by_key}),
-        )
-        .order_by(Artifact.created_at.desc(), Artifact.id.desc())
-        .limit(400)
-    )
-    updated = set()
-    for row in records:
-        key = (row.snapshot_id, row.metadata_json.get("graph_key"), row.metadata_json.get("gap_key"))
-        if key not in by_key or key in updated:
-            continue
-        try:
-            assessment = _project_receipt(service, s, actor, pid, row.id)
-        except DomainError as error:
-            if error.code != "VKS_TARGET_UNAVAILABLE":
-                raise
-            continue
+    assessments = latest_assessments(service, s, actor, pid, by_key)
+    for key, assessment in assessments.items():
         by_key[key].assessment_state = GraphAssessmentState(
             **{
                 field: assessment[field]
@@ -456,7 +450,6 @@ def project_assessment_states(service, s, actor, pid, targets):
                 )
             }
         )
-        updated.add(key)
     for key, gap in by_key.items():
-        if key not in updated and gap.status == "已核实":
+        if key not in assessments and gap.status == "已核实":
             gap.assessment_state = GraphAssessmentState(origin="legacy", answerability="unknown", validity="unknown")

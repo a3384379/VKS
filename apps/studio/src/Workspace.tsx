@@ -324,6 +324,7 @@ const KnowledgeWorkbench = lazy(() => import("./KnowledgeWorkbench").then(
 ));
 const AssociationReview = lazy(() => import("./AssociationReview").then(({ AssociationReview }) => ({ default: AssociationReview })));
 const DocumentAssociation = lazy(() => import("./DocumentAssociation").then(({ DocumentAssociation }) => ({ default: DocumentAssociation })));
+const DocumentChangeSets = lazy(() => import("./DocumentChangeSets").then(({ DocumentChangeSets }) => ({ default: DocumentChangeSets })));
 const DocumentReferences = lazy(() => import("./DocumentReferences").then(({ DocumentReferences }) => ({ default: DocumentReferences })));
 const DocumentSearch = lazy(() => import("./DocumentSearch").then(({ DocumentSearch }) => ({ default: DocumentSearch })));
 const ReferenceManagement = lazy(() => import("./ReferenceManagement").then(({ ReferenceManagement }) => ({ default: ReferenceManagement })));
@@ -3535,6 +3536,12 @@ export default function Workspace({
           {currentView === "documents" && referenceContext && (
             <div className="reference-context-actions">
               <button type="button" aria-label="检索知识" title="检索知识（Ctrl+K / ⌘K）" onClick={() => setReferenceSearch(generation)}><Search size={16} /><span>检索</span></button>
+              {catalog?.editable && route.analysis && !route.release && !associationBlocked && (
+                <Suspense fallback={null}>
+                  <DocumentChangeSets project={route.project} analysis={route.analysis} documents={catalog.documents}
+                    selectionVersion={catalog.selection_version} onApplied={refreshReferenceWorkspace} />
+                </Suspense>
+              )}
               {viewDoc && <button type="button" ref={referenceToggle} aria-expanded={referencePanelOpen} aria-label="文档引用" title="文档引用" onClick={() => referencePanelOpen ? closeReferencePanel() : setReferencePanel(workspaceReferenceKey)}><Link2 size={16} /><span>引用</span></button>}
               {catalog?.editable && viewDoc?.row_version != null && !associationBlocked && <button type="button" aria-label="编辑草稿文档" title="编辑草稿文档" onClick={() => setDocumentEditor({ workspace: workspaceReferenceKey, document: viewDoc, context: referenceContext })}><FileText size={16} /><span>编辑</span></button>}
             </div>
@@ -3868,6 +3875,8 @@ export default function Workspace({
                 selectionVersion={workbench.catalog.selection_version}
                 editable={Boolean(workbench.catalog.editable && !workbench.release && !associationBlocked)}
                 documents={workbench.catalog.documents}
+                blockedReason={associationBlocked || undefined}
+                onOpenDraft={() => navigate({ analysis: "", release: "" }, false, { vksWorkbenchChangeSet: undefined })}
                 onTab={(tab) => navigate({ knowledge_tab: tab })}
                 onOpenChangeSet={(id) => navigate({ knowledge_tab: "changes" }, false, { vksWorkbenchChangeSet: id })}
                 onOpen={(target, exact) => {

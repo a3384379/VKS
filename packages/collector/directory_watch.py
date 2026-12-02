@@ -122,6 +122,7 @@ class DirectoryWatch:
             "state": "disconnected" if self.closed else "paused" if self.paused else state,
             "checked_at": stamp if checked else previous.get("checked_at", stamp),
             "heartbeat_at": stamp,
+            "last_synced_at": result.get("last_synced_at") or previous.get("last_synced_at"),
             "job_id": result.get("job_id", previous.get("job_id")),
             "error_code": code,
             "changes": {key: len(delta.get(key, ())) for key in ("added", "modified", "removed", "moved")}
@@ -267,7 +268,7 @@ def local_directory_request(directory, request, origin):
                         "profile_id": profile_id,
                         **{
                             key: state.get(key)
-                            for key in ("source_key", "state", "checked_at", "job_id", "error_code", "changes")
+                            for key in ("source_key", "state", "checked_at", "last_synced_at", "job_id", "error_code", "changes")
                         },
                     }
                 )

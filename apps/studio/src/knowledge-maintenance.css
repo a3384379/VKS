@@ -59,6 +59,7 @@
 }
 .maintenance-rule-editor select, .maintenance-rule-editor input { max-width: 100%; }
 .maintenance-rule-editor fieldset, .maintenance-rule-editor details { min-width: 0; margin: 0; padding: .5rem; border: 1px solid #e0e7e2; border-radius: 6px; }
+.maintenance-rule-editor > .maintenance-rule-fields { display: grid; gap: .625rem; border: 0; padding: 0; }
 .maintenance-rule-editor details[open] > :not(summary) { margin: .4rem 0; }
 .maintenance-limits { display: flex; flex-wrap: wrap; gap: .5rem; }
 .maintenance-limits input { width: 4rem; }

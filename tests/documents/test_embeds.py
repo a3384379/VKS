@@ -132,7 +132,7 @@ def test_search_returns_both_saved_revisions_of_one_pinned_chapter(materials):
 
     from tests.documents.test_reference_core import documents, install, write_doc
 
-    _, service, owner, manager, projects = materials
+    web, service, owner, manager, projects = materials
     pid, aid = projects[0]
 
     workspace = service, owner, pid, aid, manager
@@ -176,6 +176,34 @@ def test_search_returns_both_saved_revisions_of_one_pinned_chapter(materials):
         (earlier["id"], first["target"]["section_revision_id"]),
         (later["id"], second["target"]["section_revision_id"]),
     }
+
+    root = manager.checkpoint(owner, pid, aid, "Both pinned editions", str(uuid4()))
+    token = service.create_token(owner, pid, {"name": "Evidence reader", "scopes": ["knowledge:read"]})["token"]
+    auth = {"Authorization": f"Bearer {token}"}
+    path = f"/api/v4/projects/{pid}/knowledge/evidence-packs"
+    collected = web.post(path, headers=auth, json={
+        "release_id": root["id"], "question": "pinneedle", "reference_depth": 1, "page_size": 1,
+    })
+    assert collected.is_success, collected.text
+    pack_id = collected.json()["data"]["pack_id"]
+    cursor, quotes = None, {}
+    while True:
+        response = web.get(f"{path}/{pack_id}", headers=auth, params={"cursor": cursor} if cursor else {})
+        assert response.is_success, response.text
+        page = response.json()["data"]
+        [item] = page["items"]
+        source = item["source"]
+        if source["scope_relation"] == "pinned_dependency":
+            assert source["document_id"] == docs["Rules"]["entity_id"]
+            key = source["source_scope"]["release_id"], source["section_revision_id"]
+            assert key not in quotes
+            quotes[key] = item["quote"]
+        cursor = page["next_cursor"]
+        if not cursor:
+            break
+    assert quotes.keys() == found
+    assert "Earlier limit." in quotes[earlier["id"], first["target"]["section_revision_id"]]
+    assert "Updated limit." in quotes[later["id"], second["target"]["section_revision_id"]]
 
 
 def test_search_resolves_pins_beyond_the_readers_card_budget(materials, tmp_path):

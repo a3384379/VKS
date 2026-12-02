@@ -55,6 +55,8 @@ def mcp_document():
 
     class ReadMaintenance(BaseModel):
         operation: Literal["get"]
+        offset: int = Field(default=0, ge=0, le=2147483647)
+        limit: int = Field(default=100, ge=1, le=100)
 
     class SaveMaintenance(MaintenanceRuleWrite):
         operation: Literal["save"]

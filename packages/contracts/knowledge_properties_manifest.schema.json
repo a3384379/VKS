@@ -16,6 +16,24 @@
         "documentKey": {"type": "string", "minLength": 1, "maxLength": 1000},
         "artifactPath": {"type": "string", "minLength": 1, "maxLength": 1000},
         "contentSha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "imported": {
+          "type": ["object", "null"], "additionalProperties": false,
+          "required": ["source_content_sha256", "document"],
+          "properties": {
+            "source_content_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+            "document": {"type": "object", "maxProperties": 64,
+              "propertyNames": {"pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$"},
+              "additionalProperties": {"type": "object", "additionalProperties": false, "required": ["value"],
+                "properties": {
+                  "value": {"$ref": "#/$defs/value"},
+                  "option_bindings": {"type": "object", "maxProperties": 32,
+                    "propertyNames": {"minLength": 1, "maxLength": 120},
+                    "additionalProperties": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$"}}
+                }
+              }
+            }
+          }
+        },
         "document": {"$ref": "#/$defs/values"},
         "sections": {"type": "array", "maxItems": 10000, "items": {
           "type": "object",
@@ -31,6 +49,8 @@
     }}
   },
   "$defs": {
+    "value": {"type": ["string", "number", "boolean", "array"], "maxLength": 1200,
+      "maxItems": 32, "items": {"type": "string", "maxLength": 1200}},
     "values": {"type": "object", "maxProperties": 64,
       "propertyNames": {"pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$"},
       "additionalProperties": {
@@ -38,8 +58,7 @@
         "additionalProperties": false,
         "properties": {
           "inherit": {"const": false},
-          "value": {"type": ["string", "number", "boolean", "array"], "maxLength": 1200,
-            "maxItems": 32, "items": {"type": "string", "maxLength": 1200}}
+          "value": {"$ref": "#/$defs/value"}
         },
         "oneOf": [{"required": ["inherit"]}, {"required": ["value"]}]
       }

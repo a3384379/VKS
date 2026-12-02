@@ -280,7 +280,7 @@ class APIBridge:
         if name == "configure_knowledge_maintenance":
             operation = a.pop("operation")
             if operation == "get":
-                return await self.request("GET", knowledge + "/maintenance-rules")
+                return await self.request("GET", knowledge + "/maintenance-rules", params=a)
             if operation == "disable":
                 rule_id = a.pop("rule_id")
                 return await self.request("POST", f"{knowledge}/maintenance-rules/{rule_id}/disable", body=a, key=key)

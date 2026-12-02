@@ -352,6 +352,7 @@ class LocalCollectorAgent:
             directory_identity=pending.get("directory_identity"),
             snapshot_sha256=pending["snapshot_sha256"],
             job_id=pending["job_id"],
+            last_synced_at=job.get("updated_at"),
             analysis_set_id=job["result"]["analysis_set_id"],
             **({"impact_job_id": job["result"]["impact_job_id"]} if job.get("result", {}).get("impact_job_id") else {}),
         )

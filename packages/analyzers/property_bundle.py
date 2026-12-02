@@ -5,7 +5,7 @@ from hashlib import sha256
 from .vks_ingest import BundleError
 
 
-def attach_property_manifest(manifest, entities):
+def attach_property_manifest(manifest, entities, artifacts):
     documents = {(item["stable_key"], item["artifact_path"]): item for item in entities if item["type"] == "document"}
     sections = {(item["stable_key"], item["artifact_path"]): item for item in entities if item["type"] == "section"}
 
@@ -34,3 +34,7 @@ def attach_property_manifest(manifest, entities):
             "document": record["document"],
             "sections": overrides,
         }
+        if "imported" in record:
+            document["metadata"]["portable_knowledge_properties"].update(
+                imported=record["imported"], artifact_sha256=artifacts[record["artifactPath"]]["sha256"],
+            )

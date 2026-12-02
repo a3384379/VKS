@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { api, date, mutation } from "../../web/src/api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { ApiError, api, date, mutation } from "../../web/src/api";
 import { knowledgePath, scopeParams } from "./knowledgePropertiesModel";
 import type { KnowledgeScope, Target } from "./knowledgePropertiesModel";
 import "./knowledge-maintenance.css";
@@ -43,6 +44,20 @@ type Run = {
   change_set_id?: string | null; release_id?: string | null;
 };
 type RunPage = { items: Run[]; next_before?: string | null };
+const historyPageSize = 20;
+
+async function readRunHistory(prefix: string, count: number, signal: AbortSignal): Promise<RunPage> {
+  const items: Run[] = [];
+  let before: string | null = null;
+  do {
+    const params = new URLSearchParams({ limit: String(Math.min(40, count - items.length)) });
+    if (before) params.set("before", before);
+    const page: RunPage = await api(`${prefix}/maintenance-runs?${params}`, { signal });
+    items.push(...page.items);
+    before = page.next_before ?? null;
+  } while (before && items.length < count);
+  return { items, next_before: before };
+}
 type ViewOption = { view_id: string; row_version: number; name: string; definition: { scope: { mode: string } } };
 type DocOption = Target & { title: string; path: string };
 const stateLabel: Record<string, string> = {
@@ -67,6 +82,45 @@ const initial = (): RuleFields => ({
   limits: { max_documents: 20, max_model_calls: 8, max_rounds: 3 },
 });
 
+const listPageSize = 30;
+
+function useMaintenancePage<T>(url: string | null, revision: string) {
+  const [position, setPosition] = useState({ url, index: 0 });
+  const index = position.url === url ? position.index : 0;
+  const [reply, setReply] = useState<{ url: string; index: number; revision: string; rows: T[]; error: string }>();
+  useEffect(() => {
+    if (!url) return;
+    const controller = new AbortController();
+    const path = new URL(url, window.location.origin);
+    path.searchParams.set("offset", String(index * listPageSize));
+    path.searchParams.set("limit", String(listPageSize + 1));
+    api<T[]>(path.pathname + path.search, { signal: controller.signal })
+      .then((rows) => { if (!controller.signal.aborted) setReply({ url, index, revision, rows, error: "" }); })
+      .catch((error: Error) => {
+        if (!controller.signal.aborted) setReply({ url, index, revision, rows: [], error: error.message });
+      });
+    return () => controller.abort();
+  }, [url, index, revision]);
+  const current = reply && reply.url === url && reply.index === index ? reply : undefined;
+  return {
+    rows: current?.rows.slice(0, listPageSize) ?? [],
+    index, busy: Boolean(url && current?.revision !== revision), error: current?.error ?? "",
+    more: (current?.rows.length ?? 0) > listPageSize,
+    move: (next: number) => setPosition({ url, index: next }),
+  };
+}
+
+function MaintenancePager({ index, more, busy, move }: {
+  index: number; more: boolean; busy: boolean; move: (next: number) => void;
+}) {
+  if (index === 0 && !more) return null;
+  return <div className="maintenance-actions">
+    <button type="button" disabled={busy || index === 0} onClick={() => move(index - 1)}>上一页</button>
+    <span aria-live="polite">第 {index + 1} 页</span>
+    <button type="button" disabled={busy || !more} onClick={() => move(index + 1)}>下一页</button>
+  </div>;
+}
+
 export function KnowledgeMaintenance({
   projectId, scope, editable, selectionVersion, onOpenSource, onOpenChangeSet,
 }: {
@@ -78,14 +132,18 @@ export function KnowledgeMaintenance({
   const { analysis_set_id, release_id } = scope;
   const exact = useMemo<KnowledgeScope>(() => release_id !== undefined ? { release_id } : { analysis_set_id }, [release_id, analysis_set_id]);
   const writable = editable && !release_id;
-  const [rules, setRules] = useState<Rule[]>([]);
-  const [issues, setIssues] = useState<Issue[]>([]);
   const [runs, setRuns] = useState<RunPage>();
+  const [historyLimit, setHistoryLimit] = useState(historyPageSize);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [historyError, setHistoryError] = useState("");
   const [assessmentId, setAssessmentId] = useState<string>();
   const [assessment, setAssessment] = useState<Assessment>();
   const [refresh, setRefresh] = useState(0);
+  const revision = JSON.stringify([refresh, selectionVersion, exact]);
+  const rulePage = useMaintenancePage<Rule>(writable ? prefix + "/maintenance-rules" : null, revision);
+  const issuePage = useMaintenancePage<Issue>(prefix + "/maintenance-issues?" + scopeParams(exact), revision);
+  const rules = rulePage.rows, issues = issuePage.rows;
   const [failure, setFailure] = useState("");
-  const [busy, setBusy] = useState(false);
   const [editor, setEditor] = useState<Rule | "new">();
   const [selectedRun, setSelectedRun] = useState<Run>();
   const [starting, setStarting] = useState(false);
@@ -96,9 +154,10 @@ export function KnowledgeMaintenance({
     setAssessmentId(undefined);
     setAssessment(undefined);
     setSelectedRun(undefined);
-    setRules([]);
-    setIssues([]);
+    setFailure("");
     setRuns(undefined);
+    setHistoryLimit(historyPageSize);
+    setEditor(undefined);
     setStarting(false);
     return () => {
       startRequest.current?.abort();
@@ -107,42 +166,37 @@ export function KnowledgeMaintenance({
   }, [exact, prefix]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    setFailure("");
-    setBusy(true);
-    Promise.all([
-      api<Issue[]>(`${prefix}/maintenance-issues?${scopeParams(exact)}`, { signal: controller.signal }),
-      writable ? api<Rule[]>(`${prefix}/maintenance-rules`, { signal: controller.signal }) : Promise.resolve([]),
-      writable ? api<RunPage>(`${prefix}/maintenance-runs`, { signal: controller.signal }) : Promise.resolve({ items: [] }),
-    ]).then(([found, saved, recent]) => {
-      if (!controller.signal.aborted) { setIssues(found); setRules(saved); setRuns(recent); }
-    })
-      .catch((error: Error) => { if (!controller.signal.aborted) setFailure(error.message); })
-      .finally(() => { if (!controller.signal.aborted) setBusy(false); });
-    return () => controller.abort();
-  }, [prefix, exact, writable, refresh, selectionVersion]);
-
-  const running = Boolean(runs?.items.some(({ state }) => state === "queued" || state === "running"));
-  useEffect(() => {
-    if (!running) return;
+    if (!writable) return;
     const controller = new AbortController();
     let timer: number | undefined;
+    let wasRunning = false;
+    setHistoryError("");
+    setHistoryBusy(true);
     async function poll() {
       try {
-        const recent = await api<RunPage>(`${prefix}/maintenance-runs`, { signal: controller.signal });
+        const recent = await readRunHistory(prefix, historyLimit, controller.signal);
         if (controller.signal.aborted) return;
         setRuns(recent);
-        if (recent.items.some(({ state }) => state === "queued" || state === "running"))
+        const running = recent.items.some(({ state }) => state === "queued" || state === "running");
+        if (running)
           timer = window.setTimeout(poll, 1400);
-        else
+        else if (wasRunning)
           setRefresh((n) => n + 1);
+        wasRunning = running;
       } catch (error) {
-        if (!controller.signal.aborted) setFailure((error as Error).message);
+        if (controller.signal.aborted) return;
+        setHistoryError((error as Error).message);
+        if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
+          setRuns(undefined);
+          setSelectedRun(undefined);
+        }
+      } finally {
+        if (!controller.signal.aborted) setHistoryBusy(false);
       }
     }
-    timer = window.setTimeout(poll, 1400);
+    void poll();
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [running, prefix, refresh]);
+  }, [exact, historyLimit, prefix, refresh, selectionVersion, writable]);
 
   useEffect(() => {
     if (editor && dialog.current && !dialog.current.open) {
@@ -176,7 +230,7 @@ export function KnowledgeMaintenance({
         }), signal: controller.signal,
       });
       if (controller.signal.aborted) return;
-      setSelectedRun(run);
+      setSelectedRun((current) => current === selectedRun ? run : current);
       setRefresh((n) => n + 1);
     } catch (error) {
       if (!controller.signal.aborted) setFailure((error as Error).message);
@@ -193,17 +247,18 @@ export function KnowledgeMaintenance({
       setRefresh((n) => n + 1);
     } catch (error) { setFailure((error as Error).message); }
   }
+  const listFailure = failure || rulePage.error || issuePage.error;
   const detail = runs?.items.find((run) => run.run_id === selectedRun?.run_id) ?? selectedRun;
   return <section className="knowledge-maintenance" aria-label="自动维护">
     <header><div><h2>自动维护</h2><p>{release_id ? "保存版" : "工作草稿"}</p></div>
       {writable && <button type="button" onClick={() => setEditor("new")}>新增规则</button>}
     </header>
-    {failure && <p role="alert" className="knowledge-error">{failure} <button type="button" onClick={() => setRefresh((n) => n + 1)}>重试</button></p>}
-    {busy && <p role="status">正在读取维护记录…</p>}
+    {listFailure && <p role="alert" className="knowledge-error">{listFailure} <button type="button" onClick={() => { setFailure(""); setRefresh((n) => n + 1); }}>重试</button></p>}
+    {(rulePage.busy || issuePage.busy) && <p role="status">正在读取维护记录…</p>}
     <div className="maintenance-layout">
       {writable && <section aria-label="规则">
         <h3>规则</h3>
-        {!rules.length && !busy && <p>还没有维护规则。</p>}
+        {!rules.length && !rulePage.busy && !rulePage.error && <p>还没有维护规则。</p>}
         {rules.map((rule) => <article key={rule.rule_id}>
           <strong>{rule.name}</strong>
           <p>{triggers[rule.trigger]} · {rule.enabled ? "已启用" : "已暂停"} · {rule.mode === "automatic" ? "自动执行" : "仅生成变更"}</p>
@@ -214,10 +269,11 @@ export function KnowledgeMaintenance({
             <button type="button" disabled={!selectionVersion || starting} onClick={() => void runRule(rule)}>运行一次</button>
           </div>
         </article>)}
+        <MaintenancePager {...rulePage} />
       </section>}
       <section aria-label="已记录问题">
         <h3>已记录问题</h3>
-        {!issues.length && !busy && <p>当前范围没有可读的已记录问题。</p>}
+        {!issues.length && !issuePage.busy && !issuePage.error && <p>当前范围没有可读的已记录问题。</p>}
         {issues.map((issue) => <article key={issueId(issue)}>
           <strong>{issue.question}</strong>
           <p>{issue.missing_evidence}</p>
@@ -227,6 +283,7 @@ export function KnowledgeMaintenance({
             {" · "}{validity[issue.assessment.validity]}
           </button>}
         </article>)}
+        <MaintenancePager {...issuePage} />
         {assessmentId && assessment?.assessment_id !== assessmentId && !failure && <p role="status">正在读取判断依据…</p>}
         {assessment && assessment.assessment_id === assessmentId && <article aria-label="判断依据">
           <header><h4>{answers[assessment.answerability]} · {validity[assessment.validity]}</h4>
@@ -243,15 +300,16 @@ export function KnowledgeMaintenance({
       </section>
       {writable && <section aria-label="执行记录">
         <h3>执行记录</h3>
-        {!runs?.items.length && !busy && <p>还没有维护记录。</p>}
+        {historyError && <p role="alert" className="knowledge-error">{historyError} <button type="button"
+          onClick={() => setRefresh((n) => n + 1)}>重试执行记录</button></p>}
+        {historyBusy && <p role="status">正在读取执行记录…</p>}
+        {runs && !runs.items.length && !historyBusy && !historyError && <p>还没有维护记录。</p>}
         {runs?.items.map((run) => <button type="button" key={run.run_id} className="maintenance-run"
           aria-pressed={detail?.run_id === run.run_id} onClick={() => setSelectedRun(run)}>
           {stateLabel[run.state] ?? run.state} · {rules.find((rule) => rule.rule_id === run.rule_id)?.name ?? "维护规则"} · {date(run.created_at)}
         </button>)}
-        {runs?.next_before && <button type="button" onClick={() => {
-          void api<RunPage>(`${prefix}/maintenance-runs?before=${runs.next_before}`).then((next) =>
-            setRuns({ ...next, items: [...runs.items, ...next.items] })).catch((error: Error) => setFailure(error.message));
-        }}>更早的记录</button>}
+        {runs?.next_before && <button type="button" disabled={historyBusy}
+          onClick={() => setHistoryLimit((limit) => limit + historyPageSize)}>更早的记录</button>}
         {detail && <article aria-label="运行详情">
           <h4>{stateLabel[detail.state] ?? detail.state}</h4>
           <p>{triggers[detail.event_kind as keyof typeof triggers] ?? (detail.event_kind === "documents_changed" ? "文档变化" : detail.event_kind)}
@@ -271,9 +329,17 @@ export function KnowledgeMaintenance({
         </article>}
       </section>}
     </div>
-    <dialog ref={dialog} className="maintenance-dialog" aria-label="维护规则" onClose={() => setEditor(undefined)}>
-      {editor && <RuleEditor previous={editor === "new" ? undefined : editor} prefix={prefix} scope={exact} issues={issues}
-        onCancel={() => setEditor(undefined)} onSaved={() => { setEditor(undefined); setRefresh((n) => n + 1); }} />}
+    <dialog ref={dialog} className="maintenance-dialog" aria-label="维护规则"
+      onCancel={(event) => { event.preventDefault(); setEditor(undefined); }}>
+      {writable && editor && <RuleEditor key={editor === "new" ? "new" : editor.rule_id}
+        previous={editor === "new" ? undefined : editor} prefix={prefix} scope={exact} issues={issues}
+        issueNavigation={<>
+          {issuePage.busy && <p role="status">正在读取图谱问题…</p>}
+          {issuePage.error && <p role="alert">{issuePage.error} <button type="button"
+            onClick={() => setRefresh((n) => n + 1)}>重试读取问题</button></p>}
+          <MaintenancePager {...issuePage} />
+        </>}
+        onCancel={() => setEditor(undefined)} onSaved={() => setRefresh((n) => n + 1)} />}
     </dialog>
   </section>;
 }
@@ -282,36 +348,76 @@ function issueId({ graph_release_id, graph_key, gap_key }: Issue) {
   return JSON.stringify([graph_release_id, graph_key, gap_key]);
 }
 
-function RuleEditor({ previous, prefix, scope, issues, onCancel, onSaved }: {
-  previous?: Rule; prefix: string; scope: KnowledgeScope; issues: Issue[]; onCancel: () => void; onSaved: () => void;
+function actionRequirement(form: RuleFields) {
+  const chosen = form.actions;
+  if (chosen.includes("reevaluate") && !chosen.includes("collect_evidence")) return "重新评估需要收集证据。";
+  if (chosen.includes("apply_changes") && !chosen.includes("prepare_document_changes")) return "应用变更需要先准备文档变更。";
+  if (chosen.includes("acknowledge_handled_references") && !chosen.includes("prepare_document_changes")) return "确认本次处理的引用需要先准备文档变更。";
+  if (chosen.includes("save_snapshot") && !chosen.includes("apply_changes")) return "保存知识版本需要先应用变更。";
+  return "";
+}
+
+type OptionPage<T> = { items: T[]; next_cursor?: string | null };
+
+function useRuleOptions<T>(load: (cursor: string | null, signal: AbortSignal) => Promise<OptionPage<T>>) {
+  type Request = { load: typeof load; cursor: string | null; previous: T[] };
+  const [request, setRequest] = useState<Request>();
+  const [reply, setReply] = useState<OptionPage<T> & { load: typeof load; request?: Request; error?: string }>();
+  const current = request?.load === load ? request : undefined;
+  useEffect(() => {
+    const controller = new AbortController();
+    const previous = current?.previous ?? [];
+    load(current?.cursor ?? null, controller.signal).then((page) => {
+      if (!controller.signal.aborted) setReply({ ...page, items: previous.concat(page.items), load, request: current });
+    }).catch((error: Error) => {
+      if (controller.signal.aborted) return;
+      const hidden = error instanceof ApiError && [401, 403, 404].includes(error.status);
+      setReply({ load, request: current, items: hidden ? [] : previous, error: error.message });
+    });
+    return () => controller.abort();
+  }, [load, current]);
+  const active = reply?.load === load && reply.request === current ? reply : undefined;
+  return {
+    items: active?.items ?? current?.previous ?? [], error: active?.error, busy: !active, more: active?.next_cursor,
+    next: () => { if (active?.next_cursor) setRequest({ load, cursor: active.next_cursor, previous: active.items }); },
+    retry: () => setRequest({ load, cursor: null, previous: [] }),
+  };
+}
+
+function RuleEditor({ previous, prefix, scope, issues, issueNavigation, onCancel, onSaved }: {
+  previous?: Rule; prefix: string; scope: KnowledgeScope; issues: Issue[]; issueNavigation: ReactNode; onCancel: () => void; onSaved: () => void;
 }) {
   const [form, setForm] = useState<RuleFields>(() => previous ?? initial());
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
-  const [views, setViews] = useState<ViewOption[]>([]);
-  const [docs, setDocs] = useState<DocOption[]>([]);
+  const mounted = useRef(false);
+  const saving = useRef(false);
   const [keyword, setKeyword] = useState("");
-  const [appliedKeyword, setAppliedKeyword] = useState("");
+  const [search, setSearch] = useState({ query: "" });
+  const viewPage = useRuleOptions(useCallback((cursor: string | null, signal: AbortSignal) => {
+    const params = scopeParams(scope);
+    if (cursor) params.set("cursor", cursor);
+    return api<OptionPage<ViewOption>>(`${prefix}/views?${params}`, { signal });
+  }, [prefix, scope]));
+  const views = viewPage.items.filter((view) => view.definition.scope.mode === "dynamic");
+  const docPage = useRuleOptions(useCallback((cursor: string | null, signal: AbortSignal) =>
+    api<OptionPage<DocOption>>(`${prefix}/query`, {
+      method: "POST", signal,
+      body: JSON.stringify({ ...scope, definition: { query: search.query, columns: ["title"] }, limit: 60, cursor }),
+    }), [prefix, scope, search]));
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const selectedIssue = issues.find((issue) => issue.gap_key === form.scope.gap_key && issue.graph_key === form.scope.graph_key
     && (!form.scope.graph_release_id || issue.graph_release_id === form.scope.graph_release_id));
-  useEffect(() => {
-    const controller = new AbortController();
-    api<{ items: ViewOption[] }>(`${prefix}/views?${scopeParams(scope)}`, { signal: controller.signal })
-      .then((page) => setViews(page.items.filter((view) => view.definition.scope.mode === "dynamic")))
-      .catch((error: Error) => { if (!controller.signal.aborted) setFailure(error.message); });
-    return () => controller.abort();
-  }, [prefix, scope]);
-  useEffect(() => {
-    const controller = new AbortController();
-    api<{ items: DocOption[] }>(`${prefix}/query`, {
-      method: "POST", signal: controller.signal,
-      body: JSON.stringify({ ...scope, definition: { query: appliedKeyword, columns: ["title"] }, limit: 60 }),
-    }).then((page) => setDocs(page.items)).catch((error: Error) => {
-      if (!controller.signal.aborted) setFailure(error.message);
-    });
-    return () => controller.abort();
-  }, [prefix, scope, appliedKeyword]);
+  const boundView = views.find((view) => view.view_id === form.scope.view_id);
+  const viewIsCurrent = boundView && boundView.row_version === form.scope.view_row_version;
+  const viewConflict = boundView && !viewIsCurrent ? "维护视图已更新，请选择当前版本或工作草稿。" : "";
+  const actionError = actionRequirement(form);
   async function save() {
+    if (saving.current || actionError || viewConflict) return;
+    saving.current = true;
     setBusy(true);
     setFailure("");
     try {
@@ -319,65 +425,90 @@ function RuleEditor({ previous, prefix, scope, issues, onCancel, onSaved }: {
       delete values.updated_at;
       await api(`${prefix}/maintenance-rules`, mutation("PUT", values));
       onSaved();
-    } catch (error) { setFailure((error as Error).message); }
-    finally { setBusy(false); }
+      if (mounted.current) onCancel();
+    } catch (error) { if (mounted.current) setFailure((error as Error).message); }
+    finally { saving.current = false; if (mounted.current) setBusy(false); }
   }
   const toggleAction = (key: keyof typeof actions, checked: boolean) =>
     setForm({ ...form, actions: checked ? [...form.actions, key] : form.actions.filter((action) => action !== key) });
   return <form onSubmit={(event) => { event.preventDefault(); void save(); }} className="maintenance-rule-editor">
     <header><h3>{previous ? "编辑规则" : "新增规则"}</h3><button type="button" onClick={onCancel}>关闭</button></header>
-    <label>规则名称<input name="rule-name" required value={form.name} maxLength={160} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
-    <label><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />启用规则</label>
-    <label>触发事件<select value={form.trigger} onChange={(e) => setForm({ ...form, trigger: e.target.value as RuleFields["trigger"] })}>
-      {Object.entries(triggers).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
-    <label>维护视图<select value={form.scope.view_id ?? ""} onChange={(e) => {
-      const view = views.find((item) => item.view_id === e.target.value);
-      setForm({ ...form, scope: { ...form.scope, view_id: view?.view_id, view_row_version: view?.row_version } });
-    }}><option value="">当前工作草稿</option>{views.map((view) => <option key={view.view_id} value={view.view_id}>{view.name}</option>)}</select></label>
-    <label>图谱问题<select value={selectedIssue ? issueId(selectedIssue) : form.scope.gap_key ? "configured" : ""} onChange={(e) => {
-      const issue = issues.find((row) => issueId(row) === e.target.value);
-      setForm({ ...form, scope: { ...form.scope, graph_release_id: issue?.graph_release_id, graph_key: issue?.graph_key, gap_key: issue?.gap_key } });
-    }}><option value="">当前范围内的问题</option>
-      {!selectedIssue && form.scope.gap_key && <option value="configured" disabled>规则已绑定的问题</option>}
-      {issues.map((issue) => <option key={issueId(issue)} value={issueId(issue)}>{issue.question}</option>)}
-    </select></label>
-    <details><summary>目标文档（已选 {form.scope.target_document_ids.length} 份）</summary>
-      <div className="maintenance-actions">
-        <input aria-label="查找目标文档" value={keyword} onChange={(e) => setKeyword(e.target.value)} />
-        <button type="button" onClick={() => setAppliedKeyword(keyword)}>查找</button>
+    <fieldset className="maintenance-rule-fields" disabled={busy} aria-label="规则设置">
+      <label>规则名称<input name="rule-name" required value={form.name} maxLength={160} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
+      <label><input type="checkbox" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />启用规则</label>
+      <label>触发事件<select value={form.trigger} onChange={(e) => setForm({ ...form, trigger: e.target.value as RuleFields["trigger"] })}>
+        {Object.entries(triggers).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+      <label>维护视图<select value={viewIsCurrent ? boundView.view_id : form.scope.view_id ? "configured" : ""} onChange={(e) => {
+        const view = views.find((item) => item.view_id === e.target.value);
+        setForm({ ...form, scope: { ...form.scope, view_id: view?.view_id, view_row_version: view?.row_version } });
+      }}><option value="">当前工作草稿</option>
+        {form.scope.view_id && !viewIsCurrent && <option value="configured" disabled>已绑定的视图 · 第 {form.scope.view_row_version} 版</option>}
+        {views.map((view) => <option key={view.view_id} value={view.view_id}>{view.name} · 第 {view.row_version} 版</option>)}
+      </select></label>
+      {viewConflict && <p role="status">{viewConflict}</p>}
+      {viewPage.busy && <p role="status">正在读取维护视图…</p>}
+      {viewPage.error && <p role="alert" className="knowledge-error">{viewPage.error} <button type="button" onClick={viewPage.retry}>重试维护视图</button></p>}
+      {viewPage.more && <button type="button" onClick={viewPage.next}>更多维护视图</button>}
+      <label>图谱问题<select value={selectedIssue ? issueId(selectedIssue) : form.scope.gap_key ? "configured" : ""} onChange={(e) => {
+        const issue = issues.find((row) => issueId(row) === e.target.value);
+        setForm({ ...form, scope: { ...form.scope, graph_release_id: issue?.graph_release_id, graph_key: issue?.graph_key, gap_key: issue?.gap_key } });
+      }}><option value="">当前范围内的问题</option>
+        {!selectedIssue && form.scope.gap_key && <option value="configured" disabled>规则已绑定的问题</option>}
+        {issues.map((issue) => <option key={issueId(issue)} value={issueId(issue)}>{issue.question}</option>)}
+      </select></label>
+      {issueNavigation}
+      <details><summary>目标文档（已选 {form.scope.target_document_ids.length} 份）</summary>
+        <div className="maintenance-actions">
+          <input aria-label="查找目标文档" value={keyword} onChange={(e) => setKeyword(e.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              setSearch({ query: keyword.trim() });
+            }} />
+          <button type="button" onClick={() => setSearch({ query: keyword.trim() })}>查找</button>
+        </div>
+        {docPage.busy && <p role="status">正在查找目标文档…</p>}
+        {docPage.error && <p role="alert" className="knowledge-error">{docPage.error} <button type="button" onClick={docPage.retry}>重试目标查询</button></p>}
+        {!docPage.busy && !docPage.error && !docPage.items.length && <p>没有符合条件的目标文档。</p>}
+        {form.scope.target_document_ids.length >= 20 && <p role="status">最多可选 20 份目标文档。</p>}
+        {docPage.items.map((doc) => <label key={doc.document_id}>
+          <input type="checkbox" checked={form.scope.target_document_ids.includes(doc.document_id)}
+            disabled={form.scope.target_document_ids.length >= 20 && !form.scope.target_document_ids.includes(doc.document_id)} onChange={(e) => {
+            const target_document_ids = e.target.checked
+              ? [...form.scope.target_document_ids, doc.document_id]
+              : form.scope.target_document_ids.filter((id) => id !== doc.document_id);
+            if (target_document_ids.length <= 20) setForm({ ...form, scope: { ...form.scope, target_document_ids } });
+          }} />{doc.title}<small>{doc.path}</small>
+        </label>)}
+        {docPage.more && <button type="button" onClick={docPage.next}>更多目标文档</button>}
+        <button type="button" disabled={!form.scope.target_document_ids.length} onClick={() => setForm({ ...form, scope: { ...form.scope, target_document_ids: [] } })}>清除已选</button>
+      </details>
+      <label>运行方式<select value={form.mode} onChange={(e) => {
+        const mode = e.target.value as RuleFields["mode"];
+        setForm({ ...form, mode, actions: mode === "automatic" ? form.actions
+          : form.actions.filter((item) => item !== "apply_changes" && item !== "save_snapshot") });
+      }}><option value="plan_only">仅生成变更</option><option value="automatic">自动执行</option></select></label>
+      <fieldset><legend>动作</legend>
+        {Object.entries(actions).map(([key, label]) => <label key={key}><input type="checkbox"
+          checked={form.actions.includes(key as keyof typeof actions)}
+          disabled={form.mode === "plan_only" && (key === "apply_changes" || key === "save_snapshot")}
+          onChange={(e) => toggleAction(key as keyof typeof actions, e.target.checked)} />{label}</label>)}
+      </fieldset>
+      {actionError && <p role="status">{actionError}</p>}
+      <label><input type="checkbox" checked={form.conditions.assessment_origin.includes("external_agent")}
+        onChange={(e) => setForm({ ...form, conditions: { ...form.conditions,
+          assessment_origin: e.target.checked ? ["service_model", "external_agent"] : ["service_model"],
+        } })} />可使用依据有效的外部代理判断</label>
+      <div className="maintenance-limits">
+        {([["max_documents", "文档上限", 1, 20], ["max_model_calls", "模型调用上限", 0, 8], ["max_rounds", "因果轮次", 1, 3]] as const)
+          .map(([key, title, min, max]) => <label key={key}>{title}<input required type="number" min={min} max={max}
+            value={form.limits[key]} onChange={(e) => setForm({ ...form, limits: { ...form.limits, [key]: Number(e.target.value) } })} /></label>)}
       </div>
-      {docs.map((doc) => <label key={doc.document_id}>
-        <input type="checkbox" checked={form.scope.target_document_ids.includes(doc.document_id)} onChange={(e) => {
-          const target_document_ids = e.target.checked
-            ? [...form.scope.target_document_ids, doc.document_id]
-            : form.scope.target_document_ids.filter((id) => id !== doc.document_id);
-          if (target_document_ids.length <= 20) setForm({ ...form, scope: { ...form.scope, target_document_ids } });
-        }} />{doc.title}<small>{doc.path}</small>
-      </label>)}
-      <button type="button" onClick={() => setForm({ ...form, scope: { ...form.scope, target_document_ids: [] } })}>清除已选</button>
-    </details>
-    <label>运行方式<select value={form.mode} onChange={(e) => {
-      const mode = e.target.value as RuleFields["mode"];
-      setForm({ ...form, mode, actions: mode === "automatic" ? form.actions
-        : form.actions.filter((item) => item !== "apply_changes" && item !== "save_snapshot") });
-    }}><option value="plan_only">仅生成变更</option><option value="automatic">自动执行</option></select></label>
-    <fieldset><legend>动作</legend>
-      {Object.entries(actions).map(([key, label]) => <label key={key}><input type="checkbox"
-        checked={form.actions.includes(key as keyof typeof actions)}
-        disabled={form.mode === "plan_only" && (key === "apply_changes" || key === "save_snapshot")}
-        onChange={(e) => toggleAction(key as keyof typeof actions, e.target.checked)} />{label}</label>)}
+      {failure && <p role="alert" className="knowledge-error">{failure}</p>}
+      <button type="submit" disabled={busy || !form.name.trim() || !form.actions.length || Boolean(actionError || viewConflict)}>
+        {busy ? "正在保存…" : "保存规则"}
+      </button>
     </fieldset>
-    <label><input type="checkbox" checked={form.conditions.assessment_origin.includes("external_agent")}
-      onChange={(e) => setForm({ ...form, conditions: { ...form.conditions,
-        assessment_origin: e.target.checked ? ["service_model", "external_agent"] : ["service_model"],
-      } })} />可使用依据有效的外部代理判断</label>
-    <div className="maintenance-limits">
-      {([["max_documents", "文档上限", 1, 20], ["max_model_calls", "模型调用上限", 0, 8], ["max_rounds", "因果轮次", 1, 3]] as const)
-        .map(([key, title, min, max]) => <label key={key}>{title}<input required type="number" min={min} max={max}
-          value={form.limits[key]} onChange={(e) => setForm({ ...form, limits: { ...form.limits, [key]: Number(e.target.value) } })} /></label>)}
-    </div>
-    {failure && <p role="alert" className="knowledge-error">{failure}</p>}
-    <button type="submit" disabled={busy || !form.name.trim() || !form.actions.length}>保存规则</button>
   </form>;
 }
 

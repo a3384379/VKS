@@ -176,6 +176,9 @@ async def test_full_workbench_apply_replay_and_compensation(materials, transport
             assert (await call("configure_knowledge_maintenance", {
                 "project_id": pid, "operation": "get",
             }))[0]["rule_id"] == maintenance["rule_id"]
+            assert await call("configure_knowledge_maintenance", {
+                "project_id": pid, "operation": "get", "offset": 1, "limit": 1,
+            }) == []
             catalog = await call("list_workspace_documents", baseline)
             run = await call("run_knowledge_maintenance", {
                 **baseline, "idempotency_key": "sdk-run", "rule_id": maintenance["rule_id"],
