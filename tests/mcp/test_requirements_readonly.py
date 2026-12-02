@@ -334,6 +334,9 @@ async def test_exact_saved_reads_and_write_fence(interactive, transport):
                 "get_prototype_preview",
                 "get_document_references",
                 "check_document_references",
+                "get_knowledge_schema",
+                "list_knowledge_views",
+                "collect_knowledge_evidence",
             }
             assert "release_id" in tools["get_workspace_document"].inputSchema["required"]
             assert "analysis_set_id" not in tools["get_workspace_document"].inputSchema["properties"]
