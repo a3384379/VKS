@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowUpRight, BookOpen } from "lucide-react";
+import { version as studioVersion } from "../package.json";
 import { ApiError, api, mutation, observeUnauthenticated, setCsrf } from "../../web/src/api";
 import { RenderBoundary } from "../../../packages/markdown-runtime/src/RenderBoundary";
 import { clearPrototypeCache, hostedStudio } from "./prototypeCache";
@@ -219,7 +220,7 @@ function App() {
         <button className="primary" type="submit" disabled={signingIn}>
           打开交互工作台 <ArrowUpRight size={16} />
         </button>
-        <small>VKS 4.0 · 原始交互与知识关联预览</small>
+        <small>VKS {studioVersion} · 原始交互与知识关联预览</small>
       </form>
     </main>
   );

@@ -6,6 +6,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog
 import time
+from . import COLLECTOR_VERSION
 from .agent import AgentClient, LocalCollectorAgent, authorize_profile
 from .directory_watch import DirectoryWatch
 
@@ -13,7 +14,7 @@ from .directory_watch import DirectoryWatch
 class CollectorWindow:
     def __init__(self, root, directory=None):
         self.root = root
-        root.title("VKS 2.0 · 本机只读采集")
+        root.title(f"VKS {COLLECTOR_VERSION} · 本机只读采集")
         root.geometry("900x740")
         root.minsize(700, 650)
         self.agent = LocalCollectorAgent(directory or Path.home() / ".vks/collector")

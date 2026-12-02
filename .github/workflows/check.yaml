@@ -23,10 +23,13 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $packageRoot = Join-Path $env:RUNNER_TEMP "vks-agent-$env:GITHUB_RUN_ID"
           New-Item -ItemType Directory -Path $packageRoot | Out-Null
-          $declared = (Get-Content output/collector/vks-collector-2.0.sha256).Split(' ')[0]
-          $actual = (Get-FileHash output/collector/vks-collector-2.0.zip -Algorithm SHA256).Hash.ToLower()
+          $archives = @(Get-ChildItem output/collector -File -Filter 'vks-collector-*.zip')
+          if ($archives.Count -ne 1) { throw "Expected one collector package" }
+          $archive = $archives[0].FullName
+          $declared = (Get-Content ([IO.Path]::ChangeExtension($archive, '.sha256'))).Split(' ')[0]
+          $actual = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()
           if ($declared -ne $actual) { throw 'Agent archive SHA-256 differs' }
-          Expand-Archive output/collector/vks-collector-2.0.zip -DestinationPath $packageRoot
+          Expand-Archive $archive -DestinationPath $packageRoot
           py -3.12 -m venv "$packageRoot/.venv"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & "$packageRoot/.venv/Scripts/python.exe" -m pip install --require-hashes -r "$packageRoot/requirements.lock.txt"

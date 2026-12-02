@@ -24,6 +24,17 @@ def direct_reference_path(seed_section_revision_id, reference_id, document_revis
     }
 
 
+def evidence_attribution(hit):
+    path, others = hit.get("traversal"), hit.get("traversal_paths") or []
+    paths = [path, *others] if path else others
+    return {
+        "reference_ids": list(dict.fromkeys(step["reference_id"] for route in paths for step in route["steps"])),
+        **({"traversal": path} if path else {}),
+        **({"traversal_paths": others} if others else {}),
+        **({"outside_view": True} if hit.get("outside_view") else {}),
+    }
+
+
 @dataclass(frozen=True)
 class Edge:
     target: Node

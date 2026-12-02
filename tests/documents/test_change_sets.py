@@ -1,7 +1,7 @@
 """Service and transaction regressions for VKS 4.1 document change sets."""
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 from vks_api.document_change_set_models import DocumentChangeSet
 from vks_api.document_change_sets import ChangeSetService
 from vks_api.documents import digest
@@ -11,8 +11,10 @@ from vks_api.service import DomainError, canonical
 
 from tests.documents import test_reference_core
 from tests.documents.test_reference_core import documents, install, reference_query, write_doc
+from tests.interactive import test_materials
 
 workspace = test_reference_core.workspace
+materials = test_materials.materials
 
 
 def _version(workspace):
@@ -110,6 +112,32 @@ def test_prepare_apply_replay_and_compensating_revisions(workspace):
         assert restored_doc["markdown"] == old_doc["markdown"]
     assert change.read(actor, pid, plan["change_set_id"])["receipts"] == result["receipts"]
     assert change.revert(actor, pid, plan["change_set_id"], undo_request, "revert") == reverse
+
+
+def test_change_set_page_authorizes_all_members_in_bulk(workspace):
+    service, actor, pid, _, _ = workspace
+    install(workspace, {f"doc{index}.md": f"# Document {index}\n\nOriginal." for index in range(20)})
+    writes = [
+        _write(workspace, doc, f"# {title}\n\nUpdated.")
+        for title, doc in documents(workspace).items()
+    ]
+    change = ChangeSetService(service)
+    counts = []
+    for size in (2, 20):
+        plan = change.prepare(actor, pid, _scope(workspace, writes[:size]), f"bulk-{size}")
+        statements = []
+
+        def record(_connection, _cursor, sql, *_):
+            statements.append(sql)
+
+        event.listen(service.engine, "before_cursor_execute", record)
+        try:
+            page = change.read(actor, pid, plan["change_set_id"], limit=1)
+        finally:
+            event.remove(service.engine, "before_cursor_execute", record)
+        assert page["write_total"] == size and len(page["writes"]) == 1
+        counts.append(len(statements))
+    assert counts[1] <= counts[0] + 1
 
 
 def test_restore_conflict_provides_exact_comparison_without_overwriting(workspace):
@@ -256,6 +284,39 @@ def test_large_job_keeps_all_weak_dependencies_in_one_small_set(workspace):
         result = changes.apply(actor, pid, plan["change_set_id"], _apply(plan), f"apply-{index}")
         assert result["state"] == "applied"
     assert sum(len(plan["dependency_groups"]) for plan in plans) == 20
+
+
+def test_prepare_job_details_hide_results_after_source_access_changes(materials):
+    from vks_api.document_change_set_contracts import ChangeSetBatch
+    from vks_api.document_change_set_jobs import enqueue_change_set_job
+    from vks_api.models import Artifact
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    work = service, owner, pid, aid, manager
+    install(work, {"rule.md": "# Rule\n\nOriginal."})
+    doc = documents(work)["Rule"]
+    token = service.create_token(owner, pid, {
+        "name": "Plan editor", "scopes": ["knowledge:read", "knowledge:edit"],
+    })["token"]
+    editor = service.authenticate(token, "token")
+    body = _scope(work, [_write(work, doc, "# Rule\n\nDraft update.")])
+    form = ChangeSetBatch.model_validate({**body, "generation": "batch_job"})
+    job = enqueue_change_set_job(service, editor, pid, form, "prepare-then-restrict")
+    service.process_job(job["job_id"])
+    url = f"/api/v1/jobs/{job['job_id']}"
+    headers = {"Authorization": f"Bearer {token}"}
+    available = web.get(url, headers=headers)
+    assert available.is_success, available.text
+    [plan_id] = available.json()["data"]["result"]["change_set_ids"]
+    with service.db() as s:
+        revision = s.get(Revision, doc["revision_id"])
+        s.get(Artifact, revision.artifact_id).sensitivity = "confidential"
+    restricted = web.get(url, headers=headers)
+    assert restricted.is_success, restricted.text
+    data = restricted.json()["data"]
+    assert data["diagnostics_restricted"] and data["result_refs"] == []
+    assert "result" not in data and "issue_count" not in data and plan_id not in restricted.text
 
 
 def test_group_receipts_recover_after_interruption_and_live_idempotency(workspace, monkeypatch):

@@ -1,8 +1,10 @@
 """Read exact cross-document Markdown without changing the source revision."""
 
 from dataclasses import dataclass
+from functools import cached_property
 
 from sqlalchemy import select
+from sqlalchemy.orm import defer
 
 from packages.analyzers.document_references import SourceLines, embedded_href
 
@@ -100,7 +102,8 @@ class _Catalogue:
                 self.releases[release_id] = self.root
             else:
                 source = self.s.scalar(
-                    select(Release).where(Release.id == release_id, Release.project_id == self.project_id)
+                    select(Release).options(defer(Release.manifest_json))
+                    .where(Release.id == release_id, Release.project_id == self.project_id)
                 )
                 self.releases[release_id] = _Selection(self, None, source) if source else None
         return self.releases[release_id]
@@ -270,6 +273,45 @@ def _frozen_edge(catalogue, selection, record):
     return _Edge(record["reference"], record["declaration"], status, target_scope, document, section)
 
 
+class TraversalEmbeds:
+    """Resolve the current occurrence without spending the reader's nested-card budget."""
+
+    def __init__(self, service, s, actor, analysis, release):
+        self.service, self.s, self.actor = service, s, actor
+        self.analysis, self.release = analysis, release
+        self.frozen = ReadingService(service).index(s, release).embed_by_reference if release else None
+        self.drafts = {}
+
+    @cached_property
+    def catalogue(self):
+        return _Catalogue(self.service, self.s, self.actor, self.analysis, self.release)
+
+    def edge(self, row):
+        did, rid = row["source"]["document_revision_id"], row["id"]
+        if self.frozen is not None:
+            if record := self.frozen.get(did, {}).get(rid):
+                return _frozen_edge(self.catalogue, self.catalogue.root, record)
+            return None
+        if did not in self.drafts:
+            revision = self.s.scalar(select(Revision).where(
+                Revision.id == did, Revision.metadata_json["document_embeds"]["version"].as_integer() == EMBED_VERSION,
+            ))
+            saved, suppressed = _sidecar(revision) if revision else ((), ())
+            self.drafts[did] = {item["reference_id"]: item for item in saved}, set(suppressed)
+        saved, suppressed = self.drafts[did]
+        declaration = saved.get(rid)
+        if declaration is None:
+            if rid in suppressed or not embedded_href(row.get("href", row["raw_href"])):
+                return None
+            if row["resolution_status"] != "resolved":
+                return _Edge(row, {}, row["resolution_status"])
+            target = row["target"]
+            declaration = {"mode": "follow_scope", "target": {
+                "document_key": target["document_stable_key"], "section_key": target["section_stable_key"],
+            }}
+        return _resolve_edge(self.catalogue, self.catalogue.root, None, row, declaration)
+
+
 def _evidence(selection, document, section, *, pinned=False):
     return {
         "document_id": document.entity.id,
@@ -302,8 +344,10 @@ class _Projection:
         self.dependencies = set()
         self.offsets = {}
 
-    def read(self, selection, document, section, *, overridden=None):
-        items, actual, semantic = self._expand(selection, document, section, (), overrides=overridden)
+    def read(self, selection, document, section, *, overridden=None, frozen_rows=None):
+        items, actual, semantic = self._expand(
+            selection, document, section, (), overrides=overridden, frozen_rows=frozen_rows,
+        )
         scope = selection.scope
         return {
             "scope": scope,
@@ -324,10 +368,11 @@ class _Projection:
             for ref, declaration in (overrides if overrides is not None else _render_declarations(document))
         ]
 
-    def _expand(self, selection, document, section, path, *, overrides=None):
+    def _expand(self, selection, document, section, path, *, overrides=None, frozen_rows=None):
         path = (*path, _node(selection, document, section))
         items, actual, semantic = [], [], []
-        for ref, declaration, frozen in self._rows(selection, document, overrides):
+        rows = self._rows(selection, document, overrides) if frozen_rows is None else frozen_rows
+        for ref, declaration, frozen in rows:
             source_section = document.sections.get(ref["source_section_key"])
             if (section is not None and source_section is not section) or (
                 source_section is not None and not self.catalogue.visible(source_section)
@@ -397,8 +442,7 @@ class _Projection:
             target_document_title=target_document.revision.name,
             target_section_title=target_section.name if target_section else None,
             target_release_no=(
-                (target_scope.release.manifest_json.get("portable_embed_origin") or {}).get("release_no")
-                or target_scope.release.release_no
+                target_scope.index.portable_release_no or target_scope.release.release_no
             )
             if target_scope.release
             else None,
@@ -726,6 +770,24 @@ def embed_extension(
             source_allowed=source_allowed,
         ).read(selection, document, None)
         projected[rid] = {key: read[key] for key in ("items", "composite_content_fingerprint", "truncated")}
+        by_section = {}
+        for record in records[rid]:
+            ref = record["reference"]
+            key = ref["source_section_key"]
+            if key in document.sections:
+                by_section.setdefault(key, []).append((ref, record["declaration"], record))
+        fingerprints = {}
+        for key, section_rows in by_section.items():
+            section = document.sections[key]
+            if source_allowed(selection, document, section) and catalogue.visible(section):
+                # Start the traversal at this exact section. A document root
+                # has different cycle detection and shares its rendering budget across sections.
+                section_read = _Projection(
+                    catalogue, False, target_allowed=target_allowed, source_allowed=source_allowed,
+                ).read(selection, document, section, frozen_rows=section_rows)
+                if fingerprint := section_read["composite_content_fingerprint"]:
+                    fingerprints[section.id] = fingerprint
+        projected[rid]["section_composite_content_fingerprints"] = fingerprints
     return {"version": EMBED_VERSION, "scope": selection.scope, "documents": projected}
 
 

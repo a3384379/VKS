@@ -66,7 +66,8 @@ def test_studio_prepares_applies_and_restores_document_batch(materials, tmp_path
         page.goto(f"{url}/#project={pid}&analysis={aid}&view=knowledge-workbench&knowledge_tab=changes")
         page.get_by_label("密码", exact=True).fill("owner")
         page.get_by_role("button", name="打开交互工作台", exact=True).click()
-        page.get_by_role("button", name="批量编辑", exact=True).last.click()
+        opener = page.get_by_role("button", name="批量编辑", exact=True).last
+        opener.press("Enter")
         panel = page.get_by_role("dialog", name="批量编辑")
         expect(panel).to_be_visible()
         panel.get_by_label("选择文档").select_option(label="业务说明")
@@ -82,8 +83,11 @@ def test_studio_prepares_applies_and_restores_document_batch(materials, tmp_path
         panel.get_by_role("button", name="加入引用确认").click()
         expect(panel.get_by_role("list", name="待确认引用")).to_contain_text("公共规则")
         panel.get_by_label("修改说明").fill("同步更新两份演示文档")
-        panel.get_by_role("button", name="生成变更计划").click()
-        expect(panel).to_contain_text("1 个提交组")
+        panel.get_by_role("button", name="生成变更计划").press("Enter")
+        summary = panel.get_by_role("status").filter(has_text="1 个提交组")
+        expect(summary).to_contain_text("待提交")
+        expect(summary).to_be_focused()
+        expect(summary).to_be_in_viewport()
         expect(panel.get_by_role("region", name="引用确认计划")).to_contain_text("最终指纹")
         expect(panel.get_by_role("region", name="计划正文")).to_contain_text("处理")
         contents = panel.get_by_role("button", name="完整正文")
@@ -103,8 +107,10 @@ def test_studio_prepares_applies_and_restores_document_batch(materials, tmp_path
             route.abort("connectionclosed")
 
         page.route("**/knowledge/change-sets/*/apply", lose_receipt, times=1)
-        panel.get_by_role("button", name="提交变更").click()
+        panel.get_by_role("button", name="提交变更").press("Enter")
         expect(panel).to_contain_text("2 个新修订")
+        expect(summary).to_contain_text("已提交")
+        expect(summary).to_be_focused()
         expect(panel).to_contain_text("已确认 1 条准确引用")
         panel.get_by_role("button", name="生成恢复计划").click()
         expect(panel).to_contain_text("恢复计划")
@@ -112,6 +118,7 @@ def test_studio_prepares_applies_and_restores_document_batch(materials, tmp_path
         expect(panel).to_contain_text("已提交")
         page.keyboard.press("Escape")
         expect(panel).to_have_count(0)
+        expect(opener).to_be_focused()
         assert not errors
 
 
@@ -125,8 +132,10 @@ def test_studio_conflict_shows_document_and_rereads_exact_current_head(materials
     pid, aid = projects[0]
     workspace = service, actor, pid, aid, manager
     package = test_materials.stage(
-        service, actor, manager, pid, aid, "documents", "# 规则正文\n\n旧内容",
-        name="更新资料", filename="changes.md",
+        service, actor, manager, pid, aid, "documents", zip_docs([
+            ("changes.md", "# 规则正文\n\n旧内容"),
+            ("background.md", "# 核对资料\n\n原来的背景。"),
+        ]), name="更新资料", filename="changes.zip",
     )
     test_materials.activate(service, actor, manager, pid, aid, [package])
     before = documents(workspace)["规则正文"]
@@ -142,6 +151,10 @@ def test_studio_conflict_shows_document_and_rereads_exact_current_head(materials
         page.get_by_role("button", name="打开交互工作台", exact=True).click()
         page.get_by_role("button", name="批量编辑", exact=True).last.click()
         panel = page.get_by_role("dialog", name="批量编辑")
+        panel.get_by_label("选择文档").select_option(label="核对资料")
+        panel.get_by_role("button", name="加入批次").click()
+        expect(panel.get_by_label("正文 · 核对资料")).to_have_value("# 核对资料\n\n原来的背景。")
+        panel.get_by_label("选择文档").select_option(label="规则正文")
         panel.get_by_role("button", name="加入批次").click()
         panel.get_by_label("正文 · 规则正文").fill("# 规则正文\n\n我的正文。")
         panel.get_by_label("修改说明").fill("冲突演示")
@@ -151,16 +164,22 @@ def test_studio_conflict_shows_document_and_rereads_exact_current_head(materials
         outside = ProjectTools(service).save_document(
             actor, pid, write_doc(workspace, before, "# 规则正文\n\n其他编辑。"), "outside",
         )
+        background = ProjectTools(service).save_document(
+            actor, pid, write_doc(workspace, documents(workspace)["核对资料"], "# 核对资料\n\n并发更新的背景。"), "background",
+        )
         panel.get_by_role("button", name="提交变更").click()
         expect(panel).to_contain_text("有冲突")
         expect(panel).to_contain_text(outside["entity_revision_id"][:8])
         assert documents(workspace)["规则正文"]["entity_revision_id"] == outside["entity_revision_id"]
         panel.get_by_role("button", name="重新读取并编辑").click()
         expect(panel.get_by_label("正文 · 规则正文")).to_have_value("# 规则正文\n\n我的正文。")
+        panel.get_by_role("button", name="核对资料", exact=True).click()
+        expect(panel.get_by_label("正文 · 核对资料")).to_have_value("# 核对资料\n\n并发更新的背景。")
         panel.get_by_role("button", name="生成变更计划").click()
         expect(panel.get_by_role("region", name="修改前")).to_contain_text("其他编辑")
         panel.get_by_role("button", name="提交变更").click()
         expect(panel).to_contain_text("已提交")
+        assert documents(workspace)["核对资料"]["entity_revision_id"] == background["entity_revision_id"]
         applied = documents(workspace)["规则正文"]
         newer = ProjectTools(service).save_document(
             actor, pid, write_doc(workspace, applied, "# 规则正文\n\n提交后的编辑。"), "later",

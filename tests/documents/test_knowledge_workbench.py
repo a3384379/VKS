@@ -134,6 +134,150 @@ def test_document_only_results_seed_exact_document_targets(materials):
     assert target["traversal"]["steps"][0]["source_document_revision_id"] == docs["Document seed"]["revision_id"]
 
 
+def test_evidence_keeps_and_reauthorizes_each_path_to_one_passage(materials, tmp_path, monkeypatch):
+    from vks_api.readonly_export import html_library, projection
+    from vks_connect.library import LibraryStore
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    workspace = service, owner, pid, aid, manager
+    install(workspace, {
+        "root.md": "# Root\n\nalpha-needle\n\n[Left](left.md#Left) and [Right](right.md#Right)",
+        "left.md": "# Left\n\n[Shared](shared.md#Shared)",
+        "right.md": "# Right\n\n[Shared](shared.md#Shared)",
+        "shared.md": "# Shared\n\nOne original passage.",
+    })
+    docs = documents(workspace)
+    release = manager.checkpoint(owner, pid, aid, "Converging sources", str(uuid4()))
+    with service.db() as s:
+        exported, _, _ = projection(service, s, owner, pid, release["id"], {
+            "allowed_source": False, "allowed_confidential": False, "allowed_trace": False,
+        })
+    path = tmp_path / "converging.html"
+    path.write_bytes(html_library(exported))
+    library = LibraryStore(tmp_path / "selected.json").select(path)
+    offline = library.workbench.evidence(operation="collect", question="alpha-needle", reference_depth=2)
+
+    # A search may omit a standalone passage for an intermediate node. Its
+    # reference still belongs to a returned path and needs current permission.
+    search = service.search
+
+    def only_destination(*args, **kwargs):
+        rows = search(*args, **kwargs)
+        [shared] = [row for row in rows if row["entity"]["name"] == "Shared"]
+        assert len(shared["traversal_paths"]) == 1
+        return [shared]
+
+    monkeypatch.setattr(service, "search", only_destination)
+    token = service.create_token(owner, pid, {"name": "Path reader", "scopes": ["knowledge:read"]})["token"]
+    auth = {"Authorization": f"Bearer {token}"}
+    url = f"/api/v4/projects/{pid}/knowledge/evidence-packs"
+    result = web.post(url, headers=auth, json={
+        "release_id": release["id"], "question": "alpha-needle", "reference_depth": 2,
+    })
+    assert result.is_success, result.text
+    online = result.json()["data"]
+    for pack in (online, offline):
+        [item] = [item for item in pack["items"] if item["source"]["document_revision_id"] == docs["Shared"]["revision_id"]]
+        paths = [item["traversal"], *item["traversal_paths"]]
+        assert {route["steps"][0]["target_document_revision_id"] for route in paths} == {
+            docs["Left"]["revision_id"], docs["Right"]["revision_id"],
+        }
+        assert item["reference_ids"] == list(dict.fromkeys(
+            step["reference_id"] for route in paths for step in route["steps"]
+        ))
+    alternate = online["items"][0]["traversal_paths"][0]["steps"][0]["target_document_revision_id"]
+    with service.db() as s:
+        s.get(Artifact, s.get(Revision, alternate).artifact_id).sensitivity = "confidential"
+    denied = web.get(f"{url}/{online['pack_id']}", headers=auth)
+    assert denied.status_code == 404
+    assert alternate not in denied.text
+
+
+def test_evidence_reports_only_actual_budget_truncation(materials):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    install((service, owner, pid, aid, manager), {"doc.md": "# Topic\n\nneedle evidence."})
+    release = manager.checkpoint(owner, pid, aid, "Budgets", str(uuid4()))
+    token = service.create_token(owner, pid, {"name": "Reader", "scopes": ["knowledge:read"]})["token"]
+    url = f"/api/v4/projects/{pid}/knowledge/evidence-packs"
+
+    def collect(**budget):
+        res = web.post(url, headers={"Authorization": f"Bearer {token}"}, json={
+            "release_id": release["id"], "question": "needle", "reference_depth": 0, **budget,
+        })
+        assert res.is_success, res.text
+        return res.json()["data"]
+
+    whole = collect()
+    assert len(whole["items"]) == 1 and not whole["truncated"]
+    assert not collect(max_items=1)["truncated"]
+    for budget in ({"max_total_chars": 5}, {"max_page_chars": 5}):
+        limited = collect(**budget)
+        assert limited["truncated"] and "response_budget" in limited["stop_reasons"]
+        assert limited["items"][0]["quote"] == whole["items"][0]["quote"][:5]
+
+
+def test_multiroute_evidence_advances_within_the_encoded_byte_budget():
+    from types import SimpleNamespace
+
+    from vks_api.knowledge_evidence import MAX_PAGE_BYTES, EvidencePage, _page
+    from vks_api.service import canonical
+    from vks_connect.library_workbench import LibraryWorkbench
+    from vks_connect.reference_traversal import MAX_DEPTH, MAX_PATHS, evidence_attribution
+
+    scope = {
+        "project_id": str(uuid4()), "release_id": str(uuid4()), "manifest_sha256": "a" * 64,
+        "scope_fingerprint": "b" * 64,
+    }
+    routes = []
+    for _ in range(MAX_PATHS):
+        steps = [{
+            "reference_id": uuid4().hex * 3,
+            "edge_kind": "embed", "content_status": "unchanged",
+            "source_document_revision_id": str(uuid4()), "source_section_revision_id": str(uuid4()),
+            "target_document_revision_id": str(uuid4()), "target_section_revision_id": str(uuid4()),
+        } for _ in range(MAX_DEPTH)]
+        steps[-1]["source_scope"] = scope
+        routes.append({"depth": MAX_DEPTH, "root_section_revision_id": steps[0]["source_section_revision_id"], "steps": steps})
+    quote = "📕" * 1200
+    span = {"start": 0, "end": len(quote)}
+    source = {
+        "document_id": str(uuid4()), "document_revision_id": str(uuid4()), "document_key": "📕" * 1000,
+        "section_revision_id": str(uuid4()), "section_key": "📕" * 1000, "source_scope": scope,
+        "scope_relation": "pinned_dependency", "content_sha256": "a" * 64, "quote": quote,
+        "source_span": {**span, "unit": "unicode_codepoint"},
+    }
+    pack = {
+        "pack_id": str(uuid4()), "fingerprint": "c" * 64, "question": "📕" * 1000,
+        "scope": scope, "schema_version": "vks.evidence-pack/1", "gaps": [], "truncated": False, "stop_reasons": [],
+        "items": [{
+            "item_id": str(i), "source": source, "quote": quote, "retrieval_origin": "reference",
+            "quote_range": {**span, "basis": "section_unicode_codepoints"},
+            **evidence_attribution({"traversal": routes[0], "traversal_paths": routes[1:]}),
+        } for i in range(5)],
+    }
+    service = SimpleNamespace(bootstrap_token="fixture")
+    offline = LibraryWorkbench.__new__(LibraryWorkbench)
+    offline.library = SimpleNamespace(ref="fixture")
+    for page_for in (
+        lambda cursor: _page(service, {**pack, "page_size": 8, "max_page_chars": 6000}, cursor),
+        lambda cursor: offline._pack_page(pack, cursor),
+    ):
+        seen, cursors, cursor = [], set(), None
+        while True:
+            page = page_for(cursor)
+            EvidencePage.model_validate(page)
+            assert page["items"] and len(canonical(page).encode()) <= MAX_PAGE_BYTES
+            seen.extend(item["item_id"] for item in page["items"])
+            cursor = page["next_cursor"]
+            if cursor is None:
+                break
+            assert cursor not in cursors
+            cursors.add(cursor)
+        assert cursors and seen == [str(i) for i in range(5)]
+
+
 def test_offline_file_has_the_same_frozen_view_paths_and_evidence(materials, tmp_path):
     from vks_api.readonly_export import html_library, projection
     from vks_connect.library import LibraryStore
@@ -188,6 +332,17 @@ def test_offline_file_has_the_same_frozen_view_paths_and_evidence(materials, tmp
     assert response.is_success, response.text
     online = [item for item in response.json()["data"] if item["match_kind"] == "reference"]
     offline = library.workbench.evidence(operation="collect", question="checkoutneedle", reference_depth=3, **query)
+    evidence = web.post(prefix + "/evidence-packs", headers=headers, json={**args, "question": "checkoutneedle"})
+    assert evidence.is_success, evidence.text
+    root_source = next(it["source"] for it in evidence.json()["data"]["items"] if it["retrieval_origin"] == "direct")
+    offline_source = next(it["source"] for it in offline["items"] if it["retrieval_origin"] == "direct")
+    assert offline_source["section_revision_id"] == root_source["section_revision_id"]
+    assert offline_source["composite_content_fingerprint"] == root_source["composite_content_fingerprint"]
+    assert library.workbench.read_embeds(
+        document_revision_id=doc, section_id=root_source["section_revision_id"],
+    )["composite_content_fingerprint"] == root_source["composite_content_fingerprint"]
+    for data in (evidence.json()["data"], offline):
+        assert all(it.get("outside_view") == (True if it["retrieval_origin"] == "reference" else None) for it in data["items"])
     related = [item for item in offline["items"] if item["retrieval_origin"] == "reference"]
     assert [
         (item["traversal"]["depth"], item["target_section_revision_id"]) for item in online
@@ -211,20 +366,24 @@ def test_offline_file_has_the_same_frozen_view_paths_and_evidence(materials, tmp
 
 
 def test_portable_property_definition_and_overrides_survive_reimport(materials, tmp_path):
-    from packages.analyzers.vks_ingest import parse_bundle
     from vks_api.exports import reimport_bundle, visible_release
     from vks_api.knowledge_properties import (
-        PropertySchemaWrite, effective_properties, freeze_property_schema, save_property_schema,
+        PropertySchemaWrite,
+        effective_properties,
+        freeze_property_schema,
+        save_property_schema,
     )
     from vks_api.materials import MaterialService
     from vks_api.models import Analysis, Release
     from vks_api.project_tools import DocumentWrite, ProjectTools
     from vks_api.service import Service
 
+    from packages.analyzers.vks_ingest import parse_bundle
+
     _, service, owner, manager, projects = materials
     pid, aid = projects[0]
     work = service, owner, pid, aid, manager
-    install(work, {"rule.md": "---\nmodule: 输入模块\n---\n# Rules\n\nExplicit transfer.\n"})
+    install(work, {"rule.md": "---\nmodule: 输入模块\ntags: [旧标签]\n---\n# Rules\n\nExplicit transfer.\n"})
     with service.db() as s:
         builtin = freeze_property_schema(s, pid)
         selection = s.get(Analysis, aid).selection_version
@@ -240,7 +399,10 @@ def test_portable_property_definition_and_overrides_survive_reimport(materials, 
         "analysis_set_id": aid, "document_id": doc["id"], "base_revision_id": doc["revision_id"],
         "row_version": original["row_version"], "expected_selection_version": selection,
         "expected_property_schema_version": schema["schema_version"],
-        "property_patches": [{"op": "set", "property_id": "retention", "value": 7}],
+        "property_patches": [
+            {"op": "set", "property_id": "retention", "value": 7},
+            {"op": "block_inheritance", "property_id": "prop_tags"},
+        ],
     }), "set-retention")
     assert result["markdown"] == original["markdown"]
     saved = service.save_snapshot(owner, pid, {"analysis_set_id": aid}, "freeze")
@@ -266,5 +428,6 @@ def test_portable_property_definition_and_overrides_survive_reimport(materials, 
         props = effective_properties(revision, schema)
         assert revision.content == original["markdown"]
         assert props["prop_module"]["value"] == "输入模块"
+        assert props["prop_tags"] == {"value": None, "origin": "blocked", "inherited": False}
         assert props["retention"] == {"value": 7, "origin": "document", "inherited": False}
     imported.engine.dispose()

@@ -241,6 +241,50 @@ def test_external_assessment_validates_exact_pack_and_reauthorizes_history(pilot
     assert denied.status_code == 404 and QUOTE not in denied.text
 
 
+def test_assessment_event_only_starts_rules_for_its_subject(pilot, monkeypatch):
+    from vks_api import knowledge_maintenance
+
+    owner, service, aid, pid, web, auth, prefix, mutate = _fixture(pilot)
+    workspace = service, owner, pid, aid, test_materials.MaterialService(service)
+    graph, issue = test_business_graph_supplements.current_gap(pilot, "Visible question")
+    other = next(gap for gap in graph["gaps"] if gap["key"] != issue["key"])
+    install(workspace, {"knowledge.md": f"# Visible question\n\n{QUOTE}"})
+    pack = _data(mutate("/evidence-packs", {"analysis_set_id": aid, "question": issue["question"]}))
+    matching = None
+    for gap in (issue, other):
+        rule = _data(mutate("/maintenance-rules", {
+            "name": gap["question"], "trigger": "assessment_current", "enabled": True,
+            "scope": {"graph_release_id": graph["release_id"], "graph_key": graph["graph_key"], "gap_key": gap["key"]},
+            "actions": ["collect_evidence"],
+        }, verb="PUT"))
+        if gap == issue:
+            matching = rule["rule_id"]
+    evidence = next(item for item in pack["items"] if QUOTE in item["quote"])
+    _data(mutate("/assessments", {
+        "graph_release_id": graph["release_id"], "graph_key": graph["graph_key"], "gap_key": issue["key"],
+        "pack_id": pack["pack_id"], "answerability": "answerable", "reason": "Recorded in the sample.",
+        "quotes": [{"pack_id": pack["pack_id"], "item_id": evidence["item_id"], "quote": QUOTE}],
+        "evaluator_version": "external-test",
+    }))
+    dispatch_events(service)
+    runs = _data(web.get(f"{prefix}/maintenance-runs", headers=auth))["items"]
+    assert [row["rule_id"] for row in runs] == [matching]
+
+    # Recreate the queued job of an older dispatcher and let the current worker resume it.
+    with service.db() as s:
+        event = s.scalar(select(KnowledgeOriginEvent).where(KnowledgeOriginEvent.kind == "assessment_current"))
+        event.processed = False
+    with monkeypatch.context() as legacy:
+        legacy.setattr(knowledge_maintenance, "event_matches_subject", lambda *_: True)
+        dispatch_events(service)
+    [queued] = [row for row in _data(web.get(f"{prefix}/maintenance-runs", headers=auth))["items"]
+                if row["rule_id"] != matching]
+    execute_job(service, queued["job_id"])
+    finished = _data(web.get(f"{prefix}/maintenance-runs/{queued['run_id']}", headers=auth))
+    assert finished["state"] == "skipped" and not finished["change_set_id"]
+    assert finished["steps"][-1]["code"] == "EVENT_OUTSIDE_RULE_SCOPE"
+
+
 def test_rule_acknowledges_only_the_reference_with_exact_current_evidence(pilot, monkeypatch):
     owner, service, aid, pid, web, auth, prefix, mutate = _fixture(pilot)
     workspace = service, owner, pid, aid, test_materials.MaterialService(service)

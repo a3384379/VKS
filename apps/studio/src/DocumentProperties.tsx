@@ -17,6 +17,7 @@ type Operation = "set" | "unset_override" | "block_inheritance";
 export function PropertyInput({ definition, value, onChange }: {
   definition: PropertyDefinition; value: PropertyValue | undefined; onChange: (value: PropertyValue) => void;
 }) {
+  const [typedList, setTypedList] = useState<{ text: string; items: string[] }>();
   const label = definition.label;
   const options = definition.options.filter((option) => !option.retired);
   const isFreeList = ["prop_services", "prop_aliases", "prop_tags"].includes(definition.property_id);
@@ -34,8 +35,13 @@ export function PropertyInput({ definition, value, onChange }: {
     {options.map((option) => <option key={option.option_id} value={option.option_id}>{option.label}</option>)}
   </select>;
   if (isFreeList) return <input aria-label={label} placeholder="用逗号分隔" maxLength={1600}
-    defaultValue={Array.isArray(value) ? value.join("，") : ""}
-    onChange={(e) => onChange(e.target.value.split(/[，,]/).map((item) => item.trim()).filter(Boolean))}
+    value={typedList && typedList.items === value ? typedList.text : Array.isArray(value) ? value.join("，") : ""}
+    onChange={(e) => {
+      const text = e.target.value;
+      const items = text.split(/[，,]/).map((item) => item.trim()).filter(Boolean);
+      setTypedList({ text, items });
+      onChange(items);
+    }}
   />;
   return <input aria-label={label} type={definition.type === "date" ? "date" : definition.type === "number" ? "number" : "text"}
     value={typeof value === "string" || typeof value === "number" ? value : ""}

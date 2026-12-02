@@ -57,7 +57,11 @@ def install_portable_properties(service, s, actor, pid, definitions, entities):
         incoming = [PropertyDefinition.model_validate(item).model_dump(mode="json") for item in definitions]
     except ValueError as exc:
         raise DomainError("VKS_INVALID_INPUT", "导入属性类型或选项无效") from exc
-    previous = _by_id(freeze_property_schema(s, pid))
+    s.scalar(select(Project.id).where(Project.id == pid).with_for_update())
+    output = freeze_property_schema(s, pid)
+    previous = _by_id(output)
+    if any(len({item[field] for item in incoming}) != len(incoming) for field in ("property_id", "key")):
+        fail("导入属性 ID 或键重复", field="properties")
     by_key = {item["key"]: item for item in previous.values()}
     add = [item for item in incoming if item["property_id"] not in previous and item["key"] not in by_key]
     for item in incoming:
@@ -67,11 +71,9 @@ def install_portable_properties(service, s, actor, pid, definitions, entities):
             fail("导入属性定义与当前项目冲突", field=item["key"], code="VKS_STATE_CONFLICT", status=409)
     if add:
         service.require(s, actor, pid, "knowledge:edit")
-        s.scalar(select(Project.id).where(Project.id == pid).with_for_update())
-        schema = freeze_property_schema(s, pid)
-        merged = list(_by_id(schema).values()) + add
-        _validate_schema(merged, schema)
-        output = _schema(schema["schema_version"] + 1, merged)
+        merged = [*previous.values(), *add]
+        _validate_schema(merged, output)
+        output = _schema(output["schema_version"] + 1, merged)
         s.add(
             KnowledgePropertySchema(
                 project_id=pid,
@@ -84,17 +86,13 @@ def install_portable_properties(service, s, actor, pid, definitions, entities):
         s.flush()
         service.audit(s, actor, pid, "knowledge.property_schema.import", pid)
         previous = _by_id(output)
-    else:
-        output = freeze_property_schema(s, pid)
 
-    def layer(values, *, section=False):
+    def layer(values):
         normalized = {}
         for key, item in values.items():
             if key not in previous:
                 fail("导入值缺少准确的属性定义", field=key)
             if "inherit" in item:
-                if not section:
-                    fail("只能在章节中屏蔽属性继承", field=key)
                 normalized[key] = {"inherit": False}
             else:
                 normalized[key] = {"value": normalize_value(previous[key], item["value"], allow_retired=True)}
@@ -106,5 +104,5 @@ def install_portable_properties(service, s, actor, pid, definitions, entities):
                 "version": 1,
                 "schema_version": output["schema_version"],
                 "document": layer(portable["document"]),
-                "sections": {key: layer(values, section=True) for key, values in portable["sections"].items()},
+                "sections": {key: layer(values) for key, values in portable["sections"].items()},
             }

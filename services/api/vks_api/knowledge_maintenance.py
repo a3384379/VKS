@@ -208,9 +208,20 @@ def _event_access(service, s, actor, pid, event):
     return not revisions or any(service._visible_revision(s, actor, pid, s.get(Revision, rid)) for rid in revisions)
 
 
+def event_matches_subject(config, event):
+    if event.kind != "assessment_current":
+        return True
+    subject = config.scope.model_dump(
+        mode="json", include={"graph_release_id", "graph_key", "gap_key"}, exclude_none=True,
+    )
+    return all(event.inputs_json.get(key) == value for key, value in subject.items())
+
+
 def _enqueue(service, s, actor, rule, analysis, event, *, manual=False):
     config = MaintenanceRuleFields.model_validate(rule.definition_json)
     if not manual and (not rule.enabled or event.kind not in TRIGGER_EVENT[rule.trigger]):
+        return None
+    if not event_matches_subject(config, event):
         return None
     if analysis.state == "frozen" or not _event_access(service, s, actor, rule.project_id, event):
         return None

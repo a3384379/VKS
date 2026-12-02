@@ -24,6 +24,7 @@
 .document-change-dialog ul { margin: 0; }
 .document-change-sets { display: grid; gap: 12px; margin-top: 14px; }
 .document-change-base { color: #4f685b; }
+.document-change-base:focus-visible { outline: 2px solid #176b57; outline-offset: 2px; }
 .document-change-layout,
 .document-change-compare {
   display: grid;

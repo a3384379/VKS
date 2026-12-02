@@ -480,6 +480,7 @@ def install_source_sync(app, service, actor, envelope):
         responses={200: {"content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}}}},
     )
     def download(a=Depends(actor)):
+        from packages.collector import ARCHIVE_NAME
         from packages.collector.distribution import distribution
 
         raw = distribution()
@@ -487,7 +488,7 @@ def install_source_sync(app, service, actor, envelope):
             raw,
             media_type="application/zip",
             headers={
-                "Content-Disposition": 'attachment; filename="vks-collector-2.0.zip"',
+                "Content-Disposition": f'attachment; filename="{ARCHIVE_NAME}"',
                 "X-Content-SHA256": sha(raw),
                 "Cache-Control": "no-store",
             },

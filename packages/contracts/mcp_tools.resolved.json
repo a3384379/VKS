@@ -26382,6 +26382,34 @@
                       ],
                       "default": null,
                       "title": "Traversal"
+                    },
+                    "traversal_paths": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "additionalProperties": true,
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Traversal Paths"
+                    },
+                    "outside_view": {
+                      "anyOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Outside View"
                     }
                   },
                   "required": [

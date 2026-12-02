@@ -21,7 +21,7 @@ from .knowledge_assessments import (
     save_assessment,
 )
 from .knowledge_evidence import EvidenceCollect, collect_evidence, require_current_evidence_pack
-from .knowledge_maintenance import JOB_KIND, _event_access, _missing, list_issues, run_origin
+from .knowledge_maintenance import JOB_KIND, _event_access, _missing, event_matches_subject, list_issues, run_origin
 from .knowledge_maintenance_contracts import MaintenanceRuleFields
 from .knowledge_maintenance_models import KnowledgeMaintenanceRule, KnowledgeMaintenanceRun
 from .knowledge_views import resolve_view_selection
@@ -612,6 +612,12 @@ class MaintenanceExecutor:
                 aid, pid = row.analysis_set_id, row.project_id
                 checkpoint = dict(row.checkpoint_json)
                 existing = checkpoint.get("change_set_id")
+                event = s.get(KnowledgeOriginEvent, row.event_id)
+                if event is None or not _event_access(self.service, s, actor, pid, event):
+                    raise _missing()
+                matches = event_matches_subject(config, event)
+            if not matches:
+                return self._complete(state="skipped", code="EVENT_OUTSIDE_RULE_SCOPE")
             if existing:
                 plan = ChangeSetService(self.service).read(actor, pid, existing)
                 return self._apply(

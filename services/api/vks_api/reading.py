@@ -503,6 +503,8 @@ class FrozenIndex:
     reference_details: dict
     reference_maps: dict | None
     embed_by_document: dict | None
+    embed_by_reference: dict
+    portable_release_no: str | None
     knowledge_property_schema: dict | None
     knowledge_saved_views: list
 
@@ -557,12 +559,21 @@ class FrozenIndex:
             except (AttributeError, KeyError, TypeError, ValueError):
                 maps = None
         embeds = manifest.get("embed_snapshot")
-        embed_map = None
+        embed_map, embed_refs = None, {}
         if isinstance(embeds, dict) and embeds.get("version") == 1 and isinstance(embeds.get("documents"), dict):
-            embed_map = embeds["documents"]
+            try:
+                embed_refs = {
+                    did: {row["reference"]["id"]: row for row in records}
+                    for did, records in embeds["documents"].items()
+                }
+                embed_map = embeds["documents"]
+            except (KeyError, TypeError):
+                pass
+        origin = manifest.get("portable_embed_origin")
         return cls(
             selections, dict(outgoing), dict(incoming), evidence, {p: {rid: tuple(sorted(adjacent)) for rid, adjacent in v.items()} for p, v in neighbors.items()},
             tuple(binding_edges), snapshot, details, maps, embed_map,
+            embed_refs, origin.get("release_no") if isinstance(origin, dict) else None,
             manifest.get("knowledge_property_schema"), manifest.get("knowledge_saved_views", []),
         )
 
@@ -1692,6 +1703,7 @@ class ReadingService:
         dto = self.service.job_dto(job)
         if job.kind in {"knowledge_change_prepare", "knowledge_change_batch_prepare"}:
             from .document_change_sets import ChangeSetService
+            from .service import DomainError
 
             visible = job.created_by == actor.id and self.service._can(s, actor, job.project_id, "knowledge:edit")
             if visible and job.result_json:

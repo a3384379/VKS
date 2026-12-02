@@ -1,5 +1,5 @@
 import { ArrowLeft, ExternalLink, GitFork, PanelRight, RefreshCw } from "lucide-react";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, mutation } from "../../web/src/api";
 import { MarkdownReadingContext, RichMarkdown, type EmbedCardPlacement } from "./RichMarkdown";
 import {
@@ -206,43 +206,73 @@ export function useEmbedCards(
   }), [items, offset, onOpen, onCompare, onRefresh, onEdit]);
 }
 
-export function useSplitEmbed(key: string, currentItems?: readonly ResolvedEmbed[]) {
-  const [selection, setSelection] = useState<{ key: string; id: string }>();
-  const opener = useRef<HTMLElement>(undefined);
+function findEmbedPath(items: readonly ResolvedEmbed[], chosen: ResolvedEmbed): string[] | undefined {
+  for (const item of items) {
+    if (item === chosen) return [item.embed_id];
+    const nested = findEmbedPath(item.dependencies, chosen);
+    if (nested) return [item.embed_id, ...nested];
+  }
+}
+
+export function useSplitEmbed(key: string, currentItems: readonly ResolvedEmbed[] = noItems) {
+  const [selection, setSelection] = useState<{ key: string; path: string[] }>();
+  const opener = useRef<{ button: HTMLElement; reader: HTMLElement | null; scrollTop: number }>(undefined);
+  const returning = useRef(false);
   const compare = useCallback((chosen: ResolvedEmbed) => {
-    if (document.activeElement instanceof HTMLElement) opener.current = document.activeElement;
-    setSelection({ key, id: chosen.embed_id });
-  }, [key]);
-  const close = useCallback(() => {
-    setSelection(undefined);
-    requestAnimationFrame(() => opener.current?.focus({ preventScroll: true }));
-  }, []);
-  const locate = (items: readonly ResolvedEmbed[]): ResolvedEmbed | undefined => {
-    for (const entry of items) {
-      if (entry.embed_id === selection?.id) return entry;
-      const nested = locate(entry.dependencies);
-      if (nested) return nested;
+    const path = findEmbedPath(currentItems, chosen);
+    if (!path) return;
+    const trigger = document.activeElement;
+    if (trigger instanceof HTMLElement && !trigger.closest(".studio-embed-source")) {
+      const reader = trigger.closest<HTMLElement>(".hb-main") ?? trigger.closest<HTMLElement>(".document-reader");
+      opener.current = { button: trigger, reader, scrollTop: reader?.scrollTop ?? 0 };
     }
-  };
-  const item = selection?.key === key ? locate(currentItems || noItems) : undefined;
+    setSelection({ key, path });
+  }, [currentItems, key]);
+  const close = useCallback(() => {
+    returning.current = true;
+    setSelection(undefined);
+  }, []);
+  useLayoutEffect(() => {
+    if (selection || !returning.current) return;
+    returning.current = false;
+    const origin = opener.current;
+    if (!origin?.button.isConnected) return;
+    origin.reader?.scrollTo({ top: origin.scrollTop, behavior: "instant" });
+    origin.button.focus({ preventScroll: true });
+    origin.button.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+  }, [selection]);
+  let item: ResolvedEmbed | undefined;
+  let items = currentItems;
+  if (selection?.key === key) {
+    for (const id of selection.path) {
+      item = items.find((entry) => entry.embed_id === id);
+      if (!item) break;
+      items = item.dependencies;
+    }
+  }
   return { item, compare, close };
 }
 
 export function DocumentEmbedSplit({
   item,
   onOpen,
+  onCompare,
   onClose,
   children,
 }: {
   item?: ResolvedEmbed;
   onOpen: OpenSource;
+  onCompare: (item: ResolvedEmbed) => void;
   onClose: () => void;
   children: ReactNode;
 }) {
   const close = useRef<HTMLButtonElement>(null);
   const target = item && targetLocation(item);
-  useEffect(() => {
-    if (target) close.current?.focus({ preventScroll: true });
+  useLayoutEffect(() => {
+    if (!item?.target || !close.current) return;
+    close.current.closest("aside")?.scrollTo({ top: 0, behavior: "instant" });
+    close.current.focus({ preventScroll: true });
+    close.current.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
   }, [item]);
   return (
     <div className={item && target ? "studio-embed-split" : "studio-embed-gutter"}>
@@ -253,7 +283,7 @@ export function DocumentEmbedSplit({
         {item.target_section_title && <p>{item.target_section_title}</p>}
         <p>{item.target_release_no ? `保存版 ${item.target_release_no}` : "当前草稿"}{item.target_line_offset != null && ` · 第 ${item.target_line_offset + 1} 行`}</p>
         <button type="button" onClick={() => onOpen(target, item.target?.source_scope.release_id)}><ExternalLink size={14} /> 打开原文</button>
-        <EmbedBody item={item} onOpen={onOpen} onCompare={onClose} />
+        <EmbedBody item={item} onOpen={onOpen} onCompare={onCompare} />
       </aside>}
     </div>
   );

@@ -10,6 +10,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from fastapi import Depends, Query, Request
 from pydantic import BaseModel, Field
 
+from .connector_source import ROOT as _CONNECTOR_ROOT  # noqa: F401 - add connector sources
 from .document_reference_contracts import Digest, ReferenceBaseline
 from .documents import DocumentService
 from .knowledge_workbench_contracts import EvidenceRef, Scope
@@ -19,6 +20,9 @@ from .prototype_contracts import PrototypeEnvelope
 from .prototype_read import selected_id
 from .reading import ReadingService
 from .service import Actor, DomainError, canonical, sha
+
+# isort: split
+from vks_connect.reference_traversal import evidence_attribution
 
 MAX_PAGE_BYTES = 56 * 1024
 EVIDENCE_VERSION = "vks.evidence-pack/1"
@@ -44,6 +48,8 @@ class EvidenceItem(BaseModel):
     retrieval_origin: Literal["direct", "reference"]
     reference_ids: list[str]
     traversal: dict | None = None
+    traversal_paths: list[dict] | None = None
+    outside_view: bool | None = None
 
 
 class EvidencePage(BaseModel):
@@ -156,19 +162,31 @@ def _pack_payload(service, s, actor, pid, pack_id):
         raise DomainError("VKS_INTEGRITY_ERROR", "证据包校验失败", 409) from exc
 
 
-def _check_traversal(service, s, actor, pid, choices, traversal):
-    for step in traversal.get("steps", []):
+def _check_paths(service, s, actor, pid, choices, item, checked):
+    paths = (item.get("traversal") or {}, *(item.get("traversal_paths") or ()))
+    for step in (step for path in paths for step in path.get("steps", ())):
         for prefix in ("source", "target"):
-            selected = choices
-            if prefix == "target" and "source_scope" in step:
-                _, _, selected = _selected_scope(service, s, actor, pid, step["source_scope"])
-            entity, doc = selected_id(
-                s, service, actor, pid, selected, step[prefix + "_document_revision_id"], "document"
-            )
-            if sid := step.get(prefix + "_section_revision_id"):
+            scope = step.get("source_scope") if prefix == "target" else None
+            did, sid = step[prefix + "_document_revision_id"], step.get(prefix + "_section_revision_id")
+            key = (scope["scope_fingerprint"] if scope else None, did, sid)
+            if key in checked:
+                continue
+            selected = _selected_scope(service, s, actor, pid, scope)[2] if scope else choices
+            entity, doc = selected_id(s, service, actor, pid, selected, did, "document")
+            if sid:
                 selected_id(s, service, actor, pid, selected, sid, "section")
                 if sid not in DocumentService.section_members(s, entity, doc, {sid}):
                     raise _missing()
+            checked.add(key)
+
+
+def _check_generation(service, s, analysis, release, scope):
+    if generation := scope.get("generation"):
+        from .document_references import _index_data
+
+        _, actual, _, _ = _index_data(service, s, analysis, release, metadata_only=True)
+        if actual != generation:
+            raise _stale()
 
 
 def _check_view(service, s, actor, pid, guard):
@@ -189,16 +207,12 @@ def _check_view(service, s, actor, pid, guard):
 def require_current_evidence_pack(service, s, actor, pid, pack_id):
     pack = _pack_payload(service, s, actor, pid, pack_id)
     analysis, release, choices = _selected_scope(service, s, actor, pid, pack["scope"])
-    if generation := pack["scope"].get("generation"):
-        from .document_references import _index_data
-
-        _, actual, _, _ = _index_data(service, s, analysis, release, metadata_only=True)
-        if actual != generation:
-            raise _stale()
+    _check_generation(service, s, analysis, release, pack["scope"])
     _check_view(service, s, actor, pid, pack.get("_view_guard"))
+    checked = set()
     for item in pack["items"]:
         validate_evidence_ref(service, s, actor, pid, item["source"])
-        _check_traversal(service, s, actor, pid, choices, item.get("traversal") or {})
+        _check_paths(service, s, actor, pid, choices, item, checked)
     return pack
 
 
@@ -252,15 +266,14 @@ def _page(service, pack, cursor=None):
 
 def _collect_items(service, s, actor, pid, hits, scope, max_items, max_chars, max_page_chars):
     root = _selected_scope(service, s, actor, pid, scope)
-    items, used = [], 0
+    _check_generation(service, s, root[0], root[1], scope)
+    items, used, reasons, checked = [], 0, [], set()
     for hit in hits:
-        if len(items) == max_items or used == max_chars:
-            break
         row = hit["entity"]
         did = hit.get("document_revision_id") or (row["entity_revision_id"] if row["type"] == "document" else None)
         sid = hit.get("target_section_revision_id") or (row["entity_revision_id"] if row["type"] == "section" else None)
-        quote = hit.get("excerpt", "")[: min(max_page_chars, max_chars - used)]
-        if not did or not quote.strip() or row["type"] not in {"document", "section"}:
+        excerpt = hit.get("excerpt", "")
+        if not did or not excerpt.strip() or row["type"] not in {"document", "section"}:
             continue
         pinned_scope = hit.get("target_scope")
         analysis, release, choices = _selected_scope(service, s, actor, pid, pinned_scope) if pinned_scope else root
@@ -274,9 +287,23 @@ def _collect_items(service, s, actor, pid, hits, scope, max_items, max_chars, ma
         elif not _entire_document_visible(service, s, actor, pid, choices, entity, document):
             continue
         original = section or document
-        start = original.content.find(quote)
+        start = original.content.find(excerpt)
         if start < 0:
             continue
+        if len(items) == max_items:
+            reasons.append("result_limit")
+            break
+        allowance = min(max_page_chars, max_chars - used)
+        quote = excerpt[:allowance]
+        if len(quote) < len(excerpt):
+            if "response_budget" not in reasons:
+                reasons.append("response_budget")
+            if not allowance:
+                break
+            if not quote.strip():
+                stripped = excerpt.lstrip()
+                start += len(excerpt) - len(stripped)
+                quote = stripped[:allowance]
         span = {"start": start, "end": start + len(quote)}
         source = EvidenceRef(
             document_id=entity.id,
@@ -293,9 +320,8 @@ def _collect_items(service, s, actor, pid, hits, scope, max_items, max_chars, ma
             source_span={**span, "unit": "unicode_codepoint"},
             quote=quote,
         ).model_dump(mode="json", exclude_none=True)
-        traversal = hit.get("traversal")
-        if traversal:
-            _check_traversal(service, s, actor, pid, root[2], traversal)
+        attribution = evidence_attribution(hit)
+        _check_paths(service, s, actor, pid, root[2], attribution, checked)
         item = {
             "item_id": sha(canonical(source)),
             "source": source,
@@ -305,13 +331,11 @@ def _collect_items(service, s, actor, pid, hits, scope, max_items, max_chars, ma
                 **span,
             },
             "retrieval_origin": hit.get("retrieval_origin", "direct"),
-            "reference_ids": [step["reference_id"] for step in traversal["steps"]] if traversal else [],
+            **attribution,
         }
-        if traversal:
-            item["traversal"] = traversal
         items.append(item)
         used += len(quote)
-    return items
+    return items, reasons
 
 
 def collect_evidence(service, actor, pid, request, *, control=None):
@@ -351,7 +375,7 @@ def collect_evidence(service, actor, pid, request, *, control=None):
         }
     with service.db() as s:
         _check_view(service, s, actor, pid, guard)
-        items = _collect_items(
+        items, limits = _collect_items(
             service,
             s,
             actor,
@@ -362,7 +386,7 @@ def collect_evidence(service, actor, pid, request, *, control=None):
             request["max_total_chars"],
             request["max_page_chars"],
         )
-        reasons = meta["retrieval"].get("stop_reasons", [])
+        reasons = list(dict.fromkeys([*meta["retrieval"].get("stop_reasons", []), *limits]))
         gaps = []
         if not items:
             gaps.append(
@@ -379,7 +403,7 @@ def collect_evidence(service, actor, pid, request, *, control=None):
             "items": items,
             "assessment": None,
             "gaps": gaps,
-            "truncated": meta["retrieval"]["truncated"] or len(items) >= request["max_items"],
+            "truncated": meta["retrieval"]["truncated"] or bool(limits),
             "stop_reasons": reasons,
             "scope_limited": "current_access",
             "page_size": request["page_size"],

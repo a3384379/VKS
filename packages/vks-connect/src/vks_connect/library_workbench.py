@@ -8,7 +8,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from .knowledge_filters import matches
 from .library import IDENTITY, SHA256, LibraryError
-from .reference_traversal import Edge, direct_reference_path, traverse
+from .reference_traversal import Edge, direct_reference_path, evidence_attribution, traverse
 
 PAGE_BYTES = 56 * 1024
 KINDS = {"text", "date", "boolean", "number", "select", "multi_select"}
@@ -179,6 +179,27 @@ class LibraryWorkbench:
         if not result.keys() <= self.library.documents.keys():
             raise ValueError("embed documents")
         for did, row in result.items():
+            overrides = row.get("unrendered_targets", {})
+            if not isinstance(overrides, dict) or len(overrides) > 200_000:
+                raise ValueError("embed traversal overrides")
+            for rid, target in overrides.items():
+                if not IDENTITY.fullmatch(rid):
+                    raise ValueError("embed traversal reference")
+                if target is not None:
+                    doc, sid = target["document_revision_id"], target["section_revision_id"]
+                    if (
+                        doc not in self.library.documents
+                        or (sid is not None and
+                            (sid not in self.library.sections or self.library.sections[sid].document_id != doc))
+                        or target["content_status"] not in {"unchanged", "changed", "unknown"}
+                    ):
+                        raise ValueError("embed traversal target")
+            for sid, fingerprint in row.get("section_composite_content_fingerprints", {}).items():
+                if (
+                    sid not in self.library.sections or self.library.sections[sid].document_id != did
+                    or not SHA256.fullmatch(fingerprint)
+                ):
+                    raise ValueError("embed section fingerprint")
             for item in row["items"]:
                 if item["source"]["document_revision_id"] != did or item["source"]["source_scope"] != self.scope:
                     raise ValueError("embed host")
@@ -340,7 +361,7 @@ class LibraryWorkbench:
             "scope": self.scope,
             "items": [],
             "next_offset": None,
-            "composite_content_fingerprint": projection.get("composite_content_fingerprint"),
+            "composite_content_fingerprint": self._composite(projection, section_id),
             "truncated": projection.get("truncated", False),
         }
         for item in items[offset : offset + 3]:
@@ -381,16 +402,39 @@ class LibraryWorkbench:
 
         def outgoing(node):
             did, sid = node
-            embedded = {row["reference_id"]: row for row in (self.embeds or {}).get(did, {}).get("items", ())}
+            projection = (self.embeds or {}).get(did, {})
+            embedded = {
+                item["reference_id"]: item for item in projection.get("items", ())
+                if not sid or item["source"].get("section_revision_id") == sid
+            }
+            overrides = projection.get("unrendered_targets", {})
+            incomplete = projection.get("truncated") and "unrendered_targets" not in projection
             for row in refs.outgoing.get(("section", sid) if sid else ("document", did), ()):
-                if row["id"] not in embedded:
+                rid = row["id"]
+                item = embedded.pop(rid, None)
+                if row["role"] != "content" or row["excluded"]:
+                    yield row, None
+                elif item is not None:
+                    yield None, item
+                elif rid in overrides and (target := overrides[rid]) is not None:
+                    yield dict(
+                        row, presentation="embed", target=target,
+                        content_status=target["content_status"], resolution_status="resolved",
+                    ), None
+                elif incomplete or rid in overrides:
+                    if "index_unavailable" not in stop:
+                        stop.append("index_unavailable")
+                    yield None, None
+                else:
                     yield row, None
             for item in embedded.values():
-                if not sid or item["source"].get("section_revision_id") == sid:
-                    yield None, item
+                yield None, item
 
         def project(rows):
             for row, embed in rows:
+                if row is None and embed is None:
+                    yield None
+                    continue
                 if embed and (embed["resolution_status"] != "resolved" or not embed.get("target")):
                     yield None
                     continue
@@ -422,8 +466,10 @@ class LibraryWorkbench:
         graph = traverse(seeds, seeds, depth, min(max_related, limit // 2), outgoing, project, checkpoint=checkpoint)
         output = list(seeds.values())
         for key, row in seeds.items():
-            if graph.paths.get(key):
-                row["traversal"] = graph.paths[key][0].dto()
+            if paths := graph.paths.get(key):
+                row["traversal"] = paths[0].dto()
+                if len(paths) > 1:
+                    row["traversal_paths"] = [path.dto() for path in paths[1:]]
         for did, sid in graph.added:
             paths = graph.paths[did, sid]
             step = paths[0].edges[-1].step
@@ -554,9 +600,15 @@ class LibraryWorkbench:
             "source_scope": self.scope,
             "scope_relation": "root",
         }
-        if composite := (self.embeds or {}).get(did, {}).get("composite_content_fingerprint"):
+        if composite := self._composite((self.embeds or {}).get(did, {}), sid):
             source["composite_content_fingerprint"] = composite
         return source, self.library.sections[sid].content if sid else self.library.documents[did].markdown
+
+    @staticmethod
+    def _composite(projection, sid):
+        if sid:
+            return projection.get("section_composite_content_fingerprints", {}).get(sid)
+        return projection.get("composite_content_fingerprint")
 
     def evidence(
         self,
@@ -605,14 +657,18 @@ class LibraryWorkbench:
                 continue
             span = {"start": start, "end": start + len(quote), "unit": "unicode_codepoint"}
             source = {**source, "quote": quote, "source_span": span}
-            path = hit.get("traversal")
             items.append(
                 {
                     "item_id": digest(canonical(source)),
                     "source": source,
                     "quote": quote,
-                    "reference_ids": [step["reference_id"] for step in path["steps"]] if path else [],
-                    "traversal": path,
+                    "quote_range": {
+                        "basis": "section_unicode_codepoints" if source.get("section_revision_id")
+                        else "document_unicode_codepoints",
+                        "start": start, "end": start + len(quote),
+                    },
+                    "traversal": hit.get("traversal"),
+                    **evidence_attribution(hit),
                     "retrieval_origin": hit.get("retrieval_origin", "direct"),
                     "file_url": hit["file_url"],
                 }

@@ -3,6 +3,7 @@
 from collections import defaultdict
 
 from .document_embeds import embed_extension
+from .document_references import body_hash
 from .documents import DocumentService
 from .exports import allow_artifact
 from .knowledge_properties import effective_properties, read_property_schema
@@ -63,6 +64,47 @@ def _collect_dependency_revisions(s, extension):
     return revisions
 
 
+def _unrendered_targets(index, embeds, references, documents, rows):
+    """Retain exact root edges beyond the card limit, and mark omitted historical closures."""
+    hosts = {
+        did: {item["reference_id"] for item in projection["items"]}
+        for did, projection in embeds["documents"].items() if projection["truncated"]
+    }
+    if not hosts:
+        return
+    for did in hosts:
+        embeds["documents"][did]["unrendered_targets"] = {}
+    docs = {doc["id"]: doc for doc in documents}
+    section_hosts = {section["id"]: doc["id"] for doc in documents for section in doc["sections"]}
+    for row in (references or {}).get("references", ()):
+        did, rid = row["source"]["document_revision_id"], row["id"]
+        if did not in hosts or rid in hosts[did]:
+            continue
+        record = index.embed_by_reference.get(did, {}).get(rid)
+        if record is None:
+            continue
+        targets = embeds["documents"][did]["unrendered_targets"]
+        targets[rid] = None
+        if record["resolution_status"] != "resolved" or record["declaration"]["mode"] == "pinned" or record.get("origin"):
+            continue
+        target = record["target"]
+        doc_id, sid = target["document_revision_id"], target["section_revision_id"]
+        if doc_id not in docs or (sid and section_hosts.get(sid) != doc_id) or (not sid and docs[doc_id]["partial"]):
+            continue
+        entity, revision = rows[sid or doc_id]
+        if (
+            rows[doc_id][0].stable_key != target["document_key"]
+            or (sid and entity.stable_key != target["section_key"])
+            or body_hash(revision) != target["content_sha256"]
+        ):
+            continue
+        basis = record["reference"]["basis_target_content_sha256"]
+        targets[rid] = {
+            "document_revision_id": doc_id, "section_revision_id": sid,
+            "content_status": ("unchanged" if basis == target["content_sha256"] else "changed") if basis else "unknown",
+        }
+
+
 def project_workbench_extensions(service, s, actor, release, rows, documents, caps, references):
     """Export no source names or values beyond the recipient's included material."""
     project_id = release.project_id
@@ -103,6 +145,7 @@ def project_workbench_extensions(service, s, actor, release, rows, documents, ca
     )
     dependencies = set()
     if embeds is not None:
+        _unrendered_targets(ReadingService(service).index(s, release), embeds, references, documents, rows)
         extension["document_embeds"] = embeds
         dependencies = _collect_dependency_revisions(s, embeds)
     return extension, dependencies

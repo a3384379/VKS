@@ -13,6 +13,7 @@ from .document_references import (
     Resolver,
     _declarations,
     _load_documents,
+    _visible_endpoints,
     body_hash,
     prepare_source_declarations,
     refresh_index,
@@ -122,8 +123,9 @@ class ChangeSetService:
         receipts = record.execution_json.get("receipts", [])
         ids.update(rid for item in receipts for rid in item["new_revision_ids"])
         ids.update(item["current_revision_id"] for item in receipts if item.get("current_revision_id"))
-        for rid in sorted(ids):
-            self._revision(s, actor, record.project_id, rid)
+        visible = _visible_endpoints(self.service, s, actor, record.project_id, (), extra_ids=ids, load_body=False)
+        if ids != visible.keys():
+            fail("VKS_NOT_FOUND", NOT_FOUND, 404)
         for pack_id in plan.get("pack_ids", []):
             self._pack(s, actor, record.project_id, pack_id, current=False)
         for aid in sorted({aid for item in plan["writes"] for aid in item.get("assessment_ids", [])}):

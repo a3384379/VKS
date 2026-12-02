@@ -95,7 +95,16 @@ class DirectoryWatch:
         self.session = str(uuid4())
         self.stamp = self.checked = self.inflight_stamp = None
         self.changed_at = self.scanned_at = self.next_poll = 0.0
-        self.last_status = self._persist("watching")
+        cursor_path = self.base / "cursor.json"
+        try:
+            cursor = json.loads(cursor_path.read_bytes())
+            if not isinstance(cursor, dict) or cursor.get("consent_sha256") != profile.consent_sha256:
+                raise ValueError
+        except FileNotFoundError:
+            cursor = {}
+        except (OSError, ValueError):
+            raise CollectionError("VKS_SYNC_SCOPE_CHANGED", "无法核对监听游标与本机授权配置") from None
+        self.last_status = self._persist("watching", cursor)
 
     def _persist(self, state, result=None, code=None, *, checked=True):
         result = result or {}
@@ -185,7 +194,10 @@ class DirectoryWatch:
             reconcile_due = self.checked is None or now - self.scanned_at >= RECONCILE_SECONDS
             if now - self.changed_at < DEBOUNCE_SECONDS and not force:
                 return self.last_status
-            if current == self.checked and not (force or reconcile_due):
+            # Recover from a failed or interrupted observation by verifying the source once,
+            # even when the metadata matches the last committed snapshot.
+            transient = self.last_status["state"] in {"pending", "unavailable", "conflict"}
+            if current == self.checked and not (force or reconcile_due or transient):
                 if now >= self.next_poll:
                     self.next_poll = now + 3.0
                     return self._persist(self.last_status["state"])
@@ -223,7 +235,15 @@ def local_directory_request(directory, request, origin):
     origin_host = urlsplit(origin).hostname
     local_hosts = {"127.0.0.1", "::1", "localhost"}
     statuses = []
-    for base in sorted(Path(directory).glob("*/" + STATE_FILE))[:100]:
+    if action == "status":
+        candidates = sorted(Path(directory).glob("*/" + STATE_FILE))
+    else:
+        try:
+            profile_id = str(UUID(request.get("profile_id", "")))
+        except (ValueError, TypeError, AttributeError):
+            return {"queued": False}
+        candidates = [Path(directory) / profile_id / STATE_FILE]
+    for base in candidates:
         if base.is_symlink() or base.parent.is_symlink():
             continue
         try:
@@ -237,7 +257,7 @@ def local_directory_request(directory, request, origin):
             ):
                 continue
             alive = (datetime.now(UTC) - heartbeat).total_seconds() < 180 and state["state"] != "disconnected"
-            if action != "status" and request.get("profile_id") == profile_id and alive:
+            if action != "status" and alive:
                 payload = {"watch_session": state["watch_session"], "action": action}
                 atomic_private(base.parent / CONTROL_FILE, json.dumps(payload).encode())
                 return {"queued": True}
@@ -251,6 +271,8 @@ def local_directory_request(directory, request, origin):
                         },
                     }
                 )
+                if len(statuses) == 100:
+                    break
         except (OSError, ValueError, TypeError, KeyError):
             continue
     return {"profiles": statuses} if action == "status" else {"queued": False}

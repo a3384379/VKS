@@ -159,6 +159,8 @@ def _by_id(schema):
 
 
 def _validate_schema(properties, previous):
+    if len(properties) > MAX_PROPERTIES:
+        fail(f"项目最多可定义 {MAX_PROPERTIES} 个属性", field="properties")
     prior = _by_id(previous)
     proposed = {item["property_id"]: item for item in properties}
     if len(proposed) != len(properties) or len({item["key"] for item in properties}) != len(properties):

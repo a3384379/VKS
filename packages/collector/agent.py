@@ -271,23 +271,23 @@ class LocalCollectorAgent:
         def save():
             atomic_private(base / "pending.json", (json.dumps(pending, ensure_ascii=False, indent=2) + "\n").encode())
 
-        raw = (base / "snapshot.zip").read_bytes()
-        if sha256(raw).hexdigest() != pending["snapshot_sha256"]:
-            raise CollectionError("VKS_HASH_MISMATCH", "本机待同步包摘要不一致，未上传")
         prefix = "/api/v1/projects/" + profile.project_id
-        if "upload" not in pending:
-            pending["upload"] = client.request(
-                "POST",
-                prefix + "/upload-sessions",
-                json=dict(
-                    filename="source.vksbundle.zip",
-                    size_bytes=len(raw),
-                    sha256=pending["snapshot_sha256"],
-                    media_type="application/zip",
-                ),
-            )
-            save()
         if pending["state"] == "collected":
+            raw = (base / "snapshot.zip").read_bytes()
+            if sha256(raw).hexdigest() != pending["snapshot_sha256"]:
+                raise CollectionError("VKS_HASH_MISMATCH", "本机待同步包摘要不一致，未上传")
+            if "upload" not in pending:
+                pending["upload"] = client.request(
+                    "POST",
+                    prefix + "/upload-sessions",
+                    json=dict(
+                        filename="source.vksbundle.zip",
+                        size_bytes=len(raw),
+                        sha256=pending["snapshot_sha256"],
+                        media_type="application/zip",
+                    ),
+                )
+                save()
             upload = pending["upload"]["upload_session_id"]
             if not isinstance(upload, str) or any(c not in "0123456789abcdef-" for c in upload):
                 raise CollectionError("VKS_INVALID_INPUT", "上传会话标识不合法")

@@ -496,7 +496,9 @@ def _page_offset(service, cursor_key, binding, cursor, length):
     except ValueError:
         offset = -1
         signature = ""
-    if not 0 < offset < length or not hmac.compare_digest(signature, _cursor(service, cursor_key, binding, offset)):
+    if not 0 < offset < length or not signature.isascii() or not hmac.compare_digest(
+        signature, _cursor(service, cursor_key, binding, offset)
+    ):
         fail("分页所依据的筛选或版本已变化，请从第一页读取", code="VKS_CURSOR_STALE", status=409)
     return offset
 
@@ -669,7 +671,7 @@ def _used_fields(node):
 
 
 def _references(service, s, analysis, release, documents, sections):
-    _, _, rows, details = _index_data(service, s, analysis, release)
+    _, generation, rows, details = _index_data(service, s, analysis, release)
     visible = documents | sections
     result = defaultdict(lambda: defaultdict(set))
     for row in rows:
@@ -682,7 +684,7 @@ def _references(service, s, analysis, release, documents, sections):
             if rid is not None:
                 result[rid]["references.content_status"].add(projected["content_status"])
                 result[rid]["references.resolution_status"].add(projected["resolution_status"])
-    return result
+    return result, generation
 
 
 def _system_values(s, document, section, refs, release):
@@ -723,7 +725,7 @@ def _project_matches(service, s, actor, pid, analysis, release, definition, sche
         release,
         sections=with_sections or needs_refs or children,
     )
-    refs = _references(service, s, analysis, release, documents, sections) if needs_refs else {}
+    refs, generation = _references(service, s, analysis, release, documents, sections) if needs_refs else ({}, None)
     query = definition["query"].casefold()
     results, child_revisions = [], {}
     resolve_properties = (query or any(field.startswith("property:") for field in required_fields)) and bool(
@@ -761,7 +763,7 @@ def _project_matches(service, s, actor, pid, analysis, release, definition, sche
                     "values": {name: fields.get(name) for name in required_fields},
                 }
             )
-    return results, child_revisions
+    return results, child_revisions, generation
 
 
 def _saved_for_scope(reading, s, actor, pid, view_id, row_version, release):
@@ -852,7 +854,9 @@ def query_views(service, actor, pid, form, *, view_id=None):
             definition=form.definition if view_id is None else None,
         )
         facets = [_field(schema, name)[0] for name in form.facets]
-        rows, _ = _project_matches(service, s, actor, pid, analysis, release, definition, schema, facets)
+        rows, _, generation = _project_matches(service, s, actor, pid, analysis, release, definition, schema, facets)
+        if generation is not None:
+            scope = {**scope, "generation": generation}
         rows = _order(rows, definition)
         digest = sha(
             canonical(
@@ -930,7 +934,7 @@ def resolve_view_selection(service, s, actor, pid, form):
     if supplemental is not None and saved:
         supplemental = _normalize_filter(schema, supplemental)
         definition["filter"] = {"and": [definition["filter"], supplemental]}
-    rows, children = _project_matches(
+    rows, children, generation = _project_matches(
         service,
         s,
         actor,
@@ -942,6 +946,8 @@ def resolve_view_selection(service, s, actor, pid, form):
         (),
         children=definition["object_kind"] == "document",
     )
+    if generation is not None:
+        scope = {**scope, "generation": generation}
     docs = tuple(sorted({item["document_revision_id"] for item in rows}))
     sections = tuple(
         sorted(

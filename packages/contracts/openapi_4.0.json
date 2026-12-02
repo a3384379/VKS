@@ -4045,6 +4045,32 @@
               }
             ],
             "title": "Traversal"
+          },
+          "traversal_paths": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Traversal Paths"
+          },
+          "outside_view": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outside View"
           }
         },
         "type": "object",

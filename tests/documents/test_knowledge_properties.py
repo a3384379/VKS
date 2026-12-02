@@ -2,6 +2,7 @@
 
 from uuid import uuid4
 
+import pytest
 from vks_api.knowledge import KnowledgeService
 from vks_api.models import Analysis, Artifact, Entity, Release, Revision
 from vks_api.service import canonical, sha
@@ -212,6 +213,9 @@ def test_views_filter_before_paging_respect_permissions_and_freeze_definition(ma
     query = {"definition": definition, "limit": 1, "facets": ["props.tags"]}
     first = _data(_post(web, prefix + "/query", header, {**draft, **query}))
     assert first["total"] == 2 and first["items"][0]["title"] == "Hidden title"
+    assert _post(web, prefix + "/query", header, {
+        **draft, **query, "cursor": "1.无效",
+    }).json()["error"]["code"] == "VKS_CURSOR_STALE"
     more = _data(_post(web, prefix + "/query", header, {**draft, **query, "cursor": first["next_cursor"]}))
     assert more["items"][0]["title"] == "Zulu" and more["next_cursor"] is None
     assert (
@@ -385,3 +389,38 @@ def test_warm_fixed_scope_queries_do_not_fetch_full_manifest(materials):
     finally:
         event.remove(service.engine, "before_cursor_execute", record)
     assert not full_reads
+
+
+def test_portable_schema_limit_applies_to_merged_project_definitions(materials):
+    from vks_api.knowledge_properties import MAX_PROPERTIES, freeze_property_schema
+    from vks_api.knowledge_property_bundle import install_portable_properties
+    from vks_api.service import DomainError
+
+    _, service, owner, pid, _, _, _ = _fixture(materials)
+    with service.db() as s:
+        builtin = freeze_property_schema(s, pid)["properties"]
+    incoming = [
+        {"property_id": f"extra_{i}", "key": f"extra_{i}", "label": f"Extra {i}", "type": "text"}
+        for i in range(MAX_PROPERTIES - len(builtin) + 1)
+    ]
+    with pytest.raises(DomainError) as exc, service.db() as s:
+        install_portable_properties(service, s, owner, pid, incoming, [])
+    assert exc.value.code == "VKS_INVALID_INPUT"
+    with service.db() as s:
+        assert freeze_property_schema(s, pid)["properties"] == builtin
+
+
+def test_reference_based_view_cursor_is_bound_to_the_index_generation(materials):
+    from vks_api.models import DocumentReferenceGeneration
+
+    web, service, _, pid, aid, header, work = _fixture(materials)
+    install(work, {"one.md": "# One\n\n[Two](two.md#Two)", "two.md": "# Two"})
+    url = f"/api/v4/projects/{pid}/knowledge/query"
+    request = {"analysis_set_id": aid, "definition": {"columns": ["title", "references.content_status"]}, "limit": 1}
+    page = _data(_post(web, url, header, request))
+    with service.db() as s:
+        row = s.get(DocumentReferenceGeneration, aid)
+        assert row.generation == page["scope"]["generation"]
+        row.generation = sha("a refreshed index with identical projected rows")
+    stale = _post(web, url, header, {**request, "cursor": page["next_cursor"]})
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "VKS_CURSOR_STALE"

@@ -2,6 +2,7 @@
 
 from uuid import uuid4
 
+from sqlalchemy import event
 from vks_api.document_embeds import document_embeds
 from vks_api.document_references import DocumentReferenceService
 from vks_api.interactive import InteractiveKnowledgeService
@@ -91,6 +92,41 @@ def test_follow_embeds_are_bounded_and_keep_each_occurrence(materials):
     assert frozen["composite_content_fingerprint"] == first["composite_content_fingerprint"]
 
 
+def test_warm_http_embed_reads_use_the_verified_release_index(materials):
+    from tests.documents.test_reference_core import documents, install
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    work = service, owner, pid, aid, manager
+    install(work, {"host.md": "# Entry\n\nentryneedle ![[Rules#Limit]]", "rules.md": "# Rules\n\n## Limit\n\n4 slots."})
+    host = documents(work)["Entry"]
+    saved = manager.checkpoint(owner, pid, aid, "Frozen", str(uuid4()))
+    token = service.create_token(owner, pid, {"name": "Reader", "scopes": ["knowledge:read"]})["token"]
+    auth = {"Authorization": f"Bearer {token}"}
+    path = f"/api/v3/projects/{pid}/interactive/embeds/resolve"
+    args = {"release_id": saved["id"], "document_revision_id": host["revision_id"]}
+    first = web.post(path, headers=auth, json=args)
+    assert first.is_success, first.text
+
+    statements = []
+
+    def listen(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    event.listen(service.engine, "before_cursor_execute", listen)
+    try:
+        warm = web.post(path, headers=auth, json=args)
+        search = web.post(f"/api/v1/projects/{pid}/search", headers=auth, json={
+            "release_id": saved["id"], "query": "entryneedle", "reference_depth": 1, "retrieval_mode": "keyword",
+        })
+    finally:
+        event.remove(service.engine, "before_cursor_execute", listen)
+    assert warm.json()["data"]["items"] == first.json()["data"]["items"]
+    assert warm.json()["data"]["items"][0]["target_release_no"] == saved["release_no"]
+    assert any(hit.get("traversal") for hit in search.json()["data"])
+    assert not any("knowledge_release.manifest_json" in statement for statement in statements)
+
+
 def test_search_returns_both_saved_revisions_of_one_pinned_chapter(materials):
     from vks_api.project_tools import ProjectTools
 
@@ -140,6 +176,79 @@ def test_search_returns_both_saved_revisions_of_one_pinned_chapter(materials):
         (earlier["id"], first["target"]["section_revision_id"]),
         (later["id"], second["target"]["section_revision_id"]),
     }
+
+
+def test_search_resolves_pins_beyond_the_readers_card_budget(materials, tmp_path):
+    from vks_api.project_tools import ProjectTools
+    from vks_api.readonly_export import html_library, projection
+    from vks_connect.library import LibraryStore
+
+    from tests.documents.test_reference_core import documents, install, write_doc
+
+    _, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    work = service, owner, pid, aid, manager
+    host_body = (
+        "# Host\n\n" + "![[Padding#Padding]]\n\n" * 50 + "## Exact\n\npinneedle ![[Rules#Rules]]"
+        "\n\n## Late\n\nfollowneedle ![[Padding#Padding]] [regular](ordinary.md#Ordinary)"
+    )
+    install(work, {
+        "entry.md": host_body, "padding.md": "# Padding\n\nFiller.", "rules.md": "# Rules\n\nOriginal.",
+        "ordinary.md": "# Ordinary\n\nAnother source.",
+    })
+    docs = documents(work)
+    host = docs["Host"]
+    saved = manager.checkpoint(owner, pid, aid, "Original rules", str(uuid4()))
+    sections = service.get_document(owner, host["id"], host["revision_id"])["sections"]
+    exact = next(row["entity_revision_id"] for row in sections if row["name"] == "Exact")
+    with ReadingService(service).db() as s:
+        [last] = document_embeds(
+            service, s, owner, s.get(Analysis, aid), None, host["revision_id"], section_revision_id=exact,
+        )["items"]
+    target = last["target"]
+    ProjectTools(service).save_document(owner, pid, write_doc(work, docs["Rules"], "# Rules\n\nReplacement."), str(uuid4()))
+    ProjectTools(service).save_document(owner, pid, write_doc(work, host, host_body, embed_patches=[{
+        "op": "set", "mode": "pinned", "embed_id": last["embed_id"], "reference_id": last["reference_id"],
+        "target": {
+            **{k: target[k] for k in ("document_key", "section_key", "document_revision_id", "section_revision_id")},
+            "release_id": saved["id"],
+        },
+    }]), str(uuid4()))
+    current = manager.checkpoint(owner, pid, aid, "Host with pin", str(uuid4()))
+    for scope in ({"analysis_set_id": aid}, {"release_id": current["id"]}):
+        hits = service.search(owner, pid, {
+            **scope, "query": "pinneedle", "reference_depth": 2, "retrieval_mode": "keyword", "limit": 8,
+        })
+        [hit] = [row for row in hits if row["match_kind"] == "reference"]
+        assert hit["entity"]["entity_revision_id"] == target["section_revision_id"]
+        assert hit["target_scope"]["release_id"] == saved["id"]
+        assert hit["traversal"]["steps"][0]["edge_kind"] == "embed"
+
+    with service.db() as s:
+        data, _, _ = projection(service, s, owner, pid, current["id"], {
+            "allowed_source": False, "allowed_confidential": False, "allowed_trace": False,
+        })
+    path = tmp_path / "bounded-embeds.html"
+    path.write_bytes(html_library(data))
+    library = LibraryStore(tmp_path / "selected.json").select(path)
+
+    def search_file(query):
+        return library.workbench.expand(library.search(query, 8), 8, 4, 2)
+
+    rows, summary = search_file("pinneedle")
+    assert all(row.get("match") != "reference" for row in rows)
+    assert "index_unavailable" in summary["stop_reasons"]
+    rows, _ = search_file("followneedle")
+    assert {row["title"]: row["traversal"]["steps"][0]["edge_kind"] for row in rows if row.get("match") == "reference"} == {
+        "Padding": "embed", "Ordinary": "explicit_reference",
+    }
+    # Old truncated projections cannot prove which omitted occurrences were overridden.
+    host_projection = data["document_embeds"]["documents"][documents(work)["Host"]["revision_id"]]
+    del host_projection["unrendered_targets"]
+    path = tmp_path / "old-bounded-embeds.html"
+    path.write_bytes(html_library(data))
+    library = LibraryStore(tmp_path / "old-selected.json").select(path)
+    assert all(row.get("match") != "reference" for row in search_file("pinneedle")[0])
 
 
 def test_source_edit_changes_follow_fingerprint_and_preserves_pinned_content(materials):

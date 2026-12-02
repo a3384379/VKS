@@ -41,7 +41,7 @@ type Applied = { definition: Definition; view?: SavedView };
 type DialogMode = "create" | "update" | "copy" | "rename" | "archive" | "settings" | "snapshot" | "batch";
 const initial = (properties = true): Definition => ({
   version: 1, scope: { mode: "dynamic" }, object_kind: "document", query: "", filter: { and: [] },
-  columns: ["title", ...properties ? ["props.module", "props.document_type"] : [], "references.content_status", "updated_at"],
+  columns: ["title", ...properties ? ["property:prop_module", "property:prop_document_type"] : [], "references.content_status", "updated_at"],
   sort: [{ field: "title", direction: "asc" }], group_by: null, layout: "table",
 });
 const sameTarget = (a: Target, b: Target) => a.document_revision_id === b.document_revision_id

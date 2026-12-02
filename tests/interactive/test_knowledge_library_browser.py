@@ -181,3 +181,94 @@ def test_studio_library_updates_properties_and_reopens_saved_filter(materials, t
             expect(settings).to_be_focused()
         finally:
             browser.close()
+
+
+def test_view_switch_keeps_editable_filter_and_display_columns_in_sync(materials, tmp_path, monkeypatch):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    install((service, owner, pid, aid, manager), {
+        "a.md": "---\ntags: [甲]\n---\n# 第一份资料\n\n甲类。",
+        "b.md": "---\ntags: [乙]\n---\n# 第二份资料\n\n乙类。",
+    })
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as playwright,
+        playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page.goto(f"{url}/#project={pid}&analysis={aid}&view=knowledge-workbench&knowledge_tab=library")
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        query = page.get_by_role("region", name="资料库查询")
+        query.get_by_text("条件、排序与显示列", exact=True).click()
+        query.get_by_role("button", name="添加条件", exact=True).click()
+        query.get_by_label("筛选字段", exact=True).select_option("property:prop_tags")
+        tags = query.get_by_role("textbox", name="标签", exact=True)
+        table = query.get_by_role("region", name="结果列表")
+        for tag, name in (("甲", "甲类视图"), ("乙", "乙类视图")):
+            tags.fill(tag + "，")
+            expect(tags).to_have_value(tag + "，")
+            query.get_by_role("button", name="保存为新视图", exact=True).click()
+            dialog = page.get_by_role("dialog", name="保存视图")
+            dialog.get_by_label("名称", exact=True).fill(name)
+            dialog.get_by_role("button", name="保存视图", exact=True).click()
+            expect(dialog).to_be_hidden()
+            expect(table.get_by_role("rowheader")).to_have_count(1)
+        views = page.get_by_role("navigation", name="保存视图")
+        views.get_by_role("button", name="甲类视图").press("Enter")
+        expect(table.get_by_role("rowheader")).to_contain_text("第一份资料")
+        expect(tags).to_have_value("甲")
+        views.get_by_role("button", name="乙类视图").press("Enter")
+        expect(table.get_by_role("rowheader")).to_contain_text("第二份资料")
+        expect(tags).to_have_value("乙")
+        views.get_by_role("button", name="全部资料").press("Enter")
+        module = query.get_by_role("checkbox", name="业务模块", exact=True)
+        expect(module).to_have_count(1)
+        expect(module).to_be_checked()
+        module.uncheck()
+        query.get_by_role("button", name="应用筛选").press("Enter")
+        expect(table.get_by_role("columnheader", name="业务模块")).to_have_count(0)
+
+
+def test_return_from_source_keeps_the_next_keyboard_selection(materials, tmp_path, monkeypatch):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    install((service, owner, pid, aid, manager), {"a.md": "# 第一份\n\n原文。", "b.md": "# 第二份\n\n原文。"})
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as playwright,
+        playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page.goto(f"{url}/#project={pid}&analysis={aid}&view=knowledge-workbench&knowledge_tab=library")
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        results = page.get_by_role("region", name="结果列表")
+        selected = page.get_by_role("complementary", name="所选资料")
+        results.get_by_role("button", name="第一份").press("Enter")
+        selected.get_by_role("button", name="打开原文").press("Enter")
+        back = page.get_by_role("button", name="返回知识工作台")
+        back.focus()
+        # Release a slow frame only after the user focuses another result on the restored list.
+        deferred = page.evaluate_handle("""() => {
+            const frames = new Map();
+            const request = window.requestAnimationFrame;
+            const cancel = window.cancelAnimationFrame;
+            let id = 0;
+            window.requestAnimationFrame = callback => { frames.set(--id, callback); return id; };
+            window.cancelAnimationFrame = frame => { if (!frames.delete(frame)) cancel(frame); };
+            return () => {
+                window.requestAnimationFrame = request;
+                window.cancelAnimationFrame = cancel;
+                for (const callback of frames.values()) callback(performance.now());
+            };
+        }""")
+        page.keyboard.press("Enter")
+        expect(results).to_be_visible()
+        second = results.get_by_role("button", name="第二份")
+        second.focus()
+        deferred.evaluate("flush => flush()")
+        deferred.dispose()
+        expect(second).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(selected.get_by_role("heading", name="第二份")).to_be_visible()

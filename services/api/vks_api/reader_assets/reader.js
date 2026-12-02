@@ -1385,6 +1385,7 @@
       return null;
     const docs = new Map(data.documents.map((doc) => [doc.id, doc]));
     const index = new Map();
+    const sectionHosts = new Map(data.documents.flatMap((doc) => doc.sections.map((section) => [section.id, doc.id])));
     const digests = new Map();
     try {
       for (const [hostId, projection] of Object.entries(extension.documents)) {
@@ -1437,7 +1438,16 @@
           }
         }
         await check(projection.items, hostId, scope.release_id, 1);
-        index.set(hostId, projection.items);
+        const overrides = projection.unrendered_targets ?? {};
+        if (typeof overrides !== "object" || Array.isArray(overrides) || Object.keys(overrides).length > 200000)
+          throw new Error("Invalid embed traversal overrides");
+        for (const [rid, target] of Object.entries(overrides)) {
+          if (!referenceId(rid) || (target !== null && (!docs.has(target.document_revision_id) ||
+              (target.section_revision_id !== null && sectionHosts.get(target.section_revision_id) !== target.document_revision_id) ||
+              !["unchanged", "changed", "unknown"].includes(target.content_status))))
+            throw new Error("Invalid embed traversal target");
+        }
+        index.set(hostId, projection);
       }
       return index;
     } catch {
@@ -3170,7 +3180,7 @@
           ...markdownOptions(undefined, doc.id),
           referenceLink: (href, position) => referenceLink(doc, href, position),
           ...(!doc.partial && frozenEmbeds?.has(doc.id) ? {
-            embedCard: frozenEmbedPlacements(doc.markdown, frozenEmbeds.get(doc.id), 0),
+            embedCard: frozenEmbedPlacements(doc.markdown, frozenEmbeds.get(doc.id).items, 0),
           } : {}),
           title: doc.title,
           sections: mapped,
@@ -3178,7 +3188,7 @@
       ),
     );
     if (doc.partial && frozenEmbeds?.has(doc.id))
-      article.append(...frozenEmbeds.get(doc.id).map(frozenEmbedCard));
+      article.append(...frozenEmbeds.get(doc.id).items.map(frozenEmbedCard));
     replace(ui.docScroll, article, renderDocumentPagination(doc.id));
     ui.docScroll.scrollTop = 0;
     handbookView?.renderArticle();

@@ -350,6 +350,97 @@ def test_directory_watch_debounces_replacement_and_resumes_conflict(store, tmp_p
         client.close()
 
 
+def test_polling_uploaded_snapshot_only_reads_server_receipts(store, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    agent, profile, _, client, _, _, _ = setup(store, tmp_path)
+    snapshot = agent.paths(profile) / "snapshot.zip"
+    reads = []
+    read_bytes = Path.read_bytes
+
+    def count_snapshot_reads(path):
+        raw = read_bytes(path)
+        if path == snapshot:
+            reads.append(len(raw))
+        return raw
+
+    monkeypatch.setattr(Path, "read_bytes", count_snapshot_reads)
+    try:
+        submitted = agent.sync_once(profile, client)
+        assert submitted["state"] == "queued" and len(reads) == 1
+        for _ in range(3):
+            assert agent.sync_once(profile, client)["state"] == "queued"
+        store[0].process_job(submitted["job_id"])
+        assert agent.sync_once(profile, client)["state"] == "succeeded"
+        assert len(reads) == 1
+    finally:
+        client.close()
+
+
+def test_watch_restart_retains_draft_and_recovers_an_unchanged_directory(store, tmp_path):
+    from uuid import uuid4
+
+    from packages.collector.directory_watch import DirectoryWatch, local_directory_request
+
+    agent, profile, root, client, requests, _, _ = setup(store, tmp_path)
+    service = store[0]
+    clock = [100.0]
+
+    def advance(seconds):
+        clock[0] += seconds
+        return watch.scan_once()
+
+    try:
+        watch = DirectoryWatch(agent, profile, client, clock=lambda: clock[0])
+        submitted = watch.scan_once(force=True)
+        service.process_job(submitted["job_id"])
+        committed = advance(3)
+        aid = committed["analysis_set_id"]
+        assert aid and committed["state"] == "succeeded"
+        watch.close()
+        watch = DirectoryWatch(agent, profile, client, clock=lambda: clock[0])
+        same = watch.scan_once(force=True)
+        wrong_draft = {"project_id": profile.project_id, "analysis_set_id": str(uuid4())}
+        assert local_directory_request(agent.directory, wrong_draft, profile.base_url)["profiles"] == []
+        assert same["analysis_set_id"] == aid and same["job_id"] == submitted["job_id"]
+
+        before = list(requests)
+        away = root.with_name("temporarily-away")
+        root.rename(away)
+        assert advance(3)["state"] == "unavailable"
+        away.rename(root)
+        restored = advance(10)
+        assert restored["state"] == "unchanged" and restored["error_code"] is None
+        assert requests == before
+    finally:
+        client.close()
+
+
+def test_directory_controls_find_live_profile_after_inactive_profiles(tmp_path):
+    from datetime import UTC, datetime
+    from uuid import UUID
+
+    from packages.collector.directory_watch import CONTROL_FILE, STATE_FILE, local_directory_request
+
+    origin = "http://localhost"
+    project = str(UUID(int=1))
+    draft = str(UUID(int=2))
+    checked_at = datetime.now(UTC).isoformat()
+    for index in range(101):
+        profile_id = str(UUID(int=index + 1))
+        base = tmp_path / profile_id
+        base.mkdir()
+        (base / STATE_FILE).write_text(json.dumps({
+            "base_url": origin, "project_id": project, "analysis_set_id": draft, "checked_at": checked_at,
+            "watch_session": "live-session", "state": "watching" if index == 100 else "disconnected",
+        }))
+    request = {"project_id": project, "analysis_set_id": draft}
+    matches = local_directory_request(tmp_path, request, origin)["profiles"]
+    assert [row["profile_id"] for row in matches] == [profile_id]
+    assert local_directory_request(tmp_path, {**request, "profile_id": profile_id, "action": "pause"}, origin)["queued"]
+    assert json.loads((base / CONTROL_FILE).read_bytes()) == {"watch_session": "live-session", "action": "pause"}
+
+
 def test_watch_move_preserves_document_identity_and_delete_keeps_history(store, tmp_path):
     from vks_api.interactive import InteractiveKnowledgeService
     from vks_api.models import Artifact, Revision

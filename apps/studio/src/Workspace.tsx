@@ -4,6 +4,7 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -2745,7 +2746,7 @@ export default function Workspace({
   const documentArticle = useMemo(
     () =>
       !originalBook && route.view === "documents" ? (
-        <DocumentEmbedSplit item={splitEmbed.item} onOpen={openEmbedLocation} onClose={splitEmbed.close}>
+        <DocumentEmbedSplit item={splitEmbed.item} onOpen={openEmbedLocation} onCompare={splitEmbed.compare} onClose={splitEmbed.close}>
         <article className="document-reader" ref={reader} tabIndex={-1}>
           <div className="reader-label">
             工作区文档 <span>· 准确修订</span>
@@ -2855,6 +2856,7 @@ export default function Workspace({
     [
       originalBook,
       splitEmbed.item,
+      splitEmbed.compare,
       splitEmbed.close,
       openEmbedLocation,
       referenceContext,
@@ -2980,17 +2982,13 @@ export default function Workspace({
       || inKnowledgeWorkbench && retainedWorkbench?.key === workspaceReferenceKey));
   const workbench = visibleWorkbench || (returningWorkbench ? retainedWorkbench : undefined);
   const restoreWorkbench = Boolean(visibleWorkbench && retainedWorkbench?.key === visibleWorkbench.key);
-  useEffect(() => {
-    if (!retainedWorkbench) return;
-    if (!returningWorkbench) setRetainedWorkbench(undefined);
+  useLayoutEffect(() => {
+    if (!retainedWorkbench || (returningWorkbench && !restoreWorkbench)) return;
     if (restoreWorkbench) {
-      const frame = requestAnimationFrame(() => {
-        retainedWorkbench.focus?.focus({ preventScroll: true });
-        if (workbenchHost.current) workbenchHost.current.scrollTop = retainedWorkbench.scroll;
-        setRetainedWorkbench(undefined);
-      });
-      return () => cancelAnimationFrame(frame);
+      retainedWorkbench.focus?.focus({ preventScroll: true });
+      if (workbenchHost.current) workbenchHost.current.scrollTop = retainedWorkbench.scroll;
     }
+    setRetainedWorkbench(undefined);
   }, [retainedWorkbench, returningWorkbench, restoreWorkbench]);
   const referencePanelOpen = currentView === "documents" && referencePanel === workspaceReferenceKey && !!viewDoc && !!referenceContext;
   const associationTab = route.reference_tab || associationPreference || "prototype";

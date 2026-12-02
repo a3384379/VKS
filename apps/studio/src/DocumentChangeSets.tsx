@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api, mutation } from "../../web/src/api";
 import { referencePosition, referenceQuery, type DocumentReference } from "./referenceModel";
 import "./document-change-sets.css";
@@ -74,6 +74,9 @@ const labels: Record<Status, string> = {
   cancelled: "已取消",
   no_op: "无变化",
 };
+const planStates: Record<Result["state"], string> = {
+  ...labels, prepared: "待提交", applying: "提交中", partially_applied: "部分已提交",
+};
 
 function request(method: string, body: unknown, key: string, signal: AbortSignal): RequestInit {
   return { ...mutation(method, body), headers: { "Idempotency-Key": key }, signal };
@@ -131,6 +134,7 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
   const [jobId, setJobId] = useState("");
   const [preparedSets, setPreparedSets] = useState<string[]>([]);
   const [plan, setPlan] = useState<Plan | null>(null);
+  const summary = useRef<HTMLParagraphElement>(null);
   const [page, setPage] = useState<Plan | null>(null);
   const [index, setIndex] = useState(0);
   const [fullText, setFullText] = useState(false);
@@ -168,6 +172,13 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
     const after = loaded?.after ?? write.markdown ?? before;
     return fullText ? [before, after] : retainedLines(before, after);
   }, [diff, write, loadedContents, fullText]);
+
+  useLayoutEffect(() => {
+    const dialog = summary.current?.closest("dialog");
+    if (dialog?.open && (document.activeElement === document.body || document.activeElement === dialog)) {
+      summary.current?.focus();
+    }
+  }, [plan?.change_set_id, plan?.state]);
 
   useEffect(() => () => {
     active.current?.abort();
@@ -510,7 +521,8 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
       for (const row of needsRefresh) {
         const doc = current.get(row.document.id)!;
         const head = doc.revision_id === row.head.entity_revision_id ? row.head : await readHead(doc, signal);
-        next.push({ document: doc, head, markdown: row.markdown });
+        const markdown = row.markdown === row.head.markdown ? head.markdown : row.markdown;
+        next.push({ document: doc, head, markdown });
       }
       setEdits(next);
       setDraftVersion(fresh.selection_version);
@@ -526,10 +538,10 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
   const hadChanges = plan?.receipts.some((row) => row.status === "applied");
   return (
     <div className="document-change-sets">
-      <p className="document-change-base">
+      <p className="document-change-base" ref={summary} tabIndex={-1} role="status">
         {plan?.reverts_change_set_id ? "恢复计划" : plan ? "变更计划" : "编辑草稿"}
         {" · "}选择版本 {plan?.base_selection_version ?? draftVersion}
-        {plan ? ` · ${plan.dependency_groups.length} 个提交组` : ""}
+        {plan ? ` · ${plan.dependency_groups.length} 个提交组 · ${planStates[plan.state]}` : ""}
       </p>
       {busy && <p role="status">{busy}…</p>}
       {jobId && <button type="button" className="document-change-cancel" onClick={() => void cancelPreparation()}>取消准备任务</button>}
@@ -721,7 +733,7 @@ export function DocumentChangeSets(props: Props) {
   return <>
     <button type="button" onClick={() => setOpen(true)}>批量编辑</button>
     {open && <dialog ref={dialog} aria-labelledby="document-change-title" className="document-change-dialog"
-      onClose={() => setOpen(false)} onCancel={() => setOpen(false)}>
+      onClose={() => setOpen(false)}>
       <header><h2 id="document-change-title">批量编辑</h2>
         <form method="dialog"><button type="submit">关闭</button></form>
       </header>

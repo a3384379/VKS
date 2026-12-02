@@ -37,7 +37,10 @@ type Retrieval = {
 };
 type SearchResult = { data: Hit[]; scope: Scope; retrieval: Retrieval };
 type View = { view_id: string; row_version: number; name: string; compatible?: boolean };
-type EvidenceItem = { item_id: string; source: Target & { source_scope: Scope }; quote: string; traversal?: Path };
+type EvidenceItem = {
+  item_id: string; source: Target & { source_scope: Scope }; quote: string;
+  traversal?: Path; traversal_paths?: Path[]; outside_view?: boolean;
+};
 type EvidencePack = {
   pack_id: string;
   question: string;
@@ -285,7 +288,10 @@ export function KnowledgeEvidencePanel({ projectId, scope, onOpen }: {
           {copiedPack === pack.pack_id && <span role="status">已复制</span>}
           {pack.gaps.map((gap) => <p key={gap.kind}>{gap.message}</p>)}
           <ol>{pack.items.map((item) => <li key={item.item_id}>
+            {item.outside_view && <span>视图外依据</span>}
             <blockquote>{item.quote}</blockquote>
+            {item.traversal && <PathDetails path={item.traversal} />}
+            {item.traversal_paths?.map((path) => <PathDetails key={path.steps.map((step) => step.reference_id).join("/")} path={path} />)}
             <button type="button" onClick={() => onOpen(item.source, item.source.source_scope)}>打开证据原文</button>
           </li>)}</ol>
           {pack.next_cursor

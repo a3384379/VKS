@@ -113,18 +113,26 @@
       included.set(root, item);
       return { root, doc, section, visited: new Set([root]) };
     });
-    const embedByDocument = new Map();
     function* edges(node) {
-      if (!embedByDocument.has(node.doc)) embedByDocument.set(node.doc, new Map(
-        (embedIndex?.get(node.doc) || []).map((item) => [item.reference_id, item]),
-      ));
-      const embedded = embedByDocument.get(node.doc);
+      const projection = embedIndex?.get(node.doc);
+      const embedded = new Map((projection?.items || []).filter((item) =>
+        !node.section || item.source.section_revision_id === node.section).map((item) => [item.reference_id, item]));
+      const overrides = projection?.unrendered_targets ?? {};
+      const incomplete = projection?.truncated && !Object.hasOwn(projection, "unrendered_targets");
       for (const row of outgoing(node.doc, node.section)) {
-        if (!embedded.has(row.id)) yield [row, false];
+        const item = embedded.get(row.id);
+        embedded.delete(row.id);
+        if (row.role !== "content" || row.excluded) yield [row, false];
+        else if (item) yield [item, true];
+        else if (Object.hasOwn(overrides, row.id) && overrides[row.id]) {
+          const target = overrides[row.id];
+          yield [{ ...row, target, content_status: target.content_status, presentation: "embed", resolution_status: "resolved" }, false];
+        } else if (incomplete || Object.hasOwn(overrides, row.id)) {
+          partial = true;
+          yield [null, false];
+        } else yield [row, false];
       }
-      for (const item of embedded.values()) {
-        if (!node.section || item.source.section_revision_id === node.section) yield [item, true];
-      }
+      for (const item of embedded.values()) yield [item, true];
     }
     const additions = [];
     let frontier = seeds.map((node) => ({ node, path: [] }));
@@ -134,7 +142,7 @@
       for (const [node, sourcePath, row, embed] of layerRows(frontier, edges)) {
         if (scanned === MAX_SCAN) { partial = true; break; }
         scanned++;
-        if (row.resolution_status !== "resolved" || !row.target || (!embed && (row.role !== "content" || row.excluded)))
+        if (!row || row.resolution_status !== "resolved" || !row.target || (!embed && (row.role !== "content" || row.excluded)))
           continue;
         const did = row.target.document_revision_id, sid = row.target.section_revision_id;
         const key = nodeKey(did, sid);
