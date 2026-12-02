@@ -21,7 +21,10 @@ from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
 from sqlalchemy import select
 
+from packages.analyzers.document_references import SOURCE_PARSER_VERSION, SourceOccurrences
+
 from .connector_source import ROOT
+from .diagram_statistics import count_diagrams
 from .documents import DocumentService
 from .exports import allow_artifact, canonical, digest, document_export_choices, read_original
 from .interactive import InteractiveKnowledgeService
@@ -79,6 +82,116 @@ def capabilities(service, s, actor, job):
         "allowed_confidential": service._can(s, actor, job.project_id, "source:read"),
         "allowed_trace": service._can(s, actor, job.project_id, "trace:read"),
     }
+
+
+def project_references(extension, documents, rows):
+    """Reduce an actor-visible frozen index to the exact material in this export."""
+    from .document_references import project_unavailable_source
+
+    documents = {doc["id"]: doc for doc in documents}
+    sections = {section["id"]: section for doc in documents.values() for section in doc["sections"]}
+    warnings = {
+        (warning["code"], warning["source_document_revision_id"]): warning
+        for warning in extension["warnings"]
+        if warning["source_document_revision_id"] in documents or warning["source_document_revision_id"] is None
+    }
+    hashes, offsets, source_links = {}, {}, {}
+
+    def content_hash(rid, content):
+        if rid not in hashes:
+            hashes[rid] = digest(content.encode())
+        return hashes[rid]
+
+    def line_offset(rid, original, content, line):
+        key = rid, original
+        if key not in offsets:
+            offsets[key] = [0, *(match.end() for match in re.finditer(r"\r\n?|\n", content))]
+        return offsets[key][line - 1] if 0 < line <= len(offsets[key]) else None
+
+    def remap(did, doc, sid, position):
+        start, end = position["start_offset"], position["end_offset"]
+        if not doc["partial"]:
+            return position if 0 <= start < end <= len(doc["markdown"]) else None
+        original = rows[did][1].content
+        for section in ([sections[sid]] if sid else doc["sections"]):
+            revision = rows[section["id"]][1]
+            line = revision.locator.get("startLine") or revision.locator.get("line_start") or 1
+            source_start = line_offset(did, True, original, line)
+            if source_start is None or start < source_start:
+                continue
+            relative_start = len(original[source_start:start].replace("\r\n", "\n").replace("\r", "\n"))
+            selected = original[start:end].replace("\r\n", "\n").replace("\r", "\n")
+            relative_end = relative_start + len(selected)
+            if not 0 <= relative_start < relative_end <= len(section["content"]):
+                continue
+            projected_start = line_offset(did, False, doc["markdown"], section["start_line"])
+            if projected_start is None:
+                continue
+            new_start, new_end = projected_start + relative_start, projected_start + relative_end
+            if selected == doc["markdown"][new_start:new_end]:
+                return {**position, "start_offset": new_start, "end_offset": new_end}
+        return None
+
+    def mark_partial(did):
+        code = "SOURCE_LOCATOR_UNAVAILABLE"
+        warnings.setdefault((code, did), {
+            "code": code, "source_document_revision_id": did,
+            "message": "引用在本次导出的正文中没有可核对的准确位置。",
+        })
+
+    references = []
+    for row in extension["references"]:
+        source, target = row["source"], row["target"]
+        did, sid = source["document_revision_id"], source["section_revision_id"]
+        doc = documents.get(did)
+        if not doc or sid is not None and sid not in sections:
+            continue
+        original_range = row["source_range"]
+        position = remap(did, doc, sid, original_range) if original_range is not None else None
+        if doc["partial"] and original_range is not None and position is not None:
+            if did not in source_links:
+                source_links[did] = SourceOccurrences(doc["markdown"], doc.get("path") or "")
+            if not source_links[did].take(row, position):
+                # A reference definition or other parsing context may be outside the visible sections.
+                position = None
+        if doc["partial"] and position is None and (sid is None or original_range is not None):
+            mark_partial(did)
+            continue  # No proof the declaration was included in the projection.
+        if position is None and row["origin"] != "explicit_binding":
+            mark_partial(did)
+        row = {**row, "source": {**source, "content_sha256": content_hash(did, doc["markdown"])}, "source_range": position}
+        tid, tsid = target["document_revision_id"], target["section_revision_id"]
+        if (tid is not None and tid not in documents) or (tsid is not None and tsid not in sections):
+            row.update(
+                target=dict.fromkeys(target), resolution_status="out_of_scope", content_status="unknown",
+                basis_target_content_sha256=None,
+            )
+        elif row["resolution_status"] == "resolved" and tsid is None and documents[tid]["partial"]:
+            row.update(target={**target, "content_sha256": content_hash(tid, documents[tid]["markdown"])},
+                       content_status="unknown", basis_target_content_sha256=None)
+        elif row["resolution_status"] != "resolved":
+            row["basis_target_content_sha256"] = None
+        references.append(project_unavailable_source(row))
+
+    if len(references) > 200000:
+        raise DomainError("VKS_BUDGET_EXCEEDED", "成品库引用数量超出限制，请缩小导出范围", 422)
+    if len(warnings) > 1000:
+        warnings = {key: value for key, value in warnings.items() if key[0] != "SOURCE_LOCATOR_UNAVAILABLE"}
+        warnings = dict(list(warnings.items())[:999])
+        mark_partial(None)
+    if extension["index_state"] == "partial" and not warnings:
+        code = "REFERENCE_INDEX_PARTIAL"
+        warnings[code, None] = {"code": code, "message": "保存版本的引用索引只覆盖已处理内容。", "source_document_revision_id": None}
+    # A new export can represent an old immutable revision. Mark the syntax
+    # only when every included source was indexed with the current parser.
+    source_ids = {row["source"]["document_revision_id"] for row in references}
+    if all(
+        did in rows and getattr(rows[did][1], "metadata_json", {}).get("reference_sidecar", {}).get("parser_version")
+        == SOURCE_PARSER_VERSION
+        for did in source_ids
+    ):
+        extension = dict(extension, source_parser_version=SOURCE_PARSER_VERSION)
+    return {**extension, "index_state": "partial" if warnings else "ready", "references": references, "warnings": list(warnings.values())}
 
 
 def projection(
@@ -189,6 +302,7 @@ def projection(
                 "path": row.metadata_json.get("material_path") or s.get(Artifact, row.artifact_id).relative_path,
                 "images": images,
                 "markdown": projected["content"],
+                "diagram_count": count_diagrams(projected["content"]),
                 "partial": projected["partial"],
                 "sections": sections,
             }
@@ -326,6 +440,12 @@ def projection(
         "ai": {"base_url": "https://api.openai.com/v1", "protocol": "responses", "model": ""},
         "chatgpt_plan": {"section_ids": sorted(model_section_ids)},
     }
+    from .document_references import reference_extension
+
+    extension = reference_extension(service, s, actor, release)
+    if extension is not None:
+        payload["capabilities"] = {"document_references": True, "document_references_version": 1}
+        payload["document_references"] = project_references(extension, documents, rows)
     from .business_graph_export import project_business_graphs
 
     if graphs := project_business_graphs(
@@ -353,9 +473,22 @@ def html_library(payload, *, encoded=None):
 
     template = (assets / "template.html").read_text()
     if encoded is None:
+        if any("diagram_count" not in doc for doc in payload.get("documents", ())):
+            payload = {
+                **payload,
+                "documents": [
+                    doc if "diagram_count" in doc else {
+                        **doc,
+                        "diagram_count": count_diagrams(doc.get("markdown") or "\n\n".join(
+                            section.get("content", "") for section in doc.get("sections", ())
+                        )),
+                    }
+                    for doc in payload["documents"]
+                ],
+            }
         data = canonical(payload)
-        if "local_rag" in payload and len(data) > MAX_DATA_BYTES:
-            raise DomainError("VKS_BUDGET_EXCEEDED", "成品库正文与向量超出插件读取限制，请缩小导出范围", 422)
+        if len(data) > MAX_DATA_BYTES:
+            raise DomainError("VKS_BUDGET_EXCEEDED", "成品库数据超出读取限制，请缩小导出范围", 422)
         encoded = base64.b64encode(gzip.compress(data, compresslevel=9, mtime=0)).decode()
     # Replacement markers occur only in platform-owned template, never in data.
     return (
@@ -542,7 +675,7 @@ def prepare_job(service, jid, validate_scope=None, report=lambda *_: None):
         validate_scope()
     payload["local_rag" if local_vectors else "rag"] = index
     html = html_library(payload)
-    if local_vectors and len(html) > MAX_FILE_BYTES:
+    if len(html) > MAX_FILE_BYTES:
         raise DomainError("VKS_BUDGET_EXCEEDED", "成品库文件超出插件读取限制，请缩小导出范围", 422)
     if validate_scope:
         validate_scope()

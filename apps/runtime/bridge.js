@@ -828,7 +828,15 @@
       // Keep the existing form when the requested page is already open.
       for (let i = 0; i < 50 && !current; i++) {
         const pack = frame.contentWindow.__prototypePack;
-        if (!opened && !openingPage && materialWrapper && typeof pack?.show === "function") {
+        const metrics = pack?.metrics;
+        // The charge portal exposes show() before its menu startup opens the
+        // default page. Wait for its first load, or that default can replace
+        // the requested page just after a successful receipt.
+        const chargeStarting = materialWrapper === "charge-prototype"
+          && typeof pack?.open === "function"
+          && Number.isFinite(metrics?.start) && Array.isArray(metrics.loaded)
+          && Number.isFinite(metrics.decodedBytes) && !Number.isFinite(metrics.pageReady);
+        if (!opened && !openingPage && !chargeStarting && materialWrapper && typeof pack?.show === "function") {
           // A previous request may have started a frame navigation. Wait for
           // its document to commit before verifying the next destination.
           const frameIndex = t.frame_path.indexOf("actualPage");

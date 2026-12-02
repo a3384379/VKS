@@ -1,6 +1,7 @@
 """The Studio launcher moves by pointer without opening, and retains its UI position."""
 
 import json
+import re
 
 import pytest
 from playwright.sync_api import expect, sync_playwright
@@ -10,6 +11,63 @@ from tests.interactive.test_native_documents_browser import login, native_studio
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
+
+
+def test_hosted_assistant_opens_and_moves_while_related_request_is_pending(materials, tmp_path, monkeypatch):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    prototype = test_materials.stage(
+        service, owner, manager, pid, aid, "prototype", '<title>Demo</title><button id="add">新增收费项</button>'
+    )
+    test_materials.activate(service, owner, manager, pid, aid, [prototype])
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 1280, "height": 1000})
+            held = []
+
+            def hosted_index(route):
+                response = route.fetch()
+                hosted_html = response.text().replace("</head>", '<meta name="vks-hosted-studio" content="1"></head>')
+                route.fulfill(response=response, body=hosted_html)
+
+            page.route(url + "/", hosted_index)
+            page.route("**/interactive/related", lambda route: held.append(route))
+            login(page, url, pid, aid)
+            frame = page.locator('iframe[title="原 HTML 原型"]')
+            source = frame.content_frame.frame_locator("#material")
+            with page.expect_request("**/interactive/related"):
+                page.get_by_role("button", name="原型", exact=True).click()
+                expect(frame).to_have_attribute("src", re.compile(r"^data:text/html"))
+                expect(source.get_by_role("button", name="新增收费项", exact=True)).to_be_visible(timeout=15000)
+            page.get_by_role("button", name="打开知识助手", exact=True).click()
+            panel = page.get_by_role("complementary", name="知识助手")
+            expect(panel.get_by_role("tab", name="文档", exact=True)).to_be_visible()
+            expect(panel.get_by_text("正在查找本地章节…", exact=True)).to_be_visible()
+            assert held
+            header = panel.locator(".knowledge-header")
+            header.evaluate("node => { node.setPointerCapture = () => { throw new DOMException('Capture unavailable'); }; }")
+            before = panel.bounding_box()
+            handle = header.locator("b").bounding_box()
+            x, y = handle["x"] + handle["width"] / 2, handle["y"] + handle["height"] / 2
+            page.mouse.move(x, y)
+            page.mouse.down()
+            expect(page.locator(".assistant-drag-shield")).to_have_count(1)
+            page.mouse.move(x - 320, y - 50)
+            page.wait_for_function(
+                'left => Math.abs(document.querySelector("#knowledge-assistant").getBoundingClientRect().left-left)<3',
+                arg=before["x"] - 320,
+            )
+            assert page.evaluate("localStorage.getItem('vks.studio.assistant-window.v1')") is None
+            page.mouse.up()
+            expect(page.locator(".assistant-drag-shield")).to_have_count(0)
+            saved = json.loads(page.evaluate("localStorage.getItem('vks.studio.assistant-window.v1')"))
+            assert saved["left"] == pytest.approx(before["x"] - 320, abs=3)
+            for route in held:
+                route.fulfill(response=route.fetch())
+            expect(panel.get_by_text("正在查找本地章节…", exact=True)).to_have_count(0)
+        finally:
+            browser.close()
 
 
 @pytest.mark.parametrize("touch,capture_fails", [(False, False), (True, False), (False, True)])
@@ -46,6 +104,13 @@ def test_launcher_drag_persists_and_click_opens_separately(materials, tmp_path, 
                 # unavailable while a newly selected prototype is navigating.
                 expect(page.locator(".assistant-drag-shield")).to_have_count(1)
                 page.mouse.move(250, 260, steps=10)
+                page.wait_for_function(
+                    "() => document.querySelector('.assistant-launcher').getBoundingClientRect().left < 260"
+                )
+                # Movement paints before release, while the layout coordinates
+                # stay stable until the saved position is committed.
+                assert launcher.evaluate("button => button.style.left") == ""
+                assert page.evaluate("localStorage.getItem('vks.studio.assistant-launcher-position.v1')") is None
                 page.mouse.up()
             expect(page.locator(".assistant-drag-shield")).to_have_count(0)
             expect(page.get_by_role("complementary", name="知识助手")).to_have_count(0)
@@ -111,6 +176,10 @@ def test_window_resize_continues_without_releasing_pointer_and_remembers_size(ma
             panel = page.get_by_role("complementary", name="知识助手")
             expect(panel).to_be_visible()
             panel.locator(".source-disclosure > summary").click()
+            preview = panel.locator(".inline-preview")
+            expect(preview).to_be_visible()
+            expect(panel.locator(".markdown table tbody tr")).to_have_count(0)
+            preview.locator("summary").click()
             expect(panel.locator(".markdown table tbody tr")).to_have_count(160)
             box = panel.bounding_box()
             handle = page.get_by_role("button", name="调整助手大小 nw", exact=True).bounding_box()
@@ -125,6 +194,7 @@ def test_window_resize_continues_without_releasing_pointer_and_remembers_size(ma
                 page.mouse.move(x, y)
                 page.mouse.down()
                 move = lambda dx, dy: page.mouse.move(x + dx, y + dy, steps=8)
+            expect(page.locator(".assistant-drag-shield")).to_have_count(1)
             for dx, dy in [(-60, -40), (-30, -20), (-90, -60)]:
                 move(dx, dy)
                 page.wait_for_function(

@@ -30,9 +30,10 @@ def test_graph_node_selection_preserves_nodes_positions_zoom_and_scroll(audit_si
         service._commit_bundle(db, pid, owner.id, service._parse(raw, "charge-demo"), aid)
     workspace = service.workspace(owner, pid, aid)
     root = next(e for e in workspace["pages"] if e["stable_key"] == "ui.page.selection")
-    requests = []
+    requests, workspace_reads = [], []
 
     def prepare(page):
+        page.on("request", lambda r: workspace_reads.append(r.url) if "/workspace?" in r.url else None)
         page.on("request", lambda r: requests.append(r.url) if "/knowledge-map?" in r.url else None)
 
     with signed_page(
@@ -66,10 +67,28 @@ def test_graph_node_selection_preserves_nodes_positions_zoom_and_scroll(audit_si
             assert len(requests) == count
             expect(node).to_have_attribute("aria-pressed", "true")
 
+        page.go_back()
+        expect(page.locator(".graph-detail .logical-key")).to_have_text("ui.action.selection-26")
+        assert len(requests) == count
+        page.go_forward()
+        expect(page.locator(".graph-detail .logical-key")).to_have_text("ui.action.selection-25")
+        assert len(requests) == count
         with page.expect_response(lambda r: "/knowledge-map?" in r.url):
             page.get_by_role("button", name="以此节点展开", exact=True).click()
         expect(page.locator(".graph-node")).to_have_count(2)
         assert len(requests) == count + 1
+        # Search outside the current two-node neighborhood; keyboard activation
+        # opens the accurate root and retains its fixed draft.
+        page.get_by_role("textbox", name="查找并定位实体").fill("ui.action.selection-52")
+        result = page.locator(".graph-search-results").get_by_role("button", name="Selection 52", exact=False)
+        result.focus()
+        result.press("Enter")
+        expect(page.locator(".graph-detail .logical-key")).to_have_text("ui.action.selection-52")
+        expect(page.get_by_label("知识基线")).to_have_value("draft:" + aid)
+        assert not workspace_reads
+        page.get_by_role("button", name="打开对象上下文", exact=True).click()
+        expect(page.locator(".knowledge-detail")).to_be_visible()
+        assert workspace_reads
 
 
 def test_document_directory_keeps_full_body_and_scrolls_to_exact_heading(site):

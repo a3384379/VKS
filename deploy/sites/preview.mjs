@@ -1,16 +1,22 @@
 import { createReadStream } from "node:fs";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable, pipeline } from "node:stream";
-import worker from "./worker.mjs";
+import { createStudioWorker } from "./worker.mjs";
 
 const input = createInterface({ input: process.stdin, terminal: false });
 const { value: token } = await input[Symbol.asyncIterator]().next();
 input.close();
 if (!token?.trim()) throw new Error("预览需要通过标准输入接收网关凭据");
 const client = resolve(process.argv[2] || ".vks/studio-sites/hosting/client");
+const { current, previous } = await readFile(resolve(client, "../studio-assets.json"), "utf8")
+  .then(JSON.parse).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    return { current: [], previous: [] };
+  });
+const worker = createStudioWorker([...current, ...previous]);
 const contentTypes = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8", ".woff2": "font/woff2",

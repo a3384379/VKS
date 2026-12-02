@@ -16,7 +16,7 @@ TransitionKind = Literal["next", "conditional", "async", "check", "retry"]
 GraphSupplementStatus = Literal["待验证", "待补资料", "已核实"]
 GraphGapStatus = Literal["未补资料", "待验证", "待补资料", "已核实"]
 MAX_SCENE_STEPS = 40
-RESERVED_GRAPH_KEYS = frozenset({"entry", "versions"})
+MAX_GRAPH_SCENARIOS = 12
 
 
 class GraphRecord(BaseModel):
@@ -221,6 +221,12 @@ class GraphGapOverviewItem(GraphGapState):
     evidence: list[GraphEvidence]
 
 
+class GraphMenuGroup(GraphRecord):
+    key: GraphKey
+    label: GraphLabel
+    order: int = Field(ge=0)
+
+
 class GraphGapOverviewModule(GraphRecord):
     graph_key: GraphKey
     module_label: GraphLabel
@@ -230,6 +236,8 @@ class GraphGapOverviewModule(GraphRecord):
     release_no: GraphLabel | None = None
     scenarios: list[GraphScenarioSummary]
     gaps: list[GraphGapOverviewItem]
+    menu_group: GraphMenuGroup | None = None
+    menu_order: int | None = Field(default=None, ge=0)
 
 
 class GraphGapOverview(GraphRecord):
@@ -267,10 +275,8 @@ class WorkspaceGraphMenus(GraphRecord):
         targets = {(row.menu.package_key, row.menu.page_ref) for row in self.menus}
         saved = [(row.source_release_id, row.menu.package_key, row.source_page_ref)
                  for row in self.menus if row.source_page_ref]
-        if keys & RESERVED_GRAPH_KEYS:
-            raise ValueError("Workspace graph key collides with a reserved route")
-        if len(keys) != len(self.menus) or len(targets) != len(self.menus) or len(set(saved)) != len(saved):
-            raise ValueError("Duplicate workspace graph menu")
+        if "entry" in keys or len(keys) != len(self.menus) or len(targets) != len(self.menus) or len(set(saved)) != len(saved):
+            raise ValueError("Duplicate or reserved workspace graph menu")
         return self
 
 
@@ -307,7 +313,7 @@ class BusinessGraphInput(GraphRecord):
     evidence_keys: RequiredEvidence
     menu: GraphMenuInput
     modules: list[GraphModule] = Field(min_length=1, max_length=60)
-    scenarios: list[GraphScenarioInput] = Field(min_length=1, max_length=12)
+    scenarios: list[GraphScenarioInput] = Field(min_length=1, max_length=MAX_GRAPH_SCENARIOS)
     steps: list[GraphStep] = Field(min_length=1, max_length=120)
     transitions: list[GraphTransition] = Field(max_length=240)
     data_objects: list[GraphDataObjectInput] = Field(max_length=100)
@@ -330,8 +336,8 @@ class BusinessGraphInput(GraphRecord):
             key for keys in ([self.graph_key], modules, scenarios, steps, transitions, data, effects, impacts)
             for key in keys
         )
-        if self.graph_key in RESERVED_GRAPH_KEYS:
-            raise ValueError("Graph key collides with a reserved route")
+        if self.graph_key == "entry":
+            raise ValueError("Graph key collides with the entry route")
         if self.default_scenario_key not in scenarios:
             raise ValueError("Missing default graph scenario")
         for record in (

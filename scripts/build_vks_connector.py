@@ -75,6 +75,7 @@ def make_wheel(uv, work):
     for name in ("sidebar.html", "library_reader.html"):
         shutil.copyfile(PACKAGE / "src/vks_connect" / name, source / name)
     shutil.copyfile(CATALOG, source / CATALOG.name)
+    shutil.copyfile(REPO / "packages/analyzers/document_references.py", source / "document_references.py")
     for name in ("markdown-vendor.js", "markdown-vendor.css", "markdown-licenses.txt"):
         shutil.copyfile(READER_ASSETS / name, source / name)
     target = work / "wheel"

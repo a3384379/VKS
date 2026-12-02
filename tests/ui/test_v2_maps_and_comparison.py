@@ -42,6 +42,28 @@ def test_graph_uses_bounded_server_data_and_scrolls_all_100_nodes_instead_of_rad
         output = ROOT / "output/playwright"
         output.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=str(output / "v2-bounded-knowledge-map.png"), full_page=True)
+        # Add permission-backed links among visible neighbors, then expand the
+        # same root to exercise the dense vector paths and keyboard edge list.
+        with service.db() as db:
+            links = sorted(db.scalars(select(Relation).where(
+                Relation.analysis_set_id == aid, Relation.from_revision_id == entity["entity_revision_id"]
+            )), key=lambda row: row.to_revision_id)
+            db.add_all(Relation(
+                project_id=s["pid"], analysis_set_id=aid, from_revision_id=left.to_revision_id,
+                to_revision_id=right.to_revision_id, relation_type="depends_on", evidence_ids=left.evidence_ids,
+            ) for left in links[:15] for right in links[15:30])
+        with page.expect_response(lambda r: "/knowledge-map?" in r.url and "depth=2" in r.url) as loaded:
+            page.get_by_label("展开层级").select_option("2")
+        edge_count = len(loaded.value.json()["data"]["edges"])
+        assert edge_count > 300
+        expect(page.locator(".graph-count")).to_contain_text(f"{edge_count} 条关系")
+        expect(page.locator(".graph-edges text")).to_have_count(16)
+        assert page.locator(".graph-inner *").count() < 1000
+        details = page.locator(".graph-detail details")
+        details.locator("summary").press("Enter")
+        expect(details.locator("li")).to_have_count(40)
+        details.get_by_role("button", name="下一页").press("Enter")
+        expect(details.get_by_role("status")).to_have_text("2 / 3")
         with service.db() as db:
             for relation in db.scalars(
                 select(Relation).where(

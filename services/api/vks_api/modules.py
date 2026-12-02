@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
+from dataclasses import dataclass, field
 from typing import ClassVar
 
 from fastapi import Depends, Header, Request
@@ -10,7 +12,8 @@ from sqlalchemy import ForeignKey, Integer, String, Text, UniqueConstraint, sele
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .knowledge import SourceConnector, SourceSnapshot
-from .models import Artifact, Base, Identified, Revision, uid
+from .models import Artifact, Base, Entity, Identified, Revision, uid
+from .reading import ReadingService, chunks, project_prototype_metadata
 
 
 def fail(code, message, status=422):
@@ -50,14 +53,38 @@ class ModuleConnector(Base):
     connector_id: Mapped[str] = mapped_column(ForeignKey("source_connector.id"), primary_key=True)
 
 
+@dataclass
+class ModuleBindings:
+    entity_ids: set[str] = field(default_factory=set)
+    source_snapshot_ids: set[str] = field(default_factory=set)
+    connector_ids: set[str] = field(default_factory=set)
+
+    @classmethod
+    def from_input(cls, payload):
+        return cls(
+            set(payload.get("entity_ids", [])),
+            set(payload.get("source_snapshot_ids", [])),
+            set(payload.get("connector_ids", [])),
+        )
+
+
+@dataclass
+class ModuleScope:
+    entities: set[str]
+    snapshots: dict[str, set[str]]
+    managed_connectors: set[str]
+    connector_entities: dict[str, set[str]]
+
+
 class ModuleService:
     def __init__(self, service):
         self.service = service
+        self.reading = ReadingService(service)
 
-    def _workspace(self, actor, pid, analysis_set_id=None, release_id=None):
-        from .reading import ReadingService
-
-        return ReadingService(self.service).selection_workspace(actor, pid, analysis_set_id, release_id)
+    def _baseline(self, s, actor, pid, analysis_set_id=None, release_id=None):
+        analysis, release = self.reading.baseline(s, actor, pid, analysis_set_id, release_id)
+        choices, _ = self.reading.selections(s, analysis, release)
+        return analysis, choices
 
     def _module(self, s, pid, mid):
         module = s.get(BusinessModule, mid)
@@ -73,47 +100,102 @@ class ModuleService:
             visited.add(parent_id)
             parent_id = self._module(s, pid, parent_id).parent_id
 
-    def _context(self, s, actor, pid, workspace):
-        entities = {row["entity_id"]: row for row in workspace["entities"]}
-        snapshots = {}
-        if self.service._can(s, actor, pid, "source:read") and self.service._can(s, actor, pid, "trace:read"):
-            snapshots.update({row["source_snapshot_id"]: set() for row in workspace["sources"]})
-        for row in entities.values():
-            revision = s.get(Revision, row["entity_revision_id"])
-            artifact = s.get(Artifact, revision.artifact_id) if revision.artifact_id else None
-            if artifact:
-                snapshots.setdefault(artifact.snapshot_id, set()).add(revision.entity_id)
-        connectors = (
-            {row.id: row for row in s.scalars(select(SourceConnector).where(SourceConnector.project_id == pid))}
-            if self.service._can(s, actor, pid, "project:manage")
-            else {}
-        )
-        return entities, snapshots, connectors
+    @staticmethod
+    def _bindings(s, module_ids):
+        bindings = {mid: ModuleBindings() for mid in module_ids}
+        for batch in chunks(bindings):
+            for model, column, field_name in (
+                (ModuleEntity, ModuleEntity.entity_id, "entity_ids"),
+                (ModuleSource, ModuleSource.source_snapshot_id, "source_snapshot_ids"),
+                (ModuleConnector, ModuleConnector.connector_id, "connector_ids"),
+            ):
+                for mid, member in s.execute(select(model.module_id, column).where(model.module_id.in_(batch))):
+                    getattr(bindings[mid], field_name).add(member)
+        return bindings
 
-    def _membership(self, s, module, context):
-        entities, snapshots, connectors = context
-        direct = set(s.scalars(select(ModuleEntity.entity_id).where(ModuleEntity.module_id == module.id)))
-        sources = set(s.scalars(select(ModuleSource.source_snapshot_id).where(ModuleSource.module_id == module.id)))
-        connections = set(s.scalars(select(ModuleConnector.connector_id).where(ModuleConnector.module_id == module.id)))
-        visible_direct = direct & entities.keys()
-        visible_sources = sources & snapshots.keys()
-        visible_connectors = connections & connectors.keys()
-        expanded = set(visible_direct)
-        for snapshot_id in sources:
-            expanded.update(snapshots.get(snapshot_id, set()))
-        # Connector membership follows its logical source key across snapshots;
-        # snapshot membership remains fixed to that immutable source version.
-        for snapshot_id, members in snapshots.items():
-            snapshot = s.get(SourceSnapshot, snapshot_id)
-            if snapshot and any(s.get(SourceConnector, cid).key == snapshot.source_key for cid in connections):
-                expanded.update(members)
+    def _context(self, s, actor, pid, analysis, choices, bindings):
+        """Project only facts that a stored or requested binding can reference."""
+        wanted = set()
+        source_ids = set()
+        connector_ids = set()
+        for binding in bindings:
+            wanted.update(binding.entity_ids)
+            source_ids.update(binding.source_snapshot_ids)
+            connector_ids.update(binding.connector_ids)
+
+        # A reader can see selected entities in a connector's logical source
+        # without having permission to see the connector itself.
+        connector_keys = {}
+        for batch in chunks(connector_ids):
+            connector_keys.update(
+                s.execute(
+                    select(SourceConnector.id, SourceConnector.key).where(
+                        SourceConnector.project_id == pid, SourceConnector.id.in_(batch)
+                    )
+                ).all()
+            )
+        connector_snapshots = defaultdict(set)
+        for batch in chunks(set(connector_keys.values())):
+            for sid, key in s.execute(
+                select(SourceSnapshot.id, SourceSnapshot.source_key).where(
+                    SourceSnapshot.project_id == pid, SourceSnapshot.source_key.in_(batch)
+                )
+            ):
+                source_ids.add(sid)
+                connector_snapshots[key].add(sid)
+
+        snapshots = defaultdict(set)
+        listed_sources = set()
+        if source_ids and analysis:
+            if all(self.reading.permissions(s, actor, pid)):
+                sources = [row for row in analysis.sources if row.get("source_snapshot_id") in source_ids]
+                listed_sources = {
+                    row["source_snapshot_id"] for row in self.service._visible_sources(s, actor, pid, sources)
+                }
+            for batch in chunks(choices.values()):
+                rows = s.execute(
+                    select(Revision.id, Revision.entity_id, Artifact.snapshot_id)
+                    .join(Artifact, Revision.artifact_id == Artifact.id)
+                    .where(Revision.id.in_(batch), Revision.project_id == pid, Artifact.project_id == pid)
+                )
+                for rid, eid, sid in rows:
+                    if sid in source_ids and choices.get(eid) == rid:
+                        snapshots[sid].add(eid)
+                        wanted.add(eid)
+        candidates = {eid: choices[eid] for eid in wanted if eid in choices}
+        visible = set(self.reading.visible_ids(s, actor, pid, candidates, scope=choices)) if candidates else set()
+        for sid in listed_sources:
+            snapshots.setdefault(sid, set())
+        for sid, members in list(snapshots.items()):
+            members.intersection_update(visible)
+            if not members and sid not in listed_sources:
+                del snapshots[sid]
+        connections = {
+            cid: set().union(*(snapshots.get(sid, ()) for sid in connector_snapshots[key]))
+            for cid, key in connector_keys.items()
+        }
+        managed = (
+            set(connector_keys) if connector_keys and self.service._can(s, actor, pid, "project:manage") else set()
+        )
+        return ModuleScope(visible, snapshots, managed, connections)
+
+    @staticmethod
+    def _membership(binding, context):
+        direct = binding.entity_ids & context.entities
+        sources = binding.source_snapshot_ids & context.snapshots.keys()
+        managed = binding.connector_ids & context.managed_connectors
+        expanded = set(direct)
+        for sid in sources:
+            expanded.update(context.snapshots[sid])
+        for cid in binding.connector_ids:
+            expanded.update(context.connector_entities.get(cid, ()))
         return {
-            "entity_ids": sorted(visible_direct),
-            "source_snapshot_ids": sorted(visible_sources),
-            "connector_ids": sorted(visible_connectors),
+            "entity_ids": sorted(direct),
+            "source_snapshot_ids": sorted(sources),
+            "connector_ids": sorted(managed),
             "expanded": expanded,
-            "has_members": bool(direct or sources or connections),
-            "visible": bool(expanded or visible_sources or visible_connectors),
+            "has_members": bool(binding.entity_ids or binding.source_snapshot_ids or binding.connector_ids),
+            "visible": bool(expanded or sources or managed),
         }
 
     @staticmethod
@@ -131,34 +213,44 @@ class ModuleService:
         }
 
     def tree(self, actor, pid, analysis_set_id=None, release_id=None):
-        workspace = self._workspace(actor, pid, analysis_set_id, release_id)
-        with self.service.db() as s:
-            self.service.require(s, actor, pid)
-            context = self._context(s, actor, pid, workspace)
-            rows = list(
-                s.scalars(
-                    select(BusinessModule)
-                    .where(BusinessModule.project_id == pid)
-                    .order_by(BusinessModule.sort_order, BusinessModule.name, BusinessModule.id)
-                )
+        with self.reading.db() as s:
+            analysis, choices = self._baseline(s, actor, pid, analysis_set_id, release_id)
+            return self._tree(s, actor, pid, analysis, choices)
+
+    def _tree(self, s, actor, pid, analysis, choices):
+        rows = list(
+            s.scalars(
+                select(BusinessModule)
+                .where(BusinessModule.project_id == pid)
+                .order_by(BusinessModule.sort_order, BusinessModule.name, BusinessModule.id)
             )
-            by_parent = {}
-            for module in rows:
-                by_parent.setdefault(module.parent_id, []).append(module)
+        )
+        if not rows:
+            return []
+        bindings = self._bindings(s, (row.id for row in rows))
+        context = self._context(s, actor, pid, analysis, choices, bindings.values())
+        by_parent = defaultdict(list)
+        for module in rows:
+            by_parent[module.parent_id].append(module)
 
-            def branch(parent_id):
-                output = []
-                for module in by_parent.get(parent_id, []):
-                    members = self._membership(s, module, context)
-                    children = branch(module.id)
-                    if members["has_members"] and not members["visible"] and not children:
-                        continue
-                    output.append(self.dto(module, len(members["expanded"]), children))
-                return output
+        def branch(parent_id):
+            output = []
+            for module in by_parent[parent_id]:
+                members = self._membership(bindings[module.id], context)
+                children = branch(module.id)
+                if members["has_members"] and not members["visible"] and not children:
+                    continue
+                output.append(self.dto(module, len(members["expanded"]), children))
+            return output
 
-            return branch(None)
+        return branch(None)
 
     def context(self, actor, pid, release_id):
+        with self.reading.db() as s:
+            analysis, choices = self._baseline(s, actor, pid, release_id=release_id)
+            return self.selected_context(s, actor, pid, analysis, choices)
+
+    def selected_context(self, s, actor, pid, analysis, choices):
         rows = []
 
         def append(nodes):
@@ -166,17 +258,19 @@ class ModuleService:
                 rows.append({key: value for key, value in node.items() if key != "children"})
                 append(node["children"])
 
-        append(self.tree(actor, pid, release_id=release_id))
+        append(self._tree(s, actor, pid, analysis, choices))
         return rows
 
     def create(self, actor, pid, payload):
-        workspace = self._workspace(actor, pid)
         with self.service.db() as s:
             self.service.require(s, actor, pid, "knowledge:edit")
+            analysis, choices = self._baseline(s, actor, pid)
             self._parent(s, pid, None, payload.get("parent_id"))
             if payload.get("parent_id"):
                 parent = self._module(s, pid, payload["parent_id"])
-                membership = self._membership(s, parent, self._context(s, actor, pid, workspace))
+                bindings = self._bindings(s, [parent.id])
+                context = self._context(s, actor, pid, analysis, choices, bindings.values())
+                membership = self._membership(bindings[parent.id], context)
                 if membership["has_members"] and not membership["visible"]:
                     fail("VKS_NOT_FOUND", "未找到业务模块", 404)
             if s.scalar(
@@ -198,14 +292,18 @@ class ModuleService:
             return self.dto(module)
 
     def update(self, actor, pid, mid, payload, version):
-        workspace = self._workspace(actor, pid)
         with self.service.db() as s:
             self.service.require(s, actor, pid, "knowledge:edit")
             module = self._module(s, pid, mid)
-            context = self._context(s, actor, pid, workspace)
-            for current in (module, self._module(s, pid, payload["parent_id"]) if payload.get("parent_id") else None):
-                membership = self._membership(s, current, context) if current else None
-                if membership and membership["has_members"] and not membership["visible"]:
+            analysis, choices = self._baseline(s, actor, pid)
+            ids = [mid]
+            if payload.get("parent_id"):
+                ids.append(self._module(s, pid, payload["parent_id"]).id)
+            bindings = self._bindings(s, ids)
+            context = self._context(s, actor, pid, analysis, choices, bindings.values())
+            for binding in bindings.values():
+                membership = self._membership(binding, context)
+                if membership["has_members"] and not membership["visible"]:
                     fail("VKS_NOT_FOUND", "未找到业务模块", 404)
             self.service._version(module.row_version, version)
             self._parent(s, pid, mid, payload.get("parent_id", module.parent_id))
@@ -218,12 +316,13 @@ class ModuleService:
             return self.dto(module)
 
     def delete(self, actor, pid, mid, version):
-        workspace = self._workspace(actor, pid)
         with self.service.db() as s:
             self.service.require(s, actor, pid, "knowledge:edit")
             module = self._module(s, pid, mid)
-            context = self._context(s, actor, pid, workspace)
-            membership = self._membership(s, module, context)
+            analysis, choices = self._baseline(s, actor, pid)
+            bindings = self._bindings(s, [mid])
+            context = self._context(s, actor, pid, analysis, choices, bindings.values())
+            membership = self._membership(bindings[mid], context)
             if membership["has_members"] and not membership["visible"]:
                 fail("VKS_NOT_FOUND", "未找到业务模块", 404)
             self.service._version(module.row_version, version)
@@ -233,11 +332,11 @@ class ModuleService:
                 for binding in s.scalars(select(model).where(model.module_id == mid)):
                     if (
                         isinstance(binding, ModuleEntity)
-                        and binding.entity_id not in context[0]
+                        and binding.entity_id not in context.entities
                         or isinstance(binding, ModuleSource)
-                        and binding.source_snapshot_id not in context[1]
+                        and binding.source_snapshot_id not in context.snapshots
                         or isinstance(binding, ModuleConnector)
-                        and binding.connector_id not in context[2]
+                        and binding.connector_id not in context.managed_connectors
                     ):
                         fail("VKS_FORBIDDEN", "删除整个模块需要读取其所有归属对象", 403)
                     s.delete(binding)
@@ -247,41 +346,52 @@ class ModuleService:
             return {"deleted": True}
 
     def members(self, actor, pid, mid, analysis_set_id=None, release_id=None):
-        workspace = self._workspace(actor, pid, analysis_set_id, release_id)
-        with self.service.db() as s:
-            self.service.require(s, actor, pid)
+        with self.reading.db() as s:
+            analysis, choices = self._baseline(s, actor, pid, analysis_set_id, release_id)
             module = self._module(s, pid, mid)
-            context = self._context(s, actor, pid, workspace)
-            members = self._membership(s, module, context)
+            bindings = self._bindings(s, [mid])
+            context = self._context(s, actor, pid, analysis, choices, bindings.values())
+            members = self._membership(bindings[mid], context)
             if members["has_members"] and not members["visible"]:
                 fail("VKS_NOT_FOUND", "未找到业务模块", 404)
-            return self._members_dto(module, members, context)
+            return self._members_dto(s, actor, pid, module, choices, members)
 
-    @staticmethod
-    def _members_dto(module, members, context):
+    def _members_dto(self, s, actor, pid, module, choices, members):
+        ids = members["expanded"]
+        rows = self.reading.revision_rows(s, (choices[eid] for eid in ids))
+        entities = [self.service.entity_dto(s, row, True) for row in rows]
+        if any(row["type"] == "page" and row["metadata"].get("prototype_manifest") for row in entities):
+            # Page anchors depend on visible actions in the whole baseline,
+            # including actions which are not themselves module members.
+            potential = s.scalars(select(Entity.id).where(Entity.project_id == pid, Entity.type == "action"))
+            selected = {eid: choices[eid] for eid in potential if eid not in ids and eid in choices}
+            visible = self.reading.visible_ids(s, actor, pid, selected, scope=choices)
+            actions = [self.service.entity_dto(s, row, True) for row in self.reading.revision_rows(s, visible.values())]
+            project_prototype_metadata(s, pid, [*entities, *actions])
         return {
             "module_id": module.id,
             "row_version": module.row_version,
             **{key: members[key] for key in ("entity_ids", "source_snapshot_ids", "connector_ids")},
-            "entities": [context[0][eid] for eid in sorted(members["expanded"])],
+            "entities": sorted(entities, key=lambda row: row["entity_id"]),
         }
 
     def set_members(self, actor, pid, mid, payload, version):
-        workspace = self._workspace(actor, pid, payload.get("analysis_set_id"), payload.get("release_id"))
         with self.service.db() as s:
             self.service.require(s, actor, pid, "knowledge:edit")
             module = self._module(s, pid, mid)
             self.service._version(module.row_version, version)
-            context = self._context(s, actor, pid, workspace)
-            before = self._membership(s, module, context)
+            analysis, choices = self._baseline(s, actor, pid, payload.get("analysis_set_id"), payload.get("release_id"))
+            bindings = self._bindings(s, [mid])
+            requested_bindings = ModuleBindings.from_input(payload)
+            context = self._context(s, actor, pid, analysis, choices, [bindings[mid], requested_bindings])
+            before = self._membership(bindings[mid], context)
             if before["has_members"] and not before["visible"]:
                 fail("VKS_NOT_FOUND", "未找到业务模块", 404)
-            for model, key, column, visible in (
-                (ModuleEntity, "entity_ids", "entity_id", set(context[0])),
-                (ModuleSource, "source_snapshot_ids", "source_snapshot_id", set(context[1])),
-                (ModuleConnector, "connector_ids", "connector_id", set(context[2])),
+            for model, requested, column, visible in (
+                (ModuleEntity, requested_bindings.entity_ids, "entity_id", context.entities),
+                (ModuleSource, requested_bindings.source_snapshot_ids, "source_snapshot_id", context.snapshots.keys()),
+                (ModuleConnector, requested_bindings.connector_ids, "connector_id", context.managed_connectors),
             ):
-                requested = set(payload.get(key, []))
                 if requested - visible:
                     fail("VKS_NOT_FOUND", "绑定对象不属于当前可访问基线", 404)
                 old = {getattr(row, column): row for row in s.scalars(select(model).where(model.module_id == mid))}
@@ -294,12 +404,11 @@ class ModuleService:
             module.row_version += 1
             self.service.audit(s, actor, pid, "module.members", mid)
             s.flush()
-            return self._members_dto(module, self._membership(s, module, context), context)
+            after = self._membership(self._bindings(s, [mid])[mid], context)
+            return self._members_dto(s, actor, pid, module, choices, after)
 
     def search(self, actor, pid, payload):
-        from .reading import ReadingService
-
-        return ReadingService(self.service).search(actor, pid, payload)
+        return self.reading.search(actor, pid, payload)
 
 
 class ModuleCreateInput(BaseModel):

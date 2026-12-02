@@ -2445,6 +2445,82 @@
         }
       }
     },
+    "/api/v3/projects/{pid}/interactive/documents/{rid}/current-location": {
+      "get": {
+        "summary": "Current Document Location",
+        "operationId": "current_document_location_api_v3_projects__pid__interactive_documents__rid__current_location_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Rid"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Analysis Set Id"
+            }
+          },
+          {
+            "name": "section_revision_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Section Revision Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_DraftDocumentLocation_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v3/projects/{pid}/interactive/bindings": {
       "get": {
         "summary": "Bindings",
@@ -5621,6 +5697,77 @@
         }
       }
     },
+    "/api/v3/projects/{pid}/document-presentation/overview": {
+      "get": {
+        "summary": "Overview",
+        "operationId": "overview_api_v3_projects__pid__document_presentation_overview_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Analysis Set Id"
+            }
+          },
+          {
+            "name": "release_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Release Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_PresentationOverview_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v3/projects/{pid}/document-presentation/search": {
       "post": {
         "summary": "Search",
@@ -7661,6 +7808,34 @@
       },
       "DocumentWrite": {
         "properties": {
+          "expected_selection_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Selection Version"
+          },
+          "section_identity_map": {
+            "items": {
+              "$ref": "#/components/schemas/SectionIdentity"
+            },
+            "type": "array",
+            "maxItems": 10000,
+            "title": "Section Identity Map"
+          },
+          "reference_patches": {
+            "items": {
+              "$ref": "#/components/schemas/ReferencePatch"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Reference Patches"
+          },
           "analysis_set_id": {
             "type": "string",
             "maxLength": 96,
@@ -7699,7 +7874,46 @@
           "row_version",
           "markdown"
         ],
+        "dependentRequired": {
+          "reference_patches": [
+            "expected_selection_version"
+          ],
+          "section_identity_map": [
+            "expected_selection_version"
+          ]
+        },
         "title": "DocumentWrite"
+      },
+      "DraftDocumentLocation": {
+        "properties": {
+          "document_revision_id": {
+            "type": "string",
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          },
+          "section_missing": {
+            "type": "boolean",
+            "title": "Section Missing"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_revision_id",
+          "section_revision_id",
+          "section_missing"
+        ],
+        "title": "DraftDocumentLocation"
       },
       "Exclusion": {
         "properties": {
@@ -7750,6 +7964,45 @@
           "revision_id"
         ],
         "title": "ExpectedDocumentRevision"
+      },
+      "ExpectedReferenceTarget": {
+        "properties": {
+          "document_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          },
+          "content_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_revision_id"
+        ],
+        "title": "ExpectedReferenceTarget"
       },
       "ExplanationBatchInput": {
         "properties": {
@@ -8732,6 +8985,28 @@
             },
             "type": "array",
             "title": "Gaps"
+          },
+          "menu_group": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphMenuGroup"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "menu_order": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Menu Order"
           }
         },
         "additionalProperties": false,
@@ -8886,6 +9161,21 @@
           "has_existing_graph": {
             "type": "boolean",
             "title": "Has Existing Graph"
+          },
+          "added_scenario_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Added Scenario Keys"
           }
         },
         "additionalProperties": false,
@@ -8934,6 +9224,15 @@
             "maxLength": 2000,
             "title": "Instruction",
             "default": ""
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "replace",
+              "append"
+            ],
+            "title": "Operation",
+            "default": "replace"
           }
         },
         "additionalProperties": false,
@@ -9330,6 +9629,34 @@
           "page_ref"
         ],
         "title": "GraphMenu"
+      },
+      "GraphMenuGroup": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "order": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Order"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "order"
+        ],
+        "title": "GraphMenuGroup"
       },
       "GraphMenuInput": {
         "properties": {
@@ -10649,6 +10976,17 @@
             "type": "integer",
             "title": "Heading Level",
             "default": 0
+          },
+          "reference_href": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Href"
           }
         },
         "additionalProperties": false,
@@ -10718,6 +11056,28 @@
             "type": "boolean",
             "title": "Partial",
             "default": false
+          },
+          "reference_href": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Href"
+          },
+          "row_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Row Version"
           },
           "sections": {
             "items": {
@@ -11654,6 +12014,26 @@
         ],
         "title": "PresentationOutput"
       },
+      "PresentationOverview": {
+        "properties": {
+          "selection_version": {
+            "type": "integer",
+            "title": "Selection Version"
+          },
+          "diagram_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Diagram Count"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "selection_version",
+          "diagram_count"
+        ],
+        "title": "PresentationOverview"
+      },
       "PresentationSearchInput": {
         "properties": {
           "analysis_set_id": {
@@ -12514,6 +12894,24 @@
         ],
         "title": "PrototypeEnvelope[ConversationOutput]"
       },
+      "PrototypeEnvelope_DraftDocumentLocation_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/DraftDocumentLocation"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[DraftDocumentLocation]"
+      },
       "PrototypeEnvelope_ExplanationBatchState_": {
         "properties": {
           "data": {
@@ -12909,6 +13307,24 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[PresentationOutput]"
+      },
+      "PrototypeEnvelope_PresentationOverview_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PresentationOverview"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[PresentationOverview]"
       },
       "PrototypeEnvelope_PreviewPageList_": {
         "properties": {
@@ -14197,6 +14613,105 @@
         ],
         "title": "ReassociationOutput"
       },
+      "ReferencePatch": {
+        "if": {
+          "properties": {
+            "op": {
+              "const": "bind"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "target"
+          ]
+        },
+        "else": {
+          "not": {
+            "required": [
+              "target"
+            ]
+          }
+        },
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": [
+              "bind",
+              "unbind",
+              "exclude",
+              "restore",
+              "acknowledge_content"
+            ],
+            "title": "Op"
+          },
+          "reference_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+            "title": "Reference Id"
+          },
+          "expected_source_declaration_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Expected Source Declaration Sha256"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expect_target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExpectedReferenceTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "op",
+          "reference_id",
+          "expected_source_declaration_sha256"
+        ],
+        "title": "ReferencePatch"
+      },
+      "ReferenceTarget": {
+        "properties": {
+          "document_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_revision_id"
+        ],
+        "title": "ReferenceTarget"
+      },
       "RelatedOutput": {
         "properties": {
           "title": {
@@ -14607,6 +15122,41 @@
           "client_id"
         ],
         "title": "ScanResume"
+      },
+      "SectionIdentity": {
+        "properties": {
+          "new_heading_ordinal": {
+            "type": "integer",
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "New Heading Ordinal"
+          },
+          "section_key": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Section Key"
+          },
+          "expected_section_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Expected Section Revision Id"
+          },
+          "new_section_content_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "New Section Content Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "new_heading_ordinal",
+          "section_key",
+          "expected_section_revision_id",
+          "new_section_content_sha256"
+        ],
+        "title": "SectionIdentity"
       },
       "SettingsEdit": {
         "properties": {
@@ -15098,6 +15648,11 @@
           "include_source": {
             "type": "boolean",
             "title": "Include Source",
+            "default": false
+          },
+          "local_vectors": {
+            "type": "boolean",
+            "title": "Local Vectors",
             "default": false
           },
           "document_ids": {

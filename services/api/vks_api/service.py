@@ -41,12 +41,33 @@ ROLE_SCOPES = {
     "maintainer": ALL_SCOPES,
     "admin": ALL_SCOPES,
 }
+WORKSPACE_CAPABILITIES = (
+    "bundle_import",
+    "explicit_bindings",
+    "markdown",
+    "openapi_index",
+    "safe_explanation",
+    "ready",
+    "immutable_releases",
+    "scoped_tokens",
+    "mcp_stdio",
+    "mcp_http_oauth",
+    "java_spring_mybatis_ast",
+    "immutable_scenarios",
+    "controlled_browser_runner",
+    "source_snapshots",
+    "client_readonly_collectors",
+    "document_workflow",
+    "version_proposals",
+    "optional_model_gateway",
+)
 SOURCE_TYPES = {"symbol", "sql", "table"}
 JOB_SCOPES = {
     "knowledge_task": "analysis:run",
     "import": "source:import",
     "import_preview": "source:import",
     "material_migrate": "knowledge:edit",
+    "document_reference_rebuild": "knowledge:edit",
     "associate_all": "knowledge:edit",
     "reassociation_preview": "knowledge:edit",
     "explanation_batch": "knowledge:edit",
@@ -542,36 +563,32 @@ class Service:
         }
 
     def _visible_sources(self, s, actor, pid, sources):
-        from .reading import artifact_policy
+        from .reading import ReadingService, artifact_policy, chunks
 
-        source_allowed = self._can(s, actor, pid, "source:read")
-        trace_allowed = self._can(s, actor, pid, "trace:read")
-        visible = []
-        for source in sources:
-            rows = list(
-                s.scalars(
-                    select(Artifact).where(
-                        Artifact.project_id == pid, Artifact.snapshot_id == source.get("source_snapshot_id")
-                    )
-                )
-            )
-            if not rows:
+        sources = list(sources)
+        if not sources:
+            return []
+        source_allowed, trace_allowed = ReadingService(self).permissions(s, actor, pid)
+        snapshot_ids = {source.get("source_snapshot_id") for source in sources}
+        visible = set()
+        hidden = set()
+        for batch in chunks(snapshot_ids):
+            scope = (Artifact.project_id == pid, Artifact.snapshot_id.in_(batch))
+            if source_allowed and trace_allowed:
+                visible.update(s.scalars(select(Artifact.snapshot_id).distinct().where(*scope)))
                 continue
-            if not source_allowed and any(
-                (
-                    art.kind == "source"
-                    or art.sensitivity == "confidential"
-                    or artifact_policy(s, art).get("requires_source_read")
-                )
-                for art in rows
-            ):
-                continue
-            if not trace_allowed and any(
-                (art.kind in ("trace", "capture") or artifact_policy(s, art).get("requires_trace_read")) for art in rows
-            ):
-                continue
-            visible.append(source)
-        return visible
+            for artifact in s.scalars(select(Artifact).where(*scope)):
+                if artifact.snapshot_id in hidden:
+                    continue
+                policy = artifact_policy(s, artifact)
+                if ReadingService.policy_visible(
+                    artifact.kind, artifact.sensitivity, policy, source_allowed, trace_allowed
+                ):
+                    visible.add(artifact.snapshot_id)
+                else:
+                    hidden.add(artifact.snapshot_id)
+        visible.difference_update(hidden)
+        return [source for source in sources if source.get("source_snapshot_id") in visible]
 
     def analysis_public(self, s, actor, a):
         return {**self.analysis_dto(a), "sources": self._visible_sources(s, actor, a.project_id, a.sources)}
@@ -594,7 +611,10 @@ class Service:
                 display_name=r.name,
                 stable_key=e.stable_key,
                 content=r.content,
-                metadata=r.metadata_json,
+                metadata={
+                    name: value for name, value in r.metadata_json.items()
+                    if name not in {"reference_sidecar", "reference_sidecar_sha256"}
+                },
                 locator=r.locator,
                 artifact_id=r.artifact_id,
                 row_version=r.metadata_json.get("row_version", 1),
@@ -614,6 +634,10 @@ class Service:
             "evidence_ids": r.evidence_ids,
             "reason": r.reason,
             "row_version": r.row_version,
+            **(
+                {key: r.metadata_json[key] for key in ("origin", "reference_ids", "occurrence_count")}
+                if (r.metadata_json or {}).get("origin") == "document_reference" else {}
+            ),
             **(
                 {"prototype_scope": r.metadata_json["prototype_scope"]}
                 if (r.metadata_json or {}).get("prototype_scope")
@@ -790,8 +814,11 @@ class Service:
         )
 
     def workspace(self, actor, pid, analysis_set_id=None, release_id=None):
-        from .reading import ReadingService, project_prototype_metadata, relation_is_visible
         from sqlalchemy.orm import load_only
+
+        from .reading import (
+            UNKNOWN, ReadingService, preload_relation_policies, project_prototype_metadata, relation_is_visible,
+        )
 
         reading = ReadingService(self)
         with reading.db() as s:
@@ -841,6 +868,8 @@ class Service:
             allowed_e = {e.id for e in evs}
             for r in rels:
                 r["evidence_ids"] = [eid for eid in r["evidence_ids"] if eid in allowed_e]
+            source_allowed, trace_allowed = reading.permissions(s, actor, pid)
+            preload_relation_policies(s, rows=rels, source_allowed=source_allowed, trace_allowed=trace_allowed)
             rels = [
                 r
                 for r in rels
@@ -849,8 +878,8 @@ class Service:
                     visible,
                     allowed_e,
                     s=s,
-                    source_allowed=self._can(s, actor, pid, "source:read"),
-                    trace_allowed=self._can(s, actor, pid, "trace:read"),
+                    source_allowed=source_allowed,
+                    trace_allowed=trace_allowed,
                 )
             ]
             names = {e["entity_revision_id"]: e["name"] for e in entities}
@@ -898,6 +927,22 @@ class Service:
                     entry = None
             sort_order = {key: index for index, key in enumerate(order)}
             pages.sort(key=lambda page: sort_order.get(page["stable_key"], len(sort_order)))
+            scope_analyses = {row.id: row for row in analyses}
+            if a:
+                scope_analyses[a.id] = a
+            sources_by_id = {
+                source.get("source_snapshot_id"): source for row in scope_analyses.values() for source in row.sources
+            }
+            readable_sources = {
+                row["source_snapshot_id"] for row in self._visible_sources(s, actor, pid, sources_by_id.values())
+            }
+
+            def public_analysis(row):
+                sources = [source for source in row.sources if source.get("source_snapshot_id") in readable_sources]
+                return dict(self.analysis_dto(row), sources=sources)
+
+            selected_analysis = public_analysis(a) if a else None
+            sources = selected_analysis["sources"] if a else []
             return {
                 "prototype_settings": {
                     "entry_page_id": entry["id"] if entry else None,
@@ -912,8 +957,8 @@ class Service:
                 "runtime_status": runtime,
                 **({"backup_status": backup_status(self)} if actor.human and actor.id == self.owner_id else {}),
                 "project": self.project_dto(p),
-                "analysis_sets": [self.analysis_public(s, actor, x) for x in analyses],
-                "selected_analysis_set": self.analysis_public(s, actor, a) if a else None,
+                "analysis_sets": [public_analysis(x) for x in analyses],
+                "selected_analysis_set": selected_analysis,
                 "selected_release": self.release_dto(release) if release else None,
                 "releases": [self.release_dto(r) for r in releases],
                 "entities": entities,
@@ -923,35 +968,13 @@ class Service:
                 "pages": pages,
                 "actions": actions,
                 "scenarios": [e for e in entities if e["type"] == "scenario"],
-                "sources": self._visible_sources(s, actor, pid, a.sources) if a else [],
+                "sources": sources,
                 "jobs": jobs,
                 "audit_events": audit,
-                "capabilities": [
-                    "bundle_import",
-                    "explicit_bindings",
-                    "markdown",
-                    "openapi_index",
-                    "safe_explanation",
-                    "ready",
-                    "immutable_releases",
-                    "scoped_tokens",
-                    "mcp_stdio",
-                    "mcp_http_oauth",
-                    "java_spring_mybatis_ast",
-                    "immutable_scenarios",
-                    "controlled_browser_runner",
-                    "source_snapshots",
-                    "client_readonly_collectors",
-                    "document_workflow",
-                    "version_proposals",
-                    "optional_model_gateway",
-                ],
-                "unknowns": [
-                    "尚未接入真实业务环境；运行与源码版本未核对",
-                    "静态候选和单次采集不能证明全部业务行为；知识来源与因果可单独核对",
-                ],
+                "capabilities": list(WORKSPACE_CAPABILITIES),
+                "unknowns": list(UNKNOWN),
                 "stats": {
-                    "sources": len(self._visible_sources(s, actor, pid, a.sources)) if a else 0,
+                    "sources": len(sources),
                     "scenarios": len([e for e in entities if e["type"] == "scenario"]),
                     "actions": len(actions),
                     "linked_actions": len({e["entity_revision_id"] for e in actions} & confirmed),
@@ -1297,6 +1320,8 @@ class Service:
         t = s.get(Entity, to.entity_id)
         a, b = f.type, t.type
         legal = {
+            "references": (r.metadata_json or {}).get("origin") == "document_reference"
+            and a in ("document", "section") and b in ("document", "section"),
             "documents": a != "section" and b == "section",
             "has_business_point": a == "action" and b == "business_point",
             "supported_by_section": a == "business_point" and b == "section",
@@ -1541,7 +1566,9 @@ class Service:
         )
 
     def find_entity_project(self, actor, eid):
-        with self.db() as s:
+        from .reading import ReadingService
+
+        with ReadingService(self).db() as s:
             e = s.get(Entity, eid)
             if not e:
                 r = s.get(Revision, eid)
@@ -1699,13 +1726,13 @@ class Service:
     def project_context(
         self, actor, pid, release_id=None, *, release_selector=None, prototype_page_query="", prototype_page_offset=0,
     ):
-        from sqlalchemy.orm import load_only
+        from sqlalchemy.orm import defer
 
         from .knowledge_locator import saved_scope
         from .materials import COMPOSITION, ROOT, MaterialTrash, readable
         from .modules import ModuleService
         from .prototype_previews import MAX_PAGE_OFFSET, PrototypePreviews
-        from .reading import ReadingService, chunks
+        from .reading import UNKNOWN, ReadingService, chunks
 
         if (
             (release_id is None) == (release_selector is None)
@@ -1717,14 +1744,17 @@ class Service:
             raise DomainError("VKS_INVALID_INPUT", "预览目录分页超出允许范围")
         reading = ReadingService(self)
 
-        def has_readable_knowledge(s, release):
-            choices = reading.index(s, release).selections
-            visible = reading.visible_ids(s, actor, pid, choices)
-            for batch in chunks(visible.values()):
+        def has_readable_knowledge(s, choices):
+            # The first readable item establishes eligibility. A prototype
+            # action may rely on its selected parent page outside this batch.
+            for batch in chunks(choices.items()):
+                visible = reading.visible_ids(s, actor, pid, dict(batch), scope=choices)
+                if not visible:
+                    continue
                 rows = s.execute(
                     select(Revision.id, Revision.metadata_json)
                     .join(Entity, Entity.id == Revision.entity_id)
-                    .where(Revision.id.in_(batch), Revision.project_id == pid, Entity.project_id == pid)
+                    .where(Revision.id.in_(visible.values()), Revision.project_id == pid, Entity.project_id == pid)
                 )
                 for rid, metadata in rows:
                     if COMPOSITION in metadata or metadata.get("status") == "removed":
@@ -1736,40 +1766,48 @@ class Service:
             return False
 
         with reading.db() as s:
+            project = self.require(s, actor, pid)
             if release_selector:
-                self.require(s, actor, pid)
                 trashed = select(MaterialTrash.target_id).where(
                     MaterialTrash.project_id == pid,
                     MaterialTrash.target_id == Release.id,
                     MaterialTrash.kind.in_(("version", "purged_version")),
                 ).exists()
-                candidates = self._release_catalog(pid).where(~trashed).options(
-                    load_only(Release.id, Release.manifest_sha256)
-                )
-                release_id = next((row.id for row in s.scalars(candidates) if has_readable_knowledge(s, row)), None)
-                if release_id is None:
+                candidates = self._release_catalog(pid).where(~trashed).options(defer(Release.manifest_json))
+                for release in s.scalars(candidates):
+                    index = reading.index(s, release)
+                    if has_readable_knowledge(s, index.selections):
+                        break
+                else:
                     raise DomainError("VKS_NO_SAVED_VERSION", "项目没有可读取的保存版本", 404)
+                analysis = s.get(Analysis, release.analysis_set_id)
             else:
-                _, release = reading.baseline(s, actor, pid, release_id=release_id)
-                if not has_readable_knowledge(s, release):
+                analysis, release = reading.baseline(s, actor, pid, release_id=release_id)
+                index = reading.index(s, release)
+                if not has_readable_knowledge(s, index.selections):
                     raise DomainError("VKS_NOT_FOUND", "未找到保存版本", 404)
-
-        w = self.workspace(actor, pid, release_id=release_id)
-        pages, next_offset = PrototypePreviews(self).project_pages(
-            actor, pid, release_id, query=prototype_page_query, offset=prototype_page_offset,
-        )
-        return {
-            "project": w["project"],
-            "release": w["selected_release"],
-            "scope": saved_scope(w["selected_release"]),
-            "prototype_pages": pages,
-            "prototype_pages_truncated": next_offset is not None,
-            **({"prototype_pages_next_offset": next_offset} if next_offset is not None else {}),
-            "sources": w["sources"],
-            "modules": ModuleService(self).context(actor, pid, release_id),
-            "capabilities": w["capabilities"],
-            "unknowns": w["unknowns"],
-        }
+            snapshot = index.reference_snapshot
+            reference_capability = (
+                isinstance(snapshot, dict) and snapshot.get("version") == 1
+                and snapshot.get("resolver_version") == "document-references-v1"
+            )
+            pages, next_offset = PrototypePreviews(self).selected_pages(
+                s, actor, pid, release, index.selections, query=prototype_page_query, offset=prototype_page_offset,
+            )
+            release_dto = self.release_dto(release)
+            return {
+                "project": self.project_dto(project),
+                "release": release_dto,
+                "scope": saved_scope(release_dto),
+                "prototype_pages": pages,
+                "prototype_pages_truncated": next_offset is not None,
+                **({"prototype_pages_next_offset": next_offset} if next_offset is not None else {}),
+                "sources": self._visible_sources(s, actor, pid, analysis.sources) if analysis else [],
+                "modules": ModuleService(self).selected_context(s, actor, pid, analysis, index.selections),
+                "capabilities": list(WORKSPACE_CAPABILITIES) + (["document_references"] if reference_capability else []),
+                **({"document_references_version": 1} if reference_capability else {}),
+                "unknowns": list(UNKNOWN),
+            }
 
     def create_token(self, actor, pid, payload):
         return team_identity.create_token(self, actor, pid, payload)
@@ -1937,6 +1975,7 @@ class Service:
 
     def save_snapshot(self, actor, pid, payload, key, *, session=None):
         """Save the current knowledge selection as an immutable version."""
+        from .document_references import freeze_snapshot
         from .prototype_read import validate_snapshot_prototypes
 
         with nullcontext(session) if session is not None else self.db() as s:
@@ -1950,15 +1989,20 @@ class Service:
                 existing = s.scalar(select(Release).where(Release.analysis_set_id == analysis.id))
                 if existing:
                     return self._saved_snapshot(s, actor, existing)
+                release_id = uid()
+                reference_snapshot, reference_details = freeze_snapshot(self, s, analysis, release_id)
                 rows = self._revisions(s, analysis.id)
                 if not rows:
                     raise DomainError("VKS_STATE_CONFLICT", "当前基线没有知识内容", 409)
                 manifest = self._manifest(s, analysis, rows)
+                manifest["reference_snapshot"] = reference_snapshot
+                if reference_details:
+                    manifest["reference_snapshot_details"] = reference_details
                 self._check_snapshot_access(s, actor, pid, manifest)
                 validate_snapshot_prototypes(s, pid, rows)
                 sequence = len(list(s.scalars(select(Release.id).where(Release.project_id == pid)))) + 1
                 result = Release(
-                    id=uid(),
+                    id=release_id,
                     project_id=pid,
                     analysis_set_id=analysis.id,
                     release_no="v" + str(sequence),

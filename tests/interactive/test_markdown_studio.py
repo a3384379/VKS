@@ -179,9 +179,11 @@ def test_studio_whole_document_diagrams_images_and_assistant_use_rich_markdown(m
             expect(article.locator(".katex")).not_to_have_count(0)
             expect(article.locator(".hljs-keyword")).not_to_have_count(0)
             assert not article.locator(".article-toc").evaluate("node => node.open")
-            expect(article.get_by_alt_text("版本图片", exact=True)).to_be_visible()
+            version_image = article.get_by_alt_text("版本图片", exact=True)
+            expect(version_image).to_be_visible()
             expect(article.get_by_alt_text("HTML 图片", exact=True)).to_be_visible()
-            expect(article.get_by_alt_text("版本图片", exact=True)).to_have_js_property("naturalWidth", 32)
+            version_image.scroll_into_view_if_needed()
+            expect(version_image).to_have_js_property("naturalWidth", 32)
             assert page.evaluate("window.importedExecuted") is None
             for label in ["Mermaid 图表", "PlantUML 图表"]:
                 diagram = article.get_by_role("figure", name=label)
@@ -248,6 +250,7 @@ def test_studio_whole_document_diagrams_images_and_assistant_use_rich_markdown(m
             panel.get_by_role("button", name="收起助手面板", exact=True).click()
             page.get_by_role("button", name="文档", exact=True).click()
             article.get_by_role("link", name="包内链接", exact=True).click()
+            page.get_by_role("dialog", name="引用预览").get_by_role("button", name="打开原文章节", exact=True).click()
             expect(article.get_by_role("heading", name="包一其他资料", exact=True)).to_be_visible()
             expect(article.locator(".chapter-selected")).to_contain_text("目标段落")
             assert "不应跳到这个包" not in article.inner_text()
@@ -272,13 +275,15 @@ def test_studio_whole_document_diagrams_images_and_assistant_use_rich_markdown(m
             )
             page.goto(url + f"/#project={pid}&analysis={aid}&view=documents&doc={document['revision_id']}")
             page.reload()
-            expect(article.get_by_alt_text("版本图片", exact=True)).to_be_visible()
-            expect(article.get_by_alt_text("版本图片", exact=True)).to_have_js_property("naturalWidth", 64)
+            expect(version_image).to_be_visible()
+            version_image.scroll_into_view_if_needed()
+            expect(version_image).to_have_js_property("naturalWidth", 64)
             page.goto(
                 url + f"/#project={pid}&release={fixed['id']}&view=documents&doc={document['revision_id']}"
             )
-            expect(article.get_by_alt_text("版本图片", exact=True)).to_be_visible()
-            expect(article.get_by_alt_text("版本图片", exact=True)).to_have_js_property("naturalWidth", 32)
+            expect(version_image).to_be_visible()
+            version_image.scroll_into_view_if_needed()
+            expect(version_image).to_have_js_property("naturalWidth", 32)
             page.screenshot(path=str(tmp_path / "studio-rich-markdown.png"), full_page=True)
             assert not errors, errors
         finally:

@@ -134,12 +134,14 @@ export type GraphGenerationPreview = {
   step_count: number;
   gaps: { question: string; missing_evidence: string }[];
   has_existing_graph: boolean;
+  added_scenario_keys?: string[];
 };
 
 export type SavedGraph = {
   graph_key: string;
   release_id: string;
   release_no: string;
+  scenario_key?: string;
 };
 
 export type GraphGapLocation = {
@@ -165,9 +167,13 @@ export type GraphGapItem = {
   evidence: GraphEvidence[];
 };
 
+export type GraphMenuGroup = { key: string; label: string; order: number };
+
 export type GraphGapModule = {
   graph_key: string;
   module_label: string;
+  menu_group?: GraphMenuGroup | null;
+  menu_order?: number | null;
   menu: GraphMenu;
   has_graph: boolean;
   release_id?: string;
@@ -208,6 +214,12 @@ export function graphOverviewPath(project: string, scope: GraphScope) {
     : "";
 }
 
+type GraphModuleMatch = {
+  module: GraphGapModule;
+  scenes: GraphGapModule["scenarios"];
+  scenario?: string;
+};
+
 export function matchGraphModules(modules: GraphGapModule[], query: string) {
   const normalize = (value: string) => value.normalize("NFKC").toLowerCase();
   const terms = normalize(query).trim().split(/\s+/).filter(Boolean);
@@ -215,16 +227,30 @@ export function matchGraphModules(modules: GraphGapModule[], query: string) {
     const searchable = normalize(value);
     return terms.every((term) => searchable.includes(term));
   };
-  return modules.flatMap<{
-    module: GraphGapModule;
-    scenes: GraphGapModule["scenarios"];
-    scenario?: string;
-  }>((module) => {
-    const identity = `${module.module_label} ${module.release_no || ""}`;
+  return modules.flatMap<GraphModuleMatch>((module) => {
+    const identity = [module.menu_group?.label, module.module_label, module.release_no].filter(Boolean).join(" ");
     if (matches(identity)) return [{ module, scenes: module.scenarios }];
     const scenes = module.scenarios.filter((scene) => matches(`${identity} ${scene.label}`));
     return scenes.length ? [{ module, scenes, scenario: scenes.length === 1 ? scenes[0].key : undefined }] : [];
   });
+}
+
+export function groupGraphModules(rows: GraphModuleMatch[]) {
+  const groups = new Map<string, { group: GraphMenuGroup | null; rows: GraphModuleMatch[] }>();
+  for (const row of rows) {
+    const group = row.module.menu_group || null;
+    const key = group?.key ?? "";
+    const existing = groups.get(key);
+    if (existing) existing.rows.push(row);
+    else groups.set(key, { group, rows: [row] });
+  }
+  // Stable sort preserves the API order for older modules with no menu metadata.
+  const unranked = Number.MAX_SAFE_INTEGER;
+  const ordered = [...groups.values()].sort((a, b) => (a.group?.order ?? unranked) - (b.group?.order ?? unranked));
+  for (const group of ordered) {
+    group.rows.sort((a, b) => (a.module.menu_order ?? unranked) - (b.module.menu_order ?? unranked));
+  }
+  return ordered;
 }
 
 export function graphDestination(

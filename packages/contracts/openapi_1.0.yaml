@@ -2188,6 +2188,8 @@ components:
               type: array
               items:
                 type: string
+            document_references_version:
+              const: 1
             unknowns:
               type: array
               items:
@@ -2314,13 +2316,20 @@ components:
       type: object
       additionalProperties: false
       required:
-      - release_id
       - query
+      oneOf:
+      - required: [release_id]
+      - required: [analysis_set_id]
       if:
-        required: [retrieval_mode]
-        properties:
-          retrieval_mode:
-            enum: [keyword, hybrid, auto]
+        anyOf:
+        - required: [include_references]
+          properties:
+            include_references:
+              const: true
+        - required: [retrieval_mode]
+          properties:
+            retrieval_mode:
+              enum: [keyword, hybrid, auto]
       then:
         properties:
           query:
@@ -2334,6 +2343,8 @@ components:
             default: 10
       properties:
         release_id:
+          $ref: '#/components/schemas/UUID'
+        analysis_set_id:
           $ref: '#/components/schemas/UUID'
         query:
           type: string
@@ -2381,6 +2392,15 @@ components:
           type: integer
           minimum: 1
           maximum: 6000
+        include_references:
+          type: boolean
+          default: false
+          description: 沿明确引用补充正向一跳。
+        max_related:
+          type: integer
+          default: 6
+          minimum: 0
+          maximum: 6
     RetrievalSummary:
       type: object
       additionalProperties: false
@@ -2397,6 +2417,33 @@ components:
         degraded_reason:
           type: string
           enum: [embedding_disabled, provider_unavailable, index_unavailable, index_partial, index_revision_mismatch]
+        reference_index_state:
+          type: string
+          enum: [ready, partial, building, error, not_available]
+        reference_result_count:
+          type: integer
+          minimum: 0
+          maximum: 6
+    DocumentReferencePath:
+      type: object
+      additionalProperties: false
+      required: [seed_section_revision_id, reference_id, target_kind, target_document_revision_id, target_section_revision_id, depth]
+      properties:
+        seed_section_revision_id:
+          $ref: '#/components/schemas/UUID'
+        reference_id:
+          type: string
+          pattern: '^[A-Za-z0-9_.:-]{1,96}$'
+        target_kind:
+          enum: [section, document]
+        target_document_revision_id:
+          $ref: '#/components/schemas/UUID'
+        target_section_revision_id:
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
+        depth:
+          const: 1
     SearchResponse:
       type: object
       additionalProperties: false
@@ -2407,7 +2454,19 @@ components:
         meta:
           $ref: '#/components/schemas/Meta'
         scope:
-          $ref: '#/components/schemas/SavedScope'
+          anyOf:
+          - $ref: '#/components/schemas/SavedScope'
+          - type: object
+            additionalProperties: false
+            required: [project_id, analysis_set_id, selection_version]
+            properties:
+              project_id:
+                $ref: '#/components/schemas/UUID'
+              analysis_set_id:
+                $ref: '#/components/schemas/UUID'
+              selection_version:
+                type: integer
+                minimum: 1
         retrieval:
           $ref: '#/components/schemas/RetrievalSummary'
         data:
@@ -2420,6 +2479,13 @@ components:
             - excerpt
             - evidence_ids
             - match_kind
+            if:
+              required: [match_kind]
+              properties:
+                match_kind:
+                  const: reference
+            then:
+              required: [document_revision_id, retrieval_origin, target_kind, target_section_revision_id, reference_path, content_status, resolution_status]
             properties:
               entity:
                 $ref: '#/components/schemas/EntityRef'
@@ -2457,6 +2523,31 @@ components:
                 - fulltext
                 - semantic
                 - hybrid
+                - reference
+              retrieval_origin:
+                const: reference
+              target_kind:
+                enum: [section, document]
+              target_section_revision_id:
+                anyOf:
+                - $ref: '#/components/schemas/UUID'
+                - type: 'null'
+              reference_path:
+                $ref: '#/components/schemas/DocumentReferencePath'
+              reference_paths:
+                type: array
+                maxItems: 6
+                items:
+                  $ref: '#/components/schemas/DocumentReferencePath'
+              content_status:
+                enum: [unchanged, changed, unknown]
+              resolution_status:
+                const: resolved
+              reference_notice:
+                type: string
+              reference_excerpt:
+                type: string
+                maxLength: 240
     QuestionRequest:
       type: object
       additionalProperties: false

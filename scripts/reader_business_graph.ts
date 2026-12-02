@@ -33,6 +33,8 @@ type Graph = {
   title: string;
   release_no?: string | number;
   default_scenario_key?: string;
+  menu_group?: { key: string; label: string; order: number };
+  menu_order?: number;
   menu: PrototypeSource;
   scenarios: Scenario[];
 };
@@ -47,8 +49,9 @@ type Position = {
 type Reader = {
   graphs: Graph[];
   onLocation: (params: URLSearchParams, replace?: boolean) => void;
-  openSection: (source: GraphEvidence) => void;
   hasSection: (source: GraphEvidence) => boolean;
+  previewSection: (source: GraphEvidence, opener: HTMLButtonElement) => void;
+  previewPrototype: (target: PrototypeSource, opener: HTMLButtonElement) => void;
   openPrototype: (target: PrototypeSource) => void;
   hasPrototype: (target: PrototypeSource) => boolean;
 };
@@ -189,15 +192,30 @@ function mount(reader: Reader) {
   }
 
   const graphs = new Map(reader.graphs.map((graph) => [graph.graph_key, graph]));
-  const first = reader.graphs[0];
+  const groups = new Map<string, { label: string; order: number; modules: Graph[] }>();
+  const looseModules: Graph[] = [];
+  for (const graph of reader.graphs) {
+    const group = graph.menu_group;
+    if (typeof group?.key !== "string" || !group.key.trim() ||
+        typeof group.label !== "string" || !group.label.trim() || !Number.isFinite(group.order)) {
+      looseModules.push(graph);
+      continue;
+    }
+    if (!groups.has(group.key)) groups.set(group.key, { label: group.label, order: group.order, modules: [] });
+    groups.get(group.key)!.modules.push(graph);
+  }
+  const groupedModules = [...groups.entries()].sort(([, a], [, b]) => a.order - b.order);
+  const order = (graph: Graph) => Number.isFinite(graph.menu_order) ? graph.menu_order! : Number.MAX_SAFE_INTEGER;
+  for (const [, group] of groupedModules) group.modules.sort((a, b) => order(a) - order(b));
+  const first = groupedModules[0]?.[1].modules[0] ?? looseModules[0];
   const root = node("section", "offline-graph-view hidden");
   root.setAttribute("aria-label", "关联图谱");
   const sidebar = node("aside", "offline-graph-sidebar");
   sidebar.setAttribute("aria-label", "图谱模块");
   const filter = node("input");
   filter.type = "search";
-  filter.placeholder = "搜索模块或场景";
-  filter.setAttribute("aria-label", "搜索模块或场景");
+  filter.placeholder = "搜索菜单、模块或场景";
+  filter.setAttribute("aria-label", "搜索菜单、模块或场景");
   const search = node("div", "offline-graph-search");
   search.append(icon("search"), filter);
   const rows = node("ul", "offline-graph-modules");
@@ -227,6 +245,8 @@ function mount(reader: Reader) {
   let drawing: ReturnType<typeof diagram> | null = null;
   let listMode = matchMedia("(max-width: 650px)").matches;
   const viewports = new Map<string, Viewport>();
+  const expandedGroups = new Set<string>();
+  const groupControls = new Map<string, { button: HTMLButtonElement; list: HTMLUListElement }>();
   let gapEvents: AbortController | undefined;
   const panelButtons = Object.entries(panels).map(([key, label]) => {
     const panel = key as Panel;
@@ -246,38 +266,82 @@ function mount(reader: Reader) {
     if (current) choose({ ...current, item }, true);
   }
 
+  function moduleRow(graph: Graph) {
+    const row = node("li");
+    const button = action("", () => choose({
+      graph: graph.graph_key,
+      scenario: graph.default_scenario_key ?? "",
+      panel: "flow",
+    }));
+    button.dataset.graph = graph.graph_key;
+    button.append(node("span", "", graph.menu.label));
+    if (graph.release_no != null) {
+      const version = node("small", "offline-graph-module-version", String(graph.release_no));
+      version.setAttribute("aria-hidden", "true");
+      button.append(version);
+    }
+    if (current?.graph === graph.graph_key) button.setAttribute("aria-current", "page");
+    row.append(button);
+    return row;
+  }
+
+  function setGroupOpen(key: string, open: boolean) {
+    const control = groupControls.get(key);
+    if (!control) return;
+    control.list.hidden = !open;
+    control.button.setAttribute("aria-expanded", String(open));
+  }
+
   function moduleList() {
     const query = filter.value.normalize("NFKC").trim().toLowerCase();
     const terms = query ? query.split(/\s+/) : [];
-    const modules = reader.graphs.filter((graph) => {
-      const searchable = [graph.menu.label, graph.title, graph.release_no, ...graph.scenarios.map((scene) => scene.label)]
-        .join(" ").normalize("NFKC").toLowerCase();
+    const matches = (graph: Graph, groupLabel = "") => {
+      const searchable = [
+        groupLabel, graph.menu.label, graph.title, graph.release_no, ...graph.scenarios.map((scene) => scene.label),
+      ].join(" ").normalize("NFKC").toLowerCase();
       return terms.every((term) => searchable.includes(term));
-    });
-    rows.replaceChildren(...modules.map((graph) => {
-      const row = node("li");
-      const button = action("", () => choose({
-        graph: graph.graph_key,
-        scenario: graph.default_scenario_key ?? "",
-        panel: "flow",
-      }));
-      button.dataset.graph = graph.graph_key;
-      button.append(node("span", "", graph.menu.label));
-      if (graph.release_no != null) {
-        const version = node("small", "offline-graph-module-version", String(graph.release_no));
-        version.setAttribute("aria-hidden", "true");
-        button.append(version);
-      }
-      if (current?.graph === graph.graph_key) button.setAttribute("aria-current", "page");
-      row.append(button);
-      return row;
-    }));
-    if (!modules.length) rows.append(node("li", "offline-graph-muted", "没有匹配的图谱模块。"));
+    };
+    const items = [];
+    groupControls.clear();
+    for (const [index, [key, group]] of groupedModules.entries()) {
+      const modules = group.modules.filter((graph) => matches(graph, group.label));
+      if (!modules.length) continue;
+      const row = node("li", "offline-graph-menu-group");
+      const list = node("ul", "offline-graph-menu-group-modules");
+      list.id = `offline-graph-menu-group-${index}`;
+      list.setAttribute("aria-label", group.label);
+      list.append(...modules.map(moduleRow));
+      const button = action("", () => {
+        const open = list.hidden;
+        if (!query) {
+          if (open) expandedGroups.add(key);
+          else expandedGroups.delete(key);
+        }
+        setGroupOpen(key, open);
+      }, "offline-graph-menu-group-toggle");
+      button.setAttribute("aria-controls", list.id);
+      const count = node("small", "offline-graph-menu-group-count", String(modules.length));
+      count.setAttribute("aria-hidden", "true");
+      button.append(node("span", "", group.label), count);
+      groupControls.set(key, { button, list });
+      setGroupOpen(key, !!query || expandedGroups.has(key));
+      row.append(button, list);
+      items.push(row);
+    }
+    items.push(...looseModules.filter((graph) => matches(graph)).map(moduleRow));
+    rows.replaceChildren(...(items.length ? items : [node("li", "offline-graph-muted", "没有匹配的图谱模块。")]));
   }
   filter.addEventListener("input", moduleList);
 
-  function sourceCard(symbol: "book" | "prototype" | "graph", label: string, onClick: () => void, subtitle = "", claim = "") {
-    const button = action("", onClick, "offline-graph-source");
+  function sourceCard(
+    symbol: "book" | "prototype" | "graph",
+    label: string,
+    onClick: (opener: HTMLButtonElement) => void,
+    subtitle = "",
+    claim = "",
+  ) {
+    const button = action("", () => onClick(button), "offline-graph-source");
+    if (symbol !== "graph") button.setAttribute("aria-haspopup", "dialog");
     const content = node("span", "offline-graph-source-content");
     content.append(node("strong", "", label));
     if (subtitle) content.append(node("small", "", subtitle));
@@ -291,18 +355,20 @@ function mount(reader: Reader) {
     const local = prototypes.filter(reader.hasPrototype);
     if (local.length) {
       const entries = node("section", "offline-graph-inspector-section");
+      entries.setAttribute("aria-label", "关联原型");
       entries.append(node("h3", "", "关联原型"));
       for (const source of local) {
-        entries.append(sourceCard("prototype", source.label, () => reader.openPrototype(source)));
+        entries.append(sourceCard("prototype", source.label, (opener) => reader.previewPrototype(source, opener)));
       }
       section.append(entries);
     }
     const permitted = activeScene.evidence.filter((source) => keys.includes(source.key) && reader.hasSection(source));
     if (permitted.length) {
       const entries = node("section", "offline-graph-inspector-section");
+      entries.setAttribute("aria-label", "关联文档");
       entries.append(node("h3", "", "关联文档"));
       for (const source of permitted) {
-        entries.append(sourceCard("book", source.label, () => reader.openSection(source), source.document_label, source.claim));
+        entries.append(sourceCard("book", source.label, (opener) => reader.previewSection(source, opener), source.document_label, source.claim));
       }
       section.append(entries);
     }
@@ -630,15 +696,31 @@ function mount(reader: Reader) {
     const previous = current;
     const graphChanged = previous?.graph !== graph.graph_key;
     const refresh = graphChanged || previous?.scenario !== scene.key || previous?.panel !== panel;
+    const selectionChanged = previous?.item?.kind !== item?.kind || previous?.item?.key !== item?.key;
     current = { graph: graph.graph_key, scenario: scene.key, panel, item };
     activeGraph = graph;
     activeScene = scene;
     selected = item ?? { kind: "step", key: scene.start_step };
     if (graphChanged) {
+      const group = graph.menu_group?.key;
+      if (group && groups.has(group)) {
+        expandedGroups.add(group);
+        setGroupOpen(group, true);
+      }
       if (!previous) moduleList();
       else for (const button of rows.querySelectorAll<HTMLButtonElement>("button[data-graph]")) {
         if (button.dataset.graph === graph.graph_key) button.setAttribute("aria-current", "page");
         else button.removeAttribute("aria-current");
+      }
+      const groupList = group ? groupControls.get(group)?.list : undefined;
+      const activeRow = groupList?.querySelector<HTMLButtonElement>('button[aria-current="page"]');
+      if (groupList && activeRow) {
+        requestAnimationFrame(() => {
+          if (!activeRow.isConnected || current?.graph !== graph.graph_key) return;
+          const list = groupList.getBoundingClientRect(), row = activeRow.getBoundingClientRect();
+          if (row.top < list.top) groupList.scrollTop += row.top - list.top;
+          else if (row.bottom > list.bottom) groupList.scrollTop += row.bottom - list.bottom;
+        });
       }
       const label = node("div", "offline-graph-title");
       label.append(iconHeading("h1", graph.title, "graph"));
@@ -664,7 +746,7 @@ function mount(reader: Reader) {
       for (const control of panelButtons) control.button.setAttribute("aria-pressed", String(panel === control.panel));
       renderPanel();
     }
-    syncSelection();
+    if (refresh || selectionChanged) syncSelection();
     return true;
   }
 

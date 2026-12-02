@@ -339,6 +339,7 @@ def persist_bundle(
         )
         if previous and previous.metadata_json.get("document_key") != item.get("metadata", {}).get("document_key"):
             error("VKS_STATE_CONFLICT", "章节逻辑键属于其他文档；请使用来源前缀或明确的身份迁移", 409)
+    prior_reference_documents = {}
     for item in bundle.entities:
         if item["type"] != "document":
             continue
@@ -373,6 +374,7 @@ def persist_bundle(
         if not prior:
             continue
         old = prior
+        prior_reference_documents[document.id] = old
         previous = DocumentService(service)._sections(s, document, old, a.id if selected else None)
         incoming = [
             row
@@ -457,7 +459,10 @@ def persist_bundle(
                 removed_revisions.add(chapter.id)
                 s.delete(s.get(Selection, (a.id, chapter.entity_id)))
         changed = old.content != item["content"]
-        metadata = dict(old.metadata_json, **item.get("metadata", {}))
+        previous_metadata = dict(old.metadata_json)
+        for field in ("reference_sidecar", "reference_sidecar_sha256", "reference_native_anchors", "reference_native_source"):
+            previous_metadata.pop(field, None)
+        metadata = dict(previous_metadata, **item.get("metadata", {}))
         metadata.update(
             locked_section_ids=sorted(locked),
             row_version=old.metadata_json.get("row_version", 1) + int(changed),
@@ -825,6 +830,16 @@ def persist_bundle(
             operations["added"] += 1
         entity_map[item["stable_key"]] = revision
     s.flush()
+    from .document_references import initialize_imported_documents, refresh_index
+
+    declared = initialize_imported_documents(
+        service, s, a, entity_map.values(), prior_reference_documents, selected=True,
+    )
+    if declared:
+        replaced = {old: declared.get(new, new) for old, new in replaced.items()}
+        entity_map = {
+            key: s.get(Revision, declared[row.id]) if row.id in declared else row for key, row in entity_map.items()
+        }
     state_changes_by_id = {}
     for key, changes in action_state_changes.items():
         action = s.scalar(select(Entity).where(Entity.project_id == pid, Entity.type == "action", Entity.stable_key == key))
@@ -832,7 +847,9 @@ def persist_bundle(
         if choice:
             state_changes_by_id[choice.entity_revision_id] = changes
     # Retain decisions while changed endpoints become stale. Never mutate another baseline.
-    for relation in s.scalars(select(Relation).where(Relation.analysis_set_id == a.id)):
+    for relation in s.scalars(select(Relation).where(
+        Relation.analysis_set_id == a.id, Relation.relation_type != "references",
+    )):
         endpoints = {relation.from_revision_id, relation.to_revision_id}
         start = replaced.get(relation.from_revision_id, relation.from_revision_id)
         end = replaced.get(relation.to_revision_id, relation.to_revision_id)
@@ -956,6 +973,7 @@ def persist_bundle(
         a.state = "draft"
     else:
         staged_sources[:] = sources
+    refresh_index(service, s, a)
     service.audit(
         s, owner, pid, "import.commit", a.id, metadata={"entities": len(entity_map), "relations": len(bundle.relations)}
     )
@@ -1290,6 +1308,9 @@ class KnowledgeService:
                 from .journeys import JourneyService
 
                 JourneyService(service).clone_for_analysis(s, actor, target, changed)
+                from .document_references import refresh_index
+
+                refresh_index(service, s, target)
                 service.audit(s, actor, pid, "analysis.clone", target.id, metadata={"from_analysis_set_id": aid})
                 return service.analysis_public(s, actor, target)
 

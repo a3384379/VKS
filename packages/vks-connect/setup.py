@@ -12,6 +12,7 @@ SOURCE_DATA = Path("src/vks_connect")
 ASSET_DIR = PACKAGE_ROOT.parents[1] / "services/api/vks_api/reader_assets"
 DATA_FILES = {
     CATALOG: PACKAGE_ROOT.parent / "contracts" / CATALOG,
+    "document_references.py": PACKAGE_ROOT.parent / "analyzers/document_references.py",
     **{name: ASSET_DIR / name for name in ("markdown-vendor.js", "markdown-vendor.css", "markdown-licenses.txt")},
 }
 

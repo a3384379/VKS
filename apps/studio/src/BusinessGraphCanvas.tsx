@@ -1,10 +1,11 @@
-import { useLayoutEffect, useMemo, useRef, useState, type FocusEvent } from "react";
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type FocusEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowRight,
   ChartNoAxesColumnIncreasing,
   Database,
   Link2,
+  LocateFixed,
   Maximize,
   PanelsTopLeft,
   Server,
@@ -70,6 +71,7 @@ type CanvasNode = Node<
 type CanvasEdge = Edge<
   {
     kind: CanvasEdgeKind;
+    selectedBy: string;
     caption?: CanvasCaption;
     accessibleLabel?: string;
     feedbackLane?: number;
@@ -248,7 +250,7 @@ function GraphCanvasNode({ id, data, selected }: NodeProps<CanvasNode>) {
         className="business-graph-canvas-node nodrag nopan"
         data-kind={data.kind}
         data-node-id={id}
-        aria-pressed={selected}
+        aria-pressed={!!selected}
         aria-label={`${data.label}，${data.eyebrow}${data.pending ? "，待核实" : ""}`}
         title={data.label}
         onFocus={reveal}
@@ -368,7 +370,7 @@ function GraphCanvasEdge(props: EdgeProps<CanvasEdge>) {
             data-kind={data.kind}
             data-quiet={caption.quiet}
             aria-label={data.accessibleLabel}
-            aria-pressed={selected}
+            aria-pressed={!!selected}
             title={data.accessibleLabel}
             style={{
               transform: `translate(${caption.box.x}px, ${caption.box.y}px)`,
@@ -390,8 +392,8 @@ function GraphCanvasEdge(props: EdgeProps<CanvasEdge>) {
   );
 }
 
-const nodeTypes = { businessNode: GraphCanvasNode };
-const edgeTypes = { businessEdge: GraphCanvasEdge };
+const nodeTypes = { businessNode: memo(GraphCanvasNode) };
+const edgeTypes = { businessEdge: memo(GraphCanvasEdge) };
 const maximumZoom = 1.8;
 const wheelFloorRatio = 0.55;
 const unfittedMinimumZoom = 0.01;
@@ -417,10 +419,11 @@ type Props = {
   impactKey: string;
   effectKey: string;
   showImpacts: boolean;
+  readableStart?: boolean;
   onSelectStep: (key: string) => void;
   onSelectEdge: (key: string) => void;
-  onSelectImpact: (key: string) => void;
-  onSelectEffect: (key: string) => void;
+  onSelectImpact?: (key: string) => void;
+  onSelectEffect?: (key: string) => void;
   restoreViewport?: Viewport;
   onViewportChange?: (viewport: Viewport) => void;
   onViewportChangeEnd?: () => void;
@@ -443,31 +446,10 @@ function transitionHandles(
   return { sourceHandle: "right", targetHandle: "left" };
 }
 
-export default function BusinessGraphCanvas({
-  scene,
-  stepKey,
-  edgeKey,
-  impactKey,
-  effectKey,
-  showImpacts,
-  onSelectStep,
-  onSelectEdge,
-  onSelectImpact,
-  onSelectEffect,
-  restoreViewport,
-  onViewportChange,
-  onViewportChangeEnd,
-}: Props) {
-  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
-  const [minimumZoom, setMinimumZoom] = useState(unfittedMinimumZoom);
-  const pane = useRef<HTMLDivElement>(null);
-  const flow = useRef<ReactFlowInstance<CanvasNode, CanvasEdge> | null>(null);
-  const priorFit = useRef<Viewport | null>(null);
-  const savedViewport = useRef(usableViewport(restoreViewport, Number.MIN_VALUE) ? restoreViewport : undefined);
-  const topology = useMemo(
-    () => layoutBusinessGraph(scene, showImpacts),
-    [scene, showImpacts],
-  );
+type SelectionHandler = "onSelectStep" | "onSelectEdge" | "onSelectEffect" | "onSelectImpact";
+
+function buildCanvas(scene: GraphScenario, showImpacts: boolean, activate: (handler: SelectionHandler, key: string) => void) {
+  const topology = layoutBusinessGraph(scene, showImpacts);
   const modules = new Map(scene.modules.map((module) => [module.key, module]));
   const nodes: CanvasNode[] = [
     ...topology.stepNodes.map(({ step, position, width, height, main }): CanvasNode => {
@@ -478,13 +460,12 @@ export default function BusinessGraphCanvas({
         type: "businessNode",
         width,
         height,
-        selected: step.key === stepKey && !edgeKey && !impactKey && !effectKey,
         data: {
           kind: main ? "main" : "branch",
           label: step.label,
           eyebrow: module?.label || (main ? "主干" : "分支"),
           menu: module?.kind === "menu",
-          onActivate: () => onSelectStep(step.key),
+          onActivate: () => activate("onSelectStep", step.key),
         },
       };
     }),
@@ -495,12 +476,11 @@ export default function BusinessGraphCanvas({
         type: "businessNode",
         width,
         height,
-        selected: effect.key === effectKey,
         data: {
           kind: "effect",
           label,
           eyebrow: `${operationNames[effect.operation]} · 数据变化`,
-          onActivate: () => onSelectEffect(effect.key),
+          onActivate: () => activate("onSelectEffect", effect.key),
         },
       }),
     ),
@@ -511,13 +491,12 @@ export default function BusinessGraphCanvas({
         type: "businessNode",
         width,
         height,
-        selected: impact.key === impactKey,
         data: {
           kind: impact.kind === "report_metric" ? "report" : "handoff",
           label: impact.label,
           eyebrow: impact.target_label,
           pending: impact.status === "needs_confirmation",
-          onActivate: () => onSelectImpact(impact.key),
+          onActivate: () => activate("onSelectImpact", impact.key),
         },
       }),
     ),
@@ -569,7 +548,6 @@ export default function BusinessGraphCanvas({
     sourceId: string,
     targetId: string,
     data: NonNullable<CanvasEdge["data"]>,
-    selected = false,
   ) {
     const source = byId.get(sourceId);
     const target = byId.get(targetId);
@@ -585,11 +563,10 @@ export default function BusinessGraphCanvas({
       source: sourceId,
       target: targetId,
       type: "businessEdge",
-      selected,
       ...handles,
       markerEnd: {
         type: MarkerType.ArrowClosed,
-        color: selected ? "#176752" : edgeColors[data.kind],
+        color: edgeColors[data.kind],
         width: data.kind === "data" ? 10 : 12,
         height: data.kind === "data" ? 10 : 12,
       },
@@ -617,14 +594,14 @@ export default function BusinessGraphCanvas({
       source.id,
       target.id,
       {
+        selectedBy: `edge:${edge.key}`,
         kind: isFeedback ? "feedback" : isMain ? "main" : "branch",
         caption: transitionCaption(label, quiet, source, target, occupied, feedbackLane, parallelLane),
         accessibleLabel: `查看连线 ${source.data.label}至${target.data.label}，${transitionNames[edge.kind]}${context ? `，${context}` : ""}`,
         feedbackLane,
         parallelLane,
-        onActivate: () => onSelectEdge(edge.key),
+        onActivate: () => activate("onSelectEdge", edge.key),
       },
-      edge.key === edgeKey,
     );
   }
   const gutters = new Map<number, number>();
@@ -637,10 +614,10 @@ export default function BusinessGraphCanvas({
       `step:${effect.step_key}`,
       target,
       {
+        selectedBy: target,
         kind: "data",
         dataGutter: position.x + width + 10 + (lane % 5) * 5,
       },
-      effect.key === effectKey,
     );
   }
   for (const { impact, sourceEffectKeys } of topology.impactNodes) {
@@ -656,15 +633,94 @@ export default function BusinessGraphCanvas({
         sourceId,
         target,
         {
+          selectedBy: target,
           kind: impact.status === "needs_confirmation" ? "pending" : "impact",
           impactGutter: origin.position.x + (origin.width ?? 0) + 35 + (index % 4) * 4,
           impactLane: index % 4,
         },
-        impact.key === impactKey,
       );
     }
   }
   const bounds = diagramBounds([...occupied, ...bands.map(({ box }) => box), ...routedEdges]);
+  return { nodes, edges, bands, bounds, byId, path: topology.path };
+}
+
+const miniMapStyle = { width: 92, height: 42 };
+function miniMapNodeColor(node: CanvasNode) {
+  return node.data.kind === "main" ? "#9dc6b0" : node.data.kind === "branch" ? "#dcbf8c" : "#abc5dc";
+}
+
+export default function BusinessGraphCanvas({
+  scene,
+  stepKey,
+  edgeKey,
+  impactKey,
+  effectKey,
+  showImpacts,
+  readableStart = false,
+  onSelectStep,
+  onSelectEdge,
+  onSelectImpact,
+  onSelectEffect,
+  restoreViewport,
+  onViewportChange,
+  onViewportChangeEnd,
+}: Props) {
+  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
+  const [minimumZoom, setMinimumZoom] = useState(unfittedMinimumZoom);
+  const pane = useRef<HTMLDivElement>(null);
+  const flow = useRef<ReactFlowInstance<CanvasNode, CanvasEdge> | null>(null);
+  const priorFit = useRef<Viewport | null>(null);
+  const savedViewport = useRef(usableViewport(restoreViewport, Number.MIN_VALUE) ? restoreViewport : undefined);
+  const handlers = useRef({ onSelectStep, onSelectEdge, onSelectImpact, onSelectEffect, onViewportChange, onViewportChangeEnd });
+  useLayoutEffect(() => {
+    handlers.current = { onSelectStep, onSelectEdge, onSelectImpact, onSelectEffect, onViewportChange, onViewportChangeEnd };
+  });
+  const activate = useCallback((handler: SelectionHandler, key: string) => handlers.current[handler]?.(key), []);
+  const model = useMemo(() => buildCanvas(scene, showImpacts, activate), [scene, showImpacts, activate]);
+  const { bands, bounds, path } = model;
+  const initialViewport = useCallback((fit: Viewport, height: number) => {
+    const saved = savedViewport.current;
+    if (usableViewport(saved, fit.zoom * wheelFloorRatio)) return saved;
+    const zoom = 0.75;
+    if (!readableStart || fit.zoom >= zoom) return fit;
+    const start = model.byId.get(`step:${scene.start_step}`);
+    if (!start) return fit;
+    const box = nodeBounds(start);
+    return { x: 20 - box.x * zoom, y: (height - box.height * zoom) / 2 - box.y * zoom, zoom };
+  }, [model, readableStart, scene.start_step]);
+  const selectedId = edgeKey ? `edge:${edgeKey}` : effectKey ? `effect:${effectKey}`
+    : impactKey ? `impact:${impactKey}` : `step:${stepKey}`;
+  const nodes = useMemo(() => model.nodes.map(node =>
+    node.id === selectedId ? { ...node, selected: true } : node), [model, selectedId]);
+  const edges = useMemo(() => model.edges.map(edge =>
+    edge.data?.selectedBy === selectedId ? {
+      ...edge, selected: true,
+      markerEnd: typeof edge.markerEnd === "object" ? { ...edge.markerEnd, color: "#176752" } : edge.markerEnd,
+    } : edge), [model, selectedId]);
+  const rememberMove = useCallback((_: unknown, position: Viewport) => handlers.current.onViewportChange?.(position), []);
+  const endMove = useCallback((_: unknown, position: Viewport) => {
+    handlers.current.onViewportChange?.(position);
+    handlers.current.onViewportChangeEnd?.();
+  }, []);
+  const activateEdge = useCallback((_: unknown, edge: CanvasEdge) => edge.data?.onActivate?.(), []);
+  function locateSelection() {
+    const instance = flow.current;
+    const element = pane.current;
+    if (!instance || !element) return;
+    const edge = edgeKey && model.edges.find(row => row.id === `edge:${edgeKey}`);
+    const target = model.byId.get(edge ? edge.target : selectedId)
+      ?? model.byId.get(`step:${scene.start_step}`) ?? model.byId.get(`step:${path[0]}`);
+    if (!target) return;
+    const box = nodeBounds(target);
+    const zoom = Math.max(1, instance.getZoom());
+    const position = {
+      x: element.clientWidth / 2 - (box.x + box.width / 2) * zoom,
+      y: element.clientHeight / 2 - (box.y + box.height / 2) * zoom,
+      zoom,
+    };
+    void instance.setViewport(position);
+  }
   const { x: boundsX, y: boundsY, width: boundsWidth, height: boundsHeight } = bounds;
   function fitDiagram() {
     if (priorFit.current) void flow.current?.setViewport(priorFit.current);
@@ -685,8 +741,7 @@ export default function BusinessGraphCanvas({
       const instance = flow.current;
       if (!instance) return;
       if (!previous) {
-        const saved = savedViewport.current;
-        void instance.setViewport(usableViewport(saved, floor) ? saved : fit);
+        void instance.setViewport(initialViewport(fit, element.clientHeight));
         return;
       }
       const active = instance.getViewport();
@@ -698,8 +753,8 @@ export default function BusinessGraphCanvas({
     const observer = new ResizeObserver(updateFit);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [boundsX, boundsY, boundsWidth, boundsHeight]);
-  if (!topology.path.length) return <p>当前版本中没有可读取的流程步骤。</p>;
+  }, [boundsX, boundsY, boundsWidth, boundsHeight, initialViewport]);
+  if (!path.length) return <p>当前版本中没有可读取的流程步骤。</p>;
 
   return (
     <div
@@ -746,8 +801,7 @@ export default function BusinessGraphCanvas({
               flow.current = instance;
               const fit = priorFit.current;
               if (!fit) return;
-              const saved = savedViewport.current;
-              void instance.setViewport(usableViewport(saved, fit.zoom * wheelFloorRatio) ? saved : fit);
+              void instance.setViewport(initialViewport(fit, pane.current?.clientHeight ?? 0));
             }}
             minZoom={minimumZoom}
             maxZoom={maximumZoom}
@@ -763,12 +817,9 @@ export default function BusinessGraphCanvas({
             preventScrolling
             zoomOnScroll
             zoomOnDoubleClick={false}
-            onEdgeClick={(_, edge) => edge.data?.onActivate?.()}
-            onMove={(_, viewport) => onViewportChange?.(viewport)}
-            onMoveEnd={(_, viewport) => {
-              onViewportChange?.(viewport);
-              onViewportChangeEnd?.();
-            }}
+            onEdgeClick={activateEdge}
+            onMove={rememberMove}
+            onMoveEnd={endMove}
           >
             <Background gap={18} size={1} color="#dcece3" aria-hidden="true" />
             <ViewportPortal>
@@ -784,6 +835,10 @@ export default function BusinessGraphCanvas({
               createPortal(
                 <>
                   <Controls showInteractive={false} showFitView={false} orientation="horizontal">
+                    <ControlButton className="business-graph-locate" onClick={locateSelection}
+                      aria-label="定位选中项" title="居中并放大选中项，未选择时定位起点">
+                      <LocateFixed size={15} aria-hidden="true" /><span>定位选中项</span>
+                    </ControlButton>
                     <ControlButton className="react-flow__controls-fitview" onClick={() => fitDiagram()}
                       aria-label="显示完整画布" title="显示完整画布">
                       <Maximize size={15} aria-hidden="true" />
@@ -791,15 +846,14 @@ export default function BusinessGraphCanvas({
                   </Controls>
                   {nodes.length > 6 && (
                     <MiniMap
-                      style={{ width: 92, height: 42 }}
+                      style={miniMapStyle}
                       pannable
                       zoomable
                       bgColor="#fff"
                       maskColor="#e7f0eb"
                       maskStrokeColor="#789688"
                       maskStrokeWidth={1}
-                      nodeColor={(node) => node.data.kind === "main" ? "#9dc6b0"
-                        : node.data.kind === "branch" ? "#dcbf8c" : "#abc5dc"}
+                      nodeColor={miniMapNodeColor}
                     />
                   )}
                 </>,
@@ -809,7 +863,7 @@ export default function BusinessGraphCanvas({
         </div>
         <div className="business-graph-canvas-toolbar" ref={setToolbar} />
       </div>
-      {!scene.terminal_steps.includes(topology.path.at(-1) ?? "") && (
+      {!scene.terminal_steps.includes(path.at(-1) ?? "") && (
         <p className="business-graph-muted">
           当前可读取的主路径尚未到达结束点。
         </p>

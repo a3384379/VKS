@@ -149,6 +149,9 @@
       <button id="submit" type="button" disabled>搜索</button>
       <button id="offline-search" type="button" hidden disabled>本地检索</button>
     </div>
+    <label id="reference-search-label" hidden><input id="include-references" type="checkbox">补充文档引用</label>
+    <button id="library-check" type="button" hidden>检查成品库引用</button>
+    <div id="library-check-results" role="status"></div>
     <details id="plan-settings" hidden>
       <summary>ChatGPT 订阅设置</summary>
       <p id="plan-status" role="status"></p>
@@ -184,6 +187,12 @@
     <button id="chapter-close" type="button" autofocus>关闭</button>
   </div>
   <div id="chapter-body" role="region" aria-label="章节正文" tabindex="0"></div>
+  <div id="chapter-references" hidden>
+    <button id="chapter-outgoing" type="button">引用</button>
+    <button id="chapter-incoming" type="button">被引用</button>
+    <button id="chapter-back" type="button" hidden>返回上一处</button>
+    <div id="chapter-reference-results" aria-live="polite"></div>
+  </div>
   <div id="chapter-footer" hidden><a id="chapter-source" target="_blank" rel="noopener noreferrer"></a></div>
 </dialog>
 <!-- markdown-js -->
@@ -214,6 +223,7 @@
   let scope;
   let studioBase;
   let libraryMode = false;
+  let activeChapter, priorChapter, referenceRequest = 0;
   let navigationRequest = 0;
   let planState;
   let planRevision = 0;
@@ -326,6 +336,11 @@
     status.textContent = "";
     navigation.hidden = true;
     scope = data.library;
+    ++referenceRequest;
+    byId("library-check").hidden = !scope;
+    byId("library-check-results").replaceChildren();
+    byId("reference-search-label").hidden = !scope?.capabilities?.document_references;
+    byId("include-references").checked = false;
     const index = scope?.vector_index;
     const localIndex = scope?.local_vector_index;
     byId("embedding-settings").hidden = !index;
@@ -465,6 +480,9 @@
       return;
     }
     libraryMode = false;
+    ++referenceRequest;
+    byId("library-check").hidden = byId("reference-search-label").hidden = true;
+    byId("library-check-results").replaceChildren();
     ++planRevision;
     planSettings.hidden = offlineSearch.hidden = true;
     byId("embedding-settings").hidden = true;
@@ -601,12 +619,20 @@
   });
 
   async function showChapterPreview(row, ticket, load) {
+    const alreadyOpen = chapterPreview.open;
+    if (!alreadyOpen) priorChapter = null;
+    activeChapter = row;
+    ++referenceRequest;
+    byId("chapter-references").hidden = !libraryMode;
+    byId("chapter-back").hidden = !priorChapter;
+    byId("chapter-reference-results").replaceChildren();
     byId("chapter-title").textContent = row.entity.name;
     const documentTitle = byId("chapter-document");
     documentTitle.textContent = row.documentTitle || "";
     documentTitle.hidden = !row.documentTitle || row.documentTitle === row.entity.name;
     const source = byId("chapter-source");
-    source.textContent = libraryMode ? "在成品库打开原文章节" : "在 Studio 打开原文章节";
+    const wholeDocument = libraryMode && row.locator.document_revision_id;
+    source.textContent = wholeDocument ? "在成品库打开文档" : libraryMode ? "在成品库打开原文章节" : "在 Studio 打开原文章节";
     byId("chapter-footer").hidden = !navigationLink(source, libraryMode ? row.url : row.studio_url, row.locator,
       () => chapterPreview.close());
     const loading = document.createElement("p");
@@ -614,7 +640,11 @@
     loading.textContent = "正在读取原文章节…";
     chapterBody.replaceChildren(loading);
     chapterBody.scrollTop = 0;
-    chapterPreview.showModal();
+    if (!alreadyOpen) chapterPreview.showModal();
+    if (wholeDocument) {
+      loading.textContent = row.excerpt || "可打开本篇的准确文档入口。";
+      return;
+    }
     try {
       const chapter = await load();
       if (loading.isConnected && chapterPreview.open && ticket === request) {
@@ -650,10 +680,64 @@
 
   function libraryRow(row, libraryRef) {
     return {
-      entity: {name: row.title}, documentTitle: row.document_title, url: row.file_url,
-      locator: {library_ref: libraryRef, section_id: row.section_id},
+      entity: {name: row.title}, documentTitle: row.document_title, url: row.file_url, excerpt: row.excerpt, notice: row.notice,
+      locator: row.section_id ? {library_ref: libraryRef, section_id: row.section_id}
+        : {library_ref: libraryRef, document_revision_id: row.document_revision_id},
     };
   }
+
+  async function showReferencePage(direction, cursor) {
+    if (!libraryMode || !scope) return;
+    const check = direction === "check", ticket = ++referenceRequest, searchTicket = request;
+    const libraryRef = scope.library_ref, current = activeChapter;
+    const panel = byId(check ? "library-check-results" : "chapter-reference-results");
+    panel.textContent = "正在读取引用…";
+    try {
+      const page = await callTool(check ? "check_vks_library_references" : "read_vks_library_references", {
+        ...(check ? {library_ref: libraryRef} : {...current.locator, direction}),
+        ...(cursor ? {cursor} : {}),
+      });
+      if (ticket !== referenceRequest || !check && !chapterPreview.open) return;
+      panel.replaceChildren();
+      if (page.reason) panel.append(page.reason);
+      if (page.summary) {
+        const counts = page.summary;
+        const stats = document.createElement("p");
+        stats.textContent = `已检查 ${counts.checked_reference_count} 项 · 未解析 ${counts.unresolved_reference_count} 项 · 内容已变化 ${counts.changed_reference_count} 项 · 已排除 ${counts.excluded_reference_count} 项`;
+        panel.append(stats);
+      }
+      const labels = {resolved:"可定位", missing_document:"文档缺失", missing_section:"章节缺失",
+        ambiguous:"目标不明确", out_of_scope:"目标未收录", unavailable:"目标不可用", unsupported:"引用格式不支持"};
+      for (const item of page.items) {
+        const endpoint = direction === "incoming" ? item.source : item.target;
+        const title = endpoint.section_title || endpoint.document_title || item.raw_href;
+        const line = document.createElement("p");
+        if (endpoint.file_url && (direction === "incoming" || item.resolution_status === "resolved" && !item.excluded)) {
+          const target = libraryRow({title, document_title: endpoint.document_title, file_url: endpoint.file_url,
+            section_id: endpoint.section_revision_id, document_revision_id: endpoint.document_revision_id}, libraryRef);
+          line.append(previewButton(title, "preview-title", () => {
+            if (scope?.library_ref !== libraryRef || searchTicket !== request) return;
+            priorChapter = chapterPreview.open ? current : null;
+            void showChapterPreview(target, searchTicket, () => loadChapter(target, searchTicket));
+          }));
+        } else line.append(title);
+        line.append(` · ${item.excluded ? "已排除 · " : ""}${labels[item.resolution_status]}${item.notice ? ` · ${item.notice}` : ""}`);
+        panel.append(line);
+      }
+      if (!page.items.length && !page.reason) panel.append("当前范围无引用记录。");
+      if (page.next_cursor) panel.append(previewButton("下一页", "", () => void showReferencePage(direction, page.next_cursor)));
+    } catch (error) {
+      if (ticket === referenceRequest) panel.textContent = error.message;
+    }
+  }
+  byId("library-check").onclick = () => void showReferencePage("check");
+  byId("chapter-outgoing").onclick = () => void showReferencePage("outgoing");
+  byId("chapter-incoming").onclick = () => void showReferencePage("incoming");
+  byId("chapter-back").onclick = () => {
+    const row = priorChapter, ticket = request;
+    priorChapter = null;
+    if (row) void showChapterPreview(row, ticket, () => loadChapter(row, ticket));
+  };
 
   function renderAnalysis(data, ticket, libraryRef) {
     const article = document.createElement("article");
@@ -744,6 +828,7 @@
       const libraryResult = libraryMode ? await callToolResult("search_vks_library", {
         library_ref: libraryRef, query: term, limit: 8,
         retrieval_mode: byId("cloud-search").checked ? "hybrid" : "auto",
+        ...(byId("include-references").checked ? {include_references: true} : {}),
       }) : null;
       const rows = libraryResult ? libraryResult.data.map((row) => libraryRow(row, libraryRef)) : await callTool("search_knowledge", {
         ...scope, query: term, retrieval_mode: "keyword", kinds: ["section"], limit: 8,
@@ -769,9 +854,14 @@
           link.rel = "noopener noreferrer";
           if (navigationLink(link, row.studio_url)) article.append(link);
         }
+        if (row.notice || row.locator?.document_revision_id && libraryMode && row.excerpt) {
+          const note = document.createElement("p");
+          note.textContent = [row.locator?.document_revision_id && row.excerpt, row.notice].filter(Boolean).join(" · ");
+          article.append(note);
+        }
         results.append(article);
       }
-      const count = rows.length ? `找到 ${rows.length} 个章节` : "没有找到匹配章节。";
+      const count = rows.length ? `找到 ${rows.length} ${rows.some((row) => libraryMode && row.locator?.document_revision_id) ? "项" : "个章节"}` : "没有找到匹配章节。";
       const used = libraryResult?.retrieval?.used;
       const notes = {
         embedding_not_configured: "尚未配置向量检索",

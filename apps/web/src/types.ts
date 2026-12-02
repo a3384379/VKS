@@ -129,7 +129,18 @@ export interface Token {
   revoked_at?: string | null;
   created_at?: string;
 }
+export type MapEntry = Pick<
+  Entity,
+  "id" | "entity_revision_id" | "type" | "name" | "stable_key"
+>;
+export interface MapContext {
+  has_prototype?: boolean;
+  seed_id: string | null;
+  navigation_entities: MapEntry[];
+  entity_types: string[];
+}
 export interface Workspace {
+  map_context?: MapContext & { entry: string; sequence: number };
   backup_status?: Partial<
     Record<
       "backup" | "restore",

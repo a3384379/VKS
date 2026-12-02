@@ -108,6 +108,7 @@ def _static_pages(raw, fmt, default_path):
                     if destination in html_files:
                         node["data-vks-native-path"] = destination
                         node["data-vks-native-anchor"] = unquote(urlsplit(reference).fragment)
+                        node["data-vks-native-href"] = reference
                         node[attribute] = "#"
                     elif urlsplit(reference).scheme in {"https", "http", "mailto"}:
                         node["target"] = "_blank"

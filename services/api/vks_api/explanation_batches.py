@@ -14,11 +14,12 @@ from sqlalchemy import func, select
 from .ai_gateway import ModelPolicy, ModelUsage
 from .association_limits import host_request_ceiling
 from .association_pressure import ASSOCIATION_PRESSURE
+from .chatgpt_plan import require_api_key_batch
 from .exports import allow_artifact, canonical, digest, read_original
 from .interactive import InteractiveKnowledgeService
 from .jobs import current_actor, job_timing
 from .materials import MaterialService
-from .models import Analysis, Artifact, Job, Project, Revision, now
+from .models import Analysis, Artifact, Job, Project, now
 from .prototype_contracts import PrototypeEnvelope
 from .prototype_edit import Input, Ref, _artifact, version
 from .reading import ReadingService, chunks, revision_policy
@@ -250,8 +251,6 @@ def install_explanation_batches(app, service, actor, envelope):
                 previous = latest(s, pid, analysis.id, a.id)
                 if previous and previous.state in ACTIVE:
                     raise DomainError("VKS_STATE_CONFLICT", "当前草稿已有批量讲解任务，请查看进度", 409)
-                from .chatgpt_plan import require_api_key_batch
-
                 require_api_key_batch(service, request, a, pid, "批量讲解")
                 model_id = current_model(s, pid)
                 history = None
@@ -370,6 +369,7 @@ def run_explanation_batch(service, jid):
         form = ExplanationInput(
             analysis_set_id=aid,
             package_id=item["package_id"],
+            refresh=True,  # Durable reuse was just checked for this exact item.
             target=target,
             context={"scope": "module" if target["selector"] == "body" else "control", "page_title": target["label"]},
         )
@@ -387,8 +387,6 @@ def run_explanation_batch(service, jid):
 
         try:
             with ASSOCIATION_PRESSURE.request():
-                with reading.db() as s:
-                    validate(s)
                 answer = engine.run(actor, pid, form, validate_scope=validate)
         except DomainError as exc:
             if exc.details.get("upstream_status") == 429:
@@ -409,17 +407,29 @@ def run_explanation_batch(service, jid):
             "section_ids": citations,
         }
 
+    def locked_job(s):
+        s.scalar(select(Project.id).where(Project.id == pid).with_for_update())
+        s.scalar(select(Job.id).where(Job.id == jid).with_for_update())
+        return fence(s)
+
+    def record(job, updates):
+        outcomes.update(updates)
+        job.result_json = result()
+        job.progress = min(99, int(len(outcomes) * 100 / len(payload["items"])))
+        job.stage = "EXPLAIN"
+        job.updated_at = now()
+
     def persist(item, status, data):
         with service.db() as s:
-            s.scalar(select(Project).where(Project.id == pid).with_for_update())
-            s.scalar(select(Job).where(Job.id == jid).with_for_update())
-            actor, job = fence(s)
+            actor, job = locked_job(s)
             if data:
                 caps = readable_capabilities(service, s, actor, pid)
                 if saved_explanations(service, s, pid, [item], caps):
                     status = "reused"
                 else:
-                    rows = [s.get(Revision, rid) for rid in [item["point_revision_id"], *item["section_ids"]]]
+                    ids = [item["point_revision_id"], *item["section_ids"]]
+                    by_id = {row.id: row for row in reading.revision_rows(s, ids)}
+                    rows = [by_id.get(rid) for rid in ids]
                     if not all(service._visible_revision(s, actor, pid, row) for row in rows):
                         raise DomainError("VKS_VERSION_CONFLICT", "讲解依据的读取权限已变化", 412)
                     pack = s.get(Artifact, item["package_id"])
@@ -448,16 +458,27 @@ def run_explanation_batch(service, jid):
                             ],
                         },
                     )
-            outcomes[item["id"]] = status
-            job.result_json = result()
-            job.progress = min(99, int(len(outcomes) * 100 / len(payload["items"])))
-            job.stage = "EXPLAIN"
-            job.updated_at = now()
+            record(job, {item["id"]: status})
 
     def result():
         return {"items": dict(outcomes), "processed": len(outcomes), "total": len(payload["items"])}
 
-    remaining = iter(item for item in payload["items"].values() if item["id"] not in outcomes)
+    def outstanding():
+        pending = (item for item in payload["items"].values() if item["id"] not in outcomes)
+        for group in chunks(pending, 32):
+            if len(group) == 1:
+                yield group[0]
+                continue
+            # A rerun commonly finds dozens of durable lectures. Verify their
+            # artifacts and checkpoint the hits in the same bounded transaction.
+            with service.db() as s:
+                actor, job = locked_job(s)
+                existing = saved_explanations(service, s, pid, group, readable_capabilities(service, s, actor, pid))
+                if existing:
+                    record(job, dict.fromkeys(existing, "reused"))
+            yield from (item for item in group if item["id"] not in existing)
+
+    remaining = outstanding()
     capacity = host_request_ceiling()
     with ThreadPoolExecutor(max_workers=capacity, thread_name_prefix="vks-explanation") as pool:
         pending = {pool.submit(generate, item): item for _, item in zip(range(capacity), remaining)}

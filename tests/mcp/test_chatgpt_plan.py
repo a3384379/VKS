@@ -187,6 +187,15 @@ def test_unexpected_chatgpt_response_reports_type_without_body(tmp_path, monkeyp
         assert failure.value.code == "VKS_CHATGPT_NETWORK" and "private-body" not in str(failure.value)
 
 
+def test_missing_refresh_credential_marks_plan_disconnected(tmp_path):
+    with httpx.Client(transport=httpx.MockTransport(lambda _: pytest.fail("Missing credentials must stay local"))) as http:
+        plan = PlanSession(tmp_path, credentials=SecretStore, client=http)
+        plan.setting(plan.profile_key, {"id": "test", "client_id": "test-client", "connected": True})
+        with pytest.raises(PlanError, match="未找到 ChatGPT 授权"):
+            plan.generate("test", {"model": "test", "input": []})
+        assert not plan.status()["connected"]
+
+
 @pytest.mark.parametrize("finished", [True, False])
 def test_chatgpt_without_content_type_requires_completion(tmp_path, monkeypatch, finished):
     frames = [("response.output_text.delta", {"delta": "synthetic"})]
@@ -211,6 +220,61 @@ def test_chatgpt_without_content_type_requires_completion(tmp_path, monkeypatch,
         else:
             with pytest.raises(PlanError, match="回复未完成"):
                 plan.generate("test", request)
+
+
+def test_chatgpt_plan_preserves_structured_output_and_stream_usage(tmp_path, monkeypatch):
+    output = '{"title":"关联图谱"}'
+    output_format = {"type": "json_schema", "name": "graph", "strict": True, "schema": {
+        "type": "object", "properties": {"title": {"type": "string"}},
+        "required": ["title"], "additionalProperties": False,
+    }}
+    event = {"type": "response.completed", "response": completed(output)}
+    sse = ("data: " + json.dumps(event, ensure_ascii=False) + "\r\n\r\n").encode()
+    first_utf8 = sse.index("关".encode())
+
+    class ResponseStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield sse[:first_utf8 + 1]
+            yield sse[first_utf8 + 1:-1]
+            yield sse[-1:]
+
+    def provider(request):
+        assert json.loads(request.content) == {
+            "model": "test", "text": {"format": output_format},
+            "input": [{"role": "developer", "content": "Use only supplied evidence."},
+                      {"role": "user", "content": "Synthetic evidence."}],
+            "store": False, "stream": True,
+        }
+        return httpx.Response(200, stream=ResponseStream())
+
+    with httpx.Client(transport=httpx.MockTransport(provider)) as http:
+        plan = PlanSession(tmp_path, client=http)
+        monkeypatch.setattr(plan, "bearer", lambda _: "test-token")
+        monkeypatch.setattr(plan, "profile", lambda: {"id": "test"})
+        response = plan.generate("test", {
+            "model": "test", "input": [{"role": "system", "content": "Use only supplied evidence."},
+                                       {"role": "user", "content": "Synthetic evidence."}],
+            "text": {"format": output_format}, "max_output_tokens": 1000, "tools": [{"type": "web_search"}],
+        })
+        assert response == completed(output)
+
+
+def test_chatgpt_plan_bounds_unterminated_event_by_bytes(tmp_path, monkeypatch):
+    class ResponseStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"data: " + "图谱".encode()
+            yield "图谱".encode()
+            pytest.fail("The incomplete event already exceeded the byte budget")
+
+    def provider(_):
+        return httpx.Response(200, stream=ResponseStream())
+
+    with httpx.Client(transport=httpx.MockTransport(provider)) as http:
+        plan = PlanSession(tmp_path, client=http)
+        monkeypatch.setattr(plan, "bearer", lambda _: "test-token")
+        monkeypatch.setattr(chatgpt_plan, "MAX_RESPONSE", 16)
+        with pytest.raises(PlanError, match="超出读取上限"):
+            plan.generate("test", {"model": "test", "input": []})
 
 
 def library_fixture(path, *, eligible):
@@ -346,3 +410,38 @@ async def test_library_analysis_mcp_uses_app_visibility_and_fixed_file(tmp_path)
         plan.change_file = True
         swapped = await client.call_tool(ANALYZE, {**args, "allow_external": True})
         assert swapped.isError and swapped.structuredContent["error"]["code"] == "VKS_LIBRARY_CHANGED"
+
+
+@pytest.mark.asyncio
+async def test_codex_reads_the_selected_export_without_a_subscription(tmp_path):
+    from mcp.shared.memory import create_connected_server_and_client_session
+    from vks_connect import library_mcp as mcp
+
+    source = tmp_path / "eligible.html"
+    old = tmp_path / "legacy.html"
+    library_fixture(source, eligible=True)
+    library_fixture(old, eligible=False)
+    store = LibraryStore(tmp_path / "library.json")
+    library = store.select(source)
+    async with create_connected_server_and_client_session(mcp.create_library_server(store, "test")) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        model_tools = {name for name, tool in tools.items() if "model" in tool.meta["ui"]["visibility"]}
+        assert model_tools == {mcp.CONTEXT, mcp.SEARCH, mcp.SECTION, mcp.BINDINGS, mcp.REFERENCES, mcp.CHECK_REFERENCES}
+        assert all(tools[name].annotations.readOnlyHint for name in model_tools)
+        context = (await client.call_tool(mcp.CONTEXT, {})).structuredContent["data"]
+        assert context["section_count"] == 2 and context["can_analyze"]
+        assert context["binding_count"] == 1
+        scope = {"library_ref": library.ref}
+        results = await client.call_tool(mcp.SEARCH, {**scope, "query": "收费标准"})
+        assert {row["section_id"] for row in results.structuredContent["data"]} == {"formula", "other"}
+        page = await client.call_tool(mcp.SECTION, {**scope, "section_id": "formula"})
+        assert page.structuredContent["data"]["file_url"] == source.as_uri() + "#section=formula"
+        assert page.structuredContent["data"]["binding_count"] == 1
+
+        legacy = {"library_ref": store.select(old).ref}
+        swapped = await client.call_tool(mcp.SEARCH, {**scope, "query": "收费标准"})
+        assert swapped.isError and swapped.structuredContent["error"]["code"] == "VKS_LIBRARY_CHANGED"
+        legacy_context = (await client.call_tool(mcp.CONTEXT, {})).structuredContent["data"]
+        assert not legacy_context["can_analyze"]
+        local = await client.call_tool(mcp.SEARCH, {**legacy, "query": "收费标准"})
+        assert {row["section_id"] for row in local.structuredContent["data"]} == {"formula", "other"}

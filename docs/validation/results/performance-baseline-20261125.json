@@ -1,0 +1,781 @@
+{
+  "date": "2026-11-25",
+  "commit": "9971cfcd0e39d568651d256fa2c43add93852b64",
+  "environment": {
+    "cpu": "Apple M4",
+    "logical_cpus": 10,
+    "memory_gib": 16,
+    "os": "macOS 26.6.2 arm64",
+    "python": "3.12.13",
+    "sqlite": "3.53.1",
+    "node": "22.22.0",
+    "transport": "loopback",
+    "data": "new synthetic temporary stores",
+    "external_model_calls": 0
+  },
+  "read_http": {
+    "at34-v1": {
+      "api_profile": "legacy v1 context/50-node map + shared search",
+      "dataset": {
+        "relations": 50000,
+        "actions": 1000,
+        "documents": 200
+      },
+      "concurrency": 20,
+      "requested_seconds": 60.0,
+      "elapsed_seconds": 82.536,
+      "operations": {
+        "action": {
+          "requests": 40,
+          "p50_ms": 30002.537,
+          "p95_ms": 30006.811,
+          "p99_ms": 30006.998,
+          "errors": {
+            "ReadTimeout:timed out": 40
+          }
+        },
+        "graph": {
+          "requests": 20,
+          "p50_ms": 2485.5,
+          "p95_ms": 6239.37,
+          "p99_ms": 6239.37,
+          "errors": {}
+        },
+        "search": {
+          "requests": 20,
+          "p50_ms": 4888.983,
+          "p95_ms": 9890.951,
+          "p99_ms": 9890.951,
+          "errors": {}
+        }
+      },
+      "phases": {
+        "first_wave": {
+          "requests": 20,
+          "p50_ms": 30004.256,
+          "p95_ms": 30006.998,
+          "p99_ms": 30006.998,
+          "errors": {
+            "ReadTimeout:timed out": 20
+          }
+        },
+        "warm": {
+          "requests": 60,
+          "p50_ms": 6240.601,
+          "p95_ms": 30002.394,
+          "p99_ms": 30002.448,
+          "errors": {
+            "ReadTimeout:timed out": 20
+          }
+        }
+      },
+      "resources": [
+        {
+          "seconds": 0.008,
+          "rss_kib": 132416,
+          "cpu_percent": 72.5
+        },
+        {
+          "seconds": 10.019,
+          "rss_kib": 914240,
+          "cpu_percent": 226.4
+        },
+        {
+          "seconds": 20.032,
+          "rss_kib": 1000208,
+          "cpu_percent": 220.7
+        },
+        {
+          "seconds": 30.045,
+          "rss_kib": 775744,
+          "cpu_percent": 201.9
+        },
+        {
+          "seconds": 40.053,
+          "rss_kib": 1280864,
+          "cpu_percent": 210.3
+        },
+        {
+          "seconds": 50.066,
+          "rss_kib": 1213632,
+          "cpu_percent": 220.4
+        },
+        {
+          "seconds": 60.075,
+          "rss_kib": 1169584,
+          "cpu_percent": 223.8
+        },
+        {
+          "seconds": 70.089,
+          "rss_kib": 1867456,
+          "cpu_percent": 217.8
+        }
+      ],
+      "source_changed_during_run": false,
+      "total_requests": 80,
+      "client_errors": 40
+    },
+    "at34-v2": {
+      "api_profile": "v2 explanation/100-node map + shared search",
+      "dataset": {
+        "relations": 50000,
+        "actions": 1000,
+        "documents": 200
+      },
+      "concurrency": 20,
+      "requested_seconds": 60.0,
+      "elapsed_seconds": 93.371,
+      "operations": {
+        "action": {
+          "requests": 30,
+          "p50_ms": 30002.551,
+          "p95_ms": 30003.949,
+          "p99_ms": 30005.79,
+          "errors": {
+            "ReadTimeout:timed out": 30
+          }
+        },
+        "graph": {
+          "requests": 20,
+          "p50_ms": 18697.283,
+          "p95_ms": 30002.693,
+          "p99_ms": 30002.693,
+          "errors": {
+            "ReadTimeout:timed out": 2
+          }
+        },
+        "search": {
+          "requests": 20,
+          "p50_ms": 4526.754,
+          "p95_ms": 9960.862,
+          "p99_ms": 9960.862,
+          "errors": {}
+        }
+      },
+      "phases": {
+        "first_wave": {
+          "requests": 20,
+          "p50_ms": 30003.035,
+          "p95_ms": 30005.79,
+          "p99_ms": 30005.79,
+          "errors": {
+            "ReadTimeout:timed out": 20
+          }
+        },
+        "warm": {
+          "requests": 50,
+          "p50_ms": 18544.515,
+          "p95_ms": 30002.427,
+          "p99_ms": 30003.066,
+          "errors": {
+            "ReadTimeout:timed out": 12
+          }
+        }
+      },
+      "resources": [
+        {
+          "seconds": 0.005,
+          "rss_kib": 131952,
+          "cpu_percent": 76.8
+        },
+        {
+          "seconds": 10.018,
+          "rss_kib": 891824,
+          "cpu_percent": 176.4
+        },
+        {
+          "seconds": 20.031,
+          "rss_kib": 1017024,
+          "cpu_percent": 211.5
+        },
+        {
+          "seconds": 30.041,
+          "rss_kib": 1158528,
+          "cpu_percent": 197.2
+        },
+        {
+          "seconds": 40.052,
+          "rss_kib": 1274432,
+          "cpu_percent": 201.2
+        },
+        {
+          "seconds": 50.065,
+          "rss_kib": 1405328,
+          "cpu_percent": 200.0
+        },
+        {
+          "seconds": 60.079,
+          "rss_kib": 1502384,
+          "cpu_percent": 204.0
+        },
+        {
+          "seconds": 70.092,
+          "rss_kib": 1731840,
+          "cpu_percent": 167.2
+        },
+        {
+          "seconds": 80.104,
+          "rss_kib": 1245632,
+          "cpu_percent": 195.6
+        }
+      ],
+      "source_changed_during_run": false,
+      "total_requests": 70,
+      "client_errors": 32
+    }
+  },
+  "reading_profile": [
+    {
+      "name": "v1_action_full",
+      "service_ms": 4287.7,
+      "sql_total": 49013,
+      "relation_primary_key_selects": 49000,
+      "returned": {
+        "relations": 49,
+        "entities": 50
+      }
+    },
+    {
+      "name": "v2_action_full",
+      "service_ms": 4265.47,
+      "sql_total": 49017,
+      "relation_primary_key_selects": 49000,
+      "returned": {
+        "relations": 49,
+        "entities": 50,
+        "paths": 49
+      }
+    },
+    {
+      "name": "v1_graph_full",
+      "service_ms": 12.34,
+      "sql_total": 61,
+      "relation_primary_key_selects": 49,
+      "returned": {
+        "nodes": 50,
+        "edges": 49
+      }
+    },
+    {
+      "name": "v1_search_legacy_full",
+      "service_ms": 55.46,
+      "sql_total": 512,
+      "relation_primary_key_selects": 500,
+      "returned": {
+        "hits": 10
+      }
+    },
+    {
+      "name": "v1_action_readonly",
+      "service_ms": 4227.66,
+      "sql_total": 49017,
+      "relation_primary_key_selects": 49000,
+      "returned": {
+        "relations": 49,
+        "entities": 50
+      }
+    }
+  ],
+  "read_batch_experiment": [
+    {
+      "role": "full",
+      "variant": "baseline",
+      "sql_total": 49013,
+      "relation_primary_key_selects": 49000,
+      "service_ms": 4177.9,
+      "canonical_dto_sha256": "58003c2d92b108d5f6a83f940cb96b4174404692885f2751f860f22b4e8c94df",
+      "relations": 49
+    },
+    {
+      "role": "full",
+      "variant": "prefetch",
+      "sql_total": 112,
+      "relation_primary_key_selects": 0,
+      "service_ms": 1924.33,
+      "canonical_dto_sha256": "58003c2d92b108d5f6a83f940cb96b4174404692885f2751f860f22b4e8c94df",
+      "relations": 49
+    },
+    {
+      "role": "reader",
+      "variant": "baseline",
+      "sql_total": 49017,
+      "relation_primary_key_selects": 49000,
+      "service_ms": 3914.69,
+      "canonical_dto_sha256": "58003c2d92b108d5f6a83f940cb96b4174404692885f2751f860f22b4e8c94df",
+      "relations": 49
+    },
+    {
+      "role": "reader",
+      "variant": "prefetch",
+      "sql_total": 116,
+      "relation_primary_key_selects": 0,
+      "service_ms": 1930.46,
+      "canonical_dto_sha256": "58003c2d92b108d5f6a83f940cb96b4174404692885f2751f860f22b4e8c94df",
+      "relations": 49
+    }
+  ],
+  "studio_http": {
+    "documents": 32,
+    "sections": 800,
+    "utf8_markdown_bytes": 648736,
+    "profiles": {
+      "reader_catalog": {
+        "first_ms": 202.722,
+        "warm_ms": [
+          148.243,
+          149.881,
+          180.572,
+          143.027,
+          141.927,
+          142.275,
+          174.408,
+          139.895,
+          138.578,
+          142.268
+        ],
+        "responses": {
+          "200": 11
+        },
+        "body_bytes": 16357,
+        "hits": null,
+        "warm_p50_ms": 142.651
+      },
+      "reader_bindings": {
+        "first_ms": 3.953,
+        "warm_ms": [
+          3.226,
+          2.794,
+          2.787,
+          2.755,
+          2.598,
+          2.663,
+          2.778,
+          3.03,
+          2.871,
+          3.102
+        ],
+        "responses": {
+          "200": 11
+        },
+        "body_bytes": 72,
+        "hits": null,
+        "warm_p50_ms": 2.79
+      },
+      "reader_document": {
+        "first_ms": 4.231,
+        "warm_ms": [
+          3.328,
+          3.064,
+          3.08,
+          3.026,
+          2.995,
+          2.836,
+          3.39,
+          3.022,
+          3.397,
+          3.382
+        ],
+        "responses": {
+          "200": 11
+        },
+        "body_bytes": 45415,
+        "hits": null,
+        "warm_p50_ms": 3.072
+      },
+      "reader_keyword": {
+        "first_ms": 116.264,
+        "warm_ms": [
+          57.349,
+          94.825,
+          57.427,
+          59.021,
+          94.108,
+          57.779,
+          56.908,
+          57.47,
+          101.429,
+          58.883
+        ],
+        "responses": {
+          "200": 11
+        },
+        "body_bytes": 14840,
+        "hits": 8,
+        "warm_p50_ms": 58.331
+      },
+      "full_catalog": {
+        "first_ms": 69.421,
+        "warm_ms": [
+          32.981,
+          32.274,
+          32.462,
+          68.467,
+          31.786,
+          32.1,
+          32.297,
+          69.821,
+          34.884,
+          34.513
+        ],
+        "responses": {
+          "200": 11
+        },
+        "body_bytes": 16357,
+        "hits": null,
+        "warm_p50_ms": 32.722
+      },
+      "full_bindings": {
+        "first_ms": 3.745,
+        "warm_ms": [
+          3.56,
+          3.579,
+          3.658,
+          3.108,
+          2.813,
+          2.842,
+          2.897,
+          2.754,
+          2.792,
+          3.214
+        ],
+        "responses": {
+          "200": 11
+        },
+        "body_bytes": 72,
+        "hits": null,
+        "warm_p50_ms": 3.002
+      },
+      "full_document": {
+        "first_ms": 3.136,
+        "warm_ms": [
+          3.979,
+          3.917,
+          3.675,
+          3.19,
+          3.478,
+          2.992,
+          3.379,
+          3.594,
+          3.275,
+          3.749
+        ],
+        "responses": {
+          "200": 11
+        },
+        "body_bytes": 45415,
+        "hits": null,
+        "warm_p50_ms": 3.536
+      },
+      "full_keyword": {
+        "first_ms": 41.313,
+        "warm_ms": [
+          76.299,
+          41.111,
+          40.645,
+          41.528,
+          74.899,
+          40.877,
+          42.428,
+          43.88,
+          79.497,
+          44.479
+        ],
+        "responses": {
+          "200": 11
+        },
+        "body_bytes": 14840,
+        "hits": 8,
+        "warm_p50_ms": 43.154
+      }
+    }
+  },
+  "studio_browser": {
+    "build": "Vite production output, static loopback HTTP without content encoding",
+    "login_assets": [
+      {
+        "path": "/assets/main-C28_NX2U.js",
+        "decoded_bytes": 1013994,
+        "gzip6_bytes": 318429
+      },
+      {
+        "path": "/assets/diagram-policy-CbMIpwpp.js",
+        "decoded_bytes": 2641,
+        "gzip6_bytes": 1498
+      },
+      {
+        "path": "/assets/_commonjsHelpers-Cpj98o6Y.js",
+        "decoded_bytes": 236,
+        "gzip6_bytes": 179
+      },
+      {
+        "path": "/assets/katex-C-g2SbSj.js",
+        "decoded_bytes": 262055,
+        "gzip6_bytes": 77655
+      },
+      {
+        "path": "/assets/main-C66l9CgC.css",
+        "decoded_bytes": 142627,
+        "gzip6_bytes": 31615
+      }
+    ],
+    "total_decoded_bytes": 1421553,
+    "total_gzip6_file_bytes": 429376,
+    "login_visible": true,
+    "saved_document_navigation": {
+      "hasDocument": true,
+      "api": [
+        {
+          "path": "/api/v1/auth/session",
+          "bytes": 149,
+          "status": 200
+        },
+        {
+          "path": "/api/v1/auth/login",
+          "bytes": 978,
+          "status": 200
+        },
+        {
+          "path": "/api/v1/projects",
+          "bytes": 305,
+          "status": 200
+        },
+        {
+          "path": "/api/v3/projects/{id}/interactive/catalog",
+          "bytes": 16357,
+          "status": 200
+        },
+        {
+          "path": "/api/v3/projects/{id}/interactive/bindings",
+          "bytes": 72,
+          "status": 200
+        },
+        {
+          "path": "/api/v3/projects/{id}/interactive/documents/{id}",
+          "bytes": 45415,
+          "status": 200
+        }
+      ],
+      "errors": 0
+    }
+  },
+  "sites_gateway": {
+    "fixture": "12 MiB repeated byte 0x61, synthetic HTTP upstream and repository Mac gateway over loopback",
+    "samples": [
+      {
+        "response": 200,
+        "downstream_body_bytes": 54929,
+        "upstream_body_bytes": 12582912,
+        "upstream_received_condition": false,
+        "loopback_ms": 40.07
+      },
+      {
+        "response": 304,
+        "downstream_body_bytes": 0,
+        "upstream_body_bytes": 12582912,
+        "upstream_received_condition": false,
+        "loopback_ms": 17.19
+      },
+      {
+        "response": 304,
+        "downstream_body_bytes": 0,
+        "upstream_body_bytes": 12582912,
+        "upstream_received_condition": false,
+        "loopback_ms": 16.67
+      },
+      {
+        "response": 304,
+        "downstream_body_bytes": 0,
+        "upstream_body_bytes": 12582912,
+        "upstream_received_condition": false,
+        "loopback_ms": 13.32
+      }
+    ]
+  },
+  "import_job": {
+    "source_files": 5000,
+    "source_bytes": 104857600,
+    "sha256": "9ecc837e1a368ea6d4b8f3e3262469c442d02065eb0c643a762f49d34f02eb30",
+    "transport_bytes": 61959867,
+    "phases_seconds": {
+      "generate": 0.09510170895373449,
+      "package": 1.6723966249846853,
+      "zip_validate_and_read": 0.28769941604696214,
+      "parse_bundle_including_zip_schema_and_static": 1.467880625044927
+    },
+    "static_metrics": {
+      "java_files": 5000,
+      "xml_files": 0,
+      "parsed_files": 5000,
+      "methods": 5000,
+      "calls": 0,
+      "resolved_calls": 0,
+      "unresolved_calls": 0,
+      "syntax_parsed_files": 5000,
+      "syntax_reused_files": 0,
+      "entity_count": 10000,
+      "relation_count": 5000,
+      "unsupported_or_unresolved": 0,
+      "parser_version": "vks-java-spring-mybatis-1",
+      "dependency_recomputed_files": 5000
+    },
+    "cancel": {
+      "cancelled": true,
+      "java_files_started": 174,
+      "checks": 7,
+      "seconds_from_start": 0.6818253750097938,
+      "files_after_threshold": 164,
+      "poll_interval_seconds": 0.1,
+      "seconds_after_request": 0.11966733395820484
+    },
+    "external_model_calls": 0,
+    "source_changed_during_run": false,
+    "full_job": {
+      "transport": "HTTP loopback upload + 20 concurrent submissions",
+      "state": "succeeded",
+      "execution_seconds": 88.55257487500785,
+      "upload_seconds": 0.21643195796059445,
+      "submission": {
+        "concurrency": 20,
+        "requests": 20,
+        "p50_seconds": 0.34703,
+        "p95_seconds": 0.659209,
+        "p99_seconds": 0.659209
+      },
+      "issue_count": 0
+    },
+    "incremental": {
+      "changed_files": 50,
+      "total_files": 5000,
+      "execution_seconds": 25.880936292000115,
+      "state": "succeeded",
+      "metrics": {
+        "syntax_parsed_files": 50,
+        "syntax_reused_files": 4950,
+        "dependency_indexed_files": 5000,
+        "dependency_recomputed_files": 50,
+        "dependency_reused_files": 4950,
+        "dependency_cache_fallbacks": 0
+      }
+    }
+  },
+  "offline_library": {
+    "fixture": "25 short Chinese sections/document, one deterministic synthetic float32 vector per section, precomputed query vector; no embedding inference or MCP transport",
+    "samples": [
+      {
+        "documents": 40,
+        "sections": 1000,
+        "chunks": 1000,
+        "dimensions": 512,
+        "envelope_bytes": 2812414,
+        "first_load_ms": 36.39,
+        "modes": {
+          "keyword": {
+            "first_ms": 0.802,
+            "warm_ms": [
+              0.615,
+              0.576,
+              0.569,
+              0.546,
+              0.64,
+              0.557,
+              0.568,
+              0.594,
+              0.55,
+              0.564
+            ]
+          },
+          "hybrid": {
+            "first_ms": 3.969,
+            "warm_ms": [
+              3.372,
+              3.481,
+              3.451,
+              3.31,
+              3.395,
+              3.309,
+              3.283,
+              3.42,
+              3.255,
+              3.455
+            ]
+          }
+        }
+      },
+      {
+        "documents": 200,
+        "sections": 5000,
+        "chunks": 5000,
+        "dimensions": 512,
+        "envelope_bytes": 14049422,
+        "first_load_ms": 187.82,
+        "modes": {
+          "keyword": {
+            "first_ms": 3.928,
+            "warm_ms": [
+              2.722,
+              2.441,
+              2.429,
+              2.631,
+              2.986,
+              2.422,
+              2.606,
+              2.998,
+              2.493,
+              14.207
+            ]
+          },
+          "hybrid": {
+            "first_ms": 17.721,
+            "warm_ms": [
+              17.52,
+              16.761,
+              16.935,
+              16.777,
+              17.384,
+              16.603,
+              16.993,
+              17.742,
+              17.502,
+              17.206
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "checks": {
+    "read_correctness_pytest": 9,
+    "sites_worker_node_test": 7,
+    "studio_vite_build": "passed"
+  },
+  "source_sha256": {
+    "services/api/vks_api/reading.py": "72dfd4202ab3dd69c6164d3ec9cb916edbf9aed0a5a67f0ba957cbb5e375b18d",
+    "services/api/vks_api/service.py": "b991be1599bdb44d8dfe74d645712f3c617ff30d2213199e1775859551dbedac",
+    "services/api/vks_api/identity.py": "799d23f2d507a25cd0e097c1619fd1855ee07b772fad61733b0cf21b30eec2cf",
+    "services/api/vks_api/workbench_v2.py": "1141485dd57c3d9faba8b1418e97beac118d6dba57b22893eb97076b242d3da9",
+    "services/api/vks_api/journeys.py": "4f6d482cfa986add26d963aee19129b8791aa9de1c3d2c0bad0542ee33500c1f",
+    "scripts/benchmark_reads.py": "457759543bfcd84721c22a1202da183a331786c45f1b874e5db494b93986b9bb",
+    "packages/analyzers/vks_ingest.py": "fb2263fb6d53dbebdd977bfb81bbe79dcfb75b3ce1f4664f90971f8be9a12003",
+    "packages/analyzers/java_spring.py": "4a5ba71fce048cbb02a792f508abf0c8b95bacf1838d6178c71e46a6f7797071",
+    "packages/analyzers/incremental.py": "7d6987a16b1ceeac5265503d622384860f7720bbd212b1a917a874413b912585",
+    "packages/analyzers/syntax_cache.py": "2682905b0c568301c087d47e2df2a3db1d657e9f37378509c660373b80bbecb1",
+    "packages/analyzers/async_topology.py": "7dd44ecca16d5f42ff796f4d772ca962333177bb830e9c3414aa78bd01f96a48",
+    "packages/analyzers/cancellation.py": "560c481c276a278b8097173bedd1ea059e03bddc8cd8d41c85dd004b612323e4",
+    "packages/analyzers/document_links.py": "969e1f7ca3e04c018fb7ed7a5e13809001b1345691c7c21d9b24310deaeeb986",
+    "services/api/vks_api/knowledge.py": "020d56822ce56bfb516b53c889d08cdcd9ba9b689e9dc7465f138008d497f1af",
+    "services/api/vks_api/jobs.py": "bae62c7eddbad8dacca7c97f32096f1b1414a51e3f965ff1b3e3a311cb65c983",
+    "services/api/vks_api/source_cache.py": "d5d0695797efb314fca45f02ee0d97391541e0d60ed27f96818e0e31fc9424dc",
+    "scripts/benchmark_analysis.py": "58421e84380fa5977ca30ae624e3554fde969f6f5cb39f80d8c5f4347411ab16",
+    "services/api/vks_api/interactive.py": "552a9c4c29ea3089da3566caf8753eedb2a7ec263c714deda4d7bfaa19c1377d",
+    "services/api/vks_api/knowledge_search.py": "08a9393a0cfe4965e6d07cc326ec7a56af7561138e5617cf85ed3532ed433c89",
+    "services/api/vks_api/document_navigation.py": "f46234515482b3fd232022489ec2315405a4dac941eea5d1dc41d3eeca761ad8",
+    "services/api/vks_api/documents.py": "f8462ac5871a6abdde4be996175768ac9e9509582fee86a39f1cbc66819a2cbf",
+    "services/api/vks_api/models.py": "43328cff4af8da923365500dc5113babfc5c222e1f098d3074643872fe935a37",
+    "apps/studio/src/main.tsx": "6d814762eac4992e07f7e2ef70443797910ff38e45fb69053044367cea19dcb2",
+    "apps/studio/src/runtime.tsx": "c62e0f9921925aad60ae2a53626dbc6c53a27e7b7f106e0c12caf19f74d27ff3",
+    "deploy/sites/mac-gateway.mjs": "e26a49e1cd68fcc8e5cf8e279deb8e66b9b36c818064b5e045594693ffac07e9",
+    "deploy/sites/worker.mjs": "5f81480b91b26a58a3a285c0c163c42a7794c8494c29603d1de4eccd83d63542",
+    "packages/vks-connect/src/vks_connect/library.py": "8ffd7887f5b4ef4e8a60e7f7ce8b0b66ea8a1f9a18e7c0c68f1cc1091ff836a4",
+    "packages/vks-connect/src/vks_connect/library_vectors.py": "f06b8bbc08b858a6b743f3b5c17e924eb5118e123efc530598b06b70914775bd"
+  }
+}

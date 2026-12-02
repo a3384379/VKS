@@ -8,7 +8,8 @@ from sqlalchemy import select
 from .business_graph_contracts import GraphEvidence
 from .business_graph_generation import load_active_graph_revisions, load_generated_graph
 from .business_graphs import BusinessGraphService, can_read_impact_target, load_impact_sidecar, load_saved_graph
-from .models import Revision
+from .models import Entity, Revision
+from .prototype_menu import menu_position_lookup
 from .service import DomainError
 
 
@@ -43,9 +44,8 @@ def project_business_graphs(
 
     packages = {item["id"] for item in prototypes}
     by_binding = {item["id"]: item for item in bindings}
-    document_sections = {
-        (doc["id"], section["id"]) for doc in documents for section in doc["sections"]
-    }
+    sections_by_document = {doc["id"]: {section["id"] for section in doc["sections"]} for doc in documents}
+    document_sections = {(did, sid) for did, sections in sections_by_document.items() for sid in sections}
     registry_by_key = {row.graph_key: row for row in registry}
     graph_keys = dict.fromkeys((*registry_by_key, *sorted(exact_keys))) if include_linked_graphs else sorted(exact_keys)
 
@@ -89,26 +89,80 @@ def project_business_graphs(
         return by_ref, by_slot
 
     @cache
-    def evidence_record(rid, did, sid, digest):
-        if (did, sid) not in document_sections:
+    def source_revision_ids(rid):
+        return set(source_scope(rid)[1].values())
+
+    @cache
+    def equivalent_export_document(rid, did):
+        if rid == release.id:
             return None
-        doc, section = s.get(Revision, did), s.get(Revision, sid)
+        source = s.get(Revision, did)
+        if not source or not source.artifact_id or source.metadata_json.get("status") == "removed":
+            return None
+        target_id = choices.get(source.entity_id)
+        sections = sections_by_document.get(target_id)
+        if target_id == did or not sections:
+            return None
+        target = s.get(Revision, target_id)
         _, selected = source_scope(rid)
         if (
-            doc and section and section.content_sha256 == digest
-            and selected.get(doc.entity_id) == did and selected.get(section.entity_id) == sid
-            and not any(row.metadata_json.get("status") == "removed" for row in (doc, section))
+            not target or target.entity_id != source.entity_id or target.artifact_id != source.artifact_id
+            or target.content != source.content or target.metadata_json.get("status") == "removed"
+            or selected.get(source.entity_id) != did or not service._visible_revision(s, actor, pid, source)
         ):
-            return doc.name, section.name
+            return None
+        entity = s.get(Entity, source.entity_id)
+        if entity is None or entity.type != "document":
+            return None
+        # The saved graph keeps its original evidence. Only a checked, unchanged
+        # document and the same exact chapter can point into this export.
+        try:
+            shared_sections = graphs.links.documents.section_members(s, entity, source, sections)
+        except DomainError as error:
+            if error.code != "VKS_DOCUMENT_SECTIONS_UNRESOLVED":
+                raise
+            return None
+        return target, shared_sections & source_revision_ids(rid)
+
+    def equivalent_sections(rid, did):
+        match = equivalent_export_document(rid, did)
+        return match[1] if match else ()
+
+    @cache
+    def evidence_record(rid, did, sid, digest):
+        if (did, sid) in document_sections:
+            doc, section = s.get(Revision, did), s.get(Revision, sid)
+            _, selected = source_scope(rid)
+            if (
+                doc and section and section.content_sha256 == digest
+                and selected.get(doc.entity_id) == did and selected.get(section.entity_id) == sid
+                and not any(row.metadata_json.get("status") == "removed" for row in (doc, section))
+            ):
+                return did, doc.name, section.name
+            return None
+
+        equivalent = equivalent_export_document(rid, did)
+        if equivalent is None or sid not in equivalent[1]:
+            return None
+        doc, _ = equivalent
+        section = s.get(Revision, sid)
+        _, selected = source_scope(rid)
+        if (
+            section and section.content_sha256 == digest
+            and selected.get(section.entity_id) == sid and choices.get(section.entity_id) == sid
+            and section.metadata_json.get("status") != "removed" and service._visible_revision(s, actor, pid, section)
+        ):
+            return doc.id, doc.name, section.name
         return None
 
     def evidence(rid, refs):
         visible = {}
         for ref in refs:
             if found := evidence_record(rid, str(ref.document_revision_id), str(ref.section_revision_id), ref.content_sha256):
+                document_id, document_label, label = found
                 visible[ref.key] = GraphEvidence(
-                    key=ref.key, label=found[1], document_label=found[0], claim=ref.claim,
-                    document_revision_id=ref.document_revision_id, section_revision_id=ref.section_revision_id,
+                    key=ref.key, label=label, document_label=document_label, claim=ref.claim,
+                    document_revision_id=document_id, section_revision_id=ref.section_revision_id,
                 )
         return visible
 
@@ -191,9 +245,12 @@ def project_business_graphs(
             gap_targets.append(GraphSupplementTarget(saved, graph.graph_key, graph.menu.page_ref, list(gaps.values())))
 
     if gap_targets:
-        GraphSupplements(graphs).apply_statuses(s, actor, pid, gap_targets, allowed_sections=document_sections)
+        GraphSupplements(graphs).apply_statuses(
+            s, actor, pid, gap_targets, allowed_sections=document_sections, equivalent_sections=equivalent_sections,
+        )
 
     payload = []
+    menu_position = menu_position_lookup(service, s)
     for saved, source_page, graph, scenarios, gaps in rendered:
         rendered_scenes = []
         for scene in scenarios:
@@ -227,5 +284,6 @@ def project_business_graphs(
             else scenarios[0].key,
             "menu": _offline_page(graph.menu.label, source_page),
             "scenarios": rendered_scenes,
+            **menu_position(source_page),
         })
     return payload

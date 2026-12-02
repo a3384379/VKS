@@ -15,7 +15,7 @@
 
 Mac 网关需要 `VKS_SITES_MCP_OWNER_EMAIL` 和 `VKS_SITES_MCP_TOKEN_FILE`。前者匹配 Sites 验证的所有者邮件，后者指向由网关账户持有的 0600 私有文件，内容是 VKS 项目令牌。令牌需要 `knowledge:read` 与 `knowledge:edit`，图谱引用受限来源时还须有相应读取权限。通过 `import_business_graph_supplements` 提交补充正文还需要 `source:import`、`source:read` 和 `trace:read`。Site 工作进程只传递受信身份到 Mac，凭据文件留在 Mac。专用令牌过期或撤销后，编辑会按 VKS 权限拒绝。
 
-独立 MCP 客户端可通过同域的 `POST /vks-mcp` 直连。私有 Sites 接入层校验站点服务访问头 `OAI-Sites-Authorization`，Mac 上的 VKS 再校验项目令牌 `Authorization`。两者均使用 Bearer 格式，从客户端的凭据存储注入。直连调用始终以调用方提供的 VKS 凭据为准。Site 的远程工具只包含项目发现、工作区、文档、保存版和关联图谱接口。
+独立 MCP 客户端可通过同域的 `POST /vks-mcp` 直连。该接口同时校验站点服务访问头 `OAI-Sites-Authorization` 和 VKS 项目令牌 `Authorization`。两者均使用 Bearer 格式，从客户端的凭据存储注入。直连调用始终以调用方提供的 VKS 凭据为准。Site 的远程工具只包含项目发现、工作区、文档、保存版和关联图谱接口。
 
 ```toml
 [mcp_servers.vks_site]
@@ -30,8 +30,12 @@ env_http_headers = { "OAI-Sites-Authorization" = "VKS_SITE_ACCESS_HEADER" }
 
 网关可为本机预览添加 `http://127.0.0.1:5293` 到逗号分隔的来源列表。运行 `node deploy/sites/preview.mjs <Sites 源码目录>/client`，在标准输入提供同一网关凭据。预览使用相同 Worker 逻辑，只监听回环地址。
 
-`node --test deploy/sites/worker.test.mjs deploy/sites/mac-gateway.test.mjs` 检查身份校验、跨来源写保护、远程 Bootstrap 限制及 Cookie 与流式请求转发。
+`node --test deploy/sites/worker.test.mjs deploy/sites/stage.test.mjs` 检查身份校验、跨来源写保护、静态资源缓存和跨版本打包、Cookie 与条件请求转发。`uv run pytest -q tests/interactive/test_prototype_revalidation.py` 使用独立回环 API 和 Mac 网关验证条件响应的正文大小、权限及完整性。
 
 站点默认打开标准文档视图。原型标签通过站点会话读取并校验原始资料，在浏览器中使用独立的不透明来源运行。原型可以操作界面和本地嵌套页面，其网络请求受浏览器策略限制。原型运行所需的文件随 Studio 构建部署。原样手册在本机 Studio 打开。
 
-打包会用本机 Python 生成带版本指纹的文档助手外壳并压缩。浏览文档时站点预热外壳，只有遇到 Mermaid 图表才加载图表引擎。站点在当前已授权的资料范围内预取一个原型，Mac 网关可以压缩传输，浏览器解压后核对原始摘要。支持条件请求的原型可在本浏览器私有缓存中复用。每次重新使用缓存前，Mac 的原型内容接口先校验当前权限与版本。浏览器只保存每个账号最近一次校验通过的原型，退出工作台时清除。
+有导入权限的账号可以在「资料管理」使用「上传新版本」更新交互原型或知识文档，完成「解析并预览」后启用。回源 API 创建上传会话后，Sites Worker 将上传地址转换成同站点的项目上传路径，文件仍由 Mac 上的 VKS 校验和保存。上传遇到临时连接故障时，页面在原上传会话中最多自动重传四次。
+
+打包会用本机 Python 生成带版本指纹的文档助手外壳并压缩。Worker 仅对当期生产构建清单和随 Studio 打包的指纹资源启用私有浏览器缓存。下一次在同一 Sites 源码目录打包时会保留上一版指纹资源，让旧标签页能继续加载；入口 HTML 和 API 每次都经过现有授权流程。
+
+浏览文档时站点预热文档助手外壳，只有遇到 Mermaid 图表才加载图表引擎。已指定草稿的入口同时读取草稿目录，等工作区确认同一选择版本后再展示。文档页拿到当前授权目录即可用低优先级预取当前原型。Mac 网关可以压缩传输，浏览器解压后核对原始摘要。浏览器按账号和原件摘要保存最多两份已验证原型，总计不超过 24 MiB，退出工作台时清除。再次打开时，Mac 的 API 在验证当前权限、准确版本和原件摘要并写入访问审计后返回 304，从 API 到网关及客户端均无需传输正文。应同时更新 Mac 上的 API 和网关以启用条件请求。

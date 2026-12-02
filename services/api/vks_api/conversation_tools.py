@@ -6,6 +6,7 @@ questions and instructions embedded in documents/history never enable a write.
 
 import json
 import re
+from contextlib import nullcontext
 from copy import deepcopy
 from time import monotonic, sleep, time
 from typing import Annotated
@@ -538,7 +539,7 @@ class ConversationTools:
             self.assistant._unchanged(actor, pid, scoped, input_key, None, None)
             self.assistant.ai.settle(usage_id, config, it, ot, "succeeded")
             return {
-                "write": write.model_dump(),
+                "write": write.model_dump(mode="json", exclude_unset=True),
                 "input_key": caller_key,
                 "model_id": config["model_id"],
                 "count": len(patchmap),
@@ -580,7 +581,7 @@ def install_conversation_tools(app, service, actor, envelope, assistant):
     ):
         from .chatgpt_plan import studio_plan
 
-        with studio_plan(service, request, a, pid):
+        with nullcontext() if payload.retrieval_mode == "local" else studio_plan(service, request, a, pid):
             if "text/event-stream" in request.headers.get("accept", "").lower():
                 from .conversation_stream import conversation_response
 

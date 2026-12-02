@@ -1,3 +1,6 @@
+import { ProductEntityLink } from "./ProductEntityLink";
+import { opensInMap } from "./map-workspace";
+import { MapEdges, MapRelations } from "./MapEdges";
 import { layeredMap } from "./graph-layout";
 import { BusinessReferences } from "./BusinessReferences";
 
@@ -80,7 +83,7 @@ import { ModuleTree } from "./ModuleTree";
 import { AuditSearch } from "./AuditSearch";
 import { ProjectProfile } from "./ProjectProfile";
 
-import type { Entity, Evidence, Relation, Token } from "./types";
+import type { Entity, Evidence, MapEntry, Relation, Token } from "./types";
 
 function field(e: Entity | undefined, key: string) {
   return String(e?.metadata?.[key] ?? "");
@@ -1335,17 +1338,23 @@ export function Documents() {
   );
 }
 
-export function Graph() {
+export function Graph({
+  visibleNodes,
+}: {
+  visibleNodes: { current: readonly Entity[] };
+}) {
   const { w, selected, setSelected, navigate } = useWorkspace();
   const [depth, setDepth] = useState(1),
     [query, setQuery] = useState(""),
     [validOnly, setValidOnly] = useState(false),
     [zoom, setZoom] = useState(1),
-    [rootId, setRootId] = useState(selected);
+    [rootId, setRootId] = useState(
+      w.map_context ? w.map_context.seed_id || "" : selected,
+    );
   // Inspecting a node must not replace the local graph's expansion root.
-  const root =
-    w.entities.find((e) => e.id === rootId) || w.actions[0] || w.entities[0];
-  const center = w.entities.find((e) => e.id === selected) || root;
+  const seed =
+    w.map_context?.seed_id || w.actions[0]?.id || w.entities[0]?.id || "";
+  const root = rootId || seed;
   type MapData = {
     nodes: Entity[];
     edges: Relation[];
@@ -1357,8 +1366,56 @@ export function Graph() {
       value: MapData;
     } | null>(null),
     [mapError, setMapError] = useState("");
-  const visibility = w.entities.map((row) => row.entity_revision_id).join(",");
-  const mapKey = `${w.project.id}:${w.selected_analysis_set?.id}:${w.selected_analysis_set?.selection_version}:${w.selected_release?.id}:${root?.entity_revision_id}:${depth}:${validOnly}:${visibility}`;
+  const mapKey = JSON.stringify([
+    w.project.id,
+    w.selected_analysis_set?.id,
+    w.selected_analysis_set?.selection_version,
+    w.selected_release?.id,
+    w.map_context?.sequence,
+    root,
+    depth,
+    validOnly,
+  ]);
+  const search = query.trim();
+  const [searchResult, setSearchResult] = useState<{
+    key: string;
+    rows: MapEntry[];
+    error?: string;
+  } | null>(null);
+  const searchKey = JSON.stringify([
+    w.project.id,
+    workspaceBaseline(w),
+    w.map_context?.sequence,
+    search,
+  ]);
+  useEffect(() => {
+    if (!search) return;
+    const controller = new AbortController();
+    const params = new URLSearchParams({
+      q: search,
+      ...(w.selected_release
+        ? { release_id: w.selected_release.id }
+        : { analysis_set_id: w.selected_analysis_set?.id || "" }),
+    });
+    const timer = setTimeout(() => {
+      void api<MapEntry[]>(
+        `/api/v4/projects/${w.project.id}/map-entities?${params}`,
+        { signal: controller.signal },
+      )
+        .then((rows) => {
+          if (!controller.signal.aborted)
+            setSearchResult({ key: searchKey, rows });
+        })
+        .catch((error) => {
+          if (!controller.signal.aborted)
+            setSearchResult({ key: searchKey, rows: [], error: error.message });
+        });
+    }, 150);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [searchKey]);
   useEffect(() => {
     const controller = new AbortController();
     setMapResult(null);
@@ -1373,7 +1430,7 @@ export function Graph() {
         ? { release_id: w.selected_release.id }
         : { analysis_set_id: w.selected_analysis_set?.id || "" }),
     });
-    void api<MapData>(`/api/v2/entities/${root.id}/knowledge-map?${q}`, {
+    void api<MapData>(`/api/v2/entities/${root}/knowledge-map?${q}`, {
       signal: controller.signal,
     })
       .then((value) => {
@@ -1385,20 +1442,32 @@ export function Graph() {
     return () => controller.abort();
   }, [mapKey]);
   const mapData = mapResult?.key === mapKey ? mapResult.value : null;
+  useLayoutEffect(() => {
+    visibleNodes.current = mapData?.nodes || [];
+    return () => {
+      visibleNodes.current = [];
+    };
+  }, [visibleNodes, mapData]);
   const graph = {
     nodes: mapData?.nodes || [],
     edges: mapData?.edges || [],
     total: mapData?.nodes.length || 0,
     truncated: mapData?.truncated || false,
   };
+  const rootRevision = graph.nodes.find(
+    (node) => node.id === root,
+  )?.entity_revision_id;
+  const center =
+    graph.nodes.find((node) => node.id === selected) ||
+    graph.nodes.find((node) => node.id === root);
   const layout = useMemo(
     () =>
       layeredMap(
         (mapData?.nodes || []).map((row) => row.entity_revision_id),
         mapData?.edges || [],
-        root?.entity_revision_id || "",
+        rootRevision || "",
       ),
-    [mapData, root?.entity_revision_id],
+    [mapData, rootRevision],
   );
   const points = layout.points;
   const mapScroller = useRef<HTMLDivElement>(null);
@@ -1406,7 +1475,7 @@ export function Graph() {
     if (mapData && mapScroller.current) {
       mapScroller.current.scrollTop = Math.max(
         0,
-        (points.get(root?.entity_revision_id || "")?.y || 0) - 300,
+        (points.get(rootRevision || "")?.y || 0) - 300,
       );
       mapScroller.current.scrollLeft = 0;
     }
@@ -1417,7 +1486,7 @@ export function Graph() {
       (r.from_revision_id === center.entity_revision_id ||
         r.to_revision_id === center.entity_revision_id),
   );
-  if (!center)
+  if (!root)
     return (
       <Panel>
         <Empty
@@ -1437,6 +1506,8 @@ export function Graph() {
         <div className="filter-input">
           <Search size={16} />
           <input
+            aria-label="查找并定位实体"
+            maxLength={256}
             placeholder="查找并定位实体…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -1471,6 +1542,7 @@ export function Graph() {
                 JSON.stringify(
                   {
                     baseline: w.selected_analysis_set?.id,
+                    release_id: w.selected_release?.id,
                     nodes: graph.nodes,
                     edges: graph.edges,
                   },
@@ -1485,12 +1557,16 @@ export function Graph() {
           </Button>
         </div>
       </div>
-      {query && (
+      {search && (
         <Panel className="graph-search-results">
-          {w.entities
-            .filter((e) => `${e.name} ${e.stable_key}`.includes(query))
-            .slice(0, 8)
-            .map((e) => (
+          {searchResult?.key !== searchKey ? (
+            <p role="status">正在查找实体…</p>
+          ) : searchResult.error ? (
+            <Notice tone="red">{searchResult.error}</Notice>
+          ) : !searchResult.rows.length ? (
+            <p>当前基线没有匹配的实体</p>
+          ) : (
+            searchResult.rows.map((e) => (
               <EntityCard
                 key={e.id}
                 entity={e}
@@ -1500,7 +1576,8 @@ export function Graph() {
                   setQuery("");
                 }}
               />
-            ))}
+            ))
+          )}
         </Panel>
       )}
       {mapError && <Notice tone="red">{mapError}</Notice>}
@@ -1528,105 +1605,25 @@ export function Graph() {
                 height: layout.height,
               }}
             >
-              <svg
-                className="graph-edges"
-                width={layout.width}
-                height={layout.height}
-                viewBox={`0 0 ${layout.width} ${layout.height}`}
-              >
-                <defs>
-                  <marker
-                    id="arrow"
-                    viewBox="0 0 10 10"
-                    refX="9"
-                    refY="5"
-                    markerWidth="6"
-                    markerHeight="6"
-                    orient="auto-start-reverse"
-                  >
-                    <path d="M 0 0 L 10 5 L 0 10 z" fill="#8ca3c7" />
-                  </marker>
-                  <marker
-                    id="arrow-pending"
-                    viewBox="0 0 10 10"
-                    refX="9"
-                    refY="5"
-                    markerWidth="6"
-                    markerHeight="6"
-                    orient="auto-start-reverse"
-                  >
-                    <path d="M 0 0 L 10 5 L 0 10 z" fill="#dc981f" />
-                  </marker>
-                </defs>
-                {graph.edges.map((r) => {
-                  const verifiedRuntime =
-                    r.causal_basis === "correlated_runtime" &&
-                    !r.excluded &&
-                    r.validity_status === "valid" &&
-                    w.selected_analysis_set?.runtime_alignment === "matched";
-                  const from = points.get(r.from_revision_id),
-                    to = points.get(r.to_revision_id);
-                  if (!from || !to) return null;
-                  const dx = to.x - from.x,
-                    dy = to.y - from.y,
-                    l = Math.max(Math.sqrt(dx * dx + dy * dy), 1);
-                  const x1 = from.x + (dx / l) * 65,
-                    y1 = from.y + (dy / l) * 40,
-                    x2 = to.x - (dx / l) * 80,
-                    y2 = to.y - (dy / l) * 45;
-                  return (
-                    <g key={r.id} className={!r.excluded ? "pending" : ""}>
-                      <line
-                        x1={x1}
-                        y1={y1}
-                        x2={x2}
-                        y2={y2}
-                        strokeDasharray={
-                          verifiedRuntime
-                            ? undefined
-                            : r.causal_basis === "static_potential"
-                              ? "6 4"
-                              : "2 5"
-                        }
-                        style={{
-                          stroke:
-                            r.validity_status !== "valid" || r.excluded
-                              ? "#c65d67"
-                              : verifiedRuntime
-                                ? "#138a72"
-                                : r.causal_basis === "static_potential"
-                                  ? "#6293d5"
-                                  : "#8c6cbb",
-                        }}
-                        markerEnd={
-                          !r.excluded ? "url(#arrow-pending)" : "url(#arrow)"
-                        }
-                      />
-                      <rect
-                        x={(x1 + x2) / 2 - 33}
-                        y={(y1 + y2) / 2 - 11}
-                        width="66"
-                        height="22"
-                        rx="11"
-                      />
-                      <text
-                        x={(x1 + x2) / 2}
-                        y={(y1 + y2) / 2 + 4}
-                        textAnchor="middle"
-                      >
-                        {label(relationType(r))}
-                      </text>
-                    </g>
-                  );
-                })}
-              </svg>
+              {mapData && center && (
+                <MapEdges
+                  edges={mapData.edges}
+                  points={points}
+                  center={center.entity_revision_id}
+                  matched={
+                    w.selected_analysis_set?.runtime_alignment === "matched"
+                  }
+                  width={layout.width}
+                  height={layout.height}
+                />
+              )}
               {graph.nodes.map((e) => {
                 const pos = points.get(e.entity_revision_id)!;
                 return (
                   <button
-                    className={`graph-node ${e.entity_revision_id === center.entity_revision_id ? "central" : ""} ${e.type}`}
+                    className={`graph-node ${e.entity_revision_id === center?.entity_revision_id ? "central" : ""} ${e.type}`}
                     key={e.id}
-                    aria-pressed={e.id === center.id}
+                    aria-pressed={e.id === center?.id}
                     style={{ left: pos.x, top: pos.y }}
                     onClick={() => setSelected(e.id)}
                   >
@@ -1667,63 +1664,84 @@ export function Graph() {
           </div>
         </div>
         <div>
-          <Panel
-            className="graph-detail"
-            title="当前对象"
-            action={<Tag>{label(center.type)}</Tag>}
-          >
-            <Button
-              disabled={center.id === root?.id}
-              onClick={() => setRootId(center.id)}
+          {center && (
+            <Panel
+              className="graph-detail"
+              title="当前对象"
+              action={<Tag>{label(center.type)}</Tag>}
             >
-              以此节点展开
-            </Button>
-            <ReadScope>
-              <BusinessReferences entityId={center.id} />
-            </ReadScope>
-            <h2>{center.name}</h2>
-            <code className="logical-key">{center.stable_key}</code>
-            {center.content && (
-              <div className="graph-entity-preview">
-                <Markdown content={center.content.slice(0, 1000)} />
+              <Button
+                disabled={center.id === root}
+                onClick={() => setRootId(center.id)}
+              >
+                以此节点展开
+              </Button>
+              <ReadScope>
+                <BusinessReferences entityId={center.id} />
+              </ReadScope>
+              <h2>{center.name}</h2>
+              <code className="logical-key">{center.stable_key}</code>
+              {center.content && (
+                <div className="graph-entity-preview">
+                  <Markdown content={center.content.slice(0, 1000)} />
+                </div>
+              )}
+              <div className="detail-data">
+                <div>
+                  <span>版本</span>
+                  <strong>{w.selected_analysis_set?.name}</strong>
+                </div>
+                <div>
+                  <span>修订指纹</span>
+                  <code>{center.content_sha256?.slice(0, 14)}…</code>
+                </div>
+                <div>
+                  <span>直接关系</span>
+                  <strong>{related.length}</strong>
+                </div>
               </div>
-            )}
-            <div className="detail-data">
-              <div>
-                <span>版本</span>
-                <strong>{w.selected_analysis_set?.name}</strong>
-              </div>
-              <div>
-                <span>修订指纹</span>
-                <code>{center.content_sha256?.slice(0, 14)}…</code>
-              </div>
-              <div>
-                <span>直接关系</span>
-                <strong>{related.length}</strong>
-              </div>
-            </div>
-            <Notice>
-              静态关系表示固定材料中的结构，候选或人工确认均不等于运行因果。
-            </Notice>
-            <Button
-              kind="primary full"
-              onClick={() =>
-                navigate(
-                  ["action", "ui_action"].includes(center.type)
-                    ? "workbench"
-                    : ["section", "document", "document_section"].includes(
-                          center.type,
-                        )
-                      ? "documents"
-                      : "relations",
-                  center,
-                )
-              }
-            >
-              <SquareArrowOutUpRight size={15} />
-              打开对象上下文
-            </Button>
-          </Panel>
+              {related.length > 0 && (
+                <MapRelations
+                  key={center.id}
+                  center={center}
+                  nodes={graph.nodes}
+                  edges={related}
+                  onSelect={setSelected}
+                />
+              )}
+              <Notice>
+                静态关系表示固定材料中的结构，候选或人工确认均不等于运行因果。
+              </Notice>
+              {opensInMap(center.type) ? (
+                <details
+                  className="graph-object-context"
+                  key={center.entity_revision_id}
+                >
+                  <summary>查看对象详情</summary>
+                  <p>
+                    修订 ID <code>{center.entity_revision_id}</code>
+                  </p>
+                  {center.locator && Object.keys(center.locator).length > 0 && (
+                    <pre aria-label="来源定位">
+                      {JSON.stringify(center.locator, null, 2)}
+                    </pre>
+                  )}
+                  {center.content && (
+                    <pre aria-label="对象原文">{center.content}</pre>
+                  )}
+                </details>
+              ) : (
+                <ProductEntityLink
+                  entity={center}
+                  kind="primary full"
+                  baseline={workspaceBaseline(w)}
+                >
+                  <SquareArrowOutUpRight size={15} />
+                  打开对象上下文
+                </ProductEntityLink>
+              )}
+            </Panel>
+          )}
           <Panel title="关系图例">
             <div className="graph-legend">
               <div>

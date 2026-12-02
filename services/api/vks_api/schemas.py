@@ -1,6 +1,7 @@
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
+from .document_reference_contracts import ReferenceEdit
 
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -37,7 +38,7 @@ class ImportInput(Input):
     prototype_mode: Literal["axure_html", "preview_bundle", "screenshot_hotspots"] | None = None
 
 
-class DraftInput(Input):
+class DraftInput(ReferenceEdit):
     analysis_set_id: str
     base_revision_id: str
     markdown: str = Field(max_length=1000000)
@@ -62,6 +63,8 @@ class SearchInput(Input):
     retrieval_mode: Literal["legacy", "keyword", "hybrid", "auto"] = "legacy"
     max_excerpt_chars: int | None = Field(default=None, ge=1, le=1200)
     max_total_chars: int | None = Field(default=None, ge=1, le=6000)
+    include_references: bool = False
+    max_related: int = Field(default=6, ge=0, le=6, strict=True)
 
 
 class QuestionInput(Input):

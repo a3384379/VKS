@@ -9,12 +9,15 @@ from importlib.resources import files
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urlsplit
 
+from jsonschema import ValidationError, validate
+
 from .chatgpt_plan import PlanError, PlanSession
 from .config import default_directory
 from .credentials import CredentialError
 from .library import LibraryError, LibraryStore
 from .library_analysis import analyze_library, local_search, string
 from .library_mcp import choose_library_file, open_library_section
+from .library_references import CHECK_PROPERTIES, READ_PROPERTIES
 from .sidebar import markdown_assets
 
 
@@ -40,7 +43,23 @@ class LibraryReader:
         if action == "models":
             return self.plan.models(self.plan.status()["profile_id"])
         if action == "search":
-            return local_search(library, string(data, "question", 1000))
+            rows = local_search(library, string(data, "question", 1000))
+            if data.get("include_references") is True:
+                rows, _ = library.references.expand_search(rows, 8, 6)
+                self.store.current(self.library_ref)
+            return rows
+        if action in {"references", "check-references"}:
+            check = action == "check-references"
+            try:
+                validate(data, {
+                    "type": "object", "properties": CHECK_PROPERTIES if check else READ_PROPERTIES,
+                    "additionalProperties": False,
+                })
+            except ValidationError:
+                raise ValueError("引用查询参数无效。") from None
+            result = library.references.check(**data) if check else library.references.read(**data)
+            self.store.current(self.library_ref)
+            return result
         if action == "chapter":
             page = library.read(string(data, "section_id", 96), 0, 64000)
             return {**page, "file_url": library.url(page["section_id"])}
@@ -48,8 +67,12 @@ class LibraryReader:
             media, encoded = library.image(string(data, "section_id", 96), unquote(string(data, "path", 2048)))
             return {"url": f"data:{media};base64,{encoded}"}
         if action == "open":
+            section_id = string(data, "section_id", 96) if "section_id" in data else None
+            document_id = string(data, "document_revision_id", 96) if "document_revision_id" in data else None
+            if (section_id is None) == (document_id is None):
+                raise ValueError("请输入一个准确的文档或章节修订 ID。")
             try:
-                asyncio.run(open_library_section(library, string(data, "section_id", 96), self.link_directory))
+                asyncio.run(open_library_section(library, section_id, self.link_directory, document_revision_id=document_id))
             except (OSError, TimeoutError, RuntimeError, subprocess.CalledProcessError) as exc:
                 raise PlanError("VKS_LIBRARY_OPEN_FAILED", "无法打开原文件，可复制预览底部的地址。") from exc
             return {}
@@ -110,9 +133,9 @@ class ReaderHandler(BaseHTTPRequestHandler):
                 raise ValueError()
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
-                raise ValueError()
+                raise TypeError()
             result = self.server.reader.handle(parsed.path[len(self.server.route) + 1:], data)
-        except (PlanError, LibraryError, CredentialError, ValueError) as exc:
+        except (PlanError, LibraryError, CredentialError, ValueError, TypeError) as exc:
             self.reply(getattr(exc, "status", 422), {"error": str(exc) or "无效请求。"})
             return
         self.reply(200, result)

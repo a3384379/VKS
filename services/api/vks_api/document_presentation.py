@@ -37,6 +37,11 @@ class PresentationOutput(Input):
     settings: PresentationSettings
 
 
+class PresentationOverview(Input):
+    selection_version: int
+    diagram_count: int = Field(ge=0)
+
+
 class PresentationSearchInput(Input):
     analysis_set_id: str | None = None
     release_id: str | None = None
@@ -96,6 +101,31 @@ class PresentationService:
                 and self.service._can(s, actor, pid, "knowledge:edit"),
                 "settings": presentation_for_release(s, release) if release else presentation_for_analysis(s, analysis),
             }
+
+    def overview(self, actor, pid, aid=None, release_id=None):
+        from .diagram_statistics import count_diagrams
+        from .document_projection import readable_document
+        from .interactive import InteractiveKnowledgeService
+        from .service import DomainError
+
+        links = InteractiveKnowledgeService(self.service)
+        with links.reader.reading.db() as s:
+            analysis, _, choices, _ = links.reader.scope(s, actor, pid, aid, release_id)
+            rows = links._rows(s, actor, pid, choices, types={"document", "section"})
+            visible = {row.id for _, row in rows}
+            count = 0
+            for entity, row in rows:
+                if entity.type != "document":
+                    continue
+                try:
+                    chapters = links.documents._sections(s, entity, row)
+                except DomainError as error:
+                    if error.code != "VKS_DOCUMENT_SECTIONS_UNRESOLVED":
+                        raise
+                    continue
+                projected = readable_document(row, chapters, visible)
+                count += count_diagrams(projected["content"])
+            return {"selection_version": analysis.selection_version, "diagram_count": count}
 
     def update(self, actor, pid, form, expected, key):
         from .materials import MaterialService, version
@@ -173,6 +203,10 @@ def install_document_presentation(app, service, actor, envelope):
     @app.get(prefix, response_model=PrototypeEnvelope[PresentationOutput])
     def get(pid: str, request: Request, a: ActorDep, analysis_set_id: str | None = None, release_id: str | None = None):
         return envelope(request, shared.get(a, pid, analysis_set_id, release_id))
+
+    @app.get(prefix + "/overview", response_model=PrototypeEnvelope[PresentationOverview])
+    def overview(pid: str, request: Request, a: ActorDep, analysis_set_id: str | None = None, release_id: str | None = None):
+        return envelope(request, shared.overview(a, pid, analysis_set_id, release_id))
 
     @app.put(prefix, response_model=PrototypeEnvelope[PresentationOutput])
     def update(

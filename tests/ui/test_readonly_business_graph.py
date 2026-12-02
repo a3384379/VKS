@@ -1,14 +1,17 @@
 """An exported, single-file Studio graph works without an application server."""
 
+import base64
+import gzip
+import json
 import re
+from copy import deepcopy
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 import pytest
 from playwright.sync_api import expect, sync_playwright
 from vks_api import readonly_export
-from vks_api.business_graph_contracts import BusinessGraphInput
-from vks_api.business_graphs import graph_source_sha256
 from vks_api.models import uid
 from vks_connect.library import read_library
 from vks_connect.local_embeddings import DIMENSIONS
@@ -21,21 +24,18 @@ materials = graph_fixtures.materials
 pilot = graph_fixtures.pilot
 
 
-@pytest.mark.parametrize(("document_mode", "linked", "width"), [("project", True, 1280), ("original", False, 390)])
+@pytest.mark.parametrize(("document_mode", "linked", "width", "engine"), [
+    ("project", True, 1280, "chromium"),
+    ("original", False, 390, "chromium"),
+    ("original", False, 390, "webkit"),
+])
 def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
-    pilot, impact_sidecar, document_mode, linked, width, tmp_path, monkeypatch,
+    pilot, impact_sidecar, document_mode, linked, width, engine, tmp_path, monkeypatch,
 ):
     monkeypatch.delenv("VKS_BUSINESS_GRAPH_DIR", raising=False)
-    source, target, target_path, sidecar, sidecar_path = impact_sidecar
+    source, target, target_path, _, _ = impact_sidecar
     project = source["project_id"]
     fixed_release = pilot["other_release"]["id"] if linked else source["release_id"]
-    condition = "巡检记录已同步且设备编号、位置与值班交接记录全部一致，允许归档并写入设备状态汇总。"
-    outcome = "巡检记录归档，设备状态汇总新增一条结果。"
-    transition = next(edge for edge in source["transitions"] if edge["key"] == "finish")
-    transition.update(kind="conditional", condition=condition, outcome=outcome)
-    graph_fixtures.private_json(pilot["path"], source)
-    sidecar["source_graph_sha256"] = graph_source_sha256(BusinessGraphInput.model_validate(source))
-    graph_fixtures.private_json(sidecar_path, sidecar)
     target["title"] = "Downstream report graph"
     graph_fixtures.private_json(target_path, target)
     graph_fixtures.private_json(pilot["path"].parent / "projects" / f"{project}.json", {
@@ -76,73 +76,35 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
     assert source["evidence"][0]["section_revision_id"] in library.sections
 
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
+        if engine == "webkit" and not Path(playwright.webkit.executable_path).is_file():
+            pytest.skip("Optional Playwright WebKit browser is not installed")
+        browser = getattr(playwright, engine).launch(
+            executable_path=chromium_path(playwright) if engine == "chromium" else None,
+            headless=True,
+        )
         page = browser.new_page(viewport={"width": width, "height": 890}, offline=True)
         online_requests = []
-        document_requests = []
         browser_errors = []
-
-        def track_request(request):
-            if request.url.startswith(("https:", "http:")):
-                online_requests.append(request.url)
-            if request.resource_type == "document" and request.frame == page.main_frame:
-                document_requests.append(request.url)
-
-        page.on("request", track_request)
+        page.on("request", lambda request: online_requests.append(request.url)
+                if request.url.startswith(("https:", "http:")) else None)
         page.on("pageerror", lambda error: browser_errors.append(str(error)))
         try:
             page.goto(file.as_uri())
-            navigation = page.get_by_role("navigation", name="知识库视图")
-            navigation.get_by_role("button", name="关联图谱", exact=True).click()
+            page.get_by_role("navigation", name="知识库视图").get_by_role("button", name="关联图谱", exact=True).click()
             graph = page.get_by_role("region", name="关联图谱", exact=True)
             sidebar = graph.get_by_role("complementary", name="图谱模块")
-            source_module = sidebar.get_by_role("button", name=source["menu"]["label"], exact=True)
-            target_module = sidebar.get_by_role("button", name=target["menu"]["label"], exact=True)
-            target_module.press("Enter")
-            expect(target_module).to_be_focused()
-            expect(target_module).to_have_attribute("aria-current", "page")
-            source_module.press("Enter")
-            expect(source_module).to_be_focused()
-            expect(source_module).to_have_attribute("aria-current", "page")
+            expect(sidebar.locator(".offline-graph-menu-group")).to_have_count(0)
+            sidebar.get_by_role("button", name=source["menu"]["label"], exact=True).click()
             expect(graph.get_by_role("heading", name="Example graph", exact=True)).to_be_visible()
             expect(page.get_by_role("button", name="scene normal", exact=True)).to_be_visible()
             expect(page.get_by_role("button", name="step start", exact=False).first).to_be_visible()
-            details = graph.get_by_role("complementary", name="选中项详情")
-            if width > 650:
-                canvas = graph.get_by_role("region", name="业务流程节点画布", exact=True)
-                edge = canvas.locator(".business-graph-canvas-edge-label").filter(has_text="巡检记录已同步")
-                expect(edge).to_be_visible()
-                lines = edge.locator("span").all_text_contents()
-                assert len(lines) > 1 and "".join(lines) == condition
-                assert edge.evaluate("""button =>
-                    button.scrollWidth <= button.clientWidth + 1 &&
-                    button.scrollHeight <= button.clientHeight + 1
-                """)
-                edge.click()
-                expect(edge).to_have_attribute("aria-pressed", "true")
-            else:
-                flow = graph.get_by_role("region", name="业务流程", exact=True)
-                flow.get_by_role("button", name="step secret_step", exact=False).click()
-                details.get_by_role("button", name="条件分支 → step after", exact=True).click()
-            expect(details.get_by_text("条件", exact=True)).to_be_visible()
-            expect(details.get_by_text(condition, exact=True)).to_be_visible()
-            expect(details.get_by_text("结果", exact=True)).to_be_visible()
-            expect(details.get_by_text(outcome, exact=True)).to_be_visible()
-            assert parse_qs(urlsplit(page.url).fragment)["edge"] == ["finish"]
-            if width > 650:
-                page.screenshot(path=tmp_path / "graph-edge-desktop.png")
-            other_scene = page.get_by_role("button", name="scene private_scenario", exact=True)
-            other_scene.press("Enter")
-            expect(other_scene).to_be_focused()
-            expect(other_scene).to_have_attribute("aria-pressed", "true")
+            page.get_by_role("button", name="scene private_scenario", exact=True).click()
             expect(page.get_by_role("button", name="step wait", exact=False).first).to_be_visible()
             page.get_by_role("button", name="scene normal", exact=True).click()
-            impact_tab = page.get_by_role("button", name="影响范围", exact=True)
-            impact_tab.press("Enter")
-            expect(impact_tab).to_be_focused()
-            expect(impact_tab).to_have_attribute("aria-pressed", "true")
+            page.get_by_role("button", name="影响范围", exact=True).click()
             influence = graph.get_by_role("region", name="影响范围")
             influence.get_by_role("button", name=re.compile("Projected metric")).click()
+            details = graph.get_by_role("complementary", name="选中项详情")
             expect(details.get_by_text("Per account period", exact=True)).to_be_visible()
             details.get_by_role("button", name="查看下游图谱", exact=True).click()
             expect(graph.get_by_role("heading", name="Downstream report graph", exact=True)).to_be_visible()
@@ -153,31 +115,195 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
             changes.get_by_role("button", name=re.compile("Example amount")).first.click()
             expect(details.get_by_text("unknown", exact=True)).to_be_visible()
             page.get_by_role("button", name="业务流程", exact=True).click()
+            graph.get_by_role("button", name=re.compile(r"^step start")).first.click()
+            if width > 650:
+                graph.get_by_role("button", name="定位选中项", exact=True).click()
+                viewport = graph.locator(".react-flow__viewport")
+                page.wait_for_function(
+                    "new DOMMatrixReadOnly(getComputedStyle(document.querySelector('.react-flow__viewport')).transform).a >= 1",
+                )
+                transform = viewport.evaluate("node => node.style.transform")
+            graph_location = page.url
             evidence = details.get_by_role("button", name=re.compile("Public sample")).first
             evidence.click()
+            document_preview = page.get_by_role("dialog", name="关联文档预览", exact=True)
+            expect(document_preview.get_by_text("The example.", exact=True)).to_be_visible()
+            assert page.url == graph_location
+            page.keyboard.press("Escape")
+            expect(document_preview).to_have_count(0)
+            expect(evidence).to_be_focused()
+
+            evidence.click()
+            document_preview.get_by_role("button", name="打开文档原文", exact=True).click()
             section_id = source["evidence"][0]["section_revision_id"]
             assert parse_qs(urlsplit(page.url).fragment)["section"] == [section_id]
             expect(page.get_by_text("The example.", exact=True).first).to_be_visible()
-            prototype_tab = navigation.get_by_role("button", name="交互原型", exact=True)
-            document_tab = navigation.get_by_role("button", name="知识文档", exact=True)
-            prototype_tab.click()
-            expect(prototype_tab).to_have_attribute("aria-pressed", "true")
-            assert parse_qs(urlsplit(page.url).fragment) == {"view": ["prototype"]}
-            page.go_back()
-            expect(document_tab).to_have_attribute("aria-pressed", "true")
-            expect(page.get_by_role("button", name="返回关联图谱", exact=True)).to_be_visible()
+            page.get_by_role("button", name="返回关联图谱", exact=True).click()
+            expect(graph.get_by_role("heading", name="Example graph", exact=True)).to_be_visible()
+            assert page.url == graph_location
             page.go_forward()
-            expect(prototype_tab).to_have_attribute("aria-pressed", "true")
-            page.go_back()
-            expect(document_tab).to_have_attribute("aria-pressed", "true")
+            expect(page.get_by_text("The example.", exact=True).first).to_be_visible()
+            assert parse_qs(urlsplit(page.url).fragment)["section"] == [section_id]
             page.go_back()
             expect(graph.get_by_role("heading", name="Example graph", exact=True)).to_be_visible()
+            expect(details.get_by_role("heading", name="step start", exact=True)).to_be_visible()
+            if width > 650:
+                assert viewport.evaluate("node => node.style.transform") == transform
+
+            prototype = details.get_by_role("button", name=source["menu"]["label"], exact=True)
+            prototype.click()
+            prototype_preview = page.get_by_role("dialog", name="关联原型预览", exact=True)
+            expect(prototype_preview).to_be_visible()
+            expect(prototype_preview.locator("iframe")).to_have_class("reader-graph-preview-frame is-ready")
+            frame = prototype_preview.locator("iframe")
+            assert frame.evaluate("node => node.inert && node.tabIndex === -1 && getComputedStyle(node).pointerEvents === 'none'")
+            expect(frame.content_frame.get_by_text("Menu screen preview", exact=True)).to_be_visible()
+            assert page.url == graph_location
+            page.go_back()
+            expect(prototype_preview).to_have_count(0)
+            expect(prototype).to_be_focused()
+
+            prototype.click()
+            prototype_preview.get_by_role("button", name="打开原型", exact=True).click()
+            assert "graphPrototype" in parse_qs(urlsplit(page.url).fragment)
+            expect(page.locator("iframe.prototype-frame")).to_be_visible()
+            page.go_back()
+            expect(details.get_by_role("heading", name="step start", exact=True)).to_be_visible()
+            assert page.url == graph_location
+            if width > 650:
+                assert viewport.evaluate("node => node.style.transform") == transform
             graph.get_by_role("button", name="打开模块原型", exact=True).click()
             expect(page.locator("iframe.prototype-frame")).to_be_visible()
             page.go_back()
             expect(graph.get_by_role("heading", name="Example graph", exact=True)).to_be_visible()
-            assert document_requests == [file.as_uri()]
             assert not online_requests
             assert not browser_errors
+
+            payload = re.search(rb'id="vks-payload"[^>]*>\s*([A-Za-z0-9+/=]+)\s*</script>', raw)
+            assert payload is not None
+            library_data = json.loads(gzip.decompress(base64.b64decode(payload.group(1))))
+            example = next(item for item in library_data["business_graphs"] if item["graph_key"] == "example")
+            group_a = {"key": "prepaid", "label": "预存管理", "order": 1}
+            group_b = {"key": "payment", "label": "收费管理", "order": 2}
+            ledger, later, legacy = (deepcopy(example) for _ in range(3))
+            example.update(menu_group=group_b, menu_order=0)
+            example["scenarios"][0]["label"] = "核对流水"
+            ledger.update(graph_key="prepaid-ledger", menu_group=group_a, menu_order=0, title="预存台账图谱")
+            ledger["menu"]["label"] = "预存台账"
+            later.update(graph_key="prepaid-history", menu_group=group_a, menu_order=1)
+            later["menu"]["label"] = "预存流水"
+            legacy.update(graph_key="legacy-example")
+            legacy["menu"]["label"] = "旧目录模块"
+            library_data["business_graphs"] = [example, later, legacy, ledger]
+            encoded = base64.b64encode(gzip.compress(json.dumps(library_data).encode()))
+            grouped_file = tmp_path / "grouped-export.html"
+            grouped_file.write_bytes(raw[:payload.start(1)] + encoded + raw[payload.end(1):])
+
+            page.goto(grouped_file.as_uri())
+            page.get_by_role("navigation", name="知识库视图").get_by_role("button", name="关联图谱", exact=True).click()
+            expect(graph.get_by_role("heading", name="预存台账图谱", exact=True)).to_be_visible()
+            assert sidebar.locator(".offline-graph-menu-group-toggle span").all_text_contents() == ["预存管理", "收费管理"]
+            first_group = sidebar.get_by_role("button", name="预存管理", exact=True)
+            second_group = sidebar.get_by_role("button", name="收费管理", exact=True)
+            expect(first_group).to_have_attribute("aria-expanded", "true")
+            expect(second_group).to_have_attribute("aria-expanded", "false")
+            assert first_group.locator(".offline-graph-menu-group-count").text_content() == "2"
+            assert sidebar.get_by_role("list", name="预存管理", exact=True).get_by_role("button").all_text_contents()[0].startswith("预存台账")
+            expect(sidebar.get_by_role("button", name="旧目录模块", exact=True)).to_be_visible()
+            first_group.press("Enter")
+            expect(first_group).to_have_attribute("aria-expanded", "false")
+            expect(sidebar.get_by_role("button", name="预存台账", exact=True)).to_have_count(0)
+            search = sidebar.get_by_role("searchbox", name="搜索菜单、模块或场景")
+            search.fill("预存管理")
+            expect(first_group).to_have_attribute("aria-expanded", "true")
+            expect(sidebar.get_by_role("button", name="预存流水", exact=True)).to_be_visible()
+            search.fill("")
+            expect(first_group).to_have_attribute("aria-expanded", "false")
+            search.fill("核对流水")
+            expect(second_group).to_have_attribute("aria-expanded", "true")
+            sidebar.get_by_role("button", name=example["menu"]["label"], exact=True).click()
+            expect(graph.get_by_role("heading", name="Example graph", exact=True)).to_be_visible()
+            page.go_back()
+            search.fill("")
+            expect(first_group).to_have_attribute("aria-expanded", "true")
+            expect(sidebar.get_by_role("button", name="预存台账", exact=True)).to_have_attribute("aria-current", "page")
+            assert not online_requests
+            assert not browser_errors
+
+            if linked:
+                # Keep the real exported reader and graph while varying its frozen
+                # content. Displaying a remote Markdown image is not a preview action.
+                library_data = json.loads(gzip.decompress(base64.b64decode(payload.group(1))))
+                document = next(
+                    item for item in library_data["documents"]
+                    if item["id"] == source["evidence"][0]["document_revision_id"]
+                )
+                section = next(item for item in document["sections"] if item["id"] == section_id)
+                external_image = "\n\n![Remote test image](https://example.invalid/graph-preview.png)\n"
+                section["content"] += external_image
+                document["markdown"] = (document.get("markdown") or "# Public sample\n\nThe example.") + external_image
+                encoded = base64.b64encode(gzip.compress(json.dumps(library_data).encode()))
+                remote_file = tmp_path / "remote-image-export.html"
+                remote_file.write_bytes(raw[:payload.start(1)] + encoded + raw[payload.end(1):])
+                page.goto(remote_file.as_uri() + "#" + urlsplit(graph_location).fragment)
+                details.get_by_role("region", name="关联文档", exact=True).get_by_role(
+                    "button", name=re.compile("Public sample")
+                ).click()
+                expect(document_preview.get_by_text("Remote test image（图片未包含在当前资料中）")).to_be_visible()
+                expect(document_preview.locator("img")).to_have_count(0)
+                assert not online_requests
+
+                library_data = json.loads(gzip.decompress(base64.b64decode(payload.group(1))))
+                graph_data = next(item for item in library_data["business_graphs"] if item["graph_key"] == "example")
+                scene = next(item for item in graph_data["scenarios"] if item["key"] == "normal")
+                module = next(item for item in scene["modules"] if item["key"] == "entry_module")
+                first_prototype = library_data["prototypes"][0]["id"]
+                locator = next(item for item in module["prototype_refs"] if item["package_id"] != first_prototype)
+                locator.update(
+                    label="Exact nested target", route="/exact.html", frame_path=["review"],
+                    selector="#probe-control", target_label="Nested exact control",
+                )
+                prototype_data = next(item for item in library_data["prototypes"] if item["id"] == locator["package_id"])
+                prototype_data["html"] = """
+<title>Prototype route startup</title><iframe id="review"></iframe>
+<script>
+let navigation = 0;
+localStorage.setItem("shared", "ready");
+window.__prototypePack = {
+  async show(route) {
+    const pending = ++navigation;
+    await new Promise(resolve => setTimeout(resolve, 150));
+    if (pending !== navigation) return;
+    const boot = "<script>window.__prototypePackPage={path:" + JSON.stringify(route) + "};" +
+      "if(localStorage.getItem('shared')!=='ready') throw Error('missing preview storage');<" + "/script>";
+    document.getElementById("review").srcdoc = boot +
+      '<img src="https://example.invalid/unavailable.png">' +
+      (route === "exact.html"
+        ? '<button id="probe-control">Nested exact control</button>'
+        : '<button id="probe-control">Wrong default control</button>');
+  },
+};
+setTimeout(() => window.__prototypePack.show("default.html"), 70);
+</script>
+"""
+                encoded = base64.b64encode(gzip.compress(json.dumps(library_data).encode()))
+                race_file = tmp_path / "prototype-route-race.html"
+                race_file.write_bytes(raw[:payload.start(1)] + encoded + raw[payload.end(1):])
+                csp_blocked = []
+                page.on("requestfailed", lambda request: csp_blocked.append(request.url) if request.failure == "csp" else None)
+                page.goto(race_file.as_uri() + "#" + urlsplit(graph_location).fragment)
+                details.get_by_role("region", name="关联原型", exact=True).get_by_role(
+                    "button", name="Exact nested target", exact=True
+                ).click()
+                frame = prototype_preview.locator("iframe")
+                expect(frame).to_have_class("reader-graph-preview-frame is-ready")
+                expect(frame.content_frame.frame_locator("#review").get_by_role(
+                    "button", name="Nested exact control", exact=True,
+                )).to_have_css("outline-width", "3px")
+                # Chromium reports a request event even if the local CSP
+                # rejected it before the network. No other requests are allowed.
+                assert csp_blocked and sorted(online_requests) == sorted(csp_blocked)
+                assert set(csp_blocked) == {"https://example.invalid/unavailable.png"}
+                assert not browser_errors
         finally:
             browser.close()

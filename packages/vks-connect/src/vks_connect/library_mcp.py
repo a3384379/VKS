@@ -19,6 +19,7 @@ from .credentials import CredentialError
 from .library import LibraryError
 from .library_analysis import analyze_library
 from .library_embeddings import DEFAULT_ENDPOINT, EmbeddingSettings, LibraryEmbeddings
+from .library_references import CHECK_PROPERTIES, ID_PROPERTY, READ_PROPERTIES
 from .local_embeddings import LocalModelError, local_query, model_directory
 from .sidebar import SIDEBAR_TOOL, open_browser_url, register_sidebar, sidebar_action, sidebar_tool
 
@@ -26,6 +27,8 @@ CONTEXT = "get_vks_library_context"
 SEARCH = "search_vks_library"
 SECTION = "read_vks_library_section"
 BINDINGS = "read_vks_library_associations"
+REFERENCES = "read_vks_library_references"
+CHECK_REFERENCES = "check_vks_library_references"
 PICK = "choose_vks_library"
 OPEN = "open_vks_library"
 IMAGE = "read_vks_library_image"
@@ -132,6 +135,46 @@ def failure(error):
     )
 
 
+def library_output_schema(name):
+    revision = {"anyOf": [ID_PROPERTY, {"type": "null"}]}
+    if name == SEARCH:
+        data = {"type": "array", "maxItems": 20, "items": {
+            "type": "object", "required": ["section_id", "file_url", "match", "excerpt"],
+            "properties": {
+                "section_id": revision, "file_url": {"type": "string"}, "excerpt": {"type": "string", "maxLength": 480},
+                "match": {"enum": ["keyword", "semantic", "hybrid", "reference"]},
+            },
+            "if": {"properties": {"match": {"const": "reference"}}},
+            "then": {
+                "required": ["target_kind", "document_revision_id", "reference_path"],
+                "properties": {"document_revision_id": ID_PROPERTY, "reference_path": {"type": "object"}},
+                "oneOf": [
+                    {"properties": {"target_kind": {"const": "document"}, "section_id": {"type": "null"}}},
+                    {"properties": {"target_kind": {"const": "section"}, "section_id": ID_PROPERTY}},
+                ],
+            },
+            "else": {"properties": {"section_id": ID_PROPERTY}},
+        }}
+    elif name in {REFERENCES, CHECK_REFERENCES}:
+        data = {"type": "object", "required": ["scope", "generation", "index_state", "items", "next_cursor", "truncated"],
+                "properties": {
+                    "scope": {"type": "object", "required": ["library_ref", "project_id", "snapshot_id", "manifest_sha256"]},
+                    "generation": {"type": ["string", "null"], "pattern": "^[a-f0-9]{64}$"},
+                    "index_state": {"enum": ["ready", "partial", "not_available"]},
+                    "items": {"type": "array", "maxItems": 50, "items": {
+                        "type": "object", "required": ["reference_id", "source", "target", "resolution_status", "content_status"],
+                        "properties": {"reference_id": ID_PROPERTY, "source": {"type": "object"}, "target": {"type": "object"}},
+                    }},
+                    "next_cursor": {"type": ["string", "null"]}, "truncated": {"type": "boolean"},
+                }}
+        if name == CHECK_REFERENCES:
+            data["required"].append("summary")
+            data["properties"]["summary"] = {"type": ["object", "null"]}
+    else:
+        return None
+    return {"type": "object", "properties": {"data": data}, "required": ["data"]}
+
+
 def library_tools():
     frozen = {"library_ref": {"type": "string", "pattern": "^[a-f0-9]{64}$"}}
     section = {**frozen, "section_id": {"type": "string", "minLength": 1, "maxLength": 96}}
@@ -150,6 +193,8 @@ def library_tools():
                 "query": {"type": "string", "minLength": 1, "maxLength": 1000},
                 "limit": size,
                 "retrieval_mode": {"enum": ["auto", "keyword", "hybrid"], "default": "auto"},
+                "include_references": {"type": "boolean", "default": False},
+                "max_related": {"type": "integer", "minimum": 0, "maximum": 6, "default": 6},
             },
             ["library_ref", "query"],
             True,
@@ -168,8 +213,23 @@ def library_tools():
             ["library_ref", "section_id"],
             True,
         ),
+        (
+            REFERENCES,
+            "查询成品库中准确文档或章节的引用与引用方。document_revision_id 和 section_id 必须二选一。",
+            {**frozen, **READ_PROPERTIES},
+            ["library_ref"],
+            True,
+        ),
+        (
+            CHECK_REFERENCES,
+            "检查当前成品内的文档引用与冻结的内容变化状态。",
+            {**frozen, **CHECK_PROPERTIES},
+            ["library_ref"],
+            True,
+        ),
         (PICK, "打开本机文件选择器并记住所选的成品库。", {}, [], False),
-        (OPEN, "在浏览器中打开当前成品库首页或指定原文章节。", section, ["library_ref"], False),
+        (OPEN, "打开成品库首页或按准确修订 ID 打开原文。",
+         {**section, "document_revision_id": ID_PROPERTY}, ["library_ref"], False),
         (
             CONFIGURE,
             "使用本机系统密钥输入窗口配置成品库查询嵌入服务。",
@@ -185,7 +245,7 @@ def library_tools():
             False,
         ),
     )
-    return [
+    tools = [
         sidebar_tool(),
         *[
             sidebar_action(name, description, properties, required, model_visible=visible)
@@ -204,13 +264,16 @@ def library_tools():
             ["library_ref", "question", "model", "allow_external"], open_world=True,
         ),
     ]
+    for tool in tools:
+        tool.outputSchema = library_output_schema(tool.name)
+    return tools
 
 
-async def open_library_section(library, section, directory):
+async def open_library_section(library, section, directory, *, document_revision_id=None):
     destination = library.path
-    if section is not None:
+    if section is not None or document_revision_id is not None:
         # A local redirect preserves the fragment when the OS opens the file.
-        target = escape(library.url(section), quote=True)
+        target = escape(library.url(section, document_revision_id=document_revision_id), quote=True)
         with NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".html", dir=directory, delete=False) as link:
             link.write(
                 '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
@@ -265,11 +328,17 @@ def create_library_server(store, version, embedding=None, plan=None):
                     return ok({"cancelled": True})
                 library = await anyio.to_thread.run_sync(store.select, path)
                 return ok(library.context())
-            if name not in {CONTEXT, SEARCH, SECTION, BINDINGS, OPEN, IMAGE, CONFIGURE, PLAN, ANALYZE}:
+            if name not in {CONTEXT, SEARCH, SECTION, BINDINGS, REFERENCES, CHECK_REFERENCES, OPEN, IMAGE, CONFIGURE, PLAN, ANALYZE}:
                 raise LibraryError("该工具不在成品库的只读范围。", "VKS_READONLY_PROFILE")
             library = await anyio.to_thread.run_sync(store.current, arguments.get("library_ref"))
             if name == CONTEXT:
                 return ok(library.context())
+            if name in {REFERENCES, CHECK_REFERENCES}:
+                query = library.references.read if name == REFERENCES else library.references.check
+                options = {key: value for key, value in arguments.items() if key != "library_ref"}
+                result = await anyio.to_thread.run_sync(lambda: query(**options))
+                await anyio.to_thread.run_sync(store.current, library.ref)
+                return ok(result)
             if name == PLAN:
                 action = arguments["action"]
 
@@ -335,9 +404,19 @@ def create_library_server(store, version, embedding=None, plan=None):
                     vector, fallback = await embedding.query(library.vectors, term)
                     source = "cloud" if vector is not None else None
                     await anyio.to_thread.run_sync(store.current, library.ref)
-                rows = await anyio.to_thread.run_sync(
-                    lambda: library.search(term, arguments.get("limit", 8), vector, index=index)
-                )
+                limit = arguments.get("limit", 8)
+
+                def search():
+                    rows = library.search(term, limit, vector, index=index)
+                    if not arguments.get("include_references", False):
+                        return rows, {}
+                    return library.references.expand_search(
+                        rows, limit, arguments.get("max_related", 6), checkpoint=anyio.from_thread.check_cancelled
+                    )
+
+                rows, reference_retrieval = await anyio.to_thread.run_sync(search)
+                if arguments.get("include_references"):
+                    await anyio.to_thread.run_sync(store.current, library.ref)
                 return ok(
                     rows,
                     retrieval={
@@ -345,6 +424,7 @@ def create_library_server(store, version, embedding=None, plan=None):
                         "used": "hybrid" if vector is not None else "keyword",
                         "fallback": fallback,
                         "vector_source": source,
+                        **reference_retrieval,
                     },
                 )
             section = arguments.get("section_id")
@@ -355,7 +435,10 @@ def create_library_server(store, version, embedding=None, plan=None):
             if name == IMAGE:
                 media, data = library.image(section, arguments["path"])
                 return types.CallToolResult(content=[types.ImageContent(type="image", data=data, mimeType=media)])
-            await open_library_section(library, section, server.request_context.lifespan_context)
+            await open_library_section(
+                library, section, server.request_context.lifespan_context,
+                document_revision_id=arguments.get("document_revision_id"),
+            )
             return ok({"requested": True})
         except (LibraryError, PlanError) as error:
             return failure(error)

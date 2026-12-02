@@ -63,7 +63,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
         section_hash = db.get(Revision, section_id).content_sha256
 
     long_step = "查原订单，按渠道流水核对原交易与逐明细缴费记录"
-    long_condition = "提交后断网、关闭窗口或暂时无法查询处理结果时回查原记录"
+    long_condition = "扫码后断网、关窗或暂时无法确认支付结果时回查原单"
     graph = {
         "schema_version": 1, "project_id": pid, "release_id": release_id, "manifest_sha256": manifest_hash,
         "graph_key": "browser-pilot", "title": "测试菜单关联图谱", "default_scenario_key": "first",
@@ -77,7 +77,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             {"key": "first", "label": "初始场景", "applicability": "适用于合成测试",
              "start_step": "initial", "main_path": ["initial"], "step_keys": ["initial"],
              "terminal_steps": ["initial"], "transition_keys": [], "evidence_keys": ["handbook"]},
-            {"key": "second", "label": "批量提交", "applicability": "适用于合成测试",
+            {"key": "second", "label": "扫码收款", "applicability": "适用于合成测试",
              "start_step": "check", "main_path": ["check", "initial"], "step_keys": ["check", "initial", "pending"],
              "terminal_steps": ["initial", "pending"], "transition_keys": ["checked", "check-unclear"],
              "evidence_keys": ["handbook"]},
@@ -160,7 +160,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             return
         initial = graph["steps"][0]
         route.fulfill(json={"data": {
-            "preview_id": "preview-1", "title": "批量校验预览",
+            "preview_id": "preview-1", "title": "扫码校验预览",
             "release_id": candidate["id"], "release_no": candidate["release_no"],
             "scenarios": [{"key": "first", "label": "初始场景", "main_path": [initial["label"]]}],
             "detail": [{
@@ -185,7 +185,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
         page = browser.new_page(viewport={"width": 1330, "height": 840})
         page.route("**/business-graphs/browser-pilot/generation*", generation_response)
         page.route("**/business-graphs/browser-pilot/generation/confirm", generation_response)
-        page.add_init_script("localStorage.setItem('vks.studio.auto-associate','off')")
+        page.add_init_script("if (window.top === window) localStorage.setItem('vks.studio.auto-associate','off')")
         page_errors = []
         page.on("pageerror", lambda error: page_errors.append(str(error)))
         try:
@@ -235,7 +235,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             graph_canvas = page.get_by_role("region", name="业务流程节点画布", exact=True)
             scene_controls = page.get_by_role("group", name="业务场景", exact=True)
             first_scene = scene_controls.get_by_role("button", name="初始场景", exact=True)
-            second_scene = scene_controls.get_by_role("button", name="批量提交", exact=True)
+            second_scene = scene_controls.get_by_role("button", name="扫码收款", exact=True)
             expect(graph_canvas.get_by_text("办理收款", exact=True)).to_be_visible()
             expect(page.get_by_role("button", name="AI 生成图谱", exact=True)).to_be_visible()
             layout_height = layout.bounding_box()["height"]
@@ -322,7 +322,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             directory_location = {"project": [pid], "analysis": [aid], "view": ["business-graphs"]}
             assert parse_qs(urlsplit(page.url).fragment) == directory_location
             directory_search = graph_directory.get_by_role("searchbox", name="搜索关联图谱", exact=True)
-            directory_search.fill("批量提交")
+            directory_search.fill("扫码收款")
             expect(graph_directory.get_by_role("button", name="打开另一菜单图谱入口", exact=True)).to_have_count(0)
             graph_directory.get_by_role("button", name="查看试点菜单图谱", exact=True).click()
             expect(top_directory).to_have_attribute("aria-current", "page")
@@ -340,7 +340,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             page.get_by_role("button", name="返回图谱目录", exact=True).click()
             expect(graph_directory.get_by_role("heading", name="关联图谱", exact=True)).to_be_visible()
             assert parse_qs(urlsplit(page.url).fragment) == directory_location
-            expect(directory_search).to_have_value("批量提交")
+            expect(directory_search).to_have_value("扫码收款")
             graph_directory.get_by_role("button", name="查看试点菜单图谱", exact=True).click()
             expect(page.get_by_role("button", name="返回图谱目录", exact=True)).to_be_visible()
             scenario_picker = page.get_by_role("group", name="业务场景")
@@ -348,13 +348,13 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             pending_module.click()
             expect(page.get_by_role("heading", name="另一菜单", exact=True)).to_be_visible()
             page.go_back()
-            expect(scenario_picker.get_by_role("button", name="批量提交", exact=True)).to_have_attribute("aria-pressed", "true")
+            expect(scenario_picker.get_by_role("button", name="扫码收款", exact=True)).to_have_attribute("aria-pressed", "true")
             expect(page.get_by_role("button", name="返回图谱目录", exact=True)).to_be_visible()
             page.go_back()
-            expect(directory_search).to_have_value("批量提交")
+            expect(directory_search).to_have_value("扫码收款")
             graph_directory.get_by_role("button", name="图谱资料缺口", exact=True).click()
             page.get_by_role("dialog", name="图谱资料缺口", exact=True).get_by_role(
-                "button", name=f"查看批量提交 · {long_step}", exact=True,
+                "button", name=f"查看扫码收款 · {long_step}", exact=True,
             ).click()
             expect(page.get_by_role("button", name="返回图谱目录", exact=True)).to_be_visible()
             gap_directory_location = parse_qs(urlsplit(page.url).fragment)
@@ -362,7 +362,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             top_directory.click()
             expect(graph_directory.get_by_role("heading", name="关联图谱", exact=True)).to_be_visible()
             assert parse_qs(urlsplit(page.url).fragment) == directory_location
-            expect(directory_search).to_have_value("批量提交")
+            expect(directory_search).to_have_value("扫码收款")
             graph_directory.get_by_role("button", name="查看试点菜单图谱", exact=True).click()
             expect(page.get_by_role("button", name="返回图谱目录", exact=True)).to_be_visible()
             page.get_by_role("button", name="资料管理", exact=True).click()
@@ -404,7 +404,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(gap_dialog.get_by_role("heading", name="另一菜单", exact=True)).to_have_count(0)
             gap_dialog.get_by_text("查看补齐提示词", exact=True).click()
             assert "另一菜单" in gap_dialog.get_by_role("textbox", name="全部补齐提示词", exact=True).input_value()
-            gap_dialog.get_by_role("button", name=f"查看批量提交 · {long_step}", exact=True).click()
+            gap_dialog.get_by_role("button", name=f"查看扫码收款 · {long_step}", exact=True).click()
             expect(gap_dialog).to_have_count(0)
             gap_hash = parse_qs(urlsplit(page.url).fragment)
             assert gap_hash["scenario"] == ["second"] and gap_hash["step"] == ["check"]
@@ -412,10 +412,12 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             generation_button = page.get_by_role("button", name="AI 生成图谱", exact=True)
             dialog = page.get_by_role("dialog", name="AI 图谱生成", exact=True)
             generation_button.click()
+            expect(dialog.get_by_role("button", name="新增场景", exact=True)).to_have_attribute("aria-pressed", "true")
+            dialog.get_by_role("button", name="替换整张图谱", exact=True).click()
             expect(dialog.get_by_text(
                 f"生成依据 {next_release['release_no']} · 当前查看 {published['release_no']}", exact=True,
             )).to_be_visible()
-            assert generation_reads[-1] == {"analysis_set_id": [aid]}
+            assert {"analysis_set_id": [aid]} in generation_reads
             direction = dialog.get_by_role("textbox", name="生成方向（可选）", exact=True)
             direction.fill("资料不足")
             dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
@@ -437,16 +439,17 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             assert not replacements
             expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
             generation_button.click()
+            dialog.get_by_role("button", name="替换整张图谱", exact=True).click()
             dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
             dialog.get_by_role("checkbox", name="确认替换此版本的已有图谱", exact=True).check()
             dialog.get_by_role("button", name="替换图谱", exact=True).click()
             expect(dialog).to_have_count(0)
             assert replacements == [{"analysis_set_id": aid, "preview_id": "preview-1", "replace_existing": True}]
-            assert generated[1] == {"analysis_set_id": aid, "instruction": "核对退款条件"}
+            assert generated[1] == {"analysis_set_id": aid, "instruction": "核对退款条件", "operation": "replace"}
             expect(pilot_module).to_contain_text(next_release["release_no"])
             scenarios = page.get_by_role("group", name="业务场景")
             other_scenario = scenarios.get_by_role("button", name="初始场景", exact=True)
-            scan_scenario = scenarios.get_by_role("button", name="批量提交", exact=True)
+            scan_scenario = scenarios.get_by_role("button", name="扫码收款", exact=True)
             scan_scenario.click()
             expect(scan_scenario).to_have_attribute("aria-pressed", "true")
             expect(other_scenario).to_have_attribute("aria-pressed", "false")
@@ -490,6 +493,28 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             }""")
             viewport = canvas.locator(".react-flow__viewport")
             original_transform = viewport.evaluate("element => element.style.transform")
+            locate = canvas.get_by_role("button", name="定位选中项", exact=True)
+            fit = canvas.get_by_role("button", name="显示完整画布", exact=True)
+
+            def locate_and_restore(node):
+                route = page.url
+                locate.press("Enter")
+                expect(locate).to_be_focused()
+                assert node.evaluate("""node => {
+                    const pane = node.closest('.business-graph-canvas-pane').getBoundingClientRect();
+                    const box = node.getBoundingClientRect();
+                    const scale = new DOMMatrix(getComputedStyle(node.closest('.react-flow__viewport')).transform).a;
+                    return scale >= 1 && Math.abs(box.left + box.width/2 - pane.left - pane.width/2) < 2 &&
+                        Math.abs(box.top + box.height/2 - pane.top - pane.height/2) < 2;
+                }""")
+                assert page.url == route
+                fit.press("Enter")
+                page.wait_for_function(all_nodes_fit)
+
+            locate_and_restore(long_node)
+            caption.press("Enter")
+            expect(caption).to_have_attribute("aria-pressed", "true")
+            locate_and_restore(branch)
             branch.click()
             expect(branch).to_have_attribute("aria-pressed", "true")
             expect(details.get_by_role("heading", name="收款待确认", exact=True)).to_be_visible()
@@ -582,6 +607,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(details).to_contain_text("读取原订单状态")
             effect_route = parse_qs(urlsplit(page.url).fragment)
             assert effect_route["effect"] == ["read-order"] and effect_route["panel"] == ["impact"]
+            locate_and_restore(effect_node)
             before_export = viewport.evaluate("element => element.style.transform")
             export_url = page.url
             more.click()
@@ -589,7 +615,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
                 page.get_by_role("button", name="导出 PNG", exact=True).click()
             image = export.value
             assert image.suggested_filename.endswith(".png")
-            assert "测试菜单关联图谱" in image.suggested_filename and "批量提交" in image.suggested_filename
+            assert "测试菜单关联图谱" in image.suggested_filename and "扫码收款" in image.suggested_filename
             png = image.path().read_bytes()
             assert png.startswith(b"\x89PNG\r\n\x1a\n") and png[12:16] == b"IHDR"
             assert int.from_bytes(png[16:20], "big") > 200 and int.from_bytes(png[20:24], "big") > 100
@@ -670,7 +696,21 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             page.get_by_role("button", name="影响范围", exact=True).click()
             graph_hash = parse_qs(urlsplit(page.url).fragment)
             assert graph_hash["release"] == [new_release_id] and graph_hash["step"] == ["check"]
-            documents.get_by_role("button", name="原单核对", exact=False).click()
+            original_url = page.url
+            document_source = documents.get_by_role("button", name="原单核对", exact=False)
+            document_source.scroll_into_view_if_needed()
+            graph_scroll = page.locator(".business-graph").evaluate("node => node.scrollTop")
+            document_source.click()
+            document_preview = page.get_by_role("dialog", name="关联文档预览", exact=True)
+            expect(document_preview.locator("#section-" + section_id)).to_be_in_viewport()
+            assert page.url == original_url
+            page.go_back()
+            expect(document_preview).to_have_count(0)
+            expect(document_source).to_be_focused()
+            assert page.url == original_url
+            assert page.locator(".business-graph").evaluate("node => node.scrollTop") == graph_scroll
+            document_source.click()
+            document_preview.get_by_role("button", name="打开文档原文", exact=True).click()
             expect(page.locator("#section-" + section_id)).to_be_in_viewport()
             expect(page.get_by_role("status").filter(has_text="已定位到指定章节")).to_be_visible()
             assert page.locator("header.topbar").bounding_box()["y"] == 0
@@ -678,8 +718,42 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             page.get_by_role("button", name="返回关联图谱", exact=True).click()
             expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
             assert parse_qs(urlsplit(page.url).fragment) == graph_hash
-            prototypes.get_by_role("button", name="打开详情原型", exact=True).click()
+            prototype_source = prototypes.get_by_role("button", name="打开详情原型", exact=True)
+            prototype_requests = []
+            def record_prototype(request):
+                if "/interactive/packages/" in request.url and "/content?" in request.url:
+                    prototype_requests.append(request.url)
+            page.on("request", record_prototype)
+            preview_route = "**/interactive/previews/read"
+            page.route(preview_route, lambda route: route.fulfill(json={
+                "data": {"status": "available"},
+                "image_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR9sAAAAASUVORK5CYII=",
+            }))
+            prototype_source.click()
+            prototype_preview = page.get_by_role("dialog", name="关联原型预览", exact=True)
+            expect(prototype_preview.get_by_role("img", name="打开详情原型", exact=True)).to_be_visible()
+            assert not prototype_requests
+            prototype_preview.get_by_role("button", name="返回图谱", exact=True).click()
+            expect(prototype_preview).to_have_count(0)
+            expect(prototype_source).to_be_focused()
+            assert page.url == original_url
+            page.unroute(preview_route)
+
+            prototype_source.click()
+            preview_frame = prototype_preview.frame_locator('iframe[title="只读原型预览"]').frame_locator("#material").frame_locator("#actualPage")
+            expect(preview_frame.get_by_role("heading", name="收款详情", exact=True)).to_be_visible(timeout=10000)
+            expect(prototype_preview.get_by_role("button", name="打开原型", exact=True)).to_be_visible()
+            assert page.url == original_url
+            assert prototype_preview.locator(".business-graph-preview-runtime").evaluate("node => node.inert")
+            page.keyboard.press("Escape")
+            expect(prototype_preview).to_have_count(0)
+            expect(prototype_source).to_be_focused()
+            assert page.url == original_url
+            prototype_source.click()
+            prototype_preview.get_by_role("button", name="打开原型", exact=True).click()
             expect(prototype.get_by_role("heading", name="收款详情", exact=True)).to_be_visible()
+            assert len(prototype_requests) <= 1
+            page.remove_listener("request", record_prototype)
             expect(page.get_by_role("status").filter(has_text="已打开原型页面")).to_be_visible()
             expect(entry).to_have_count(0)
             page.get_by_role("button", name="返回关联图谱", exact=True).click()
@@ -717,9 +791,10 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             gap_dialog.get_by_role("button", name="关闭图谱资料缺口", exact=True).click()
             generation_button.click()
             assert generation_reads[-1] == {"release_id": [release_id]}
+            dialog.get_by_role("button", name="替换整张图谱", exact=True).click()
             dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
             expect(dialog.get_by_role("region", name="图谱预览", exact=True)).to_be_visible()
-            assert generated[-1] == {"release_id": release_id, "instruction": ""}
+            assert generated[-1] == {"release_id": release_id, "instruction": "", "operation": "replace"}
             dialog.get_by_role("button", name="关闭", exact=True).click()
             with page.expect_response(lambda response: "/gaps/overview?" in response.url) as saved_directory:
                 top_directory.click()

@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, ListChecks, Network, Search, Upload } from "lucide-react";
 import {
   graphDestination,
   graphOverviewPath,
+  groupGraphModules,
   matchGraphModules,
   useGraphResource,
   type GraphGapModule,
@@ -93,7 +94,10 @@ export default function BusinessGraphDirectory({
     : overview?.modules[0];
   const savedWithoutGraphs = "release_id" in scope && overview?.available_count === 0;
   const autoOpen = savedWithoutGraphs ? undefined : onOpenDefault;
-  const rows = overview ? matchGraphModules(overview.modules.filter((module) => matchesMode(module, mode)), query) : [];
+  const rows = useMemo(() =>
+    matchGraphModules(overview?.modules.filter((module) => matchesMode(module, mode)) || [], query),
+  [overview, mode, query]);
+  const groups = useMemo(() => groupGraphModules(rows), [rows]);
   const scopeLabel = overview?.release_no
     ? `知识版本 ${overview.release_no}`
     : "release_id" in scope ? "保存版本" : "当前资料";
@@ -163,7 +167,7 @@ export default function BusinessGraphDirectory({
                   <input
                     type="search"
                     aria-label="搜索关联图谱"
-                    placeholder="搜索模块、业务场景或版本"
+                    placeholder="搜索菜单、模块、场景或版本"
                     value={query}
                     onChange={(event) => setQuery(event.target.value)}
                   />
@@ -195,35 +199,43 @@ export default function BusinessGraphDirectory({
                   <span>模块</span><span>业务场景</span><span>版本</span><span>资料缺口</span><span>操作</span>
                 </div>
                 <ul role="list" aria-label="模块图谱">
-                  {rows.map(({ module, scenes, scenario }) => {
-                    const openGaps = module.gaps.filter(({ status }) => status !== "已核实").length;
-                    return (
-                      <li key={module.graph_key} className="graph-directory-row">
-                        <div className="graph-directory-module">
-                          <h2>{module.module_label}</h2>
-                          {!module.has_graph && <p>暂无可读图谱</p>}
-                        </div>
-                        <p className="graph-directory-scenes" title={scenes.map((scene) => scene.label).join("、")}>
-                          {scenes.slice(0, 3).map((scene) => scene.label).join("、") || "—"}
-                          {scenes.length > 3 && <small>另 {scenes.length - 3} 个</small>}
-                        </p>
-                        <p className="graph-directory-version">
-                          {module.release_no ? <><span className="graph-directory-mobile-caption">版本 </span>{module.release_no}</> : "—"}
-                        </p>
-                        <p className={"graph-directory-gaps" + (openGaps ? " has-gaps" : "")}>
-                          {module.has_graph ? <>{openGaps} <span className="graph-directory-mobile-caption">处待处理</span></> : "—"}
-                        </p>
-                        <button
-                          type="button"
-                          className="graph-directory-open"
-                          aria-label={module.has_graph ? `查看${module.module_label}图谱` : `打开${module.module_label}图谱入口`}
-                          onClick={() => onOpen(graphDestination(overview, module, scenario), module.menu, capturePosition())}
-                        >
-                          {module.has_graph ? "查看图谱" : "打开入口"}
-                          <ArrowRight size={14} aria-hidden="true" />
-                        </button>
+                  {groups.map(({ group, rows: modules }) => {
+                    const entries = modules.map(({ module, scenes, scenario }) => {
+                      const openGaps = module.gaps.filter(({ status }) => status !== "已核实").length;
+                      return (
+                        <li key={module.graph_key} className="graph-directory-row">
+                          <div className="graph-directory-module">
+                            {group ? <h3>{module.module_label}</h3> : <h2>{module.module_label}</h2>}
+                            {!module.has_graph && <p>暂无可读图谱</p>}
+                          </div>
+                          <p className="graph-directory-scenes" title={scenes.map((scene) => scene.label).join("、")}>
+                            {scenes.slice(0, 3).map((scene) => scene.label).join("、") || "—"}
+                            {scenes.length > 3 && <small>另 {scenes.length - 3} 个</small>}
+                          </p>
+                          <p className="graph-directory-version">
+                            {module.release_no ? <><span className="graph-directory-mobile-caption">版本 </span>{module.release_no}</> : "—"}
+                          </p>
+                          <p className={"graph-directory-gaps" + (openGaps ? " has-gaps" : "")}>
+                            {module.has_graph ? <>{openGaps} <span className="graph-directory-mobile-caption">处待处理</span></> : "—"}
+                          </p>
+                          <button
+                            type="button"
+                            className="graph-directory-open"
+                            aria-label={module.has_graph ? `查看${module.module_label}图谱` : `打开${module.module_label}图谱入口`}
+                            onClick={() => onOpen(graphDestination(overview, module, scenario), module.menu, capturePosition())}
+                          >
+                            {module.has_graph ? "查看图谱" : "打开入口"}
+                            <ArrowRight size={14} aria-hidden="true" />
+                          </button>
+                        </li>
+                      );
+                    });
+                    return group ? (
+                      <li className="graph-directory-group" key={group.key}>
+                        <h2 className="graph-directory-group-heading">{group.label}</h2>
+                        <ul role="list" aria-label={group.label}>{entries}</ul>
                       </li>
-                    );
+                    ) : entries;
                   })}
                 </ul>
               </div>

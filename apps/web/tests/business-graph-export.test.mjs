@@ -26,14 +26,14 @@ const {
 
 const scene = {
   key: "scan",
-  label: "批量巡检",
+  label: "扫码收款",
   start_step: "start",
   main_path: ["start", "confirmed"],
-  modules: [{ key: "counter", label: "任务中心" }],
+  modules: [{ key: "counter", label: "收费台" }],
   steps: [
-    { key: "start", module_key: "counter", label: "提交批量巡检" },
-    { key: "confirmed", module_key: "counter", label: "确认巡检完成" },
-    { key: "review", module_key: "counter", label: "回查原记录" },
+    { key: "start", module_key: "counter", label: "提交扫码收款" },
+    { key: "confirmed", module_key: "counter", label: "确认收款成功" },
+    { key: "review", module_key: "counter", label: "回查原订单" },
     { key: "inaccessible", module_key: "counter", label: "未连通的步骤" },
   ],
   transitions: [
@@ -48,17 +48,17 @@ const scene = {
       from_step: "start",
       to_step: "review",
       kind: "conditional",
-      condition: "处理结果待确认",
+      condition: "支付结果待确认",
     },
     {
       key: "recheck",
       from_step: "review",
       to_step: "start",
       kind: "retry",
-      condition: "重试前先查记录",
+      condition: "重试前先查单",
     },
   ],
-  data_objects: [{ key: "payment", label: "巡检记录" }],
+  data_objects: [{ key: "payment", label: "缴费记录" }],
   effects: [
     {
       key: "payment-created",
@@ -75,7 +75,7 @@ const scene = {
       source_effect_keys: ["payment-created"],
       kind: "report_metric",
       target_label: "报表中心",
-      label: "完成统计",
+      label: "实收统计",
       status: "needs_confirmation",
     },
     {
@@ -90,21 +90,21 @@ const scene = {
   ],
   evidence: [{ claim: "原文内容不加入图谱图片" }],
 };
-const options = { scene, title: "任务中心关联图谱", version: "v3" };
+const options = { scene, title: "收费台关联图谱", version: "v24" };
 
 test("exports reachable steps, branch captions, and the entire feedback route", () => {
   const plan = buildBusinessGraphExport({ ...options, showImpacts: false });
   assert.deepEqual(
     plan.nodes.map(({ kind, label }) => [kind, label]),
     [
-      ["main", "提交批量巡检"],
-      ["main", "确认巡检完成"],
-      ["branch", "回查原记录"],
+      ["main", "提交扫码收款"],
+      ["main", "确认收款成功"],
+      ["branch", "回查原订单"],
     ],
   );
   assert.equal(plan.edges.length, 3);
-  assert.equal(plan.edges[1].caption, "条件分支 · 处理结果待确认");
-  assert.equal(plan.edges[2].caption, "重试 · 重试前先查记录");
+  assert.equal(plan.edges[1].caption, "条件分支 · 支付结果待确认");
+  assert.equal(plan.edges[2].caption, "重试 · 重试前先查单");
   assert.equal(plan.edges[2].linePattern, "dotted");
   assert.ok(plan.top < 0 && plan.left < 0);
   for (const edge of plan.edges) {
@@ -122,8 +122,8 @@ test("adds only the visible downstream data and marks pending metrics when expan
       .slice(3)
       .map(({ category, label, pending }) => [category, label, !!pending]),
     [
-      ["新增 · 数据变化", "巡检记录", false],
-      ["报表中心", "完成统计", true],
+      ["新增 · 数据变化", "缴费记录", false],
+      ["报表中心", "实收统计", true],
     ],
   );
   assert.equal(plan.edges.length, 5);
@@ -132,9 +132,9 @@ test("adds only the visible downstream data and marks pending metrics when expan
 });
 
 test("renders full long Chinese node titles and retains detailed edge captions below the graph", async (t) => {
-  const title = "长标题展示应完整保留任务中心与设备库的所有操作步骤".repeat(4);
+  const title = "长标题展示应完整保留收费台与账单中心的所有操作步骤".repeat(4);
   const condition =
-    "提交后网络中断、关闭操作窗口或者页面一直没有回响时，先定位原订单并核对原交易。".repeat(
+    "扫码后断网、关闭支付窗口或者页面一直没有回响时，先定位原订单并核对原交易。".repeat(
       5,
     );
   const outcome = "还需查看支付渠道的原始对账结果再决定如何继续处理。";
@@ -220,12 +220,12 @@ test("bounds PNG dimensions and preserves readable, portable filenames", () => {
     assert.ok(result.width * result.height <= 16_000_000);
   }
   assert.equal(
-    businessGraphPngFilename("任务中心关联图谱", "批量巡检", "v3"),
-    "任务中心关联图谱-批量巡检-v3.png",
+    businessGraphPngFilename("收费台关联图谱", "扫码收款", "v24"),
+    "收费台关联图谱-扫码收款-v24.png",
   );
   assert.equal(
-    businessGraphPngFilename("任务/中心", "批量:巡检", "v3."),
-    "任务-中心-批量-巡检-v3.png",
+    businessGraphPngFilename("收费/台", "扫码:收款", "v24."),
+    "收费-台-扫码-收款-v24.png",
   );
   assert.equal(businessGraphPngFilename("", "", ""), "关联图谱.png");
 });

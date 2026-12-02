@@ -88,8 +88,6 @@ class VectorStore:
     def __init__(self, data_dir):
         self.path = data_dir / "rag-vectors.sqlite"
         self.lock = threading.RLock()
-        if self.path.is_symlink():
-            failure("VKS_INVALID_INPUT", "向量库路径不能是符号链接")
         with self.db() as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript("""
@@ -112,6 +110,8 @@ class VectorStore:
     def db(self):
         # Connection.__exit__ commits/rolls back but does not close the SQLite
         # connection. Explicit closing keeps frequent lookups from retaining FDs.
+        if self.path.is_symlink():
+            failure("VKS_INVALID_INPUT", "向量库路径不能是符号链接")
         with closing(sqlite3.connect(self.path, timeout=30)) as db, db:
             yield db
 
@@ -346,17 +346,21 @@ def fusion_scores(lexical_ids, semantic_ids):
 class VectorRag:
     def __init__(self, service, assistant):
         self.service, self.assistant = service, assistant
-        self.store = VectorStore(service.data_dir)
-        # Each page job creates its own assistant. Share only synchronization
-        # facts on the Service, never authorization, source data or results.
+        # Every page job has its own assistant. The store opens connections
+        # per operation, so its schema only needs initializing once per Service.
         with service.lock:
+            if not hasattr(service, "_rag_vector_store"):
+                service._rag_vector_store = VectorStore(service.data_dir)
+            self.store = service._rag_vector_store
             shared = getattr(service, "_rag_index_sync", None)
             if shared is None:
                 shared = (threading.RLock(), weakref.WeakValueDictionary())
                 service._rag_index_sync = shared
             from .vector_search import ExactVectorSearch
 
-            self.vector_search = service.__dict__.setdefault("_rag_vector_search", ExactVectorSearch())
+            if not hasattr(service, "_rag_vector_search"):
+                service._rag_vector_search = ExactVectorSearch()
+            self.vector_search = service._rag_vector_search
         self.lock, self.export_locks = shared
         self.running = {}
         self.query_locks = weakref.WeakValueDictionary()
@@ -605,7 +609,8 @@ class VectorRag:
                 pid,
                 analysis_set_id=analysis_set_id,
                 permission="knowledge:edit",
-                validate_scope=unchanged,
+                validate_scope=validate_scope,
+                expected=(baseline, settings, config, space),
                 progress=progress,
             )
             if form:
@@ -645,6 +650,7 @@ class VectorRag:
         ensure=True,
         permission,
         validate_scope=None,
+        expected=None,
         progress=None,
     ):
         if validate_scope:
@@ -657,13 +663,18 @@ class VectorRag:
         }
         chapters, baseline, provenance = self.document_scope(actor, pid, **scope)
         chunks = list(split(chapters))
-        settings = self.store.settings(pid)
         embeddings, space, config, claim_check = {}, None, None, None
         try:
             settings, config, space = self.config(actor, pid)
         except DomainError:
             if ensure and chunks:
                 raise
+            settings = self.store.settings(pid)
+        # The owning job can inspect coverage before delegating this build.
+        # Pin the same initial inputs, then run one fresh corpus/config check
+        # plus the job's separate cancellation fence at each I/O boundary.
+        if expected is not None and (baseline, settings, config, space) != expected:
+            failure("VKS_VERSION_CONFLICT", "文档建库期间版本、权限或配置已变化", 412)
         if ensure and chunks and not settings.enabled:
             failure("VKS_STATE_CONFLICT", "请先启用向量检索，再导出含向量库的成品", 409)
 
@@ -948,7 +959,12 @@ class VectorRag:
             return False
 
     def prefetch_queries(self, actor, pid, keys):
-        settings, _config, space = self.config(actor, pid)
+        try:
+            settings, _config, space = self.config(actor, pid)
+        except DomainError:
+            # Individual readers decide whether a missing connection is an
+            # error or a lexical fallback. Other queued reads remain usable.
+            return
         if settings.enabled:
             self.store.query_vectors(pid, space, keys)
 
@@ -1315,7 +1331,7 @@ class VectorRag:
                         )
         validate_scope()
 
-    def hybrid(self, actor, pid, form, chapters, corpus, lexical):
+    def hybrid(self, actor, pid, form, chapters, corpus, lexical, *, optional_config=False):
         text = (
             "模块：" + form.target.label.split(" · ")[0]
             if form.context.scope == "module"
@@ -1350,8 +1366,15 @@ class VectorRag:
             key += ":" + sha(text)
 
         def inputs():
-            settings, config, space = self.config(actor, pid)
+            try:
+                settings, config, space = self.config(actor, pid)
+            except DomainError:
+                if optional_config:
+                    return None
+                raise
             scope = {chapter["revision_id"] for chapter in chapters}
+            # An index build may already have many text rows but no vectors.
+            # Keep that case a bounded existence probe before loading a matrix.
             if not settings.enabled or not self.store.has_vectors(pid, space, scope):
                 return None
             snapshot = self.vector_search.snapshot(self.store, pid, space, scope, settings.dimensions)
@@ -1485,6 +1508,17 @@ def install_rag(app, service, actor, envelope, assistant, AssistanceInput, Relat
 
     @app.post("/api/v3/projects/{pid}/interactive/semantic", response_model=PrototypeEnvelope[RelatedOutput])
     def semantic(pid: str, payload: AssistanceInput, a: ActorDep, request: Request):
+        from .chatgpt_plan import studio_plan_readiness
+
+        def local_result(available):
+            result = assistant.related(a, pid, payload, plan_available=available)
+            if result["excluded"]:
+                failure("VKS_STATE_CONFLICT", "此关联已移除", 409)
+            return envelope(request, result)
+
+        selected, available = studio_plan_readiness(service, request, a, pid)
+        if selected:
+            return local_result(available)
         started = time.perf_counter()
         with assistant.links.reader.reading.db() as session:
             state = assistant.prepare(a, pid, payload, session=session)
@@ -1499,6 +1533,10 @@ def install_rag(app, service, actor, envelope, assistant, AssistanceInput, Relat
                 request, assistant._related_result(a, pid, payload, state, current, started, vector_available=False)
             )
         lexical = assistant._index(state[2], state[1]).search(payload.target, payload.context, set())
+        # A provider switched while preparing the lookup must not start a Key-billed query embedding.
+        selected, available = studio_plan_readiness(service, request, a, pid)
+        if selected:
+            return local_result(available)
         sections = rag.hybrid(a, pid, payload, state[1], state[2], lexical)
         # Semantic retrieval may call the embedding service. Recheck inputs and
         # an explicit removal together in a fresh snapshot after that boundary.

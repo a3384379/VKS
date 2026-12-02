@@ -22,10 +22,13 @@ export class HashRouteSync {
     this.known = hash;
     this.pending = null;
   }
+  isCurrent(renderEpoch: number, actualHash: string) {
+    return actualHash === this.known && renderEpoch === this.epoch;
+  }
   commit(renderEpoch: number, actualHash: string, nextHash: string) {
     // A native URL change may precede its event, and passive effects may belong
     // to an older render. Neither may overwrite the new location.
-    if (actualHash !== this.known || renderEpoch !== this.epoch) return null;
+    if (!this.isCurrent(renderEpoch, actualHash)) return null;
     const mode = this.pending?.mode ?? "replace";
     this.pending = null;
     this.known = nextHash;

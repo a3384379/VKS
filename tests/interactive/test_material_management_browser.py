@@ -6,7 +6,6 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import numpy as np
 from playwright.sync_api import expect, sync_playwright
-
 from vks_api.materials import RestoreMaterialVersion
 from vks_api.models import uid
 
@@ -104,6 +103,48 @@ def test_materials_opens_current_workspace_from_saved_views(materials, pilot, tm
 
         page.goto(url + "/#" + urlencode({**saved_document, "view": "materials"}))
         assert_current_workspace()
+
+
+def test_hosted_upload_retries_same_session_when_tunnel_closes(materials, tmp_path, monkeypatch):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    package = test_materials.stage(service, owner, manager, pid, aid, "documents", "# Guide\n\nPrevious text.")
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as playwright,
+        playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
+    ):
+        page = browser.new_page()
+        sessions, uploads = [], []
+
+        def hosted_index(route):
+            response = route.fetch()
+            html = response.text().replace("</head>", '<meta name="vks-hosted-studio" content="1"></head>')
+            route.fulfill(response=response, body=html)
+
+        def upload(route):
+            uploads.append(route.request.url)
+            if len(uploads) == 1:
+                route.fulfill(status=503, json={"error": {"code": "VKS_MAC_OFFLINE", "message": "Tunnel unavailable"}})
+            else:
+                route.continue_()
+
+        page.route(url + "/", hosted_index)
+        page.route("**/uploads/*", upload)
+        page.on("request", lambda r: sessions.append(r.url) if r.url.endswith("/upload-sessions") else None)
+        login(page, url, pid, aid, "&reader=standard")
+        page.get_by_role("button", name="资料管理", exact=True).click()
+        with page.expect_file_chooser() as chooser:
+            page.get_by_role("button", name="上传新版本", exact=True).click()
+        chooser.value.set_files({"name": "guide.md", "mimeType": "text/markdown", "buffer": b"# Guide\n\nNew text."})
+        page.clock.install()
+        page.get_by_role("button", name="解析并预览", exact=True).click()
+        expect(page.get_by_text("上传连接中断，2 秒后重试 guide.md…", exact=True)).to_be_visible()
+        page.clock.fast_forward(2100)
+        expect(page.locator(".material-staging")).to_be_visible(timeout=15000)
+        assert len(sessions) == 1
+        assert len(uploads) == 2 and uploads[0] == uploads[1]
 
 
 def test_offline_export_reports_vector_progress_before_download(materials, tmp_path, monkeypatch):

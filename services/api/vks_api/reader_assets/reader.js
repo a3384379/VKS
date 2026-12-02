@@ -61,24 +61,25 @@
           ? matches[0]
           : null;
       if (!doc) return null;
+      if (!href.includes("#")) return { document: doc.id };
       const anchor = decodeURIComponent(target.hash.slice(1));
-      const choices = sections.filter((item) => item.document_id === doc.id);
+      if (!anchor) return null;
+      const choices = sectionsByDocument.get(doc.id) || [];
       const slug = (value) =>
         value
           .toLowerCase()
           .trim()
           .replace(/[^\p{L}\p{N}\s_-]/gu, "")
           .replace(/\s+/g, "-");
-      const section =
-        choices.find(
-          (item) => item.id === anchor || slug(item.title) === slug(anchor),
-        ) || choices[0];
-      return section?.id || null;
+      const byId = choices.find((item) => item.id === anchor);
+      if (byId) return { section: byId.id };
+      const matching = choices.filter((item) => slug(item.title) === slug(anchor));
+      return matching.length === 1 ? { section: matching[0].id } : null;
     } catch {
       return null;
     }
   }
-  function markdownOptions(citations, fromDocument) {
+  function markdownOptions(citations, fromDocument, allowRemoteImages = true) {
     const origin = documentMap?.get(fromDocument);
     const referenced = [
       ...new Set(
@@ -91,6 +92,7 @@
     return {
       citations,
       openSection,
+      openDocument,
       referenceSource: origin?.markdown,
       referenceSources: sources.map(
         (doc) =>
@@ -115,7 +117,7 @@
             : /^data:image\/(png|jpeg|gif|webp);base64,/i.test(reference)
               ? reference
               : null;
-        if (!uri && /^https:\/\//i.test(reference)) {
+        if (!uri && allowRemoteImages && /^https:\/\//i.test(reference)) {
           // A model cannot invent an automatic remote-image request. Only an
           // exact image reference from the current original or cited text can
           // be shown; credentials and generated knowledge never enter the URL.
@@ -166,8 +168,8 @@
           : null;
       },
       link: (href) => {
-        const section = documentLink(href, fromDocument);
-        if (section) return { section };
+        const location = documentLink(href, fromDocument);
+        if (location) return location;
         return safeLink(href) && !href.startsWith("#") ? { href } : null;
       },
     };
@@ -184,6 +186,7 @@
     sectionMap,
     documentMap,
     index = [];
+  let frozenReferences = emptyReferenceIndex(), referenceReturn = null;
   let contentGeneration = 0;
   let navigation = [],
     documentLocations = new Map(),
@@ -1179,6 +1182,402 @@
     );
   }
 
+  function emptyReferenceIndex(reason = "当前成品库未包含文档引用索引。") {
+    return { reason, records: [], outgoing: new Map(), incoming: new Map(), positions: new Map(), excerpts: new WeakMap(), hrefs: new Map() };
+  }
+  const referenceId = (value) => typeof value === "string" && /^[A-Za-z0-9_.:-]{1,96}$/.test(value);
+  const validReferenceHref = (value) => typeof value === "string" && value.length > 0 &&
+    (value.length <= 4096 || value.length <= 8192 && Array.from(value).length <= 4096);
+  const referenceDigest = (value) => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+  const referenceStatuses = {
+    resolved: "可定位",
+    missing_document: "文档缺失",
+    missing_section: "章节缺失",
+    ambiguous: "目标不明确",
+    out_of_scope: "目标未收录",
+    unavailable: "目标不可用",
+    unsupported: "引用格式不支持",
+  };
+  async function loadReferenceIndex() {
+    const extension = data.document_references;
+    if (!Object.hasOwn(data, "document_references")) return emptyReferenceIndex();
+    if (
+      extension && (extension.version !== 1 || extension.resolver_version !== "document-references-v1" ||
+        ("source_parser_version" in extension && extension.source_parser_version !== 3))
+    ) return emptyReferenceIndex("此成品库的引用版本不受支持。");
+    const stored = emptyReferenceIndex();
+    try {
+      const scope = extension?.scope;
+      if (
+        !scope || scope.project_id !== data.project.id || scope.release_id !== data.snapshot.id ||
+        scope.manifest_sha256 !== data.snapshot.sha256 || !referenceDigest(scope.manifest_sha256) ||
+        !referenceDigest(extension.generation) || !["ready", "partial"].includes(extension.index_state) ||
+        !Array.isArray(extension.references) || extension.references.length > 200000 ||
+        !Array.isArray(extension.warnings) || extension.warnings.length > 1000 ||
+        Boolean(extension.warnings.length) !== (extension.index_state === "partial")
+      ) throw new Error();
+      const docs = new Map(), chapters = new Map(), digests = new Map(), ranges = new Map();
+      const ids = new Set(), occurrences = new Set(), missingPositions = new Set();
+      for (const doc of data.documents) {
+        if (!referenceId(doc.id) || docs.has(doc.id)) throw new Error();
+        docs.set(doc.id, doc);
+        for (const chapter of doc.sections || []) {
+          if (!referenceId(chapter.id) || chapters.has(chapter.id)) throw new Error();
+          chapters.set(chapter.id, { document: doc.id, content: chapter.content });
+        }
+      }
+      for (const warning of extension.warnings) {
+        if (warning?.source_document_revision_id !== null && !docs.has(warning?.source_document_revision_id))
+          throw new Error();
+        if (warning.code === "SOURCE_LOCATOR_UNAVAILABLE") missingPositions.add(warning.source_document_revision_id);
+      }
+      const digest = (id, content) => {
+        if (typeof content !== "string") throw new Error();
+        if (!digests.has(id)) {
+          digests.set(id, crypto.subtle.digest("SHA-256", new TextEncoder().encode(content)).then((value) =>
+            Array.from(new Uint8Array(value), (byte) => byte.toString(16).padStart(2, "0")).join("")
+          ));
+        }
+        return digests.get(id);
+      };
+      function endpointValid(endpoint) {
+        const did = endpoint?.document_revision_id, sid = endpoint?.section_revision_id;
+        return (did === null || docs.has(did)) && (sid === null || chapters.get(sid)?.document === did);
+      }
+      function indexRow(map, id, row) {
+        if (!map.has(id)) map.set(id, []);
+        map.get(id).push(row);
+      }
+      for (const row of extension.references) {
+        const { source, target } = row;
+        const doc = docs.get(source?.document_revision_id);
+        const occurrence = doc?.id + ":" + row.occurrence_key;
+        if (
+          !doc || !endpointValid(source) || !endpointValid(target) || !referenceId(row.id) || ids.has(row.id) ||
+          !referenceId(row.occurrence_key) || occurrences.has(occurrence) || !referenceDigest(row.declaration_sha256) ||
+          row.kind !== "references" || !["markdown", "html", "explicit_binding"].includes(row.origin) ||
+          !["content", "navigation"].includes(row.role) || !["section", "document"].includes(row.target_kind) ||
+          !Object.hasOwn(referenceStatuses, row.resolution_status) ||
+          !["unchanged", "changed", "unknown"].includes(row.content_status) || typeof row.excluded !== "boolean" ||
+          !validReferenceHref(row.raw_href) || (row.href !== undefined && !validReferenceHref(row.href)) ||
+          source.content_sha256 !== await digest("document:" + doc.id, doc.markdown)
+        ) throw new Error();
+        ids.add(row.id);
+        occurrences.add(occurrence);
+        const pos = row.source_range;
+        if (pos === null) {
+          if (row.origin !== "explicit_binding" && !missingPositions.has(null) && !missingPositions.has(doc.id))
+            throw new Error();
+        } else {
+          if (
+            pos?.basis !== "document_markdown_unicode_codepoints" ||
+            !Number.isInteger(pos.start_offset) || !Number.isInteger(pos.end_offset) ||
+            pos.start_offset < 0 || pos.start_offset >= pos.end_offset || pos.end_offset > doc.markdown.length
+          ) throw new Error();
+          indexRow(ranges, doc.id, row);
+        }
+        const tid = target.document_revision_id, sid = target.section_revision_id;
+        if (row.resolution_status === "resolved") {
+          if (!tid || Boolean(sid) !== (row.target_kind === "section")) throw new Error();
+          const actual = await (sid
+            ? digest("section:" + sid, chapters.get(sid).content)
+            : digest("document:" + tid, docs.get(tid).markdown));
+          const basis = row.basis_target_content_sha256;
+          if (
+            actual !== target.content_sha256 ||
+            (basis !== null && !referenceDigest(basis)) ||
+            (row.content_status !== "unknown" && (!basis || (basis !== actual) !== (row.content_status === "changed")))
+          ) throw new Error();
+        } else if (
+          sid !== null || target.content_sha256 !== null || row.content_status !== "unknown" ||
+          Boolean(tid) !== (row.resolution_status === "missing_section") ||
+          (row.resolution_status === "missing_section" && row.target_kind !== "section")
+        ) throw new Error();
+        if (tid) indexRow(stored.incoming, tid, row);
+        indexRow(stored.outgoing, doc.id, row);
+        if (!stored.hrefs.has(doc.id)) stored.hrefs.set(doc.id, new Map());
+        indexRow(stored.hrefs.get(doc.id), hrefKey(row.href ?? row.raw_href), row);
+      }
+      for (const [did, rows] of ranges) {
+        const markdown = docs.get(did).markdown;
+        const excerptStart = (range) => Math.max(0, range.start_offset - 140);
+        const excerptEnd = (range) => Math.min(range.end_offset + 140, excerptStart(range) + 800);
+        const offsets = [...new Set(rows.flatMap(({ source_range: range }) =>
+          [range.start_offset, range.end_offset, excerptStart(range), excerptEnd(range)]
+        ))].sort((a, b) => a - b);
+        const codeUnits = new Map();
+        let cursor = 0, codepoints = 0, position = 0;
+        for (const char of markdown) {
+          if (offsets[cursor] === codepoints) codeUnits.set(offsets[cursor++], position);
+          if (cursor === offsets.length) break;
+          position += char.length;
+          codepoints++;
+        }
+        if (offsets[cursor] === codepoints) codeUnits.set(offsets[cursor], position);
+        function verifiedPositions(previousSyntax) {
+          const links = window.VksReaderMarkdown.documentLinkPositions(markdown, previousSyntax);
+          const exact = new Map();
+          for (const row of rows) {
+            const range = row.source_range;
+            const start = codeUnits.get(range.start_offset), end = codeUnits.get(range.end_offset);
+            const declaration = links.get(start);
+            if (!declaration || end !== declaration.end ||
+                !matchesSourceHref(row, declaration, markdown[start] === "[", extension.source_parser_version === 3)) return null;
+            links.delete(start);
+            exact.set(start, { row, end, renderedHref: declaration.href });
+            stored.excerpts.set(row, [codeUnits.get(excerptStart(range)), codeUnits.get(excerptEnd(range)) ?? markdown.length]);
+          }
+          if (previousSyntax) {
+            // Before syntax v3, protocol autolinks had no source range. Account
+            // for every old document link before accepting its frozen semantics.
+            const missing = new Map();
+            for (const [start, link] of links) {
+              if (!isIndexedDestination(link.href)) continue;
+              if (markdown[start] !== "<" || !link.href.startsWith("vks:document/") ||
+                  markdown.slice(start + 1, link.end - 1) !== link.href) return null;
+              missing.set(link.href, (missing.get(link.href) || 0) + 1);
+            }
+            const sidecars = new Map();
+            for (const row of stored.outgoing.get(did)) {
+              if (row.source_range) continue;
+              if (row.origin === "explicit_binding") {
+                if (row.href === undefined || row.href === row.raw_href)
+                  sidecars.set(row.raw_href, (sidecars.get(row.raw_href) || 0) + 1);
+                continue;
+              }
+              const count = missing.get(row.raw_href);
+              if (!count || (row.href ?? row.raw_href) !== row.raw_href) return null;
+              if (count === 1) missing.delete(row.raw_href);
+              else missing.set(row.raw_href, count - 1);
+            }
+            for (const [href, count] of missing) if (count > (sidecars.get(href) || 0)) return null;
+          }
+          return exact;
+        }
+        const exact = verifiedPositions(false) ??
+          (extension.source_parser_version === undefined ? verifiedPositions(true) : null);
+        if (!exact) throw new Error();
+        stored.positions.set(did, exact);
+      }
+      return {
+        ...stored,
+        records: extension.references,
+        generation: extension.generation,
+        reason: extension.index_state === "partial" ? "当前成品仅包含部分引用索引。检查统计只覆盖已索引内容。" : "",
+      };
+    } catch {
+      return emptyReferenceIndex("此成品库的文档引用索引损坏，请重新导出。");
+    }
+  }
+
+  function isIndexedDestination(href) {
+    if (href.startsWith("vks:document/")) return true;
+    if (/^(?:[a-z][a-z+0-9.-]*:|\/)/i.test(href)) return false;
+    const [target, fragment] = href.split("#");
+    let path = target.split("?")[0];
+    try { path = decodeURIComponent(path); }
+    catch { return !!fragment || /\.(?:md|markdown|txt|html?)$/i.test(path); }
+    return path ? /\.(?:md|markdown|txt|html?)$/i.test(path) : !!fragment;
+  }
+  function matchesSourceHref(row, declaration, markdownLink, strictRaw) {
+    const href = row.href ?? row.raw_href;
+    if (declaration.href === href && (declaration.rawHref === row.raw_href || (row.href === undefined && !strictRaw))) return true;
+    if (!markdownLink || !["html", "explicit_binding"].includes(row.origin)) return false;
+    // Native links use HTML attribute decoding. The original Markdown converter instead
+    // used HTML text decoding, which differs for ambiguous ampersands such as "&copy=2".
+    // The fixed inert element receives only escaped attribute and text content.
+    const text = row.raw_href.replaceAll("<", "&lt;");
+    const template = document.createElement("template");
+    template.innerHTML = '<span data-href="' + text.replaceAll('"', "&quot;") + '">' + text + "</span>";
+    const native = template.content.firstElementChild;
+    return native.getAttribute("data-href") === href && native.textContent === declaration.rawHref;
+  }
+  function hrefKey(value) {
+    try { return decodeURI(value); } catch { return value; }
+  }
+  function referenceLink(doc, href, position) {
+    const match = frozenReferences.positions.get(doc.id)?.get(position?.start?.offset);
+    const key = hrefKey(href);
+    if (!match || position?.end?.offset !== match.end || key !== hrefKey(match.renderedHref)) {
+      const candidates = frozenReferences.hrefs.get(doc.id)?.get(key);
+      return candidates?.length ? { choose: (opener) => showReferenceChoices(candidates, opener) } : null;
+    }
+    const row = match.row;
+    if (row.excluded || row.resolution_status !== "resolved") return { choose: (opener) => showReferencePreview(row, "outgoing", opener), referenceId: row.id };
+    const { document_revision_id, section_revision_id } = row.target;
+    return { document: document_revision_id, section: section_revision_id, referenceId: row.id,
+      activate: (opener) => showReferencePreview(row, "outgoing", opener) };
+  }
+  function referenceLabel(endpoint) {
+    return sectionMap.get(endpoint.section_revision_id)?.title ||
+      documentMap.get(endpoint.document_revision_id)?.title || "";
+  }
+  function showReferencePreview(row, direction, opener) {
+    const incoming = direction === "incoming";
+    const endpoint = incoming ? row.source : row.target;
+    const title = referenceLabel(endpoint);
+    const location = sectionMap.get(endpoint.section_revision_id) || documentMap.get(endpoint.document_revision_id);
+    const dialog = referenceDialog("引用原文", opener);
+    const body = el("div", { class: "reference-preview" },
+      el("h3", {}, title || row.raw_href),
+      el("p", { role: "status" }, referenceMessage(row)),
+    );
+    if (location && (incoming || row.resolution_status === "resolved" && !row.excluded)) {
+      let excerpt;
+      if (incoming && row.source_range) {
+        const markdown = documentMap.get(endpoint.document_revision_id).markdown;
+        const range = frozenReferences.excerpts.get(row);
+        if (range) excerpt = markdown.slice(range[0], range[1]);
+      }
+      excerpt ??= location.content?.slice(0, 800) ||
+        (sectionsByDocument.get(endpoint.document_revision_id) || []).slice(0, 10).map((section) => section.title).join("\n");
+      body.append(el("pre", {}, excerpt), button("打开原文", () => {
+        referenceReturn = { doc: state.doc, section: state.section, scroll: ui.docScroll.scrollTop };
+        dialog.close();
+        if (endpoint.section_revision_id) openSection(endpoint.section_revision_id);
+        else openDocument(endpoint.document_revision_id);
+        if (incoming && row.source_range) requestAnimationFrame(() => {
+          const occurrence = ui.docScroll.querySelector(`[data-vks-reference="${row.id}"]`);
+          scrollReadingPaneTo(occurrence, true);
+          occurrence?.classList.add("highlight");
+        });
+      }));
+    }
+    dialog.append(body);
+    dialog.showModal();
+  }
+  function referenceMessage(row) {
+    return [row.excluded && "已排除", referenceStatuses[row.resolution_status],
+      row.content_status === "changed" && "目标内容已变化，引用含义待复核"].filter(Boolean).join(" · ");
+  }
+  function referenceDialog(title, trigger) {
+    const previous = $(".reader-reference-dialog[open]");
+    const opener = previous?.referenceOpener || trigger || document.activeElement;
+    previous?.close();
+    if (!history.state?.vksReferenceDialog) {
+      history.pushState({ ...history.state, vksReferenceDialog: true }, "");
+    }
+    const dialog = el("dialog", { class: "reader-reference-dialog", "aria-label": title });
+    dialog.referenceOpener = opener;
+    let closing = false;
+    const dismiss = () => {
+      if (closing) return;
+      closing = true;
+      if (history.state?.vksReferenceDialog) history.back();
+      else dialog.close();
+    };
+    const onBack = () => {
+      if (dialog.open && !history.state?.vksReferenceDialog) {
+        dialog.close();
+        if (opener?.isConnected) opener.focus({ preventScroll: true });
+      }
+    };
+    dialog.append(el("header", {}, el("h2", {}, title), button("关闭", dismiss)));
+    dialog.addEventListener("cancel", (event) => { event.preventDefault(); dismiss(); });
+    window.addEventListener("popstate", onBack);
+    dialog.addEventListener("close", () => {
+      window.removeEventListener("popstate", onBack);
+      dialog.remove();
+    }, { once: true });
+    document.body.append(dialog);
+    return dialog;
+  }
+  function referencePagination(count, page, select) {
+    return count > 20 ? el("div", { class: "reader-reference-tabs" },
+      button("上一页", () => select(page - 1), "", { disabled: page === 0 }),
+      button("下一页", () => select(page + 1), "", { disabled: (page + 1) * 20 >= count }),
+    ) : null;
+  }
+  function referenceListItem(row, title, description, direction) {
+    const status = el("small", { id: "reference-status-" + row.id }, description);
+    return el("li", {}, button(
+      [el("strong", {}, title), status], (event) => showReferencePreview(row, direction, event.currentTarget), "",
+      { "aria-label": title, "aria-describedby": status.id }
+    ));
+  }
+  function showReferenceChoices(rows, opener) {
+    // Native page layout and scroll are independent of the reader's selected chapter.
+    const key = (row) => JSON.stringify([
+      row.target.document_revision_id, row.target.section_revision_id,
+      row.resolution_status, row.content_status, row.excluded,
+    ]);
+    const first = key(rows[0]);
+    if (rows.every((row) => key(row) === first)) {
+      showReferencePreview(rows[0], "outgoing", opener);
+      return;
+    }
+    const choices = [...new Map(rows.map((row) => [
+      JSON.stringify([row.source.document_revision_id, row.source.section_revision_id, key(row)]), row,
+    ])).values()];
+    const dialog = referenceDialog("选择准确引用", opener);
+    const body = el("div", { class: "reader-reference-results" });
+    dialog.append(el("p", {}, "同一链接地址对应不同引用。请按来源章节选择。"), body);
+    function render(page) {
+      const items = choices.slice(page * 20, (page + 1) * 20).map((row) => {
+        const source = referenceLabel(row.source), target = referenceLabel(row.target) || row.raw_href;
+        const documentTitle = documentMap.get(row.source.document_revision_id)?.title;
+        return referenceListItem(row, `${source} → ${target}`,
+          [documentTitle !== source && documentTitle, referenceMessage(row)].filter(Boolean).join(" · "), "outgoing");
+      });
+      replace(body, el("ul", {}, items), referencePagination(choices.length, page, render));
+    }
+    render(0);
+    dialog.showModal();
+  }
+  function showReferenceList(doc, opener) {
+    const dialog = referenceDialog("文档引用", opener);
+    const body = el("div", { class: "reader-reference-results" });
+    let mode = "outgoing", page = 0;
+    const tabs = el("div", { class: "reader-reference-tabs" });
+    for (const [kind, title] of [["outgoing", "引用"], ["incoming", "被引用"], ["check", "引用检查"]]) {
+      tabs.append(button(title, () => { mode = kind; page = 0; render(); }, "", { "data-mode": kind }));
+    }
+    dialog.append(tabs, body);
+    function render() {
+      for (const tab of tabs.children) tab.setAttribute("aria-pressed", String(tab.dataset.mode === mode));
+      const from = frozenReferences.outgoing.get(doc.id) || [], to = frozenReferences.incoming.get(doc.id) || [];
+      const section = state.section;
+      const rows = (mode === "incoming" ? to : mode === "check" ? frozenReferences.records : from)
+        .filter((row) => mode === "check" || (
+          !row.excluded && (!section || (mode === "incoming" ? row.target : row.source).section_revision_id === section)
+        ));
+      const reason = frozenReferences.reason;
+      const checked = rows.filter((row) => !row.excluded);
+      const stats = mode === "check" && frozenReferences.generation
+        ? el("p", {}, "已检查 " + rows.length + " 项 · 未解析 " +
+          checked.filter((row) => row.resolution_status !== "resolved").length + " 项 · 内容已变化 " +
+          checked.filter((row) => row.content_status === "changed").length + " 项 · 已排除 " +
+          (rows.length - checked.length) + " 项")
+        : null;
+      const matching = mode === "check"
+        ? rows.filter((row) => row.excluded || row.resolution_status !== "resolved" || row.content_status === "changed")
+        : rows;
+      const pageRows = matching.slice(page * 20, (page + 1) * 20);
+      const list = pageRows.length ? el("ul", {}, pageRows.map((row) => {
+        const endpoint = mode === "incoming" ? row.source : row.target;
+        return referenceListItem(row, referenceLabel(endpoint) || row.raw_href, referenceMessage(row), mode);
+      })) : frozenReferences.generation ? el("p", { role: "status" },
+        mode === "check" && rows.length ? "本次检查未发现需处理的引用。" :
+        mode === "incoming" ? "当前范围没有被引用记录。" : "当前范围无引用记录。") : null;
+      const pagination = referencePagination(matching.length, page, (next) => { page = next; render(); });
+      replace(body, reason ? el("p", { role: "status" }, reason) : null, stats, list, pagination);
+    }
+    render();
+    dialog.showModal();
+  }
+  function referenceActions(doc) {
+    return el("div", { class: "reader-reference-actions" },
+      button("文档引用", (event) => showReferenceList(doc, event.currentTarget), "", { "aria-haspopup": "dialog" }),
+      referenceReturn && button("返回引用前位置", () => {
+        const { doc: previous, section, scroll } = referenceReturn;
+        referenceReturn = null;
+        if (section) openSection(section);
+        else openDocument(previous);
+        requestAnimationFrame(() => { ui.docScroll.scrollTo({ top: scroll, behavior: "instant" }); });
+      }),
+    );
+  }
+
   function rebuildDocumentState() {
     sections = data.documents.flatMap((doc) =>
       (doc.sections?.length
@@ -1259,35 +1658,131 @@
       },
       hasSection: (source) =>
         sectionMap.get(source.section_revision_id)?.document_id === source.document_revision_id,
-      openSection(source) {
-        const id = source.section_revision_id;
-        if (sectionMap.get(id)?.document_id !== source.document_revision_id) return;
-        history.pushState(null, "", "#" + new URLSearchParams({ section: id, fromGraph: "1" }));
-        setGraphReturn(true);
-        openSection(id, false);
-      },
+      previewSection: previewGraphSection,
+      previewPrototype: previewGraphPrototype,
       openPrototype(target) {
-        const index = graphPrototypes.indexOf(target);
-        if (index < 0) return;
-        history.pushState(null, "", "#" + new URLSearchParams({ graphPrototype: String(index) }));
-        showGraphPrototype(target);
+        openGraphPrototype(target);
       },
       hasPrototype,
     });
+  }
+
+  function prototypeGraphTarget(source) {
+    return {
+      route: source.route,
+      frame_path: source.frame_path,
+      selector: source.selector || "body",
+      state: source.state || "",
+      open_steps: source.open_steps || [],
+      label: source.selector ? source.target_label || "" : source.label,
+      retryExact: true,
+    };
+  }
+
+  function openGraphPrototype(source, replace = false) {
+    const index = graphPrototypes.indexOf(source);
+    if (index < 0) return;
+    history[replace ? "replaceState" : "pushState"](
+      { vksGraphReturn: true }, "", "#" + new URLSearchParams({ graphPrototype: String(index) }),
+    );
+    showGraphPrototype(source);
+  }
+
+  function previewGraphSection(source, opener) {
+    const section = sectionMap.get(source.section_revision_id);
+    if (!section || section.document_id !== source.document_revision_id) return;
+    const dialog = referenceDialog("关联文档预览", opener);
+    dialog.classList.add("reader-graph-preview");
+    const preview = window.VksReaderMarkdown.render(section.content, {
+      ...markdownOptions(undefined, section.document_id, false),
+      link: () => null,
+    });
+    dialog.append(
+      el("p", { class: "doc-meta" }, section.document_title),
+      el("h3", {}, section.title),
+      el("div", { class: "reader-graph-preview-body" }, preview),
+      el("footer", {},
+        button("打开文档原文", () => {
+          dialog.close();
+          history.replaceState(
+            { vksGraphReturn: true }, "", "#" + new URLSearchParams({ section: section.id, fromGraph: "1" }),
+          );
+          setGraphReturn(true);
+          openSection(section.id, false);
+        }, "primary")),
+    );
+    dialog.showModal();
+  }
+
+  function previewGraphPrototype(source, opener) {
+    if (!graphPrototypes.includes(source)) return;
+    const prototype = data.prototypes.find((item) => item.id === source.package_id);
+    if (!prototype) return;
+    const dialog = referenceDialog("关联原型预览", opener);
+    dialog.classList.add("reader-graph-preview", "reader-graph-preview-prototype");
+    const status = el("p", { class: "reader-graph-preview-status", role: "status" }, "正在定位原型位置…");
+    const nonce = crypto.randomUUID();
+    const target = prototypeGraphTarget(source);
+    const frame = el("iframe", {
+      class: "reader-graph-preview-frame",
+      title: source.label,
+      sandbox: "allow-scripts allow-same-origin",
+      referrerpolicy: "no-referrer",
+      tabindex: "-1",
+      inert: true,
+      src: prototypeFrameSource(nonce),
+    });
+    let material = prototypeFrameMaterial(prototype, nonce, true);
+    let requested = false;
+    const messages = new AbortController();
+    const unavailable = () => { status.textContent = "未能定位预览，可打开原型查看。"; };
+    const deadline = setTimeout(unavailable, 8000);
+    window.addEventListener("message", (event) => {
+      const message = event.data;
+      if (event.source !== frame.contentWindow || message?.vks_reader !== nonce) return;
+      if (message.type === "bootstrap" && material) {
+        frame.contentWindow.postMessage({ vks_reader: nonce, type: "material", html: material }, "*");
+        material = null;
+      } else if (message.type === "ready" && !requested) {
+        requested = true;
+        frame.contentWindow.postMessage({ vks_reader: nonce, type: "reveal", target }, "*");
+      } else if (message.type === "result" && requested) {
+        clearTimeout(deadline);
+        const match = message.payload?.match;
+        if (
+          message.payload?.ok === true &&
+          match?.route === target.route &&
+          JSON.stringify(match.frame_path) === JSON.stringify(target.frame_path) &&
+          match.selector === target.selector &&
+          (target.selector === "body" || !target.label || match.label === target.label) &&
+          (!target.state || match.state === target.state)
+        ) {
+          status.hidden = true;
+          frame.classList.add("is-ready");
+        } else unavailable();
+      }
+    }, { signal: messages.signal });
+    dialog.addEventListener("close", () => {
+      messages.abort();
+      clearTimeout(deadline);
+    }, { once: true });
+    dialog.append(
+      el("p", { class: "doc-meta" }, prototype.name),
+      el("h3", {}, source.label),
+      el("div", { class: "reader-graph-preview-screen" }, status, frame),
+      el("footer", {}, button("打开原型", () => {
+        dialog.close();
+        openGraphPrototype(source, true);
+      }, "primary")),
+    );
+    dialog.showModal();
   }
 
   function showGraphPrototype(source) {
     setGraphReturn(true);
     reveal({
       package_id: source.package_id,
-      target: {
-        route: source.route,
-        frame_path: source.frame_path,
-        selector: source.selector || "body",
-        state: source.state || "",
-        open_steps: source.open_steps || [],
-        label: source.selector ? source.target_label || "" : source.label,
-      },
+      target: prototypeGraphTarget(source),
       scope: source.selector ? "control" : "module",
     });
   }
@@ -1369,7 +1864,10 @@
     ui.documentTab = button("知识文档", () => openReaderTab("documents"));
     if (graphView) {
       ui.graphTab = button("关联图谱", () => graphView.open());
-      ui.graphReturn = button("返回关联图谱", () => graphView.open(), "offline-graph-return", { hidden: true });
+      ui.graphReturn = button("返回关联图谱", () => {
+        if (history.state?.vksGraphReturn) history.back();
+        else graphView.open();
+      }, "offline-graph-return", { hidden: true });
       ui.prototypeGraph = button("查看当前模块图谱", () => {
         if (ui.prototypeGraphKey) graphView.open(ui.prototypeGraphKey);
       }, "offline-graph-prototype-link", { hidden: true });
@@ -1776,6 +2274,10 @@
         native_documents: [],
         rag: { chunks: [] },
       };
+      delete data.document_references;
+      if (data.capabilities?.document_references) delete data.capabilities;
+      frozenReferences = emptyReferenceIndex();
+      referenceReturn = null;
       expandedFolders.clear();
       expandedDocuments.clear();
       expandedChapters.clear();
@@ -2018,12 +2520,13 @@
       );
     handbookView?.update();
   }
-  function nativeDocumentBridge(nonce, page) {
+  function nativeDocumentBridge(nonce, page, referenceHrefs) {
     /* This adapter runs only in an opaque source-document sandbox. */
     let revealGeneration = 0,
       revealing = false;
     const send = (type, payload = {}) =>
       parent.postMessage({ vks_native_reader: nonce, type, payload }, "*");
+    const indexedHrefs = new Set(referenceHrefs);
     const denyWrite = () => Promise.reject(new Error("此成品库为只读版本"));
     for (const name of [
       "showDirectoryPicker",
@@ -2052,7 +2555,12 @@
         if (!anchor) return;
         revealGeneration++;
         revealing = false;
-        if (anchor.dataset.vksNativePath) {
+        let href = anchor.dataset.vksNativeHref || anchor.getAttribute("href");
+        try { href = decodeURI(href); } catch {}
+        if (indexedHrefs.has(href)) {
+          event.preventDefault();
+          send("reference", { href });
+        } else if (anchor.dataset.vksNativePath) {
           event.preventDefault();
           send("navigate", {
             path: anchor.dataset.vksNativePath,
@@ -2212,6 +2720,7 @@
       nativeView.page === page &&
       nativeView.frame.isConnected
     ) {
+      ui.docScroll.querySelector(".reader-reference-actions")?.replaceWith(referenceActions(doc));
       revealNativeDocument(doc);
       return true;
     }
@@ -2222,7 +2731,15 @@
       referrerpolicy: "no-referrer",
     });
     const nonce = crypto.randomUUID();
-    nativeView = { packageId: original.id, page, frame, nonce, ready: false };
+    const referencesByHref = new Map();
+    for (const item of data.documents) {
+      if (item.native?.package_id !== original.id || item.native.page !== page) continue;
+      for (const [href, rows] of frozenReferences.hrefs.get(item.id) || []) {
+        if (!referencesByHref.has(href)) referencesByHref.set(href, []);
+        for (const row of rows) referencesByHref.get(href).push(row);
+      }
+    }
+    nativeView = { packageId: original.id, page, frame, nonce, ready: false, referencesByHref };
     const parsed = new DOMParser().parseFromString(html, "text/html");
     if (
       original.format === "charge-handbook" ||
@@ -2254,6 +2771,8 @@
       JSON.stringify(nonce) +
       "," +
       JSON.stringify(page).replaceAll("<", "\\u003c") +
+      "," +
+      JSON.stringify([...referencesByHref.keys()]).replaceAll("<", "\\u003c") +
       ");";
     parsed.head.prepend(bridge);
     parsed.head.prepend(csp);
@@ -2299,6 +2818,7 @@
           { class: "native-document-toolbar" },
           el("span", {}, "原样文档 · 内容只读"),
           el("div", { class: "spacer" }),
+          referenceActions(doc),
         ),
         frame,
       ),
@@ -2350,6 +2870,13 @@
         );
       return;
     }
+    if (message.type === "reference") {
+      const href = message.payload?.href;
+      if (typeof href !== "string" || href.length > 8192) return;
+      const candidates = nativeView.referencesByHref.get(href);
+      if (candidates?.length) showReferenceChoices(candidates, nativeView.frame);
+      return;
+    }
     if (!["navigate", "changed"].includes(message.type)) return;
     const path = message.payload?.path;
     let anchor = text(message.payload?.anchor).slice(0, 2000);
@@ -2362,12 +2889,14 @@
         item.native?.package_id === nativeView.packageId &&
         item.native.page === path,
     );
-    const destination =
-      candidates.find(
+    const exact = candidates.filter(
         (item) =>
           item.native.document_anchor === anchor ||
           item.native.sections.some((section) => section.anchor === anchor),
-      ) || (candidates.length === 1 ? candidates[0] : null);
+      );
+    const destination = anchor
+      ? exact.length === 1 ? exact[0] : null
+      : candidates.length === 1 ? candidates[0] : null;
     if (!destination) return;
     if (message.type === "navigate") {
       openDocument(destination.id);
@@ -2384,6 +2913,7 @@
     followDocument(state.doc);
     renderNavigation();
     renderDocList();
+    ui.docScroll.querySelector(".reader-reference-actions")?.replaceWith(referenceActions(destination));
     history.replaceState(
       null,
       "",
@@ -2418,6 +2948,7 @@
       { class: "document" },
       el("div", { class: "doc-meta" }, `${data.project.name} / 知识文档`),
       el("h1", {}, doc.title),
+      referenceActions(doc),
     );
     if (doc.native)
       article.prepend(
@@ -2491,6 +3022,7 @@
             .join("\n\n"),
         {
           ...markdownOptions(undefined, doc.id),
+          referenceLink: (href, position) => referenceLink(doc, href, position),
           title: doc.title,
           sections: mapped,
         },
@@ -2499,6 +3031,20 @@
     replace(ui.docScroll, article, renderDocumentPagination(doc.id));
     ui.docScroll.scrollTop = 0;
     handbookView?.renderArticle();
+  }
+  function scrollReadingPaneTo(node, center = false) {
+    if (!node) return;
+    const pane = ui.docScroll;
+    const target = node.getBoundingClientRect();
+    const margin = center
+      ? (pane.clientHeight - target.height) / 2
+      : Number.parseFloat(getComputedStyle(node).scrollMarginTop) || 0;
+    // The reading pane and chapter list scroll independently. A second smooth
+    // scroll for the list can cancel a pending scrollIntoView in the reading pane.
+    pane.scrollTo({
+      top: pane.scrollTop + target.top - pane.getBoundingClientRect().top - pane.clientTop - margin,
+      behavior: "instant",
+    });
   }
   function openSection(id, updateHash = true) {
     const section = sectionMap.get(id);
@@ -2520,7 +3066,7 @@
     renderDocument();
     requestAnimationFrame(() => {
       const node = document.getElementById("section-" + id);
-      node?.scrollIntoView({ block: "start" });
+      scrollReadingPaneTo(node);
       node?.classList.add("highlight");
       ui.docList
         .querySelector(".chapter-link[aria-current='location']")
@@ -2613,8 +3159,63 @@
     frameReady = false,
     frameMaterial = null,
     pendingReveal = null;
-  function prototypeBridge(nonce) {
+  const prototypeOfflinePolicy =
+    "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data:; style-src 'unsafe-inline' blob: data:; img-src blob: data:; font-src blob: data:; media-src blob: data:; frame-src blob: data: about:; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'";
+  function installPrototypePreviewStorage(shareParent = false) {
+    // The opaque data origin has no browser Storage. Give only this preview a
+    // volatile store, shared with its package-owned same-origin child frames.
+    function memoryStorage() {
+      const entries = new Map();
+      const methods = {
+        get length() { return entries.size; },
+        key(index) { return Array.from(entries.keys())[Number(index)] ?? null; },
+        getItem(key) { return entries.get(String(key)) ?? null; },
+        setItem(key, value) { entries.set(String(key), String(value)); },
+        removeItem(key) { entries.delete(String(key)); },
+        clear() { entries.clear(); },
+      };
+      return new Proxy(methods, {
+        get(target, key) { return key in target ? target[key] : entries.get(key); },
+        set(target, key, value) {
+          if (key in target) return false;
+          entries.set(String(key), String(value));
+          return true;
+        },
+        deleteProperty(target, key) {
+          if (key in target) return false;
+          entries.delete(String(key));
+          return true;
+        },
+      });
+    }
+    for (const name of ["localStorage", "sessionStorage"]) {
+      let storage;
+      if (shareParent) {
+        try { storage = parent[name]; } catch {}
+      }
+      Object.defineProperty(window, name, { value: storage || memoryStorage(), configurable: true });
+    }
+  }
+  function prototypePreviewChildDocument(html, storageScript, policy, depth = 0) {
+    const parsed = new DOMParser().parseFromString(html, "text/html");
+    const csp = parsed.createElement("meta");
+    csp.httpEquiv = "Content-Security-Policy";
+    csp.content = policy;
+    const storage = parsed.createElement("script");
+    storage.textContent = storageScript;
+    parsed.head.prepend(csp, storage);
+    if (depth < 8) {
+      for (const frame of parsed.querySelectorAll("iframe[srcdoc]")) {
+        const inline = frame.getAttributeNode("srcdoc");
+        inline.value = prototypePreviewChildDocument(inline.value, storageScript, policy, depth + 1);
+      }
+    }
+    return "<!doctype html>" + parsed.documentElement.outerHTML;
+  }
+  function prototypeBridge(nonce, installPreviewStorage, previewChildDocument, previewPolicy) {
     /* This function is stringified into the isolated source frame. */
+    installPreviewStorage?.();
+    const childStorage = installPreviewStorage ? "(" + installPreviewStorage.toString() + ")(true);" : "";
     /* Blob HTML created by an opaque origin receives another opaque origin.
        Render those local HTML resources as srcdoc so package-owned parent/child
        navigation can cooperate inside the isolated runtime. Raster/CSS/JS Blob
@@ -2636,6 +3237,13 @@
       HTMLIFrameElement.prototype,
       "src",
     );
+    if (childStorage) {
+      const nativeSrcdoc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "srcdoc");
+      Object.defineProperty(HTMLIFrameElement.prototype, "srcdoc", {
+        ...nativeSrcdoc,
+        set(html) { nativeSrcdoc.set.call(this, previewChildDocument(String(html), childStorage, previewPolicy)); },
+      });
+    }
     function localFrame(value) {
       const blob = htmlBlobs.get(String(value));
       if (!blob) {
@@ -2656,8 +3264,11 @@
     });
     const nativeAttribute = HTMLIFrameElement.prototype.setAttribute;
     HTMLIFrameElement.prototype.setAttribute = function (name, value) {
-      if (String(name).toLowerCase() === "src" && htmlBlobs.has(String(value)))
+      const key = String(name).toLowerCase();
+      if (key === "src" && htmlBlobs.has(String(value)))
         localFrame.call(this, value);
+      else if (key === "srcdoc" && childStorage)
+        nativeAttribute.call(this, name, previewChildDocument(String(value), childStorage, previewPolicy));
       else nativeAttribute.call(this, name, value);
     };
     const send = (type, payload = {}) =>
@@ -2934,22 +3545,26 @@
       if (message.type !== "reveal" || !message.target) return;
       const target = message.target;
       if (!windows.size) scan();
-      let current = [...windows.values()].find(
-        (item) =>
-          item.route === target.route &&
-          JSON.stringify(item.path) === JSON.stringify(target.frame_path || []),
-      );
-      if (!current && window.__prototypePack?.show)
-        window.__prototypePack.show(target.route.replace(/^\//, ""));
-      for (let i = 0; i < 35 && !current; i++) {
+      const path = JSON.stringify(target.frame_path || []);
+      const locatedFrame = () => {
+        const item = windows.get(path);
+        return item?.route === target.route ? item : undefined;
+      };
+      let current = locatedFrame(), opening = false, attempts = 0, nextAttempt = 0;
+      for (let i = 0; i < (target.retryExact ? 62 : 35) && !current; i++) {
+        const portal = window.__prototypePack;
+        if (!opening && i >= nextAttempt && attempts < (target.retryExact ? 4 : 1) && typeof portal?.show === "function") {
+          // The portal may mount an initial page while its resources load.
+          // Re-request only the saved exact path if startup overrides it.
+          opening = true;
+          attempts++;
+          nextAttempt = i + 12;
+          Promise.resolve().then(() => portal.show(target.route.replace(/^\//, "")))
+            .catch(() => {}).finally(() => { opening = false; });
+        }
         await new Promise((resolve) => setTimeout(resolve, 100));
         scan();
-        current = [...windows.values()].find(
-          (item) =>
-            item.route === target.route &&
-            JSON.stringify(item.path) ===
-              JSON.stringify(target.frame_path || []),
-        );
+        current = locatedFrame();
       }
       if (!current)
         return send("result", {
@@ -2996,11 +3611,13 @@
           node.style.outline = outline;
           node.style.outlineOffset = offset;
         }, 2400);
-        send(
-          "context",
-          context(current.win, current.path, current.route, node),
-        );
-        send("result", { ok: true, message: "已定位到 " + target.label });
+        const located = context(current.win, current.path, current.route, node);
+        send("context", located);
+        send("result", {
+          ok: true,
+          message: "已定位到 " + target.label,
+          match: { ...located.target, selector: target.selector },
+        });
       } catch {
         send("result", {
           ok: false,
@@ -3013,13 +3630,7 @@
     scan();
     send("ready");
   }
-  function loadPrototype(id) {
-    const prototype = data.prototypes.find((item) => item.id === id);
-    if (!prototype) return;
-    state.prototype = id;
-    updateReaderContext(null);
-    frameNonce = crypto.randomUUID();
-    frameReady = false;
+  function prototypeFrameMaterial(prototype, nonce, preview = false) {
     const parsed = new DOMParser().parseFromString(
       prototype.html || "",
       "text/html",
@@ -3031,21 +3642,32 @@
       .forEach((node) => node.remove());
     const csp = parsed.createElement("meta");
     csp.httpEquiv = "Content-Security-Policy";
-    csp.content =
-      "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data:; style-src 'unsafe-inline' blob: data:; img-src blob: data:; font-src blob: data:; media-src blob: data:; frame-src blob: data: about:; connect-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'";
+    csp.content = prototypeOfflinePolicy;
     const bridge = parsed.createElement("script");
     bridge.textContent =
       "(" +
       prototypeBridge.toString() +
       ")(" +
-      JSON.stringify(frameNonce) +
+      JSON.stringify(nonce) + "," +
+      (preview
+        ? installPrototypePreviewStorage.toString() + "," + prototypePreviewChildDocument.toString() + "," + JSON.stringify(prototypeOfflinePolicy)
+        : "null,null,null") +
       ");";
+    if (preview) {
+      const childStorage = "(" + installPrototypePreviewStorage.toString() + ")(true);";
+      for (const frame of parsed.querySelectorAll("iframe[srcdoc]")) {
+        const inline = frame.getAttributeNode("srcdoc");
+        inline.value = prototypePreviewChildDocument(inline.value, childStorage, prototypeOfflinePolicy);
+      }
+    }
     parsed.head.prepend(bridge);
     parsed.head.prepend(csp);
     /* A data URL has an intrinsic opaque origin. Unlike sandboxed srcdoc, its
        nested Blob documents can cooperate with the prototype's own wrapper.
        Never replace this with srcdoc or a Blob created in the reader origin. */
-    frameMaterial = "<!doctype html>" + parsed.documentElement.outerHTML;
+    return "<!doctype html>" + parsed.documentElement.outerHTML;
+  }
+  function prototypeFrameSource(nonce) {
     /* Keep the data URL small: Chromium refuses sufficiently large navigation
        URLs. Transfer only this prototype's HTML after the opaque frame loads. */
     const bootstrap =
@@ -3067,12 +3689,21 @@
         parent.postMessage({ vks_reader: nonce, type: "bootstrap" }, "*");
       }).toString() +
       ")(" +
-      JSON.stringify(frameNonce) +
+      JSON.stringify(nonce) +
       ");<" +
       "/script>";
     const encoded = new TextEncoder().encode(bootstrap);
-    const source = "data:text/html;charset=utf-8;base64," +
-      btoa(String.fromCharCode(...encoded));
+    return "data:text/html;charset=utf-8;base64," + btoa(String.fromCharCode(...encoded));
+  }
+  function loadPrototype(id) {
+    const prototype = data.prototypes.find((item) => item.id === id);
+    if (!prototype) return;
+    state.prototype = id;
+    updateReaderContext(null);
+    frameNonce = crypto.randomUUID();
+    frameReady = false;
+    frameMaterial = prototypeFrameMaterial(prototype, frameNonce);
+    const source = prototypeFrameSource(frameNonce);
     // A prototype change belongs to the reader destination; a new child
     // history entry would make Back stay on that destination and go back
     // only inside the iframe.
@@ -5411,11 +6042,18 @@
           throw new Error(
             "当前浏览器不支持压缩数据读取，请使用新版 Chrome、Edge、Firefox 或 Safari。",
           );
+        let unpacked = 0;
+        const bound = new TransformStream({ transform(chunk, controller) {
+          unpacked += chunk.byteLength;
+          if (unpacked > 256 * 1024 * 1024) throw new Error("成品库数据超出读取限制。");
+          controller.enqueue(chunk);
+        }});
         raw = new Uint8Array(
           await new Response(
             new Blob([raw])
               .stream()
-              .pipeThrough(new DecompressionStream("gzip")),
+              .pipeThrough(new DecompressionStream("gzip"))
+              .pipeThrough(bound),
           ).arrayBuffer(),
         );
       }
@@ -5426,6 +6064,7 @@
         !Array.isArray(data.prototypes)
       )
         throw new Error("知识库数据版本不受支持。");
+      frozenReferences = await loadReferenceIndex();
       start();
     } catch (error) {
       replace(

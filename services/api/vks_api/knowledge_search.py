@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from threading import Event, Lock, Timer
 from time import monotonic
+from urllib.parse import urlencode
 
 import anyio
 
@@ -161,14 +162,18 @@ def _scope_key(reader, session, actor, pid, view):
     return baseline, choices, visible, endpoints, reader.permissions(session, actor, pid)
 
 
-def _collect(reader, s, actor, pid, payload, query, view, control):
-    analysis, _, choices, index, visible, endpoints = view
+def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=False):
+    analysis, release, choices, index, visible, endpoints = view
     kinds = payload.get("kinds", ())
-    project_documents = "document" in kinds and "section" not in kinds
-    rows, sections, points = {}, set(), set()
-    for item in reader._search_rows(s, pid, visible, payload, check=control.check):
+    project_documents = not legacy and "document" in kinds and "section" not in kinds
+    rows, sections, points = {}, {}, set()
+    for item in reader._search_rows(s, pid, visible, payload, query if legacy else None, check=control.check):
         rid, eid, name, content, digest, semantic, schema, metadata, locator, stable, kind, path = item
+        if legacy and release and kind == "document":
+            content = _visible_document_contents(s, rid, eid, endpoints)
         match = reader._search_match(query, name, stable, path, content, metadata, locator, canonical)
+        if legacy and not match:
+            continue
         if kind != "section" and not match and not (project_documents and kind == "document"):
             continue
         rows[rid] = SearchRow(
@@ -185,7 +190,7 @@ def _collect(reader, s, actor, pid, payload, query, view, control):
             match,
         )
         if kind == "section":
-            sections.add(rid)
+            sections[rid] = (metadata.get("document_key"), name, digest)
         elif kind == "document":
             rows[rid].source_kind = "authored_knowledge"
             rows[rid].document_result = project_documents
@@ -238,19 +243,21 @@ def _collect(reader, s, actor, pid, payload, query, view, control):
             for chapter in chapters:
                 if chapter.id not in endpoints:
                     continue
-                sections.add(chapter.id)
+                sections[chapter.id] = (
+                    chapter.metadata_json.get("document_key"), chapter.name, chapter.content_sha256,
+                )
                 match = query in chapter.content.casefold() or query in chapter.name.casefold()
                 rows[chapter.id] = SearchRow(
                     rows[document.id].entity, chapter.content, "fulltext" if match else None, document_result=True
                 )
     if not sections:
         return rows, []
-    chapters = reader.revision_rows(s, sections)
-    documents = links._selected_citation_documents(s, actor, pid, choices, chapters)
+    documents = links._selected_citation_documents_for_keys(
+        s, actor, pid, choices, {rid: document_key for rid, (document_key, _, _) in sections.items()}
+    )
     corpus = []
-    for chapter in sorted(chapters, key=lambda row: row.id):
+    for rid, (_, name, digest) in sorted(sections.items()):
         control.check()
-        rid = chapter.id
         if rid not in documents:
             del rows[rid]
             continue
@@ -259,9 +266,9 @@ def _collect(reader, s, actor, pid, payload, query, view, control):
         rows[rid].source_kind = "original_section"
         corpus.append({
             "revision_id": rid,
-            "revision_sha256": chapter.content_sha256,
-            "name": chapter.name,
-            "content": chapter.content,
+            "revision_sha256": digest,
+            "name": name,
+            "content": rows[rid].content,
             "document_revision_id": document.id,
             "document_name": document.name,
         })
@@ -321,10 +328,7 @@ def _excerpt(content, query, terms, semantic_start, limit):
     return content[start : start + limit], start > 0 or start + limit < len(content)
 
 
-def _budget(rows, ranked, query, terms, semantic, payload):
-    limit = payload.get("limit", 8)
-    per_hit = payload.get("max_excerpt_chars", MAX_EXCERPT)
-    remaining = payload.get("max_total_chars", MAX_TOTAL)
+def _ranked_hits(rows, ranked, limit):
     found, documents, collapsed = [], Counter(), set()
     truncated = False
     for rid, match in ranked:
@@ -337,17 +341,7 @@ def _budget(rows, ranked, query, terms, semantic, payload):
         if row.document and documents[row.document] >= 3:
             truncated = True
             continue
-        excerpt, partial = _excerpt(
-            row.content, query, terms, semantic.get(rid) if match in {"hybrid", "semantic"} else None,
-            min(per_hit, remaining),
-        )
-        hit = {
-            "entity": row.entity,
-            "excerpt": excerpt,
-            "evidence_ids": [],
-            "match_kind": match,
-            "excerpt_truncated": partial,
-        }
+        hit = {"entity": row.entity, "evidence_ids": [], "match_kind": match}
         if row.source_kind:
             hit["source_kind"] = row.source_kind
         if row.source_sections:
@@ -358,9 +352,210 @@ def _budget(rows, ranked, query, terms, semantic, payload):
         if row.entity["type"] == "document":
             collapsed.add(row.entity["entity_revision_id"])
         found.append((rid, hit))
+    return found, truncated
+
+
+def _budget(rows, ranked, query, terms, semantic, payload):
+    limit = payload.get("limit", 8)
+    per_hit = payload.get("max_excerpt_chars", MAX_EXCERPT)
+    remaining = payload.get("max_total_chars", MAX_TOTAL)
+    found, truncated = _ranked_hits(rows, ranked, limit)
+    for rid, hit in found:
+        match = hit["match_kind"]
+        excerpt, partial = _excerpt(
+            rows[rid].content, query, terms, semantic.get(rid) if match in {"hybrid", "semantic"} else None,
+            min(per_hit, remaining),
+        )
+        hit["excerpt"], hit["excerpt_truncated"] = excerpt, partial
         remaining -= len(excerpt)
         truncated |= partial
     return found, truncated
+
+
+def _visible_document_contents(s, rid, eid, endpoints):
+    from .documents import DocumentService
+    from .models import Revision
+
+    document = s.get(Revision, rid)
+    try:
+        sections = DocumentService._sections(s, s.get(Entity, eid), document)
+    except DomainError as exc:
+        if exc.code != "VKS_DOCUMENT_SECTIONS_UNRESOLVED":
+            raise
+        return ""
+    if any(section.id not in endpoints for section in sections):
+        return "\n\n".join(section.content for section in sections if section.id in endpoints)
+    return document.content
+
+
+def _related_candidates(reader, s, actor, pid, view, seeds, payload, control):
+    from .document_references import DocumentReferenceService
+    from .knowledge import SourceSnapshot
+    from .models import Artifact
+
+    analysis, release, choices, _, visible, endpoints = view
+    if analysis is None and release is None:
+        return "not_available", [], {}
+    allowed_ids = set(visible.values())
+    kinds = set(payload.get("kinds") or ("section", "document"))
+    service_key = payload.get("service_key")
+
+    def eligible(endpoint, revision):
+        kind = "section" if endpoint["section_revision_id"] else "document"
+        if kind not in kinds or revision.id not in allowed_ids:
+            return False
+        if not service_key:
+            return True
+        source = revision.metadata_json.get("service_key")
+        if not source and revision.artifact_id:
+            artifact = s.get(Artifact, revision.artifact_id)
+            snapshot = s.get(SourceSnapshot, artifact.snapshot_id) if artifact and artifact.snapshot_id else None
+            source = snapshot.service_key if snapshot and snapshot.project_id == pid else None
+        return source == service_key
+
+    state, edges = DocumentReferenceService(reader.service).related_in_scope(
+        s, actor, pid, analysis=analysis, release=release, section_revision_ids=seeds,
+        limit=payload.get("limit", 8) + payload.get("max_related", 6), deadline=control.deadline, eligible=eligible,
+    )
+    target_ids = {
+        edge.get("target_section_revision_id") or edge.get("target_document_revision_id")
+        for edge in edges
+    }
+    selected = {eid: rid for eid, rid in visible.items() if rid in target_ids}
+    return state, edges, {
+        row[0]: row
+        for row in reader._search_rows(s, pid, selected, payload, check=control.check)
+        if row[10] in {"document", "section"} and row[0] in endpoints and choices.get(row[1]) == row[0]
+    }
+
+
+def _reference_hit(rid, target, edge, pid, analysis, release, base_url):
+    _, eid, name, content, digest, semantic, schema, _, _, _, kind, _ = target
+    document_rid = edge["target_document_revision_id"]
+    hit = {
+        "entity": {
+            "entity_id": eid, "entity_revision_id": rid, "type": kind, "name": name,
+            "content_sha256": digest, "semantic_content_sha256": semantic, "schema_version": schema,
+        },
+        "document_revision_id": document_rid,
+        "match_kind": "reference",
+        "retrieval_origin": "reference",
+        "target_kind": kind,
+        "target_section_revision_id": rid if kind == "section" else None,
+        "reference_path": {
+            "seed_section_revision_id": edge["source_section_revision_id"],
+            "reference_id": edge["reference_id"],
+            "target_kind": kind,
+            "target_document_revision_id": document_rid,
+            "target_section_revision_id": rid if kind == "section" else None,
+            "depth": 1,
+        },
+        "content_status": edge["content_status"],
+        "resolution_status": edge["resolution_status"],
+        "source_kind": "original_section" if kind == "section" else "authored_knowledge",
+        "evidence_ids": [],
+    }
+    if edge["content_status"] == "changed":
+        hit["reference_notice"] = "目标内容已变化，引用含义待复核"
+    if edge.get("excerpt") or edge.get("link_text"):
+        hit["reference_excerpt"] = (edge.get("excerpt") or edge["link_text"])[:240]
+    if kind == "document" and base_url:
+        key, scope_id = ("release", release.id) if release else ("analysis", analysis.id)
+        hit["studio_url"] = base_url + "#" + urlencode({
+            "project": pid, key: scope_id, "view": "documents", "doc": document_rid,
+        })
+    return hit, content
+
+
+def _fit_reference_excerpts(found, rows, related_content, query, terms, semantic, payload):
+    if not found:
+        return [], False
+    total = payload.get("max_total_chars", MAX_TOTAL)
+    per_hit = payload.get("max_excerpt_chars", MAX_EXCERPT)
+    limited = found[:total]
+    truncated = len(limited) != len(found)
+    minimum = min(per_hit, total // len(limited))
+
+    def excerpt(rid, hit, allowance):
+        match = hit["match_kind"]
+        if match == "reference":
+            content = related_content[rid]
+            return content[:allowance], len(content) > allowance
+        return _excerpt(
+            rows[rid].content, query, terms, semantic.get(rid) if match in {"hybrid", "semantic"} else None, allowance,
+        )
+
+    for rid, hit in limited:
+        hit["excerpt"], hit["excerpt_truncated"] = excerpt(rid, hit, minimum)
+    remaining = total - sum(len(hit["excerpt"]) for _, hit in limited)
+    # Short previews return capacity to ranked direct results first.
+    for rid, hit in sorted(limited, key=lambda pair: pair[1]["match_kind"] == "reference"):
+        if remaining and hit["excerpt_truncated"]:
+            before = len(hit["excerpt"])
+            preview, partial = excerpt(rid, hit, min(per_hit, before + remaining))
+            if len(preview) >= before:
+                hit["excerpt"], hit["excerpt_truncated"] = preview, partial
+                remaining -= len(preview) - before
+        truncated |= hit["excerpt_truncated"]
+    return limited, truncated
+
+
+def _expand_references(reader, s, actor, pid, view, rows, ranked, query, terms, semantic, payload, control):
+    limit = payload.get("limit", 8)
+    slots = min(payload.get("max_related", 6), limit // 2)
+    direct, truncated = _ranked_hits(rows, ranked, limit)
+    analysis, release, _, _, _, endpoints = view
+    primary = direct[:limit - slots]
+    seeds = tuple(rid for rid, hit in primary if slots and hit.get("source_kind") == "original_section")
+    state, edges, targets = _related_candidates(reader, s, actor, pid, view, seeds, payload, control)
+    queues = {seed: deque() for seed in seeds}
+    for edge in sorted(edges, key=lambda edge: edge["reference_id"]):
+        source = edge.get("source_section_revision_id")
+        rid = edge.get("target_section_revision_id") or edge.get("target_document_revision_id")
+        if (
+            source in queues and rid in targets and edge.get("role") == "content"
+            and edge.get("resolution_status") == "resolved" and not edge.get("excluded")
+            and edge["target_document_revision_id"] in endpoints
+        ):
+            queues[source].append((rid, edge))
+    seen = {hit["entity"]["entity_revision_id"]: hit for _, hit in primary}
+    additions, related_content = [], {}
+    while queues:
+        for seed, queue in list(queues.items()):
+            while queue:
+                control.check()
+                rid, edge = queue.popleft()
+                hit, content = _reference_hit(rid, targets[rid], edge, pid, analysis, release,
+                                              reader.service.studio_base_url)
+                if rid in seen:
+                    paths = seen[rid].setdefault("reference_paths", [])
+                    if len(paths) < 6 and hit["reference_path"] not in paths:
+                        paths.append(hit["reference_path"])
+                    continue
+                if len(additions) == slots:
+                    continue
+                if hit["target_kind"] == "document":
+                    # A document-level reference never acts as a chapter.
+                    from .documents import DocumentService
+                    from .models import Revision
+
+                    try:
+                        sections = DocumentService._sections(s, s.get(Entity, targets[rid][1]), s.get(Revision, rid))
+                        content = "\n".join(section.name for section in sections if section.id in endpoints)
+                    except DomainError as exc:
+                        if exc.code != "VKS_DOCUMENT_SECTIONS_UNRESOLVED":
+                            raise
+                        content = ""
+                seen[rid] = hit
+                related_content[rid] = content
+                additions.append((rid, hit))
+                break
+            if not queue:
+                del queues[seed]
+    final = primary + additions
+    final.extend((rid, hit) for rid, hit in direct[len(primary):] if hit["entity"]["entity_revision_id"] not in seen)
+    limited, partial = _fit_reference_excerpts(final[:limit], rows, related_content, query, terms, semantic, payload)
+    return limited, truncated or partial, state
 
 
 def _cap_serialized_hits(hits):
@@ -383,11 +578,12 @@ def _cap_serialized_hits(hits):
 
 
 def search(reader, actor, pid, payload, *, metadata=None, control=None):
-    mode = payload["retrieval_mode"]
+    mode = payload.get("retrieval_mode", "legacy")
+    legacy = mode == "legacy"
     query = payload["query"].strip()
     limit = payload.get("limit", 8)
     if (
-        mode not in {"keyword", "hybrid", "auto"}
+        mode not in {"legacy", "keyword", "hybrid", "auto"}
         or not query
         or len(payload["query"]) > MAX_QUERY
         or not 1 <= limit <= MAX_RESULTS
@@ -402,7 +598,7 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
     with reader.db() as s:
         view = _authorized_view(reader, s, actor, pid, payload)
         baseline = _scope_key(reader, s, actor, pid, view)
-        rows, chapters = _collect(reader, s, actor, pid, payload, query.casefold(), view, control)
+        rows, chapters = _collect(reader, s, actor, pid, payload, query.casefold(), view, control, legacy=legacy)
         corpus = sha(canonical([pid, [
             (c["revision_id"], c["document_revision_id"], c["document_name"], c["revision_sha256"])
             for c in chapters
@@ -423,13 +619,15 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
         with reader.db() as s:
             check_baseline(s, _authorized_view(reader, s, actor, pid, payload))
 
-    index = assistant._index(corpus, chapters, check=control.check) if assistant else ChapterIndex(
-        chapters, check=control.check
-    )
-    lexical = [row["revision_id"] for row in index.rank(terms, label=query, check=control.check)]
+    lexical = []
+    if not legacy:
+        index = assistant._index(corpus, chapters, check=control.check) if assistant else ChapterIndex(
+            chapters, check=control.check
+        )
+        lexical = [row["revision_id"] for row in index.rank(terms, label=query, check=control.check)]
     exact = [(rid, "exact") for rid, row in rows.items() if row.direct == "exact"]
     exact.sort(key=lambda pair: (rows[pair[0]].entity["name"], pair[0]))
-    semantic, degraded, used = {}, None, "keyword"
+    semantic, degraded, used = {}, None, "legacy" if legacy else "keyword"
     if mode in {"hybrid", "auto"}:
         if assistant:
             semantic, degraded, embedded = assistant.rag.search_cached(
@@ -451,20 +649,37 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
         for rid, row in sorted(rows.items(), key=lambda pair: (pair[1].entity["name"], pair[0]))
         if row.direct == "fulltext" and rid not in scores
     )
-    found, truncated = _budget(rows, ranked, query, terms, semantic, payload)
+    if legacy:
+        ranked.sort(key=lambda pair: (
+            pair[1] != "exact", rows[pair[0]].entity["name"], rows[pair[0]].entity["entity_id"],
+        ))
     check_authentication()
     with reader.db() as s:
         fresh = _authorized_view(reader, s, actor, pid, payload)
         check_baseline(s, fresh)
         analysis, release, choices, index, _, endpoints = fresh
+        expand = payload.get("include_references", False)
+        if expand:
+            found, truncated, reference_state = _expand_references(
+                reader, s, actor, pid, fresh, rows, ranked, query, terms, semantic, payload, control
+            )
+        else:
+            found, truncated = _budget(rows, ranked, query, terms, semantic, payload)
         hits = reader._search_references(s, actor, pid, analysis, release, choices, index, endpoints, found)
         hits, capped = _cap_serialized_hits(hits)
         control.check()
         if metadata is not None:
             retrieval = {"requested_mode": mode, "used_mode": used, "truncated": truncated or capped}
+            if expand:
+                retrieval["reference_index_state"] = reference_state
+                retrieval["reference_result_count"] = sum(hit["match_kind"] == "reference" for hit in hits)
             if degraded:
                 retrieval["degraded_reason"] = degraded
             metadata["retrieval"] = retrieval
             if release:
                 metadata["scope"] = saved_scope(service.release_dto(release))
+            elif expand and analysis:
+                metadata["scope"] = {
+                    "project_id": pid, "analysis_set_id": analysis.id, "selection_version": analysis.selection_version,
+                }
     return hits

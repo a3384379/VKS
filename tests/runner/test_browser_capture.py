@@ -45,6 +45,12 @@ def mock_site():
                 self.end_headers()
                 return
             body = b"<!doctype html><html><body><label>Phone<input value=\"13800138000\"></label><input type=\"password\" value=\"input-secret-value\"><p>access_token=raw-secret-value</p><p id=\"status\">ready</p><button data-testid=\"disabled\" disabled>Unavailable</button><button data-testid=\"act\" onclick=\"document.querySelector('#status').textContent='clicked';fetch('/write',{method:'POST'}).catch(()=>{});fetch('http://169.254.169.254/latest/meta-data').catch(()=>{});\">Inspect</button><a href=\"/redirect\">Redirect</a><script>setTimeout(()=>{const button=document.createElement('button');button.dataset.testid='delayed';button.textContent='Ready';document.body.append(button)},150)</script></body></html>"
+            # Complete the synthetic write inside the click handler so it
+            # cannot race the following read-only step's authorization window.
+            body = body.replace(
+                b"fetch('/write',{method:'POST'}).catch(()=>{});",
+                b"try{const request=new XMLHttpRequest();request.open('POST','/write',false);request.send();}catch{};",
+            )
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()

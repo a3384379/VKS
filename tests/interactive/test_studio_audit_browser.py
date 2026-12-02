@@ -34,7 +34,10 @@ def test_selected_article_survives_document_cache_eviction(materials, tmp_path, 
             sidebar = page.locator(".doc-sidebar")
             expect(article).to_contain_text("Body 00.")
             for i in range(1, 66):
-                sidebar.get_by_role("button", name=f"展开章节 Article {i:02}", exact=True).click()
+                expand = sidebar.get_by_role("button", name=f"展开章节 Article {i:02}", exact=True)
+                if expand.count() == 0:
+                    sidebar.get_by_role("navigation", name="文档目录分页").get_by_role("button", name="下一页").click()
+                expand.click()
                 expect(sidebar.get_by_role("button", name=f"Section {i:02}", exact=True)).to_be_visible()
             # Search is owned by App, causing the reader to render after FIFO eviction.
             sidebar.get_by_label("搜索文档", exact=True).fill("Article")

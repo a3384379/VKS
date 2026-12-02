@@ -72,6 +72,7 @@
 }
 
 .offline-graph-modules,
+.offline-graph-menu-group-modules,
 .offline-graph-rows {
   list-style: none;
   margin: 0;
@@ -103,6 +104,47 @@
   background: var(--graph-selected);
   color: var(--graph-accent);
   font-weight: 700;
+}
+
+.offline-graph-menu-group + .offline-graph-menu-group {
+  margin-top: 4px;
+}
+
+.offline-graph-modules .offline-graph-menu-group-toggle {
+  align-items: center;
+  justify-content: flex-start;
+  border-color: var(--graph-line);
+  background: #f1f5f2;
+  font-weight: 700;
+}
+
+.offline-graph-menu-group-toggle::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.offline-graph-menu-group-toggle[aria-expanded="true"]::before {
+  transform: rotate(45deg);
+}
+
+.offline-graph-menu-group-count {
+  margin-left: auto;
+  color: var(--graph-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.offline-graph-menu-group-modules {
+  margin-left: 10px;
+  border-left: 1px solid var(--graph-line);
+  padding-left: 5px;
+  max-height: min(36vh, 270px);
+  overflow: auto;
+  scrollbar-gutter: stable;
 }
 
 .offline-graph-module-version {
@@ -500,6 +542,12 @@
     max-height: 90px;
   }
   .offline-graph-modules button { padding: 5px 7px; font-size: 12px; }
+  .offline-graph-modules:has(.offline-graph-menu-group) {
+    display: block;
+    max-height: min(32vh, 230px);
+  }
+  .offline-graph-modules:has(.offline-graph-menu-group) button { min-height: 38px; }
+  .offline-graph-menu-group-modules { max-height: min(16vh, 116px); }
   .offline-graph-gap-popup { width: min(370px, 76vw); }
   .topbar.offline-graph-topbar {
     min-height: 58px;

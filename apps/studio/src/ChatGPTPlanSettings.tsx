@@ -176,7 +176,7 @@ export function ChatGPTPlanSettings({
         <div>
           <h2 id="chatgpt-plan-title">Codex 授权</h2>
           <p>
-            AI 讲解和问答使用与 Codex 共享的 ChatGPT 用量。
+            图谱生成、单项关联、AI 讲解和问答使用与 Codex 共享的 ChatGPT 用量。
           </p>
         </div>
         <span className="codex-plan-status">

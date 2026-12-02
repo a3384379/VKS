@@ -121,12 +121,13 @@ export function useKnowledgeChat(
   baseline: { analysis_set_id?: string; release_id?: string },
   packageId: string,
   context: Context | null,
+  open: boolean,
   document?: { revision_id?: string },
   sourceFingerprint = "",
   onUpdated?: (operations: Operation[]) => Promise<void>,
 ) {
   const project = prefix.split("/")[4] || "";
-  const { status: planStatus } = useChatGPTPlan(project, !!context || !!document);
+  const { status: planStatus } = useChatGPTPlan(project, open);
   const identity = key;
   key = JSON.stringify([identity, sourceFingerprint]);
   const saved = useMemo(() => savedChat(key), [key]);
@@ -351,7 +352,7 @@ export function useKnowledgeChat(
   return {
     ...current,
     storageError,
-    chatGPTPlan: !!planStatus?.enabled,
+    chatGPTPlan: planStatus?.selected ?? planStatus?.enabled ?? false,
     pendingOperation:
       /修改|改写|重写|更新|改成|改为|调整|补充|重新关联|导出|export|rewrite|update|reassociate/i.test(
         current.pending,
@@ -570,7 +571,7 @@ export function SourcePreview({
   const reading = useContext(MarkdownReadingContext);
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    dialog.current?.showModal();
+    if (dialog.current && !dialog.current.open) dialog.current.showModal();
   }, []);
   return (
     <dialog

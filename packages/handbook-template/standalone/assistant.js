@@ -3197,6 +3197,9 @@ function installDirectoryUpdate() {
         status.textContent = '正在更新 ' + change.path;
         missingImages += await resolveReferences(article.body, change.path, paths, directories, pages, snapshot.paths);
         stage.replaceChildren(article.body);
+        pages[change.id].diagramCount = [...article.body.querySelectorAll('pre > code')].filter(code =>
+          /^language-(?:mermaid|mmd|plantuml|puml|uml)$/i.test(code.className) && code.textContent.trim()
+        ).length;
         fhChatUpgrade.renderDiagrams(article.body, true);
         await fhChatUpgrade.waitForDiagrams();
         failedDiagrams += article.body.querySelectorAll('.fh-ai-diagram-failure').length;
@@ -3255,7 +3258,8 @@ function installDirectoryUpdate() {
     yh(updatedIndex, manifest, ordered, {allowPartial:true});
     const index = await DA(updatedIndex);
     const envelope = await templateEnvelope(sources, search, snapshot.paths, dropMissing);
-    const diagramCount = Object.values(pages).reduce((total, page) => total + (page.html.match(/<figure class="diagram[" ]/g) || []).length, 0);
+    const diagramCount = Object.values(pages).reduce((total, page) => total +
+      (page.diagramCount ?? (page.html.match(/<figure class="diagram[" ]/g) || []).length), 0);
     return {index, missingImages, failedDiagrams, pending:manifest.pendingVectors, apply(root) {
       root.querySelector('#vks-template-data').textContent = jsonText(envelope);
       for (const [id, value] of [['source-data', sources], ['search-data', search], ['fh-book-pages', pages], ['fh-ai-manifest', manifest]]) {

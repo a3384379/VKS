@@ -1,7 +1,7 @@
 {
   "name": "vks-workspace",
   "private": true,
-  "version": "3.0.0-rc.1",
+  "version": "4.0.0-rc.1",
   "workspaces": [
     "apps/web",
     "apps/studio"
@@ -23,6 +23,8 @@
     "remark-rehype": "11.1.2",
     "rehype-raw": "7.0.0",
     "remark-gfm": "4.0.1",
+    "mdast-util-gfm-footnote": "2.1.0",
+    "micromark-extension-gfm-footnote": "2.1.0",
     "remark-math": "6.0.0",
     "katex": "0.19.1",
     "lowlight": "3.3.0",

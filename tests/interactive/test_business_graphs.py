@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from vks_api import ai_gateway, business_graph_overview, business_graphs
 from vks_api.ai_gateway import ModelPolicy, ModelUsage, PolicyInput
-from vks_api.business_graph_contracts import BusinessGraphInput, WorkspaceGraphMenus
+from vks_api.business_graph_contracts import BusinessGraphInput
 from vks_api.business_graphs import BusinessGraphService, graph_source_sha256
 from vks_api.interactive import InteractiveKnowledgeService
 from vks_api.materials import MaterialTrash
@@ -161,8 +161,12 @@ def example_graph(pid, release, menu, other_page, evidence):
 def pilot(materials):
     web, service, owner, manager, projects = materials
     pid, aid = projects[0]
-    menu = test_materials.stage(service, owner, manager, pid, aid, "prototype", "<title>Menu sample</title>")
-    page = test_materials.stage(service, owner, manager, pid, aid, "prototype", "<title>Detail sample</title>")
+    menu = test_materials.stage(
+        service, owner, manager, pid, aid, "prototype", "<title>Menu sample</title><p>Menu screen preview</p>"
+    )
+    page = test_materials.stage(
+        service, owner, manager, pid, aid, "prototype", "<title>Detail sample</title><p>Detail screen preview</p>"
+    )
     public = test_materials.stage(
         service, owner, manager, pid, aid, "documents", "# Public sample\n\nThe example.", filename="public.md"
     )
@@ -686,30 +690,26 @@ def test_no_cross_project_or_release_fallback_and_secure_file(pilot, monkeypatch
     assert result.graph_key == "example"
 
 
-def graph_model_response(body, *, invalid_quote=False, insufficient=False):
+def graph_model_response(body, *, invalid_passage=False, insufficient=False):
     sources = json.loads(body["input"][1]["content"])["sources"]
     source = next((row for row in sources if "Public sample" in row["section_title"]), sources[0])
+    passage_key = "source-unknown" if invalid_passage else source["passages"][0]["key"]
     value = {
-        "status": "ready", "reason": "", "default_scenario_key": "generated-main",
+        "status": "ready",
         "modules": [{"key": "module-menu", "label": "Do not trust a model menu title", "kind": "menu"}],
         "scenarios": [{
             "key": "generated-main", "label": "Generated preview", "applicability": "Visible chapter",
-            "start_step": "start", "terminal_steps": ["start"], "main_path": ["start"],
-            "step_keys": ["start"], "transition_keys": [], "evidence_keys": [source["key"]],
+            "start_step": "start", "path": [], "branches": [],
         }],
         "steps": [{
             "key": "start", "module_key": "module-menu", "label": "Read the public sample",
-            "action": "Consult the sample chapter", "evidence_keys": [source["key"]],
+            "action": "Consult the sample chapter", "evidence_keys": [passage_key],
         }],
-        "transitions": [], "data_objects": [], "effects": [], "gaps": [],
-        "evidence": [{
-            "key": source["key"], "claim": "The example chapter supports this step.",
-            "quote": "An ungrounded model quote" if invalid_quote else source["excerpt"][:25],
-        }],
+        "data_objects": [], "effects": [], "gaps": [],
     }
     if insufficient:
-        value.update(status="insufficient", reason="Insufficient evidence", default_scenario_key=None)
-        for key in ("modules", "scenarios", "steps", "evidence"):
+        value.update(status="insufficient")
+        for key in ("modules", "scenarios", "steps"):
             value[key] = []
     return {
         "status": "completed", "usage": {"input_tokens": 100, "output_tokens": 200},
@@ -752,6 +752,16 @@ def test_generation_preview_then_replaces_compare_and_swap(pilot, monkeypatch):
         content = json.loads(body["input"][1]["content"])
         assert content["menu_label"] == pilot["menu"]["label"]
         assert all("Private sample" not in row["section_title"] for row in content["sources"])
+        schema = body["text"]["format"]["schema"]
+        keys = [passage["key"] for row in content["sources"] for passage in row["passages"]]
+        assert schema["$defs"]["EvidencePassageKey"]["enum"] == keys
+        assert "evidence" not in schema["properties"]
+        assert set(schema["$defs"]["ModelGraphScenario"]["properties"]) == {
+            "key", "label", "applicability", "start_step", "path", "branches",
+        }
+        assert schema["$defs"]["GraphStep"]["properties"]["evidence_keys"]["items"] == {
+            "$ref": "#/$defs/EvidencePassageKey",
+        }
         return graph_model_response(body)
 
     monkeypatch.setattr(ai_gateway, "request_model", model)
@@ -764,6 +774,9 @@ def test_generation_preview_then_replaces_compare_and_swap(pilot, monkeypatch):
     assert preview["has_existing_graph"]
     assert preview["scenarios"][0]["main_path"] == ["Read the public sample"]
     assert preview["detail"][0]["modules"][0]["prototype_refs"] == [pilot["menu"]]
+    evidence = preview["detail"][0]["evidence"][0]
+    assert evidence["document_revision_id"] == pilot["raw"]["evidence"][0]["document_revision_id"]
+    assert evidence["section_revision_id"] == pilot["raw"]["evidence"][0]["section_revision_id"]
     graph_endpoint = f"{pilot['prefix']}/example"
     assert web.get(graph_endpoint, params=scope).json()["data"]["title"] == pilot["raw"]["title"]
     draft_confirm = {**scope, "preview_id": preview["preview_id"]}
@@ -784,6 +797,70 @@ def test_generation_preview_then_replaces_compare_and_swap(pilot, monkeypatch):
     ]
 
 
+
+def test_generation_appends_to_the_exact_saved_graph_without_replacing_its_scenes(pilot, monkeypatch):
+    headers = configure_graph_model(pilot)
+    web, scope = pilot["web"], pilot["scope"]
+    graph = f"{pilot['prefix']}/example"
+    endpoint = f"{graph}/generation"
+    original = web.get(graph, params=scope).json()["data"]
+    original_scene = web.get(f"{graph}/scenarios/normal", params=scope).json()["data"]
+    calls = []
+
+    def model(_config, body):
+        content = json.loads(body["input"][1]["content"])
+        assert "仅输出生成方向要求新增的业务场景" in body["input"][0]["content"]
+        assert set(content) == {"menu_label", "instruction", "sources"}
+        response = graph_model_response(body)
+        output = response["output"][0]["content"][0]
+        draft = json.loads(output["text"])
+        # Exercise collisions in both the scene and step namespaces.
+        draft["scenarios"][0]["key"] = "normal"
+        if content["instruction"] == "duplicate":
+            draft["scenarios"][0]["label"] = " ＳＣＥＮＥ normal "
+        output["text"] = json.dumps(draft)
+        calls.append(content["instruction"])
+        return response
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    append = {**scope, "operation": "append", "instruction": "Add a scene"}
+    assert web.post(endpoint, json={**append, "instruction": " "}, headers=headers).status_code == 422
+    assert web.post(endpoint, json={"analysis_set_id": pilot["aid"], "operation": "append", "instruction": "new"},
+                    headers=headers).status_code == 422
+    assert not calls
+    preview_response = web.post(endpoint, json=append, headers=headers)
+    assert preview_response.is_success, preview_response.text
+    stale_response = web.post(endpoint, json=append, headers=headers)
+    assert stale_response.is_success
+    duplicate = web.post(endpoint, json={**append, "instruction": "duplicate"}, headers=headers)
+    assert duplicate.status_code == 409
+    assert "同名场景" in duplicate.json()["error"]["message"]
+    assert calls == ["Add a scene", "Add a scene", "duplicate"]
+    preview = preview_response.json()["data"]
+    assert preview["release_id"] == scope["release_id"]
+    assert preview["scenarios"][:2] == [
+        {**scene, "main_path": path} for scene, path in zip(
+            original["scenarios"], [["step start", "step secret_step", "step after"], ["step start", "step wait"]],
+            strict=True,
+        )
+    ]
+    new_scene_key, = preview["added_scenario_keys"]
+    assert new_scene_key != "normal"
+    assert preview["detail"][-1]["steps"][0]["key"] != "start"
+    assert web.get(graph, params=scope).json()["data"] == original
+
+    confirm = {"release_id": scope["release_id"], "preview_id": preview["preview_id"]}
+    saved = web.post(f"{endpoint}/confirm", json=confirm, headers=headers)
+    assert saved.is_success, saved.text
+    assert web.post(f"{endpoint}/confirm", json=confirm, headers=headers).json()["data"] == saved.json()["data"]
+    assert web.post(f"{endpoint}/confirm", json={**confirm, "preview_id": stale_response.json()["data"]["preview_id"]},
+                    headers=headers).status_code == 412
+    result = web.get(graph, params=scope).json()["data"]
+    assert result["default_scenario_key"] == "normal"
+    assert result["scenarios"] == [*original["scenarios"], {"key": new_scene_key, "label": "Generated preview"}]
+    assert web.get(f"{graph}/scenarios/normal", params=scope).json()["data"] == original_scene
+
+
 @pytest.mark.parametrize("insufficient", [True, False])
 def test_generation_rejects_insufficient_or_unverified_evidence(pilot, monkeypatch, insufficient):
     headers = configure_graph_model(pilot)
@@ -791,10 +868,12 @@ def test_generation_rejects_insufficient_or_unverified_evidence(pilot, monkeypat
     original = pilot["path"].read_bytes()
     monkeypatch.setattr(
         ai_gateway, "request_model",
-        lambda _config, body: graph_model_response(body, insufficient=insufficient, invalid_quote=not insufficient),
+        lambda _config, body: graph_model_response(body, insufficient=insufficient, invalid_passage=not insufficient),
     )
     reply = pilot["web"].post(endpoint, json=pilot["scope"], headers=headers)
     assert reply.status_code == 422 and reply.json()["error"]["code"] == "VKS_INVALID_EVIDENCE"
+    if not insufficient:
+        assert reply.json()["error"]["details"]["reason"] == "unknown_passage"
     assert pilot["path"].read_bytes() == original
     assert not (pilot["path"].parent / "generated").exists()
     with pilot["service"].db() as s:
@@ -838,6 +917,57 @@ def test_generation_checks_policy_on_save_and_all_sent_sources_on_read(pilot, mo
     assert restricted["title"] == pilot["raw"]["title"]
     overview = project_get(pilot, "gaps/overview", actor="limited").json()["data"]
     assert overview["modules"][0]["scenarios"] == [{"key": "normal", "label": "scene normal"}]
+
+
+def test_generation_compiles_main_path_branch_retry_and_original_passage(pilot, monkeypatch):
+    headers = configure_graph_model(pilot)
+    endpoint = f"{pilot['prefix']}/example/generation"
+    selected_passage = []
+
+    def model(_config, body):
+        response = graph_model_response(body)
+        output = response["output"][0]["content"][0]
+        graph = json.loads(output["text"])
+        first = graph["steps"][0]
+        evidence = first["evidence_keys"]
+        sources = json.loads(body["input"][1]["content"])["sources"]
+        selected_passage.append(next(
+            passage["text"] for source in sources for passage in source["passages"]
+            if passage["key"] == evidence[0]
+        ))
+        graph["steps"].extend(
+            {**first, "key": key, "label": label}
+            for key, label in (("verify-card", "核对月卡"), ("complete", "完成办理"), ("wait", "等待确认"))
+        )
+        verified = {"condition": "已核对", "outcome": "继续", "evidence_keys": evidence}
+        graph["scenarios"][0].update(
+            path=[
+                {**verified, "key": "enter-verify", "kind": "next", "to_step": "verify-card"},
+                {**verified, "key": "enter-complete", "kind": "async", "to_step": "complete"},
+            ],
+            branches=[
+                {**verified, "key": "to-wait", "kind": "conditional", "from_step": "verify-card", "to_step": "wait"},
+                {**verified, "key": "try-again", "kind": "retry", "from_step": "wait", "to_step": "verify-card"},
+            ],
+        )
+        output["text"] = json.dumps(graph)
+        return response
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    response = pilot["web"].post(
+        endpoint, json={**pilot["scope"], "instruction": "只梳理月卡开通"}, headers=headers,
+    )
+    assert response.status_code == 200, response.json()
+    scene = response.json()["data"]["detail"][0]
+    assert scene["main_path"] == ["start", "verify-card", "complete"]
+    assert scene["terminal_steps"] == ["complete", "wait"]
+    assert [(edge["from_step"], edge["to_step"], edge["kind"]) for edge in scene["transitions"]] == [
+        ("start", "verify-card", "next"),
+        ("verify-card", "complete", "async"),
+        ("verify-card", "wait", "conditional"),
+        ("wait", "verify-card", "retry"),
+    ]
+    assert [ref["claim"] for ref in scene["evidence"]] == selected_passage
 
 
 def test_registered_menu_maps_current_prototype_to_saved_reference(pilot, monkeypatch):
@@ -908,23 +1038,12 @@ def test_registered_menu_maps_current_prototype_to_saved_reference(pilot, monkey
     assert web.get(entry, params=current_params).json()["data"]["release_id"] == newer["id"]
 
 
-@pytest.mark.parametrize("graph_key", ["entry", "versions"])
-def test_reserved_graph_keys_are_invalid_for_import_and_current_workspace(pilot, graph_key):
-    raw = {**pilot["raw"], "graph_key": graph_key}
-    with pytest.raises(ValidationError, match="reserved route"):
-        BusinessGraphInput.model_validate(raw)
-    with pytest.raises(ValidationError, match="reserved route"):
-        WorkspaceGraphMenus.model_validate({
-            "schema_version": 1,
-            "project_id": raw["project_id"],
-            "menus": [{"graph_key": graph_key, "menu": raw["menu"]}],
-        })
-
-
-@pytest.mark.parametrize("problem", ["scope", "gap", "duplicated-main", "no-correlation-source", "menu"])
+@pytest.mark.parametrize("problem", ["reserved", "scope", "gap", "duplicated-main", "no-correlation-source", "menu"])
 def test_malformed_graph_cannot_be_projected(pilot, problem):
     raw = deepcopy(pilot["raw"])
-    if problem == "scope":
+    if problem == "reserved":
+        raw["graph_key"] = "entry"
+    elif problem == "scope":
         raw["scenarios"][0]["evidence_keys"] = []
     elif problem == "gap":
         raw["data_objects"][0]["key"] = "normal"

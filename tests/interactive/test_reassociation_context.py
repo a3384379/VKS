@@ -3,8 +3,8 @@
 import json
 
 import pytest
-from vks_api import ai_gateway
-from vks_api.association_text import contains_formula, formula_anchors, formula_key
+from vks_api import ai_gateway, interactive_ai
+from vks_api.association_text import contains_formula, formula_anchors, formula_key, reassociation_detail_loss
 from vks_api.interactive_ai import (
     ChapterIndex,
     InteractiveAssistant,
@@ -67,6 +67,47 @@ def test_explicit_formula_retention_matches_formula_evidence_and_blocks_omission
     result = response.json()["data"]
     assert result["can_confirm"] is False and result["preview_id"] is None
     assert "100603" in result["unknowns"][0] and bindings(web, pid, aid, grant)[0] == old
+
+
+def test_short_candidate_cannot_replace_detailed_association_even_when_generated_before_the_protection(assistant, monkeypatch):
+    (web, service, _owner, pid, aid, grant, package, section, _), body, _calls = assistant
+    baseline = (
+        "## 计费公式\n\n| 编码 | 公式 | 核对条件 |\n| --- | --- | --- |\n"
+        + "\n".join(f"| `{100200 + i}` | 单价 × 用量 | " + "先核对生效期间和计费口径。" * 12 + " |" for i in range(9))
+    )
+    form = test_knowledge.form(aid, package, section)
+    form["point"]["summary"] = baseline
+    assert web.post(
+        root(pid) + "/bindings", json=form,
+        headers=_headers(grant, test_knowledge.current(web, pid, aid, grant)["selection_version"], "full-baseline"),
+    ).is_success
+    old = bindings(web, pid, aid, grant)[0]
+    request = {
+        **body, "binding_id": old["id"], "binding_version": old["binding_version"],
+        "point_revision_id": old["point_revision_id"], "instruction": "", "refresh": True,
+    }
+    with monkeypatch.context() as legacy:
+        legacy.setattr(interactive_ai, "reassociation_detail_loss", lambda *_: None)
+        previous_response = web.post(root(pid) + "/reassociate", json=request, headers=_headers(grant, 0, "legacy"))
+    assert previous_response.is_success, previous_response.text
+    previous = previous_response.json()["data"]
+    assert previous["can_confirm"] and previous["preview_id"]
+    preview = web.get(root(pid) + "/reassociate/previews/" + previous["preview_id"], headers=_headers(grant, 0, "view-old"))
+    assert not preview.json()["data"]["can_confirm"]
+    assert "遗漏 9 个公式编码" in preview.json()["data"]["unknowns"][0]
+    before = points(service)
+    confirm = web.post(root(pid) + "/reassociate/confirm", json={"preview_id": previous["preview_id"]},
+                       headers=_headers(grant, 0, "confirm-old"))
+    assert confirm.status_code == 422 and "遗漏 9 个公式编码" in confirm.text
+    assert bindings(web, pid, aid, grant)[0] == old and points(service) == before
+    current = web.post(root(pid) + "/reassociate", json=request, headers=_headers(grant, 0, "new-preview"))
+    assert current.is_success, current.text
+    assert current.json()["data"]["can_confirm"] is False
+    assert current.json()["data"]["preview_id"] is None
+    assert "遗漏 9 个公式编码" in current.json()["data"]["unknowns"][0]
+    assert reassociation_detail_loss(baseline, "简短说明", "请精简为操作摘要") is None
+    assert reassociation_detail_loss(baseline, "简短说明", "补充删除条件")
+    assert reassociation_detail_loss(baseline, "简短说明", "不要精简正文")
 
 
 def test_add_chapter_rewrites_exact_target_only_after_preview_confirmation(assistant, monkeypatch):
@@ -193,6 +234,8 @@ def test_guided_preflight_keeps_full_formula_family_tables_and_original_draft(as
     rows = [*formulas, old]
     current = {
         "id": "existing",
+        "binding_version": 3,
+        "point_revision_id": "existing-point",
         "title": "收费标准说明",
         "summary": "原有完整底稿\n\n|参数|含义|\n|---|---|\n|月数|完整期间|",
         "sections": [old],
@@ -216,6 +259,9 @@ def test_guided_preflight_keeps_full_formula_family_tables_and_original_draft(as
         {
             **body,
             "analysis_set_id": aid,
+            "binding_id": current["id"],
+            "binding_version": current["binding_version"],
+            "point_revision_id": current["point_revision_id"],
             "instruction": "在现在的基础上补充每种类型具体的计费公式，比如周期类就有很多种具体的计费公式",
         }
     )
@@ -265,6 +311,65 @@ def test_guided_preflight_keeps_full_formula_family_tables_and_original_draft(as
     assert "old" not in {row["revision_id"] for row in sent["chapters"]}
     assert current["summary"] not in rebuilt.body["input"][1]["content"]
     assert len(reservations) == 2
+
+
+def test_default_rebuild_prioritizes_current_formula_tables_over_generic_hybrid_matches(assistant, monkeypatch):
+    (_web, service, owner, pid, aid, _grant, _package, _section, _), body, _ = assistant
+    engine = InteractiveAssistant(service)
+    generic = [
+        {
+            "revision_id": f"overview-{i}", "document_revision_id": f"overview-doc-{i}",
+            "document_name": "收费标准设置操作手册", "name": "收费标准设置", "content": "收费标准设置流程。",
+        }
+        for i in range(24)
+    ]
+    rules = [
+        {
+            "revision_id": "meter", "document_revision_id": "calculation", "name": "2.2 仪表类",
+            "document_name": "收费标准计费公式选型与试算核对",
+            "content": (
+                "收费标准设置的计算公式。\n"
+                "| `100201` | 单价 × 有效用量 |\n"
+                "| `100203` | 单价 × 有效用量 × 系数 |\n"
+                "| `100204` | 单价 × 有效用量 × 楼层系数 |\n"
+            ),
+        },
+        {
+            "revision_id": "shared", "document_revision_id": "calculation", "name": "2.3 公摊类",
+            "document_name": "收费标准计费公式选型与试算核对",
+            "content": "| `100298` | 总用量 × P ÷ 最终户数 |",
+        },
+    ]
+    old = {
+        "id": "existing", "title": "收费标准设置", "summary": "旧修订专属的工作稿。",
+        "sections": [{"revision_id": "old-revision"}], "excluded": False,
+        "origin": "manual", "validity_status": "valid",
+        "binding_version": 1, "point_revision_id": "existing-point-revision",
+    }
+    config = {"protocol": "responses", "model_id": "synthetic", "max_input_tokens": 16000, "max_output_tokens": 8000}
+    monkeypatch.setattr(
+        engine, "prepare", lambda *a, **k: (config, [*generic, *rules], "rebuild-corpus", "key", 1, True),
+    )
+    monkeypatch.setattr(engine, "_binding", lambda *a, **k: old)
+    monkeypatch.setattr(engine.rag, "hybrid", lambda *a, **k: generic)
+    monkeypatch.setattr(engine.ai, "reserve", lambda *a, **k: "synthetic-usage")
+    form = ReassociationInput.model_validate(
+        {
+            **body,
+            "analysis_set_id": aid,
+            "target": {**body["target"], "label": "收费标准设置"},
+            "binding_id": old["id"],
+            "binding_version": old["binding_version"],
+            "point_revision_id": old["point_revision_id"],
+        }
+    )
+    prepared = engine._prepare_inference(owner, pid, form, preview=True)
+    payload = json.loads(prepared.body["input"][1]["content"])
+    assert prepared.rebuilt_from_current_sources and payload["existing_binding"] is None
+    assert old["summary"] not in prepared.body["input"][1]["content"]
+    assert [row["revision_id"] for row in payload["chapters"][:2]] == ["meter", "shared"]
+    assert payload["chapters"][1]["content"] == rules[1]["content"]
+    assert "计算和取数口径" in prepared.body["input"][0]["content"]
 
 
 def test_regeneration_uses_last_preview_and_rejects_other_control(assistant, monkeypatch):

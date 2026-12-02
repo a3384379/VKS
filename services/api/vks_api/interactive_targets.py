@@ -7,8 +7,8 @@ from threading import RLock
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from .models import Revision
 from .immutable_facts import revision_fact
+from .models import Revision
 from .reading import chunks
 from .service import canonical
 
@@ -72,13 +72,12 @@ def selected_targets(service, s, pid, choices, package_id, target, target_type, 
 
 def selected_roots(service, s, pid, choices):
     """Resolve current logical roots, reusing only their immutable revision facts."""
-    from .materials import ROOT
-    from .models import Entity
-    from .reading import ReadingService
-
     # At most the installed logical packages need examining. Thousands of
     # unrelated selected chapter IDs do not belong in this roots query.
     from .input_versions import cached_projection
+    from .materials import ROOT
+    from .models import Entity
+    from .reading import ReadingService
 
     entities = cached_projection(
         service,
@@ -92,7 +91,14 @@ def selected_roots(service, s, pid, choices):
             )
         ),
     )
-    wanted = [(eid, choices[eid]) for eid in entities if eid in choices]
+    wanted = tuple((eid, choices[eid]) for eid in entities if eid in choices)
+    # Commit preparation and the binding writer ask for the same roots in a
+    # single transaction. Keep that exact selection even when one project has
+    # more roots than fit in the process-wide revision LRU.
+    scoped = s.info.get("vks_read_only") or s.info.get("vks_completion_batch")
+    local = s.info.setdefault("vks_selected_roots", {}) if scoped else {}
+    if (pid, wanted) in local:
+        return list(local[(pid, wanted)])
     lock, cache = service.__dict__.setdefault("_interactive_root_facts", (RLock(), OrderedDict()))
     with lock:
         missing = [rid for _eid, rid in wanted if (pid, rid) not in cache]
@@ -105,8 +111,11 @@ def selected_roots(service, s, pid, choices):
             if row and row.entity_id == eid and ROOT in row.metadata_json:
                 result.append(row)
                 cache.move_to_end((pid, rid))
-        while len(cache) > 8:
+        # Retain a bounded working set across transactions; a material draft
+        # can have a prototype plus many separate document packages.
+        while len(cache) > 64:
             cache.popitem(last=False)
     ReadingService(None).preload(s, result)
     s.info.setdefault("vks_prefetched", {}).update({(Revision, row.id): row for row in result})
+    local[(pid, wanted)] = tuple(result)
     return result

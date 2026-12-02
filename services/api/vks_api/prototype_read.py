@@ -110,11 +110,17 @@ class PrototypeReader:
         return analysis, release, choices, index
 
     def _entities(self, s, actor, pid, choices, types):
-        for batch in chunks(choices):
-            for entity in s.scalars(select(Entity).where(Entity.id.in_(batch), Entity.type.in_(types))):
-                row = s.get(Revision, choices[entity.id])
-                if self.service._visible_revision(s, actor, pid, row):
-                    yield entity, row
+        # Enumerate the requested entity types through the project/type index.
+        # In a large knowledge base most selected revisions are document chapters.
+        entities = {
+            entity.id: entity for entity in s.scalars(
+                select(Entity).where(Entity.project_id == pid, Entity.type.in_(types))
+            ) if entity.id in choices
+        }
+        for batch in chunks(choices[eid] for eid in entities):
+            for row in self.reading.revision_rows(s, batch):
+                if choices.get(row.entity_id) == row.id and self.service._visible_revision(s, actor, pid, row):
+                    yield entities[row.entity_id], row
 
     def menu(self, actor, pid, analysis_set_id, release_id, after, limit):
         with self.reading.db() as s:

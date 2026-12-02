@@ -111,7 +111,9 @@ def test_studio_prototype_window_uses_same_chat_and_citation(assistant, tmp_path
         answer = test_assistant.response(value["chapters"][0]["revision_id"])
         content = json.loads(answer["output"][0]["content"][0]["text"])
         content["explanation"] = (
-            "独立窗口的 **回答**。[1]\n\n| 字段 | 要求 |\n| --- | --- |\n| 名称 | 必填 |\n\n```mermaid\nsequenceDiagram\n participant U as 用户\n participant S as 系统\n U->>S: 保存\n S-->>U: 完成\n```"
+            "独立窗口的 **回答**。[1] 公式 $E=mc^2$。"
+            "\n\n| 字段 | 要求 |\n| --- | --- |\n| 名称 | 必填 |\n\n"
+            "```mermaid\nsequenceDiagram\n participant U as 用户\n participant S as 系统\n U->>S: 保存\n S-->>U: 完成\n```"
         )
         answer["output"][0]["content"][0]["text"] = json.dumps(content)
         return answer
@@ -195,6 +197,8 @@ def test_studio_prototype_window_uses_same_chat_and_citation(assistant, tmp_path
             popup.get_by_label("向知识助手提问", exact=True).press("Enter")
             expect(popup.locator(".chat-answer")).to_contain_text("独立窗口的 回答")
             expect(popup.locator(".chat-answer table th")).to_have_text(["字段", "要求"])
+            expect(popup.locator(".chat-answer .katex")).to_have_count(1)
+            expect(popup.locator(".chat-answer .katex-mathml")).to_have_css("position", "absolute")
             expect(popup.get_by_role("img", name="Mermaid 图表", exact=True)).to_be_visible(timeout=25000)
             assert popup.evaluate("window.diagramFrames") >= 1
             expect(page.locator("iframe.diagram-render-frame")).to_have_count(0)

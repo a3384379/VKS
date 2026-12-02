@@ -30,6 +30,7 @@ export function TaskTiming({
   total = 0,
   estimateSeconds,
   history,
+  elapsedOnly = false,
 }: {
   timing?: Timing;
   state: string;
@@ -37,6 +38,7 @@ export function TaskTiming({
   total?: number;
   estimateSeconds?: number | null;
   history?: EstimateRange | null;
+  elapsedOnly?: boolean;
 }) {
   const [now, setNow] = useState(Date.now);
   const [estimate, setEstimate] = useState<TaskEstimate | null>(null);
@@ -51,7 +53,7 @@ export function TaskTiming({
     return () => clearInterval(timer);
   }, [live, start]);
   useEffect(() => {
-    if (state !== "running") return;
+    if (state !== "running" || elapsedOnly) return;
     const receivedAt = Date.now();
     setEstimate((previous) => {
       const lastSample =
@@ -70,12 +72,19 @@ export function TaskTiming({
         at,
       });
     });
-  }, [state, start, updated, baseline, processed, total]);
+  }, [state, start, updated, baseline, processed, total, elapsedOnly]);
   const end = live ? now : updated;
   const elapsed =
     Number.isFinite(start) && Number.isFinite(end)
       ? Math.max(0, Math.floor((end - start) / 1000))
       : null;
+  if (elapsedOnly) {
+    return (
+      <small className="task-timing" aria-live="off">
+        已等待 {elapsed === null ? "—" : duration(elapsed)}
+      </small>
+    );
+  }
   const current =
     estimate?.startedAt === start &&
     estimate.baseline === baseline &&

@@ -2,9 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { apiResponse } from "../../web/src/api";
 import runtimeShell from "../../runtime/index.html?raw";
 import runtimeBridge from "../../runtime/bridge.js?raw";
-export const hostedStudio =
-  typeof document !== "undefined" &&
-  document.querySelector('meta[name="vks-hosted-studio"]') !== null;
+import { hostedStudio, prototypeCacheKey, prototypeCacheName, storePrototype } from "./prototypeCache";
 export type Target = {
   route: string;
   frame_path: string[];
@@ -95,32 +93,27 @@ function prototypeFrameUrl(instance: string) {
   return "data:text/html;charset=utf-8," + encodeURIComponent(html);
 }
 
-const prototypeCacheName = "vks-private-prototype-v1";
-
-function prototypeCacheKey(accountId: string) {
-  return location.origin + "/__vks_private_prototype?account=" + encodeURIComponent(accountId);
-}
-
-export async function clearPrototypeCache(accountId: string) {
-  if (!hostedStudio || !("caches" in window)) return;
-  const cache = await caches.open(prototypeCacheName).catch(() => undefined);
-  await cache?.delete(prototypeCacheKey(accountId), { ignoreVary: true }).catch(() => {});
-}
-
 async function verifiedMaterial(
-  url: string, digest: string, signal: AbortSignal, compressed = false, accountId?: string,
+  url: string, digest: string, signal: AbortSignal, compressed = false,
+  accountId?: string, priority?: RequestPriority, readCache = true,
 ) {
   const cache = accountId && "caches" in window
     ? await caches.open(prototypeCacheName).catch(() => undefined)
     : undefined;
-  const key = accountId ? prototypeCacheKey(accountId) : "";
+  const key = accountId ? prototypeCacheKey(accountId, digest) : "";
   const tag = 'W/"' + digest + '"';
-  const candidate = await cache?.match(key, { ignoreVary: true }).catch(() => undefined);
+  let cachedKey = key;
+  let candidate = readCache ? await cache?.match(key).catch(() => undefined) : undefined;
+  if (readCache && cache && accountId && !candidate) {
+    cachedKey = prototypeCacheKey(accountId);
+    candidate = await cache.match(cachedKey, { ignoreVary: true }).catch(() => undefined);
+  }
   const cached = candidate?.headers.get("etag") === tag ? candidate : undefined;
   const network = await apiResponse(url, {
     signal,
     redirect: "error",
     cache: "no-store",
+    priority,
     ...(compressed ? { headers: {
       "X-VKS-Prototype-Cache": "revalidate",
       ...(typeof DecompressionStream === "function" ? { "X-VKS-Prototype-Encoding": "gzip" } : {}),
@@ -128,11 +121,9 @@ async function verifiedMaterial(
     } } : {}),
   }, { acceptNotModified: !!cached });
   const response = network.status === 304 && cached ? cached : network;
-  const save = cache && network.status === 200 &&
+  const save = network.status === 200 &&
     network.headers.get("x-vks-prototype-cache") === "revalidate" &&
-    network.headers.get("etag") === tag
-    ? network.clone()
-    : undefined;
+    network.headers.get("etag") === tag;
   const body = response.headers.get("X-VKS-Prototype-Encoding") === "gzip" && response.body
     ? new Response(response.body.pipeThrough(new DecompressionStream("gzip")))
     : response;
@@ -146,22 +137,21 @@ async function verifiedMaterial(
     if (signal.aborted) throw new DOMException("Aborted", "AbortError");
     if (hash !== digest) throw new Error("资料摘要校验失败");
   } catch (error) {
-    void save?.body?.cancel().catch(() => {});
     if (!signal.aborted && network.status === 304 && cache) {
-      await cache.delete(key, { ignoreVary: true }).catch(() => {});
-      return verifiedMaterial(url, digest, signal, compressed);
+      await cache.delete(cachedKey, { ignoreVary: true }).catch(() => {});
+      return verifiedMaterial(url, digest, signal, compressed, accountId, priority, false);
     }
     throw error;
   }
-  // Keep one verified package per account on this device. A later viewer
-  // always checks the original URL and current grant before using these bytes.
-  if (save && cache) void cache.put(key, save).then(async () => {
-    if (signal.aborted) {
-      const entry = await cache.match(key, { ignoreVary: true });
-      if (entry?.headers.get("etag") === tag)
-        await cache.delete(key, { ignoreVary: true });
-    }
-  }).catch(() => {});
+  const upgradeCache = cachedKey !== key && network.status === 304;
+  if (accountId && cache && (save || upgradeCache)) {
+    void storePrototype(cache, accountId, key, tag, bytes, signal)
+      .then(() => {
+        if (upgradeCache && !signal.aborted)
+          return cache.delete(cachedKey, { ignoreVary: true });
+      })
+      .catch(() => {});
+  }
   return bytes;
 }
 
@@ -170,9 +160,9 @@ async function verifiedMaterial(
 export class PrototypeMaterial {
   private controller = new AbortController();
   private pending?: Promise<ArrayBuffer>;
-  constructor(private url: string, private digest: string, private accountId: string) {}
-  load() {
-    return (this.pending ??= verifiedMaterial(this.url, this.digest, this.controller.signal, true, this.accountId)
+  constructor(private url: string, private digest: string, private accountId?: string) {}
+  load(priority?: RequestPriority) {
+    return (this.pending ??= verifiedMaterial(this.url, this.digest, this.controller.signal, !!this.accountId, this.accountId, priority)
       .catch((error) => {
         this.pending = undefined;
         throw error;
@@ -192,6 +182,7 @@ export function OriginalRuntime({
   networkOrigins = [],
   prefetchedMaterial,
   inventoryOnly = false,
+  previewOnly = false,
   onEvent,
   onFailure,
   handle,
@@ -203,15 +194,18 @@ export function OriginalRuntime({
   networkOrigins?: string[];
   prefetchedMaterial?: PrototypeMaterial;
   inventoryOnly?: boolean;
+  previewOnly?: boolean;
   onEvent: (e: RuntimeEvent) => void;
   onFailure?: (message: string) => void;
   handle: { current: RuntimeHandle | null };
 }) {
   const iframe = useRef<HTMLIFrameElement>(null),
     eventRef = useRef(onEvent),
-    failureRef = useRef(onFailure);
+    failureRef = useRef(onFailure),
+    materialRef = useRef(prefetchedMaterial);
   eventRef.current = onEvent;
   failureRef.current = onFailure;
+  materialRef.current = prefetchedMaterial;
   const [identity] = useState(() => crypto.randomUUID());
   const [status, setStatus] = useState("正在读取原始资料…");
   const configuredPort = document.querySelector<HTMLMetaElement>(
@@ -227,7 +221,7 @@ export function OriginalRuntime({
       return;
     }
     const controller = new AbortController();
-    const opaquePrototype = hostedStudio && kind === "prototype";
+    const opaquePrototype = (hostedStudio || previewOnly) && kind === "prototype";
     const instance = opaquePrototype ? crypto.randomUUID() : identity;
     let port: MessagePort | null = null,
       disposed = false,
@@ -243,9 +237,10 @@ export function OriginalRuntime({
       setStatus(message);
       failureRef.current?.(message);
     };
-    const bytes = prefetchedMaterial
-      ? prefetchedMaterial.load()
-      : verifiedMaterial(url, digest, controller.signal, opaquePrototype);
+    // Refreshing a document or binding may replace the prefetch cache.
+    // The mounted frame follows the authorized material's URL and digest.
+    const bytes = materialRef.current?.load()
+      ?? verifiedMaterial(url, digest, controller.signal, opaquePrototype);
     void bytes.catch(failed);
     const send = (type: string, payload: unknown = {}) => {
       const request = crypto.randomUUID();
@@ -393,7 +388,7 @@ export function OriginalRuntime({
     url,
     digest,
     kind,
-    prefetchedMaterial,
+    previewOnly,
     storageScope.accountId,
     storageScope.projectId,
     storageScope.packageId,
@@ -414,14 +409,16 @@ export function OriginalRuntime({
         title={
           inventoryOnly
             ? "预扫描原型"
-            : kind === "prototype"
+            : previewOnly
+              ? "只读原型预览"
+              : kind === "prototype"
               ? "原 HTML 原型"
               : "原 HTML 手册"
         }
-        tabIndex={inventoryOnly ? -1 : undefined}
+        tabIndex={inventoryOnly || previewOnly ? -1 : undefined}
         sandbox={
           "allow-scripts allow-same-origin" +
-          (inventoryOnly ? "" : " allow-modals allow-downloads") +
+          (inventoryOnly || previewOnly ? "" : " allow-modals allow-downloads") +
           (kind === "prototype" ? "" : " allow-forms")
         }
       />

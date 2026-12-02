@@ -66,6 +66,9 @@
     "studioManifest": {
       "$ref": "#/$defs/manifestReference"
     },
+    "documentReferencesManifest": {
+      "$ref": "#/$defs/manifestReference"
+    },
     "businessPointsManifest": {
       "$ref": "#/$defs/manifestReference"
     },

@@ -1086,8 +1086,225 @@
       "title": "保存文档新修订",
       "description": "按 base_revision_id 和 row_version 保存新 Markdown；保留原始文件、历史修订与人工章节锁，相同幂等键可重试。",
       "inputSchema": {
+        "$defs": {
+          "ExpectedReferenceTarget": {
+            "additionalProperties": false,
+            "properties": {
+              "document_revision_id": {
+                "format": "uuid",
+                "title": "Document Revision Id",
+                "type": "string"
+              },
+              "section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Section Revision Id"
+              },
+              "content_sha256": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Content Sha256"
+              }
+            },
+            "required": [
+              "document_revision_id"
+            ],
+            "title": "ExpectedReferenceTarget",
+            "type": "object"
+          },
+          "ReferencePatch": {
+            "additionalProperties": false,
+            "else": {
+              "not": {
+                "required": [
+                  "target"
+                ]
+              }
+            },
+            "if": {
+              "properties": {
+                "op": {
+                  "const": "bind"
+                }
+              }
+            },
+            "properties": {
+              "op": {
+                "enum": [
+                  "bind",
+                  "unbind",
+                  "exclude",
+                  "restore",
+                  "acknowledge_content"
+                ],
+                "title": "Op",
+                "type": "string"
+              },
+              "reference_id": {
+                "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+                "title": "Reference Id",
+                "type": "string"
+              },
+              "expected_source_declaration_sha256": {
+                "pattern": "^[a-f0-9]{64}$",
+                "title": "Expected Source Declaration Sha256",
+                "type": "string"
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ReferenceTarget"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "expect_target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ExpectedReferenceTarget"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "op",
+              "reference_id",
+              "expected_source_declaration_sha256"
+            ],
+            "then": {
+              "required": [
+                "target"
+              ]
+            },
+            "title": "ReferencePatch",
+            "type": "object"
+          },
+          "ReferenceTarget": {
+            "additionalProperties": false,
+            "properties": {
+              "document_revision_id": {
+                "format": "uuid",
+                "title": "Document Revision Id",
+                "type": "string"
+              },
+              "section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Section Revision Id"
+              }
+            },
+            "required": [
+              "document_revision_id"
+            ],
+            "title": "ReferenceTarget",
+            "type": "object"
+          },
+          "SectionIdentity": {
+            "additionalProperties": false,
+            "properties": {
+              "new_heading_ordinal": {
+                "maximum": 10000,
+                "minimum": 0,
+                "title": "New Heading Ordinal",
+                "type": "integer"
+              },
+              "section_key": {
+                "maxLength": 1000,
+                "minLength": 1,
+                "title": "Section Key",
+                "type": "string"
+              },
+              "expected_section_revision_id": {
+                "format": "uuid",
+                "title": "Expected Section Revision Id",
+                "type": "string"
+              },
+              "new_section_content_sha256": {
+                "pattern": "^[a-f0-9]{64}$",
+                "title": "New Section Content Sha256",
+                "type": "string"
+              }
+            },
+            "required": [
+              "new_heading_ordinal",
+              "section_key",
+              "expected_section_revision_id",
+              "new_section_content_sha256"
+            ],
+            "title": "SectionIdentity",
+            "type": "object"
+          }
+        },
         "additionalProperties": false,
+        "dependentRequired": {
+          "reference_patches": [
+            "expected_selection_version"
+          ],
+          "section_identity_map": [
+            "expected_selection_version"
+          ]
+        },
         "properties": {
+          "expected_selection_version": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Selection Version"
+          },
+          "section_identity_map": {
+            "items": {
+              "$ref": "#/$defs/SectionIdentity"
+            },
+            "maxItems": 10000,
+            "title": "Section Identity Map",
+            "type": "array"
+          },
+          "reference_patches": {
+            "items": {
+              "$ref": "#/$defs/ReferencePatch"
+            },
+            "maxItems": 100,
+            "title": "Reference Patches",
+            "type": "array"
+          },
           "analysis_set_id": {
             "maxLength": 96,
             "minLength": 1,
@@ -1911,6 +2128,30 @@
                 },
                 "title": "Gaps",
                 "type": "array"
+              },
+              "menu_group": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphMenuGroup"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "menu_order": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Menu Order"
               }
             },
             "required": [
@@ -1950,6 +2191,34 @@
               "page_ref"
             ],
             "title": "GraphMenu",
+            "type": "object"
+          },
+          "GraphMenuGroup": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Key",
+                "type": "string"
+              },
+              "label": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Label",
+                "type": "string"
+              },
+              "order": {
+                "minimum": 0,
+                "title": "Order",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "key",
+              "label",
+              "order"
+            ],
+            "title": "GraphMenuGroup",
             "type": "object"
           },
           "GraphScenarioSummary": {
@@ -4841,7 +5110,7 @@
     {
       "name": "export_workspace_documents",
       "title": "导出当前项目文档",
-      "description": "从草稿复制不可变导出快照，不冻结当前工作区；或导出指定保存版本。返回任务，使用 get_job 查看并取得下载地址。",
+      "description": "从草稿复制不可变导出快照，也可导出指定保存版本。readonly_html 可选 local_vectors 离线生成向量。返回任务，使用 get_job 取得下载地址。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -4887,6 +5156,11 @@
           "include_source": {
             "default": false,
             "title": "Include Source",
+            "type": "boolean"
+          },
+          "local_vectors": {
+            "default": false,
+            "title": "Local Vectors",
             "type": "boolean"
           },
           "document_ids": {

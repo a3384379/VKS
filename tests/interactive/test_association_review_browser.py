@@ -62,7 +62,7 @@ def test_migration_grays_association_and_restores_it_after_stop(materials, tmp_p
             expect(regenerate).to_be_disabled()
             expect(missing).to_be_disabled()
             migration = page.get_by_role("status", name="资料引用迁移")
-            expect(migration).to_have_text("当前草稿正在迁移资料引用，可在资料管理查看进度。")
+            expect(migration).to_have_text("正在迁移当前资料的引用，可在资料管理查看进度。")
             expect(migration).to_be_visible()
             status["migrating"] = False
             expect(regenerate).to_be_enabled(timeout=8000)

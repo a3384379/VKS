@@ -5,6 +5,8 @@ from vks_api.models import Artifact, Revision, Selection
 from vks_api.modules import BusinessModule, ModuleEntity, ModuleService, ModuleSource
 from vks_api.service import DomainError, Service
 
+from tests.prototype.test_v3_workflow import workspace as prototype_workspace
+
 
 @pytest.fixture
 def ctx(tmp_path):
@@ -184,3 +186,84 @@ def test_cross_project_parent_binding_and_queries_do_not_resolve(ctx):
     with service.db() as db:
         assert db.get(BusinessModule, module["id"]) is None
         assert db.get(Revision, workspace["documents"][0]["entity_revision_id"])
+
+
+def test_project_summary_batches_module_bindings_and_preserves_partial_connector_visibility(ctx, monkeypatch):
+    from sqlalchemy import event
+    from vks_api.knowledge import SourceSnapshot
+    from vks_api.models import uid
+    from vks_api.reading import ReadingService
+
+    service, owner, project, workspace, modules = ctx
+    pid = project["id"]
+    aid = workspace["selected_analysis_set"]["id"]
+    document = workspace["documents"][0]
+    with service.db() as db:
+        snapshot_id = db.get(Artifact, document["artifact_id"]).snapshot_id
+        source_key = db.get(SourceSnapshot, snapshot_id).source_key
+    connector = KnowledgeService(service).add_connector(
+        owner, pid, {"key": source_key, "name": "Connector visible only to managers", "provider": "directory"}
+    )
+    connected = create(ctx, "connected")
+    bind(ctx, connected, connectors=[connector["id"]])
+    with service.db() as db:
+        for i in range(80):
+            row = BusinessModule(id=uid(), project_id=pid, key=f"direct-{i}", name=f"Direct {i}")
+            db.add(row)
+            db.flush()
+            db.add(ModuleEntity(module_id=row.id, entity_id=document["id"]))
+    release = service.save_snapshot(owner, pid, {"analysis_set_id": aid}, "module-summary")
+    grant = service.create_token(owner, pid, {"name": "Limited reader", "scopes": ["knowledge:read"]})
+    reader = service.authenticate(grant["token"], "token")
+    details = modules.members(reader, pid, connected["id"], release_id=release["id"])
+    assert details["connector_ids"] == [] and document["id"] in {row["id"] for row in details["entities"]}
+
+    expected = service.workspace(reader, pid, release_id=release["id"])
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("The project overview must read its own projection")
+
+    monkeypatch.setattr(service, "workspace", unexpected)
+    monkeypatch.setattr(ReadingService, "selection_workspace", unexpected)
+    queries = []
+
+    def record(_conn, _cursor, statement, *_rest):
+        queries.append(statement.lower())
+
+    event.listen(service.engine, "before_cursor_execute", record)
+    try:
+        context = service.project_context(reader, pid, release_selector="latest_saved")
+    finally:
+        event.remove(service.engine, "before_cursor_execute", record)
+    assert context["project"] == expected["project"]
+    assert context["release"] == expected["selected_release"]
+    assert context["sources"] == expected["sources"] and context["unknowns"] == expected["unknowns"]
+    assert context["capabilities"][: len(expected["capabilities"])] == expected["capabilities"]
+    assert len(context["modules"]) == 81
+    assert next(row for row in context["modules"] if row["id"] == connected["id"])["entity_count"] == len(
+        details["entities"]
+    )
+    assert all(row["entity_count"] == 1 for row in context["modules"] if row["id"] != connected["id"])
+    for table in ("module_entity", "module_source", "module_connector"):
+        assert sum(f"from {table} " in statement.replace("\n", " ") for statement in queries) == 1
+    assert all("from evidence " not in query and "from relation " not in query for query in queries)
+
+
+def test_module_page_keeps_baseline_anchors_for_actions_outside_module(prototype_workspace):
+    from tests.prototype.test_v3_permissions import separate_action_artifact
+
+    _, web, service, owner, pid, aid, _, grant = prototype_workspace
+    state, action = separate_action_artifact(web, service, owner, pid, aid, grant)
+    page = state["pages"][0]
+    assert action["stable_key"] in str(page["metadata"]["prototype_manifest"])
+    modules = ModuleService(service)
+    module = modules.create(owner, pid, {"key": "page", "name": "Page"})
+    assigned = modules.set_members(owner, pid, module["id"], {"analysis_set_id": aid, "entity_ids": [page["id"]]}, 1)
+    assert assigned["entities"] == [page]
+
+    reader = service.authenticate(grant["token"], "token")
+    with service.db() as db:
+        db.get(Artifact, action["artifact_id"]).sensitivity = "confidential"
+    expected = service.workspace(reader, pid, aid)["pages"][0]
+    assert action["stable_key"] not in str(expected["metadata"]["prototype_manifest"])
+    assert modules.members(reader, pid, module["id"], analysis_set_id=aid)["entities"] == [expected]

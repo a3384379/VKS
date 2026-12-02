@@ -23,6 +23,7 @@ from .business_graphs import (
     missing,
 )
 from .materials import StudioWorkspace
+from .prototype_menu import menu_position_lookup
 from .prototype_previews import PreviewTarget
 
 
@@ -243,6 +244,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         from .business_graph_supplements import GraphSupplements, GraphSupplementTarget
 
         modules = []
+        menu_position = menu_position_lookup(graphs.previews.service, s)
         targets = []
         for plan in plans:
             linked = None
@@ -273,6 +275,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                     for scene in projection.scenarios()
                 ] if projection else [],
                 gaps=gaps,
+                **menu_position(plan.page),
             ))
         if targets:
             GraphSupplements(graphs).apply_statuses(s, actor, pid, targets)

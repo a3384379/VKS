@@ -64,6 +64,64 @@ def test_postgres_import_review_publish_and_immutable_read(postgres):
         assert len(rows) == 1
 
 
+def test_postgres_reference_patch_and_fixed_snapshot_do_not_mix_generations(postgres):
+    from vks_api.document_references import DocumentReferenceService
+    from vks_api.materials import MaterialService
+    from tests.interactive import test_materials
+    from tests.interactive.test_document_navigation import zip_docs
+
+    service, second, owner, project = postgres
+    pid = project["id"]
+    manager = MaterialService(service)
+    aid = manager.open(owner, pid)["analysis_set_id"]
+    raw = zip_docs([
+        ("source.md", "# Entry\n\nRead [limits](rules.md#limits)."),
+        ("rules.md", "# Rules\n\n## Limits\n\nLimit before charges."),
+    ])
+    prepared = test_materials.stage(service, owner, manager, pid, aid, "documents", raw, filename="pg-references.zip")
+    test_materials.activate(service, owner, manager, pid, aid, [prepared])
+    catalog = test_materials.selected(service, owner, pid, aid)
+    source = next(row for row in catalog["documents"] if row["name"] == "Entry")
+    doc, rev = source["id"], source["revision_id"]
+    exact = {"document_id": doc, "revision_id": rev}
+    shared = DocumentReferenceService(service)
+    original = shared.query(owner, pid, {**exact, "analysis_set_id": aid})
+    occurrence = original["items"][0]
+    assert occurrence["resolution_status"] == "resolved"
+    fixed = manager.checkpoint(owner, pid, aid, "Frozen refs", str(uuid4()))
+    draft = service.get_document(owner, doc, rev)
+    start = Barrier(2)
+
+    def patch(instance, operation):
+        start.wait(timeout=5)
+        try:
+            return instance.save_document(owner, doc, {
+                "analysis_set_id": aid, "base_revision_id": rev, "markdown": draft["markdown"],
+                "expected_selection_version": catalog["selection_version"],
+                "reference_patches": [{
+                    "op": operation, "reference_id": occurrence["reference_id"],
+                    "expected_source_declaration_sha256": occurrence["source_declaration_sha256"],
+                }],
+            }, draft["row_version"])
+        except DomainError as error:
+            return error.status
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [pool.submit(patch, instance, "exclude") for instance in (service, second)]
+        results = [future.result(timeout=20) for future in pending]
+    assert [r for r in results if isinstance(r, int)] == [412]
+    snapshot = shared.query(owner, pid, {**exact, "release_id": fixed["id"]})
+    assert snapshot["items"][0]["reference_id"] == occurrence["reference_id"]
+    assert not snapshot["items"][0]["excluded"]
+    repaired = next(row for row in results if isinstance(row, dict))
+    current = shared.query(owner, pid, {
+        "analysis_set_id": aid, "document_id": doc, "revision_id": repaired["entity_revision_id"],
+        "include_excluded": True,
+    })
+    assert current["generation"] != snapshot["generation"]
+    assert current["items"][0]["excluded"]
+
+
 def test_postgres_concurrent_review_returns_one_version_conflict(postgres):
     service, second, owner, project = postgres
     workspace = import_demo(service, owner, project)
@@ -164,6 +222,73 @@ def test_postgres_model_usage_reservations_are_atomic_without_quotas(postgres):
     with service.db() as session:
         ledger = session.scalar(select(ModelLedger).where(ModelLedger.project_id == project["id"]))
         assert ledger.reserved_tokens == 3300 and ledger.spent_tokens == 0
+
+
+def complete_after_peer_commit(service, usage_id, batch_write, peer_write):
+    from vks_api.inference_pipeline import InferencePipeline
+
+    batch_ready = Event()
+    peer_done = Event()
+
+    def write_after_prefetch():
+        batch_ready.set()
+        assert peer_done.wait(timeout=12)
+        return batch_write()
+
+    with InferencePipeline(2, service=service) as pipeline, ThreadPoolExecutor(max_workers=1) as pool:
+        batch = pool.submit(pipeline.complete, write_after_prefetch, usage_id=usage_id)
+        try:
+            assert batch_ready.wait(timeout=12)
+            peer = peer_write()
+        finally:
+            peer_done.set()
+        return batch.result(timeout=12), peer
+
+
+def test_postgres_ai_batch_replays_concurrent_idempotency_receipt(postgres):
+    from vks_api.ai_gateway import AiService, PolicyInput
+
+    service, second, owner, project = postgres
+    pid = project["id"]
+    usage = AiService(service).reserve(owner, pid, PolicyInput().model_dump(), 100)
+    attempts = []
+
+    def save(instance, source):
+        def write():
+            attempts.append(source)
+            return {"written": source}
+
+        with instance.db() as session:
+            return instance.idem(session, owner, pid, "interactive.binding.save", "assistant." + usage, {}, write)
+
+    batch, peer = complete_after_peer_commit(
+        service, usage, lambda: save(service, "batch"), lambda: save(second, "peer")
+    )
+    assert batch == peer == {"written": "peer"}
+    assert attempts == ["peer"]
+
+
+def test_postgres_ai_batch_preserves_concurrent_ledger_settlement(postgres):
+    from vks_api.ai_gateway import AiService, ModelLedger, ModelUsage, PolicyInput
+
+    service, second, owner, project = postgres
+    pid = project["id"]
+    config = PolicyInput(input_rate_micro_per_million=1_000_000, output_rate_micro_per_million=1_000_000).model_dump()
+    ai = AiService(service)
+    batch_usage, peer_usage = [ai.reserve(owner, pid, config, 100) for _ in range(2)]
+    complete_after_peer_commit(
+        service, batch_usage,
+        lambda: ai.settle(batch_usage, config, 100, 20, "succeeded"),
+        lambda: AiService(second).settle(peer_usage, config, 50, 10, "succeeded"),
+    )
+    with service.db() as session:
+        usages = session.scalars(select(ModelUsage).where(ModelUsage.project_id == pid))
+        assert sorted((u.state, u.input_tokens, u.output_tokens) for u in usages) == [
+            ("succeeded", 50, 10), ("succeeded", 100, 20),
+        ]
+        ledger = session.scalar(select(ModelLedger).where(ModelLedger.project_id == pid))
+        assert (ledger.reserved_tokens, ledger.reserved_cost_micro) == (0, 0)
+        assert (ledger.spent_tokens, ledger.spent_cost_micro) == (180, 180)
 
 
 def test_postgres_readonly_graph_search_snapshot_and_current_permissions(postgres):

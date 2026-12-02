@@ -180,6 +180,55 @@ def test_prototype_blank_list_click_returns_to_module_without_intercepting_contr
             browser.close()
 
 
+def test_charge_portal_finishes_startup_before_exact_navigation(runtime_sites):
+    host_url, runtime, _ = runtime_sites
+    material = r"""<!doctype html><title>收费原型</title>
+    <iframe id="actualPage" style="width:600px;height:300px"></iframe>
+    <script id="prototypePackPayload" type="application/octet-stream">AA==</script>
+    <script>
+    const targetFrame = document.querySelector('#actualPage');
+    window.requests = [];
+    window.__prototypePack = {
+      metrics: {start: performance.now(), loaded: [], decodedBytes: 0},
+      open() {},
+      show(path) {
+        window.requests.push(path);
+        const boot = '<script>window.__prototypePackPage={path:'+JSON.stringify(path)+'};<\/script>';
+        targetFrame.srcdoc = '<title>'+path+'</title>'+boot+'<h1>'+path+'</h1>';
+      },
+    };
+    targetFrame.addEventListener('load', () => {
+      if (targetFrame.contentWindow.__prototypePackPage)
+        window.__prototypePack.metrics.pageReady = performance.now();
+    });
+    window.finishPortalStartup = () => window.__prototypePack.show('default.html');
+    </script>"""
+    target = {"route": "/charge.html", "frame_path": ["actualPage"]}
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chromium_path(p), headless=True)
+        try:
+            page = browser.new_page()
+            page.goto(host_url)
+            page.evaluate("options=>openMaterial(options)", registration_options(runtime, material, mode="prototype"))
+            portal = page.frame_locator("#runtime").frame_locator("#material")
+            page.wait_for_function("events.some(event => event.type === 'context.changed')")
+            page.evaluate("""target => {
+              command('target.reveal', { target, page_only: true });
+              command('target.observe', { target, page_only: true });
+            }""", target)
+            page.wait_for_function("events.some(event => event.type === 'command.result')")
+            assert portal.locator("body").evaluate("() => window.requests") == []
+            portal.locator("body").evaluate("() => window.finishPortalStartup()")
+            page.wait_for_function(
+                "events.some(event => event.type === 'command.result' && event.payload.ok && "
+                "event.payload.route === '/charge.html' && event.payload.navigation_level === 'page')"
+            )
+            expect(portal.frame_locator("#actualPage").get_by_role("heading", name="charge.html")).to_be_visible()
+            assert portal.locator("body").evaluate("() => window.requests") == ["default.html", "charge.html"]
+        finally:
+            browser.close()
+
+
 def test_portal_menu_and_tab_reentry_select_business_module(runtime_sites):
     from tests.ui.prototype_navigation import portal_source
 

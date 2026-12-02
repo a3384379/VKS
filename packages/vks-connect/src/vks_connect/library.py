@@ -13,6 +13,7 @@ import threading
 import unicodedata
 import zlib
 from collections import Counter, defaultdict
+from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -22,6 +23,8 @@ from .library_vectors import LibraryVectors
 from .local_embeddings import DIMENSIONS, MODEL, PROFILE
 from .sidebar import IMAGE_MAX_BYTES, RASTER_TYPES
 
+# Python 3.12 reports creation time in st_ctime_ns on Windows.
+CTIME_TRACKS_CHANGES = os.name != "nt"
 MAX_FILE_BYTES = 128 * 1024 * 1024
 MAX_DATA_BYTES = 256 * 1024 * 1024
 PAYLOAD = re.compile(
@@ -83,6 +86,16 @@ class Section:
     indexed_title: str
     indexed_text: str
     counts: Counter
+    document_id: str | None
+
+
+@dataclass
+class Document:
+    title: str
+    markdown: str | None
+    partial: bool
+    section_ids: list[str]
+    path: str
 
 
 class Library:
@@ -99,9 +112,15 @@ class Library:
         self.manifest = string(snapshot, "sha256", 64)
         if not self.project_name or not self.version or not SHA256.fullmatch(self.manifest):
             raise ValueError("snapshot")
-        self.sections = {}
+        self.sections, self.documents = {}, {}
+        exact_documents = True
         for document in items(payload, "documents", 10000):
             title = string(document, "title", 2000)
+            did = document.get("id")
+            if not isinstance(did, str) or not IDENTITY.fullmatch(did) or did in self.documents:
+                did = None
+                exact_documents = False
+            section_ids = []
             images = document.get("images", {})
             if not isinstance(images, dict):
                 raise TypeError("images")
@@ -120,6 +139,14 @@ class Library:
                     indexed_title,
                     indexed_text,
                     Counter(terms(indexed_title + " " + indexed_text)),
+                    did,
+                )
+                section_ids.append(sid)
+            if did is not None:
+                markdown = document.get("markdown")
+                self.documents[did] = Document(
+                    title, markdown if isinstance(markdown, str) else None, document.get("partial") is True, section_ids,
+                    document["path"] if isinstance(document.get("path"), str) else "",
                 )
         self.bindings = {}
         self.section_bindings = defaultdict(list)
@@ -148,6 +175,9 @@ class Library:
             PROFILE, MODEL, DIMENSIONS
         ):
             self.local_vectors = LibraryVectors.read(local, self.sections)
+        from .library_references import ReferenceIndex
+
+        self.references = ReferenceIndex(self, payload, exact_documents=exact_documents)
 
     def context(self):
         return {
@@ -161,8 +191,10 @@ class Library:
             "file_url": self.url(),
             "section_count": len(self.sections),
             "binding_count": len(self.bindings),
+            "can_analyze": bool(self.plan_sections),
             "vector_index": self.vectors.info() if self.vectors else None,
             "local_vector_index": self.local_vectors.info() if self.local_vectors else None,
+            "capabilities": self.references.capabilities(),
         }
 
     def section(self, section_id):
@@ -170,7 +202,13 @@ class Library:
             raise LibraryError("成品库未包含该章节。", "VKS_LIBRARY_SECTION_MISSING")
         return self.sections[section_id]
 
-    def url(self, section_id=None):
+    def url(self, section_id=None, *, document_revision_id=None):
+        if document_revision_id is not None:
+            if section_id is not None:
+                raise LibraryError("文档和章节只能选择一项。", "VKS_INVALID_INPUT")
+            if document_revision_id not in self.documents:
+                raise LibraryError("成品库未包含该文档。", "VKS_TARGET_UNAVAILABLE")
+            return self.path.as_uri() + "#" + urlencode({"doc": document_revision_id})
         if section_id is None:
             return self.path.as_uri()
         self.section(section_id)
@@ -289,27 +327,38 @@ def file_signature(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def read_envelope(path):
+@contextmanager
+def library_errors():
     try:
-        path = path.expanduser().resolve(strict=True)
-        if path.suffix.lower() not in {".html", ".htm"} or not path.is_file():
-            raise ValueError("path")
-        with path.open("rb") as stream:
-            before = os.fstat(stream.fileno())
-            if not stat.S_ISREG(before.st_mode) or before.st_size > MAX_FILE_BYTES:
-                raise ValueError("size")
-            raw = stream.read(MAX_FILE_BYTES + 1)
-            signature = file_signature(os.fstat(stream.fileno()))
-        if signature != file_signature(before) or len(raw) > MAX_FILE_BYTES:
-            raise ValueError("changed")
+        yield
+    except gzip.BadGzipFile:
+        raise LibraryError("成品库内容损坏，请重新选择。") from None
+    except OSError:
+        raise LibraryError("无法读取成品库文件，请检查本机路径或重新选择。", "VKS_LIBRARY_UNAVAILABLE") from None
+    except (ValueError, TypeError, KeyError, EOFError, RecursionError, OverflowError, zlib.error):
+        raise LibraryError("请选择有效的 VKS 只读成品库 HTML。") from None
+
+
+def read_source(path):
+    path = path.expanduser().resolve(strict=True)
+    if path.suffix.lower() not in {".html", ".htm"} or not path.is_file():
+        raise ValueError("path")
+    with path.open("rb") as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_size > MAX_FILE_BYTES:
+            raise ValueError("size")
+        raw = stream.read(before.st_size + 1)
+        signature = file_signature(os.fstat(stream.fileno()))
+    if signature != file_signature(before) or len(raw) != before.st_size:
+        raise ValueError("changed")
+    return path, raw, signature
+
+
+def read_envelope(path):
+    with library_errors():
+        path, raw, signature = read_source(path)
         span, payload = decode_envelope(raw)
         return path, raw, span, payload, signature
-    except OSError as error:
-        if isinstance(error, gzip.BadGzipFile):
-            raise LibraryError("成品库内容损坏，请重新选择。") from None
-        raise LibraryError("无法读取成品库文件，请检查本机路径或重新选择。", "VKS_LIBRARY_UNAVAILABLE") from None
-    except (ValueError, TypeError, KeyError, EOFError, RecursionError, zlib.error):
-        raise LibraryError("请选择有效的 VKS 只读成品库 HTML。") from None
 
 
 def decode_envelope(raw):
@@ -324,12 +373,14 @@ def decode_envelope(raw):
     return first.span(1), json.loads(decoded)
 
 
-def read_library(path):
-    path, raw, _, payload, signature = read_envelope(path)
-    try:
-        return Library(path, sha256(raw).hexdigest(), payload), signature
-    except (ValueError, TypeError, KeyError, RecursionError, OverflowError):
-        raise LibraryError("请选择有效的 VKS 只读成品库 HTML。") from None
+def read_library(path, *, previous=None):
+    with library_errors():
+        path, raw, signature = read_source(path)
+        digest = sha256(raw).hexdigest()
+        if previous is not None and previous.path == path and previous.ref == digest:
+            return previous, signature
+        _, payload = decode_envelope(raw)
+        return Library(path, digest, payload), signature
 
 
 class LibraryStore:
@@ -367,8 +418,11 @@ class LibraryStore:
                 raise LibraryError("请选择本机 VKS 成品库。", "VKS_LIBRARY_UNAVAILABLE") from None
             except (ValueError, TypeError, KeyError, OSError):
                 raise LibraryError("成品库路径不可用，请重新选择。", "VKS_LIBRARY_UNAVAILABLE") from None
-            if self.cached is None or self.cached[0].path != path or self.cached[1] != signature:
-                self.cached = read_library(path)
+            # Sync software can preserve mtime on replacement. Without an
+            # independent, precise change time the file bytes establish identity.
+            verify_bytes = not CTIME_TRACKS_CHANGES or any(stamp % 1_000_000 == 0 for stamp in signature[-2:])
+            if self.cached is None or self.cached[0].path != path or self.cached[1] != signature or verify_bytes:
+                self.cached = read_library(path, previous=self.cached[0] if self.cached else None)
             library, _ = self.cached
             if expected_ref is not None and library.ref != expected_ref:
                 raise LibraryError("成品库已切换，请重新获取版本并搜索。", "VKS_LIBRARY_CHANGED")

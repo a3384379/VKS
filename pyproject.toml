@@ -1,6 +1,6 @@
 [project]
 name = "visual-knowledge-studio"
-version = "3.0.0rc1"
+version = "4.0.0rc1"
 description = "知境 VKS — evidence-backed interactive project knowledge"
 requires-python = ">=3.12,<3.14"
 dependencies = [
@@ -19,7 +19,8 @@ dependencies = [
   "tree-sitter>=0.25,<0.26",
   "tree-sitter-java>=0.23,<0.24",
   "playwright>=1.56,<2",
-  "markdown-it-py>=3,<5",
+  "markdown-it-py>=4.2,<5",
+  "mdit-py-plugins>=0.7,<0.8",
   "celery>=5.5,<6",
   "PyJWT[crypto]>=2.10,<3",
   "reportlab>=4,<5",

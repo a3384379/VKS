@@ -21,3 +21,22 @@ export function ReferenceDisclosure({
     </details>
   );
 }
+
+export function InlineSourcePreview({
+  label = "在小窗查看原文",
+  children,
+}: {
+  label?: string;
+  children: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <details
+      className="inline-preview"
+      onToggle={(event) => setExpanded(event.currentTarget.open)}
+    >
+      <summary>{label}</summary>
+      {expanded && children}
+    </details>
+  );
+}

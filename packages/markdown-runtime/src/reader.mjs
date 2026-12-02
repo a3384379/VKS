@@ -4,6 +4,8 @@ import { stripCitationRevisionIds } from "./citationRevisionIds.ts";
 import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
+import { gfmFootnote } from "micromark-extension-gfm-footnote";
+import { gfmFootnoteFromMarkdown } from "mdast-util-gfm-footnote";
 import remarkMath from "remark-math";
 import remarkRehype from "remark-rehype";
 import rehypeRaw from "rehype-raw";
@@ -634,7 +636,9 @@ function render(source, options = {}) {
     if (tag === "details") result.open = !!props.open;
     if (tag === "a") {
       const href = String(props.href || "");
-      if (href.startsWith("#") && ids.has(href.slice(1))) {
+      const frozen = options.referenceLink?.(href, node.position);
+      if (frozen?.referenceId) result.dataset.vksReference = frozen.referenceId;
+      if (!frozen && href.startsWith("#") && ids.has(href.slice(1))) {
         result.href = "#" + ids.get(href.slice(1));
         result.addEventListener("click", (event) => {
           event.preventDefault();
@@ -642,13 +646,24 @@ function render(source, options = {}) {
             .getElementById(ids.get(href.slice(1)))
             ?.scrollIntoView({ block: "center" });
         });
-      } else if (options.link) {
-        const target = options.link(href);
-        if (target?.section) {
-          result.href = "#" + new URLSearchParams({ section: target.section });
+      } else if (frozen || options.link) {
+        const target = frozen || options.link(href);
+        if (target?.choose) {
+          result.href = "#";
+          result.setAttribute("aria-haspopup", "dialog");
           result.addEventListener("click", (event) => {
             event.preventDefault();
-            options.openSection?.(target.section);
+            target.choose(event.currentTarget);
+          });
+        } else if (target?.section || target?.document) {
+          result.href = "#" + new URLSearchParams(
+            target.section ? { section: target.section } : { doc: target.document },
+          );
+          result.addEventListener("click", (event) => {
+            event.preventDefault();
+            if (target.activate) target.activate(event.currentTarget);
+            else if (target.section) options.openSection?.(target.section);
+            else options.openDocument?.(target.document);
           });
         } else if (target?.href) {
           result.href = target.href;
@@ -705,6 +720,84 @@ function render(source, options = {}) {
   return root;
 }
 
+// Validate frozen occurrences against authored Markdown, including literal math
+// and rendered footnotes, before matching their exact DOM positions.
+function captureDestination(token) {
+  const href = this.resume();
+  const node = this.stack[this.stack.length - 1];
+  node.url = href;
+  node.rawHref = this.sliceSerialize(token);
+}
+const destinations = {
+  exit: { resourceDestinationString: captureDestination, definitionDestinationString: captureDestination },
+};
+const referenceParser = parser().data("fromMarkdownExtensions", [destinations]);
+const previousReferenceParser = unified().use(remarkParse)
+  .data("micromarkExtensions", [gfmFootnote()])
+  .data("fromMarkdownExtensions", [gfmFootnoteFromMarkdown(), destinations]);
+const literalHtml = new Set(["code", "pre", "script", "style", "template", "textarea", "iframe", "noscript", "object"]);
+function documentLinkPositions(source, previousSyntax = false) {
+  const links = new Map(), definitions = new Map(), references = [];
+  const syntax = (previousSyntax ? previousReferenceParser : referenceParser).parse(source);
+  const footnotes = new Map(), usedFootnotes = new Set();
+  let hasHtml = false;
+  function visit(node) {
+    if (node.type === "footnoteDefinition") {
+      if (!footnotes.has(node.identifier)) footnotes.set(node.identifier, node);
+      return;
+    }
+    if (node.type === "footnoteReference") usedFootnotes.add(node.identifier);
+    if (node.type === "link") {
+      const start = node.position.start.offset, end = node.position.end.offset;
+      // CommonMark URI autolinks preserve the spelling between the brackets.
+      const rawHref = source[start] === "<" ? source.slice(start + 1, end - 1) : node.rawHref;
+      links.set(start, { end, href: node.url, rawHref });
+    } else if (node.type === "linkReference") references.push(node);
+    else if (node.type === "definition" && !definitions.has(node.identifier)) definitions.set(node.identifier, node);
+    else if (node.type === "html" && /<(?:a|code|pre|script|style|template|textarea|iframe|noscript|object)\b/i.test(node.value)) hasHtml = true;
+    for (const child of node.children || []) visit(child);
+  }
+  visit(syntax);
+  for (const id of usedFootnotes) {
+    for (const child of footnotes.get(id)?.children || []) visit(child);
+  }
+  for (const node of references) {
+    const definition = definitions.get(node.identifier);
+    if (definition && !/^\[\d+\]$/.test(source.slice(node.position.start.offset, node.position.end.offset)))
+      links.set(node.position.start.offset, { end: node.position.end.offset, href: definition.url, rawHref: definition.rawHref });
+  }
+  if (!hasHtml) return links;
+
+  function visitHtml(node, literal = false) {
+    literal ||= literalHtml.has(node.tagName);
+    if (node.tagName === "a" && typeof node.properties?.href === "string" && node.position) {
+      const start = node.position.start.offset;
+      if (literal) links.delete(start);
+      else if (/^<a\b/i.test(source.slice(start, start + 3))) {
+        let end = node.position.end.offset;
+        const open = /<a\b(?:[^>"']|"[^"]*"|'[^']*')*>/iy;
+        open.lastIndex = start;
+        const tag = open.exec(source);
+        if (tag) {
+          const close = /<\/a\s*>/iy;
+          close.lastIndex = source.lastIndexOf("</", end - 1);
+          // An implicitly closed HTML anchor has only an opening-tag locator.
+          if (close.lastIndex < start || !close.test(source) || close.lastIndex !== end) end = open.lastIndex;
+          const attrs = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+          for (const attr of tag[0].slice(2).matchAll(attrs)) {
+            if (attr[1].toLowerCase() !== "href") continue;
+            links.set(start, { end, href: node.properties.href, rawHref: attr[2] ?? attr[3] ?? attr[4] ?? "" });
+            break;
+          }
+        }
+      }
+    }
+    for (const child of node.children || []) visitHtml(child, literal);
+  }
+  visitHtml(convert.runSync(syntax));
+  return links;
+}
+
 const referenceCache = new Map();
 function imageReferences(source, referenceSources = []) {
   if (typeof referenceSources === "string")
@@ -730,5 +823,6 @@ window.VksReaderMarkdown = {
   render,
   sanitizedSvg,
   imageReferences,
+  documentLinkPositions,
   showSelectionMenu,
 };

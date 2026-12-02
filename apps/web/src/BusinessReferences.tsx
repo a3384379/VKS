@@ -49,20 +49,25 @@ export function BusinessReferences({ entityId }: { entityId: string }) {
         <Button
           key={a.id}
           onClick={() => {
-            navigateExplanation({ actionId: a.id, followTarget: false });
-            navigate("workbench");
+            if (w.map_context) navigate("workbench", a);
+            else if (
+              navigateExplanation({ actionId: a.id, followTarget: false })
+            )
+              navigate("workbench");
           }}
         >
           {a.name} →
         </Button>
       ))}
       {data?.journeys
-        ?.filter((row) =>
-          w.entities.some(
-            (entity) =>
-              entity.entity_id === row.journey_id &&
-              entity.entity_revision_id === row.revision_id,
-          ),
+        ?.filter(
+          (row) =>
+            !!w.map_context ||
+            w.entities.some(
+              (entity) =>
+                entity.entity_id === row.journey_id &&
+                entity.entity_revision_id === row.revision_id,
+            ),
         )
         .map((row) => (
           <Button

@@ -242,7 +242,8 @@ def export_locator(evidence):
     return None
 
 
-def reimport_bundle(service, s, release, capabilities, rows, relations, evidence):
+def reimport_bundle(service, s, actor, release, capabilities, rows, relations, evidence):
+    from .document_references import reference_extension
     from .knowledge import SourceSnapshot, document_origin
     from .materials import COMPOSITION, ROOT
     from .prototype_export import add_prototypes, portable_points
@@ -545,6 +546,48 @@ def reimport_bundle(service, s, release, capabilities, rows, relations, evidence
         )
         return {"path": path, "sha256": digest(raw)}
 
+    extension = reference_extension(service, s, actor, release)
+    unavailable = {row["id"] for row in (extension or {}).get("references", [])
+                   if row["resolution_status"] == "unavailable"}
+    portable_references = []
+    visible_keys = set(key_by_revision.values())
+    for entity, revision, artifact in rows:
+        if entity.type != "document" or not artifact or artifact.id not in paths or revision.id not in key_by_revision:
+            continue
+        sidecar = revision.metadata_json.get("reference_sidecar")
+        if not sidecar or not sidecar["declarations"]:
+            continue
+        if digest(canonical(sidecar)) != revision.metadata_json.get("reference_sidecar_sha256"):
+            raise BundleError("VKS_REFERENCE_INDEX_INVALID", "导出文档引用声明的摘要不匹配")
+        declarations = []
+        for row in sidecar["declarations"]:
+            if row["source_section_key"] and row["source_section_key"] not in visible_keys:
+                break
+            binding = row["binding"]
+            if binding and "document_key" in binding and (
+                binding["document_key"] not in visible_keys
+                or binding["section_key"] and binding["section_key"] not in visible_keys
+            ):
+                marker = {
+                    "status": "unavailable" if row["id"] in unavailable else "out_of_scope",
+                    "target_kind": "section" if binding["section_key"] else "document",
+                }
+                row = dict(row, binding=marker, basis_target_content_sha256=None)
+            if row["binding"] and "status" in row["binding"] and row["origin"] == "explicit_binding" and row["source_range"] is None:
+                # A sidecar-only label or selector can contain the omitted target's identity.
+                row = dict(row, raw_href="(unavailable)", href="(unavailable)", link_text="")
+            declarations.append(row)
+        else:
+            portable_references.append({
+                "documentKey": entity.stable_key,
+                "artifactPath": paths[artifact.id],
+                "sidecar": dict(sidecar, declarations=declarations),
+            })
+    references_ref = add_sidecar(
+        "export/document-references.json", "fixture", {**identity, "documents": portable_references},
+        sensitivity="confidential" if any(row["sensitivity"] == "confidential" for row in records) else "internal",
+    ) if portable_references else None
+
     studio, studio_snapshots = export_studio(
         service, s, rows, visible_relations, capabilities, add_file, layout, key_by_revision
     )
@@ -740,6 +783,7 @@ def reimport_bundle(service, s, release, capabilities, rows, relations, evidence
             "selectionManifest": selection_ref,
             **({"prototypeManifests": prototypes} if prototypes else {}),
             **({"studioManifest": studio_ref} if studio_ref else {}),
+            **({"documentReferencesManifest": references_ref} if references_ref else {}),
             **({"businessPointsManifest": point_ref} if point_ref else {}),
             "analysis_origin": "manual",
             # A default-deny artifact can never become an opt-in on export.
@@ -765,7 +809,7 @@ def reimport_bundle(service, s, release, capabilities, rows, relations, evidence
             or dst not in known
             or relation["excluded"]
             or relation["validity_status"] != "valid"
-            or relation["relation_type"] in ("observed_during", "has_business_point", "supported_by_section")
+            or relation["relation_type"] in ("observed_during", "has_business_point", "supported_by_section", "references")
             or (src, dst, relation["relation_type"]) in regenerated
         ):
             continue
@@ -940,7 +984,7 @@ def perform_export(service, s, job):
         raw, suffix = markdown_zip(service, release, capabilities, rows, relations, evidence), ".zip"
     elif format == "vksbundle":
         try:
-            raw, source_snapshots = reimport_bundle(service, s, release, capabilities, rows, relations, evidence)
+            raw, source_snapshots = reimport_bundle(service, s, actor, release, capabilities, rows, relations, evidence)
         except BundleError as exc:
             raise DomainError(
                 "VKS_INVALID_INPUT",

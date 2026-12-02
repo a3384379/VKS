@@ -1,11 +1,9 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import { constants, openSync, readFileSync, fstatSync, closeSync } from "node:fs";
 import { createServer, request as requestLocal } from "node:http";
 import { createInterface } from "node:readline";
 import { pipeline } from "node:stream";
-import { buffer } from "node:stream/consumers";
-import { promisify } from "node:util";
-import { createGzip, gzip } from "node:zlib";
+import { createGzip } from "node:zlib";
 import { internalMcpPath, isPrototypeContent, isStudioApi, isStudioAsset, siteMcpPath } from "./worker.mjs";
 
 let secret = process.env.VKS_SITES_GATEWAY_TOKEN;
@@ -27,9 +25,7 @@ const gatewayPort = Number(process.env.VKS_SITES_GATEWAY_PORT || 5294);
 const localOrigin = "http://127.0.0.1:" + studioPort;
 const forwarded = ["accept", "content-length", "content-type", "cookie", "idempotency-key", "if-match", "range", "x-csrf-token", "x-vks-model-access"];
 const responseHeaders = ["accept-ranges", "cache-control", "content-disposition", "content-length", "content-range", "content-security-policy", "content-type", "referrer-policy", "set-cookie", "x-content-type-options", "x-frame-options", "x-request-id", "x-vks-instance-id"];
-const compress = promisify(gzip);
-const MAX_REVALIDATED_BYTES = 24 * 1024 * 1024;
-
+const MAX_CACHED_PROTOTYPE_BYTES = 24 * 1024 * 1024;
 const mcpOwnerEmail = process.env.VKS_SITES_MCP_OWNER_EMAIL?.trim().toLowerCase();
 const mcpTokenFile = process.env.VKS_SITES_MCP_TOKEN_FILE;
 const bearer = /^Bearer [A-Za-z0-9_.-]{16,8192}$/;
@@ -56,34 +52,6 @@ function siteMcpAuthorization(request) {
 function fail(response, status, message) {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
   response.end(JSON.stringify({ error: { message } }));
-}
-
-async function revalidatePrototype(request, response, source, headers, useGzip) {
-  try {
-    // The upstream endpoint has already checked the current session, project
-    // grant and exact version. Its authorized bytes decide any conditional hit.
-    const raw = await buffer(source);
-    if (response.destroyed) return;
-    const tag = 'W/"' + createHash("sha256").update(raw).digest("hex") + '"';
-    headers.etag = tag;
-    headers["x-vks-prototype-cache"] = "revalidate";
-    delete headers["accept-ranges"];
-    if (useGzip) {
-      headers["content-type"] = "application/gzip";
-      headers["x-vks-prototype-encoding"] = "gzip";
-    }
-    if (request.headers["if-none-match"]?.split(",").some((value) => value.trim() === tag)) {
-      delete headers["content-length"];
-      response.writeHead(304, headers).end();
-      return;
-    }
-    const data = useGzip ? await compress(raw, { level: 3 }) : raw;
-    if (response.destroyed) return;
-    headers["content-length"] = data.length;
-    response.writeHead(200, headers).end(data);
-  } catch {
-    if (!response.destroyed) fail(response, 502, "原型资料传输失败");
-  }
 }
 
 createServer((request, response) => {
@@ -119,6 +87,10 @@ createServer((request, response) => {
       return fail(response, 503, "Mac 上的 Sites MCP 凭据不可用");
     }
   }
+  const prototype = request.method === "GET" && isPrototypeContent(route.pathname);
+  if (prototype && request.headers["if-none-match"] != null) {
+    headers["if-none-match"] = request.headers["if-none-match"];
+  }
   if (!reading) headers.Origin = localOrigin;
   if (!api) delete headers.cookie;
   const upstream = requestLocal(
@@ -130,29 +102,31 @@ createServer((request, response) => {
         if (result.headers[name] != null) outgoing[name] = result.headers[name];
       }
       outgoing["cache-control"] = "no-store";
-      const prototype = (
-        result.statusCode === 200 &&
-        request.method === "GET" &&
-        !request.headers.range &&
-        isPrototypeContent(route.pathname)
-      );
-      const useGzip = request.headers["x-vks-prototype-encoding"] === "gzip";
-      const size = Number(result.headers["content-length"]);
-      if (prototype && request.headers["x-vks-prototype-cache"] === "revalidate" &&
-          Number.isInteger(size) && size > 0 && size <= MAX_REVALIDATED_BYTES) {
-        void revalidatePrototype(request, response, result, outgoing, useGzip);
-        return;
+      if (prototype && (result.statusCode === 200 || result.statusCode === 304)) {
+        if (result.headers.etag) outgoing.etag = result.headers.etag;
+        outgoing.vary = [result.headers.vary, "X-VKS-Prototype-Encoding"].filter(Boolean).join(", ");
+        const size = Number(result.headers["content-length"]);
+        if (!request.headers.range && outgoing.etag && request.headers["x-vks-prototype-cache"] === "revalidate" &&
+            (result.statusCode === 304 || (Number.isInteger(size) && size > 0 && size <= MAX_CACHED_PROTOTYPE_BYTES))) {
+          outgoing["x-vks-prototype-cache"] = "revalidate";
+        }
+        if (!request.headers.range && request.headers["x-vks-prototype-encoding"] === "gzip") {
+          // The browser decodes this explicitly before comparing the saved SHA-256.
+          delete outgoing["content-length"];
+          delete outgoing["accept-ranges"];
+          outgoing["content-type"] = "application/gzip";
+          outgoing["x-vks-prototype-encoding"] = "gzip";
+          if (result.statusCode === 200) {
+            response.writeHead(200, outgoing);
+            pipeline(result, createGzip({ level: 3 }), response, () => {});
+            return;
+          }
+        }
       }
-      if (prototype && useGzip) {
-        // The browser decodes this explicitly before comparing the saved SHA-256.
-        // Use a separate header so intermediaries do not implicitly decode it.
+      if (result.statusCode === 304) {
         delete outgoing["content-length"];
-        delete outgoing["accept-ranges"];
-        outgoing["content-type"] = "application/gzip";
-        outgoing["x-vks-prototype-encoding"] = "gzip";
-        outgoing["vary"] = "X-VKS-Prototype-Encoding";
-        response.writeHead(200, outgoing);
-        pipeline(result, createGzip({ level: 3 }), response, () => {});
+        result.resume();
+        response.writeHead(304, outgoing).end();
         return;
       }
       response.writeHead(result.statusCode, outgoing);

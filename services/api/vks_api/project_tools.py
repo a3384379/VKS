@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from fastapi import Depends, Header, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .document_reference_contracts import ReferenceEdit
 from .interactive import InteractiveBindingOutput
 from .interactive_ai import AssistanceInput, InteractiveAssistant
 from .knowledge_locator import DocumentSectionLocator, PrototypeBindingLocator, binding_reference, section_reference
@@ -67,7 +68,7 @@ class ToolContext(BaseModel):
     related: dict
 
 
-class DocumentWrite(Input):
+class DocumentWrite(ReferenceEdit):
     analysis_set_id: Ref
     document_id: Ref
     base_revision_id: Ref
@@ -103,6 +104,7 @@ class WorkspaceExport(Input):
     release_id: Ref | None = None
     format: Literal["markdown_bundle", "pdf", "vksbundle", "readonly_html"] = "readonly_html"
     include_source: bool = False
+    local_vectors: bool = False
     document_ids: list[Ref] = Field(default_factory=list, max_length=20)
     document_mode: Literal["project", "original"] = "project"
 
@@ -110,6 +112,8 @@ class WorkspaceExport(Input):
     def baseline(self):
         if bool(self.analysis_set_id) == bool(self.release_id):
             raise ValueError("请选择一个草稿或保存版本")
+        if self.local_vectors and self.format != "readonly_html":
+            raise ValueError("本地向量仅支持单文件 HTML 成品库")
         return self
 
 
@@ -275,22 +279,22 @@ class ProjectTools:
                     s, actor, form.document_id, form.analysis_set_id
                 )
                 locks = current.metadata_json.get("locked_section_ids", [])
+                values = form.model_dump(mode="json", exclude_unset=True)
+                del values["document_id"], values["row_version"]
+                values["locked_section_ids"] = locks
                 return DocumentService(service).save_draft(
                     actor,
                     form.document_id,
-                    {
-                        "analysis_set_id": form.analysis_set_id,
-                        "base_revision_id": form.base_revision_id,
-                        "markdown": form.markdown,
-                        "locked_section_ids": locks,
-                    },
+                    values,
                     form.row_version,
                     session=s,
                     validate=validate,
                     generation=generation,
                 )
 
-            result = service.idem(s, actor, pid, "workspace.document.save", key, form.model_dump(), write)
+            result = service.idem(
+                s, actor, pid, "workspace.document.save", key, form.model_dump(mode="json", exclude_unset=True), write
+            )
             revision = s.get(Revision, result["entity_revision_id"])
             if not revision or not service._visible_revision(s, actor, pid, revision):
                 raise DomainError("VKS_NOT_FOUND", "保存结果的当前来源不可访问", 404)
@@ -336,7 +340,9 @@ class ProjectTools:
             self.service.require(s, actor, pid, "knowledge:export")
             # Validate key reuse before creating any clone/checkpoint.
             self.service.idem(
-                s, actor, pid, "workspace.export.request", key, form.model_dump(), lambda: {"accepted": True}
+                s, actor, pid, "workspace.export.request", key,
+                form.model_dump(exclude=set() if form.local_vectors else {"local_vectors"}),
+                lambda: {"accepted": True},
             )
         with self.service.db() as s:
             self.service.require(s, actor, pid, "knowledge:export")
@@ -355,6 +361,7 @@ class ProjectTools:
                 "format": form.format,
                 "include_source": form.include_source,
                 "document_mode": form.document_mode,
+                **({"local_vectors": True} if form.local_vectors else {}),
                 **({"document_ids": list(form.document_ids)} if form.document_ids else {}),
                 **({"documents_only": True} if form.document_ids else {}),
                 **(
