@@ -234,6 +234,7 @@ def test_late_rule_save_keeps_reopened_editor_and_unsaved_name(materials, tmp_pa
         rule("甲规则").get_by_role("button", name="编辑规则").press("Enter")
         dialog.get_by_label("规则名称").fill("甲已更新")
         held = []
+        page.expose_function("vksDelayedMaintenanceResponseReady", lambda: bool(held))
 
         def delay_write(route):
             if route.request.method == "PUT":
@@ -250,6 +251,7 @@ def test_late_rule_save_keeps_reopened_editor_and_unsaved_name(materials, tmp_pa
         page.keyboard.press("Escape")
         rule("乙规则").get_by_role("button", name="编辑规则").press("Enter")
         dialog.get_by_label("规则名称").fill("乙未保存的输入")
+        page.wait_for_function("() => window.vksDelayedMaintenanceResponseReady()")
         route, response = held.pop()
         route.fulfill(response=response)
         expect(page.locator(".maintenance-layout article strong").filter(has_text="甲已更新")).to_have_count(1)
@@ -285,6 +287,7 @@ def test_poll_and_delayed_start_preserve_older_history_and_active_selection(mate
             pass
         expect(rows).to_have_count(21)
         held = []
+        page.expose_function("vksDelayedMaintenanceResponseReady", lambda: bool(held))
 
         def delay_start(route):
             if route.request.method == "POST":
@@ -298,6 +301,7 @@ def test_poll_and_delayed_start_preserve_older_history_and_active_selection(mate
         rows.last.press("Enter")
         details = history.get_by_role("article", name="运行详情")
         expect(details).to_contain_text("规则第 1 版")
+        page.wait_for_function("() => window.vksDelayedMaintenanceResponseReady()")
         route, response = held.pop()
         with page.expect_response(lambda res: "/maintenance-runs" in res.url and res.request.method == "GET"):
             route.fulfill(response=response)
