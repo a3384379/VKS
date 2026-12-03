@@ -290,6 +290,48 @@ def test_direct_match_keeps_rank_and_quotes_its_verified_incoming_occurrence(mat
     assert content[span["start"]:span["end"]] == quote["quote"]
 
 
+def test_incoming_evidence_fits_whole_occurrence_in_remaining_pack_budget(materials):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    citation = "[适用期限](seed.md#Seed)"
+    install((service, owner, pid, aid, manager), {
+        "seed.md": "# Seed\n\n" + "甲" * 800 + "\n\nbudgetanchor",
+        "source.md": "# Procedure\n\n" + "乙" * 800 + "\n\n🧾 核对 " + citation + "。\n\n" + "丙" * 320,
+    })
+    release = manager.checkpoint(owner, pid, aid, "Quote allowance", str(uuid4()))
+    token = service.create_token(owner, pid, {"name": "Evidence reader", "scopes": ["knowledge:read"]})["token"]
+    auth = {"Authorization": f"Bearer {token}"}
+    url = f"/api/v4/projects/{pid}/knowledge/evidence-packs"
+    form = {
+        "release_id": release["id"], "question": "budgetanchor", "reference_direction": "incoming",
+        "reference_depth": 1,
+    }
+    full = web.post(url, headers=auth, json=form)
+    assert full.is_success, full.text
+    [direct] = [item for item in full.json()["data"]["items"] if item["retrieval_origin"] == "direct"]
+    total = len(direct["quote"]) + len(citation)
+
+    fitted = web.post(url, headers=auth, json={**form, "max_total_chars": total})
+    assert fitted.is_success, fitted.text
+    fitted = fitted.json()["data"]
+    [item] = [item for item in fitted["items"] if item["retrieval_origin"] == "reference"]
+    assert item["quote"] == citation
+    source = item["source"]
+    span = source["source_span"]
+    with service.db() as s:
+        content = s.get(Revision, source["section_revision_id"]).content
+    assert content[span["start"]:span["end"]] == citation
+    assert sum(len(item["quote"]) for item in fitted["items"]) == total
+
+    for budget in ({"max_total_chars": total - 1}, {"max_page_chars": len(citation) - 1}):
+        skipped = web.post(url, headers=auth, json={**form, **budget})
+        assert skipped.is_success, skipped.text
+        skipped = skipped.json()["data"]
+        assert skipped["truncated"] and "response_budget" in skipped["stop_reasons"]
+        assert {item["retrieval_origin"] for item in skipped["items"]} == {"direct"}
+        assert any(gap["kind"] == "reference_quote_budget" for gap in skipped["gaps"])
+
+
 def test_evidence_keeps_and_reauthorizes_each_path_to_one_passage(materials, tmp_path, monkeypatch):
     from vks_api.readonly_export import html_library, projection
     from vks_connect.library import LibraryStore

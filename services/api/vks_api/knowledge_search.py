@@ -523,6 +523,12 @@ def _reference_hit(rid, target, edge, pid, analysis, release, base_url):
     return hit, content
 
 
+def _reference_quote(content, start, end, allowance):
+    leading = min(80, allowance // 4, max(0, allowance - (end - start)))
+    offset = max(0, min(start - leading, len(content) - allowance))
+    return content[offset : offset + allowance], offset
+
+
 def _fit_reference_excerpts(found, rows, related_content, query, terms, semantic, payload, *, citations=None):
     if not found:
         return [], False
@@ -536,9 +542,8 @@ def _fit_reference_excerpts(found, rows, related_content, query, terms, semantic
         match = hit["match_kind"]
         if citations and (citation := citations.get(rid)):
             content, start, end = citation
-            leading = min(80, allowance // 4, max(0, allowance - (end - start)))
-            offset = max(0, min(start - leading, len(content) - allowance))
-            return content[offset : offset + allowance], offset > 0 or offset + allowance < len(content), offset
+            preview, offset = _reference_quote(content, start, end, allowance)
+            return preview, offset > 0 or offset + allowance < len(content), offset
         if match == "reference":
             content = related_content[rid]
             return content[:allowance], len(content) > allowance, None
@@ -650,7 +655,9 @@ def _citation_offsets(document, section_locator, content, position):
     return None
 
 
-def _expand_traversal(reader, s, actor, pid, view, selected, rows, ranked, query, terms, semantic, payload, control):
+def _expand_traversal(
+    reader, s, actor, pid, view, selected, rows, ranked, query, terms, semantic, payload, control, *, evidence_spans=None,
+):
     from .knowledge_locator import section_reference
     from .knowledge_reference_traversal import related_paths
     from .models import Release, Revision
@@ -788,6 +795,11 @@ def _expand_traversal(reader, s, actor, pid, view, selected, rows, ranked, query
     found, partial = _fit_reference_excerpts(
         combined[:limit], rows, related_content, query, terms, semantic, payload, citations=citations,
     )
+    if evidence_spans is not None:
+        for key, hit in found:
+            if citation := citations.get(key):
+                reference = hit["traversal"]["steps"][-1]["reference_id"]
+                evidence_spans[reference] = citation[1:]
     extra["reached_depth"] = graph.reached_depth
     extra["stop_reasons"] = graph.stop_reasons
     if partial:
@@ -918,6 +930,7 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
         if workbench and depth:
             found, truncated, reference_state, generation, traversal = _expand_traversal(
                 reader, s, actor, pid, fresh, selected, rows, ranked, query, terms, semantic, payload, control,
+                evidence_spans=metadata.get("_evidence_spans") if metadata is not None else None,
             )
         elif depth:
             found, truncated, reference_state = _expand_references(

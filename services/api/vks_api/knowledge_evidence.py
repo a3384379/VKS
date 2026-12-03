@@ -319,15 +319,16 @@ def _page(service, pack, cursor=None):
     return data
 
 
-def _collect_items(service, s, actor, pid, hits, scope, question, max_items, max_chars, max_page_chars):
+def _collect_items(service, s, actor, pid, hits, scope, question, max_items, max_chars, max_page_chars, evidence_spans):
     from .interactive_ai import tokens
-    from .knowledge_search import MAX_EXCERPT, _excerpt
+    from .knowledge_search import MAX_EXCERPT, _excerpt, _reference_quote
 
     scopes = {}
     root = _selected_scope(service, s, actor, pid, scope, scopes)
     _check_generation(service, s, root[0], root[1], scope)
     terms = tokens(question)
     items, used, reasons, checked = [], 0, [], set()
+    omitted_incoming = False
     candidates = []
     for hit in hits:
         row = hit["entity"]
@@ -352,36 +353,50 @@ def _collect_items(service, s, actor, pid, hits, scope, question, max_items, max
             continue
         original = section or document
         excerpt = hit.get("excerpt", "")
-        if not excerpt.strip():
-            # The ranked hit can survive search's 6,000-character response cap
-            # with no excerpt. Its authorized original still fits the pack's own budget.
-            if hit["match_kind"] == "reference":
-                excerpt = original.content[:MAX_EXCERPT]
-            else:
-                excerpt, _ = _excerpt(original.content, question, terms, None, MAX_EXCERPT)
-            if not excerpt.strip():
+        allowance = min(max_page_chars, max_chars - used)
+        steps = (hit.get("traversal") or {}).get("steps", ())
+        occurrence = evidence_spans.get(steps[-1]["reference_id"]) if steps and steps[-1].get("direction") == "incoming" else None
+        if occurrence:
+            begin, end = occurrence
+            if end - begin > allowance:
+                omitted_incoming = True
+                reasons.append("response_budget")
+                if not allowance:
+                    break
                 continue
-        start = hit.get("excerpt_start")
-        if start is None:
-            start = original.content.find(excerpt)
-        elif original.content[start : start + len(excerpt)] != excerpt:
-            continue
-        if start < 0:
-            continue
+            quote, start = _reference_quote(
+                original.content, begin, end, min(allowance, max(len(excerpt), end - begin)),
+            )
+            if len(quote) < len(excerpt):
+                reasons.append("response_budget")
+        else:
+            if not excerpt.strip():
+                # A ranked hit with no search preview can still use the evidence pack's own budget.
+                if hit["match_kind"] == "reference":
+                    excerpt = original.content[:MAX_EXCERPT]
+                else:
+                    excerpt, _ = _excerpt(original.content, question, terms, None, MAX_EXCERPT)
+                if not excerpt.strip():
+                    continue
+            start = hit.get("excerpt_start")
+            if start is None:
+                start = original.content.find(excerpt)
+            elif original.content[start : start + len(excerpt)] != excerpt:
+                continue
+            if start < 0:
+                continue
+            quote = excerpt[:allowance]
+            if len(quote) < len(excerpt):
+                reasons.append("response_budget")
+                if not allowance:
+                    break
+                if not quote.strip():
+                    stripped = excerpt.lstrip()
+                    start += len(excerpt) - len(stripped)
+                    quote = stripped[:allowance]
         if len(items) == max_items:
             reasons.append("result_limit")
             break
-        allowance = min(max_page_chars, max_chars - used)
-        quote = excerpt[:allowance]
-        if len(quote) < len(excerpt):
-            if "response_budget" not in reasons:
-                reasons.append("response_budget")
-            if not allowance:
-                break
-            if not quote.strip():
-                stripped = excerpt.lstrip()
-                start += len(excerpt) - len(stripped)
-                quote = stripped[:allowance]
         span = {"start": start, "end": start + len(quote)}
         source = EvidenceRef(
             document_id=entity.id,
@@ -413,7 +428,7 @@ def _collect_items(service, s, actor, pid, hits, scope, question, max_items, max
         }
         items.append(item)
         used += len(quote)
-    return items, reasons
+    return items, reasons, omitted_incoming
 
 
 def collect_evidence(service, actor, pid, request, *, control=None):
@@ -423,7 +438,7 @@ def collect_evidence(service, actor, pid, request, *, control=None):
     from .knowledge_search import MAX_EXCERPT, SearchControl
 
     control = control or SearchControl()
-    output, meta = {}, {}
+    output, meta = {}, {"_evidence_spans": {}}
     output.update(
         {
             key: request[key]
@@ -456,7 +471,7 @@ def collect_evidence(service, actor, pid, request, *, control=None):
         }
     with service.db() as s:
         _check_view(service, s, actor, pid, guard)
-        items, limits = _collect_items(
+        items, limits, omitted_incoming = _collect_items(
             service,
             s,
             actor,
@@ -467,6 +482,7 @@ def collect_evidence(service, actor, pid, request, *, control=None):
             request["max_items"],
             request["max_total_chars"],
             request["max_page_chars"],
+            meta["_evidence_spans"],
         )
         reasons = list(dict.fromkeys([*meta["retrieval"].get("stop_reasons", []), *limits]))
         gaps = []
@@ -477,6 +493,10 @@ def collect_evidence(service, actor, pid, request, *, control=None):
         if "index_unavailable" in reasons:
             gaps.append(
                 {"kind": "reference_index_unavailable", "message": "引用索引暂不可用，当前结果只包含可读取的原文。"}
+            )
+        if omitted_incoming:
+            gaps.append(
+                {"kind": "reference_quote_budget", "message": "证据字符预算不足，已省略无法完整引用的引用方原文。"}
             )
         pack = {
             "schema_version": EVIDENCE_VERSION,
