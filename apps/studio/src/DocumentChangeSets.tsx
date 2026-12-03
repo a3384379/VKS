@@ -780,7 +780,9 @@ export function DocumentChangeSets(props: Props) {
     <ChangesPanel key={`${props.project}:${props.analysis}`} {...props} />
   </section>;
   return <>
-    <button type="button" onClick={() => setOpen(true)}>批量编辑</button>
+    <button type="button" onClick={() => setOpen(true)}>
+      <FileDiff size={16} aria-hidden="true" /><span>批量编辑</span>
+    </button>
     {open && <dialog ref={dialog} aria-labelledby="document-change-title" className="document-change-dialog"
       onClose={() => setOpen(false)}>
       <header><h2 id="document-change-title">批量编辑</h2>

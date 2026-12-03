@@ -16,6 +16,7 @@ import { DocumentAdvancedTools } from "./DocumentAdvancedTools";
 import {
   BookOpen,
   ChevronRight,
+  FolderOpen,
   FileText,
   Link2,
   MousePointer2,
@@ -3536,7 +3537,7 @@ export default function Workspace({
                 {toolbarDocument && <button type="button" aria-label="编辑草稿文档" onClick={() => {
                   dismiss();
                   setDocumentEditor(toolbarDocument);
-                }}><FileText size={16} aria-hidden="true" /> 编辑文档</button>}
+                }}><FileText size={16} aria-hidden="true" /><span>编辑文档</span></button>}
                 {batchEditCatalog && (
                   <Suspense fallback={null}>
                     <DocumentChangeSets project={route.project} analysis={route.analysis} documents={batchEditCatalog.documents}
@@ -3544,32 +3545,36 @@ export default function Workspace({
                   </Suspense>
                 )}
                 {route.release && canCopyDocument && <button type="button" onClick={() => { dismiss(); copyPosition(); }}>
-                  <Copy size={14} aria-hidden="true" /> 复制准确位置
+                  <Copy size={14} aria-hidden="true" /><span>复制准确位置</span>
                 </button>}
                 {nativePackage && !originalBook && <button type="button" onClick={() => {
                   dismiss();
                   navigate({ reader: "source" });
                 }}><FileText size={14} aria-hidden="true" />
-                  {nativeDetail && !nativeDetail.matches_index ? "查看导入原件" : "查看原文"}
+                  <span>{nativeDetail && !nativeDetail.matches_index ? "查看导入原件" : "查看原文"}</span>
                 </button>}
                 {originalBook && <button type="button" onClick={() => { dismiss(); toggleAssistant(); }}>
-                  <Link2 size={14} aria-hidden="true" /> 关联知识
+                  <Link2 size={14} aria-hidden="true" /><span>关联知识</span>
                 </button>}
-                {handbookPackages.length > 1 && <label>原始文档包
-                  <select aria-label="原始文档包" value={nativePackage?.id || ""} onChange={(event) => {
-                    const book = event.target.value;
-                    dismiss();
-                    navigate({ book, doc: "", section: "", reader: "source" });
-                  }}>
-                    {!nativePackage && <option value="">选择原样资料包</option>}
-                    {handbookPackages.map((pack) => <option key={pack.id} value={pack.id}>{pack.name}</option>)}
-                  </select>
-                </label>}
                 {nativePackage && accountId && (
                   <NativeNetworkSettings account={accountId} project={route.project}
                     packageId={nativePackage.package_key || nativePackage.id}
                     onOrigins={(origins) => setNetwork({ key: networkKey, origins })} />
                 )}
+                {handbookPackages.length > 1 && <label className="document-advanced-choice">
+                  <FolderOpen size={16} aria-hidden="true" />
+                  <span>原始文档包</span>
+                  <span className="document-advanced-select">
+                    <select aria-label="原始文档包" value={nativePackage?.id || ""} onChange={(event) => {
+                      const book = event.target.value;
+                      dismiss();
+                      navigate({ book, doc: "", section: "", reader: "source" });
+                    }}>
+                      {!nativePackage && <option value="">选择原样资料包</option>}
+                      {handbookPackages.map((pack) => <option key={pack.id} value={pack.id}>{pack.name}</option>)}
+                    </select>
+                  </span>
+                </label>}
               </>}
             </DocumentAdvancedTools>
           )}

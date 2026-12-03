@@ -111,7 +111,7 @@ export function NativeNetworkSettings({
         aria-expanded={open}
         aria-controls="native-network-settings"
       >
-        <Settings2 size={14} /> 外部资源访问
+        <Settings2 size={16} aria-hidden="true" /><span>外部资源访问</span>
       </button>
       {open && (
         <section

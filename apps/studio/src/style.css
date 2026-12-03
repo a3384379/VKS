@@ -4908,15 +4908,19 @@
   border-color: #b5cdbf;
 }
 .document-advanced-options {
+  --advanced-row-padding: 10px;
+  --advanced-icon-width: 18px;
+  --advanced-column-gap: 8px;
   position: absolute;
   inset-inline-end: 0;
   inset-block-start: calc(100% + 7px);
   z-index: 70;
-  width: min(19rem, calc(100vw - 24px));
+  width: min(17.5rem, calc(100vw - 24px));
   max-height: min(72dvh, 33rem);
   overflow: auto;
   display: grid;
-  gap: 4px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
   padding: 6px;
   border: 1px solid #d6e2dc;
   border-radius: 8px;
@@ -4924,42 +4928,97 @@
   box-shadow: 0 8px 28px #173a2720;
 }
 .document-advanced-options > button,
-.document-advanced-options > .native-settings > button {
-  width: 100%;
-  display: flex;
+.document-advanced-options > .native-settings > button,
+.document-advanced-choice {
+  display: grid;
+  grid-template-columns: var(--advanced-icon-width) minmax(0, 1fr);
   align-items: center;
-  gap: 8px;
-  min-height: 34px;
-  border: 0;
-  background: transparent;
-  text-align: left;
+  column-gap: var(--advanced-column-gap);
+  min-width: 0;
+  padding-inline: var(--advanced-row-padding);
+  text-align: start;
   font-size: 13px;
   color: #244b3d;
+}
+.document-advanced-options > button,
+.document-advanced-options > .native-settings > button {
+  width: 100%;
+  min-height: 36px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
 }
 .document-advanced-options > button:enabled:hover,
 .document-advanced-options > .native-settings > button:enabled:hover {
   background: #edf5ef;
 }
-.document-advanced-options > label {
-  display: grid;
-  gap: 5px;
-  min-width: 0;
-  padding: 6px 10px;
+.document-advanced-options > button:focus-visible,
+.document-advanced-options > .native-settings > button:focus-visible,
+.document-advanced-select > select:focus-visible {
+  outline: 2px solid #176b57;
+  outline-offset: -2px;
 }
-.document-advanced-options select {
-  max-width: 100%;
+.document-advanced-options > button > svg,
+.document-advanced-options > .native-settings > button > svg,
+.document-advanced-choice > svg {
+  width: 16px;
+  height: 16px;
+  justify-self: center;
+}
+.document-advanced-choice {
+  row-gap: 6px;
+  margin-block-start: 3px;
+  padding-block: 10px 7px;
+  border-block-start: 1px solid #e3ebe6;
+}
+.document-advanced-select {
+  position: relative;
+  grid-column: 2;
+  min-width: 0;
+}
+.document-advanced-select::after {
+  position: absolute;
+  inset-inline-end: 12px;
+  inset-block-start: calc(50% - 5px);
+  width: 7px;
+  height: 7px;
+  border: solid #526c61;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  pointer-events: none;
+  content: "";
+}
+.document-advanced-select > select {
+  appearance: none;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 28px 6px 8px;
+  border: 1px solid #cdded3;
+  border-radius: 5px;
+  background: #fff;
+  color: #244b3d;
+  font: inherit;
+  text-overflow: ellipsis;
 }
 .document-advanced-options .native-settings-panel {
   position: static;
   width: 100%;
+  margin-block-start: 3px;
   padding: 10px;
   box-shadow: none;
 }
 @media (max-width: 700px) {
   .document-advanced-tools > summary,
   .document-advanced-options > button,
-  .document-advanced-options > .native-settings > button {
+  .document-advanced-options > .native-settings > button,
+  .document-advanced-select > select {
     min-height: 44px;
+  }
+  .studio[data-document-view] .contextbar { position: relative; }
+  .document-advanced-tools { position: static; }
+  .document-advanced-options {
+    inset-inline-end: 12px;
+    inset-block-start: calc(100% + 3px);
   }
   .studio[data-document-view] .contextbar > div:has(.document-advanced-tools) {
     flex: none;

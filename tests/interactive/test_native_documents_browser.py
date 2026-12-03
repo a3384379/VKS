@@ -478,3 +478,59 @@ def test_native_location_failure_cannot_replace_a_new_pending_document_request(m
             release_details.set()
             context.close()
             browser.close()
+
+
+def test_document_advanced_menu_aligns_actions_and_native_package_picker(materials, tmp_path, monkeypatch):
+    web, service, owner, manager, [(pid, aid), _] = materials
+    files = [
+        ("first.html", "<!doctype html><title>First handbook</title><h1>First handbook</h1>"),
+        ("second.html", "<!doctype html><title>Second handbook</title><h1>Second handbook</h1>"),
+    ]
+    packages = [
+        test_materials.stage(service, owner, manager, pid, aid, "documents", html, filename=name)
+        for name, html in files
+    ]
+    test_materials.activate(service, owner, manager, pid, aid, packages)
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as p,
+        p.chromium.launch(executable_path=chromium_path(p), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        login(page, url, pid, aid, f"&book={packages[0]['artifact_id']}&reader=source")
+        expect(source_frame(page).get_by_role("heading", name="First handbook", exact=True)).to_be_visible()
+        more = page.locator(".document-advanced-tools summary")
+        group = page.get_by_role("group", name="文档高级操作")
+        picker = group.get_by_role("combobox", name="原始文档包", exact=True)
+        expect(more).to_be_visible()
+        for width in (1440, 390, 320):
+            page.set_viewport_size({"width": width, "height": 900})
+            more.press("Enter")
+            expect(picker).to_be_visible()
+            geometry = group.evaluate("""panel => {
+                const actions = [...panel.querySelectorAll(':scope > button, :scope > .native-settings > button')];
+                const label = panel.querySelector('.document-advanced-choice > span');
+                const field = panel.querySelector('select');
+                return {
+                    icons: [...actions.map(row => row.querySelector('svg')), label.previousElementSibling]
+                        .map(node => node.getBoundingClientRect().left),
+                    labels: [...actions.map(row => row.querySelector('span')), label, field]
+                        .map(node => node.getBoundingClientRect().left),
+                    heights: actions.map(row => row.getBoundingClientRect().height),
+                    right: panel.getBoundingClientRect().right,
+                    left: panel.getBoundingClientRect().left,
+                };
+            }""")
+            assert len(geometry["heights"]) >= 3
+            for axis in ("icons", "labels", "heights"):
+                assert max(geometry[axis]) - min(geometry[axis]) < 1, geometry
+            assert 0 <= geometry["left"] < geometry["right"] <= width, geometry
+            if width < 700:
+                assert min(geometry["heights"]) >= 44, geometry
+            if width != 320:
+                more.press("Escape")
+        second = packages[1]["artifact_id"]
+        picker.select_option(second)
+        expect(source_frame(page).get_by_role("heading", name="Second handbook", exact=True)).to_be_visible()
+        assert f"book={second}" in page.url
+        expect(group).to_be_hidden()
