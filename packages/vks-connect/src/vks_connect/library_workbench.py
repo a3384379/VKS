@@ -10,7 +10,7 @@ from uuid import NAMESPACE_URL, uuid5
 from .knowledge_filters import matches
 from .library import IDENTITY, SHA256, LibraryError
 from .library_references import CONTENT_STATES, RESOLUTIONS
-from .local_embeddings import LocalModelError, local_query
+from .library_retrieval import local_search
 from .reference_traversal import Edge, direct_reference_path, evidence_attribution, traverse
 
 try:
@@ -36,17 +36,6 @@ SYSTEM_FIELDS = {
     "references.content_status",
     "references.resolution_status",
 }
-
-
-def local_search(library, question, limit=8, *, eligible=None, retrieval_mode="auto"):
-    vector = None
-    index = library.local_vectors if retrieval_mode == "auto" else None
-    if index:
-        try:
-            vector = local_query(question)
-        except LocalModelError:
-            pass
-    return library.search(question, limit, vector, index=index, eligible=eligible)
 
 
 def canonical(value):
@@ -829,7 +818,9 @@ class LibraryWorkbench:
         )
         allowed = docs | sections if docs is not None else None
         seeds = sections if eligible is None else eligible if sections is None else eligible & sections
-        rows = local_search(self.library, question.strip(), limit, eligible=seeds, retrieval_mode=retrieval_mode)
+        rows = local_search(
+            self.library, question, limit, eligible=seeds, retrieval_mode=retrieval_mode, checkpoint=checkpoint,
+        )
         rows, retrieval = self.expand(
             rows, limit, 6, reference_depth, reference_direction=reference_direction, allowed=allowed,
             within_view=dependency_scope == "within_view", eligible=eligible, checkpoint=checkpoint,

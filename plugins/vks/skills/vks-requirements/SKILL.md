@@ -9,7 +9,9 @@ description: 用 VKS 已保存的业务文档与原型分析需求、核对现�
 
 提问带有 `library_ref` 时，固定该指纹，并保留用户预设的视图、依赖范围、方向和深度。未指定指纹时，用 `get_vks_library_context` 获取当前文件的项目、保存版本和指纹。未选择时，请用户在 VKS 左栏点「选择成品库」。如果成品库已切换，请用户根据目标成品库重新提问。用 `search_vks_library` 检索，用 `read_vks_library_section` 回读准确原文，需要原型关联时用 `read_vks_library_associations`。引用工具返回的 `file_url`，保留指向同一文件中准确章节或固定嵌入来源的定位。
 
-`search_vks_library` 的 `auto` 默认在本机合并离线向量和关键词，无索引或模型时使用关键词。把长问题按业务对象、状态或例外拆成短查询，先直接检索核心原文，再从已确认的章节补查上下游。必要时用 `retrieval_mode=keyword` 复查精确关键词。仅当用户允许外联并需要旧云端索引时使用 `hybrid`。根据 `retrieval.used` 与 `retrieval.vector_source` 说明使用的方式。对数量、比较符号和例外逐条核对原文。补充需求与 v19 等原快照分别引用。
+`search_vks_library` 的 `auto` 默认在本机合并离线向量和关键词，无索引或模型时使用关键词。分析复杂需求时，按核心规则、流程状态、上下游数据和异常分支形成 2–4 条短查询，覆盖问题中没直接写出的影响面。工具提供 `subqueries` 时，一次带入这些查询并在 `query` 保留原问题。同一次结果按检索角度分配名额并去重。工具没有该参数时，分别检索这些短查询。普通长问题也支持本机自动拆分，`retrieval.query_count` 表示实际检索数。
+
+先直接检索核心原文，再从已确认的章节补查上下游。必要时用 `retrieval_mode=keyword` 复查精确关键词。仅当用户允许外联并需要旧云端索引时使用 `hybrid`。根据 `retrieval.used` 与 `retrieval.vector_source` 说明使用的方式。对数量、比较符号和例外逐条核对原文。补充需求与 v19 等原快照分别引用。
 
 按 `capabilities.reference_directions` 与 `reference_depth_max` 选择引用扩展。查规则原文或被引用的依据用 `reference_direction=outgoing`，查哪些条款引用、依赖某处用 `incoming`，分析影响或同时核对上下游用 `both`。通常先展开 1–2 跳，按需要增加到能力上限。用户指定冻结视图时，用 `list_vks_library_views` 核对可用视图并固定 `view_id` 与 `view_row_version`。限定所有证据都在视图内时传 `dependency_scope=within_view`，允许同版补充时标明 `outside_view` 结果。
 

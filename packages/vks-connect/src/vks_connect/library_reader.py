@@ -28,7 +28,7 @@ from .library_mcp import (
     reference_options,
 )
 from .library_references import CHECK_PROPERTIES, ID_PROPERTY, READ_PROPERTIES
-from .library_workbench import local_search
+from .library_retrieval import local_search
 from .sidebar import markdown_assets
 
 SEARCH_PROPERTIES = {

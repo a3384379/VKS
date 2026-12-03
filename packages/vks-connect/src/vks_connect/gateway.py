@@ -49,7 +49,7 @@ from .sidebar import (
     sidebar_tool,
 )
 
-VERSION = "4.1.0-rc.3"
+VERSION = "4.1.0-rc.4"
 HTTP_TOKEN: ContextVar[str | None] = ContextVar("vks_mcp_http_token", default=None)
 CATALOG: dict = {}
 TOOLS: dict = {}

@@ -20,6 +20,7 @@ from .library import LibraryError
 from .library_analysis import analyze_library
 from .library_embeddings import DEFAULT_ENDPOINT, EmbeddingSettings, LibraryEmbeddings
 from .library_references import CHECK_PROPERTIES, ID_PROPERTY, READ_PROPERTIES
+from .library_retrieval import planned_search, query_plan
 from .library_workbench import REFERENCE_DIRECTIONS
 from .local_embeddings import LocalModelError, local_query, model_directory
 from .sidebar import SIDEBAR_TOOL, open_browser_url, register_sidebar, sidebar_action, sidebar_tool
@@ -246,11 +247,14 @@ def library_tools():
             (
                 "在同一成品库中检索原文。auto 默认在本机做向量及关键词检索，无本地索引或模型时回退关键词。"
                 "keyword 只搜关键词。仅显式使用 hybrid 时允许调用已配置的云端嵌入服务。"
+                "复杂问题可提供本机子查询，或由插件按语句拆分。"
                 "可按引用方向和跳数补充原文，incoming 返回实际引用方。"
             ),
             {
                 **frozen,
                 "query": {"type": "string", "minLength": 1, "maxLength": 1000},
+                "subqueries": {"type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": True,
+                               "items": {"type": "string", "minLength": 1, "maxLength": 240}},
                 "limit": size,
                 "retrieval_mode": {"enum": ["auto", "keyword", "hybrid"], "default": "auto"},
                 "include_references": {"type": "boolean", "default": False},
@@ -480,7 +484,18 @@ def create_library_server(store, version, embedding=None, plan=None):
             if name == SEARCH:
                 term = arguments["query"].strip()
                 mode = arguments.get("retrieval_mode", "auto")
-                vector, fallback, source = None, None, None
+                subqueries = arguments.get("subqueries", ())
+                if subqueries and (mode == "hybrid" or any(not text.strip() for text in subqueries)):
+                    raise LibraryError("子查询仅支持本机构建，且每项都须包含查询文字。", "VKS_INVALID_INPUT")
+                depth, direction = reference_options(arguments)
+                filtered = {key: arguments[key] for key in (*VIEW_FIELDS, "property_filter") if key in arguments}
+                docs, sections = await anyio.to_thread.run_sync(lambda: library.workbench.selection(**filtered))
+                queries = (term,)
+                if mode == "auto" or subqueries:
+                    queries = await anyio.to_thread.run_sync(
+                        lambda: query_plan(term, library=library, eligible=sections, subqueries=subqueries),
+                    )
+                vectors, fallback, source = (), None, None
                 index = library.vectors
                 if mode == "auto" and term:
                     index = library.local_vectors
@@ -488,7 +503,9 @@ def create_library_server(store, version, embedding=None, plan=None):
                         fallback = "no_local_index"
                     else:
                         try:
-                            vector = await anyio.to_thread.run_sync(local_query, term, limiter=local_capacity)
+                            vectors = await anyio.to_thread.run_sync(
+                                lambda: tuple(local_query(query) for query in queries), limiter=local_capacity,
+                            )
                             source = "local"
                         except LocalModelError:
                             fallback = "local_model_unavailable"
@@ -496,14 +513,18 @@ def create_library_server(store, version, embedding=None, plan=None):
                 elif mode == "hybrid" and term:
                     vector, fallback = await embedding.query(library.vectors, term)
                     source = "cloud" if vector is not None else None
+                    vectors = (vector,) if vector is not None else ()
                     await anyio.to_thread.run_sync(store.current, library.ref)
                 limit = arguments.get("limit", 8)
 
                 def search():
-                    depth, direction = reference_options(arguments)
-                    filtered = {key: arguments[key] for key in (*VIEW_FIELDS, "property_filter") if key in arguments}
-                    docs, sections = library.workbench.selection(**filtered)
-                    rows = library.search(term, limit, vector, index=index, eligible=sections)
+                    if mode == "hybrid":
+                        rows = library.search(term, limit, vectors[0] if vectors else None, index=index,
+                                              eligible=sections)
+                    else:
+                        rows = planned_search(library, queries, limit, vectors=vectors, index=index, eligible=sections,
+                                              primary=None if subqueries else term,
+                                              checkpoint=anyio.from_thread.check_cancelled)
                     if ("reference_depth" in arguments or "reference_direction" in arguments or filtered
                             or (depth and library.workbench.embeds)):
                         return library.workbench.expand(
@@ -524,9 +545,10 @@ def create_library_server(store, version, embedding=None, plan=None):
                     rows,
                     retrieval={
                         "requested": mode,
-                        "used": "hybrid" if vector is not None else "keyword",
+                        "used": "hybrid" if vectors else "keyword",
                         "fallback": fallback,
                         "vector_source": source,
+                        **({"query_count": len(queries)} if len(queries) > 1 else {}),
                         **reference_retrieval,
                     },
                 )

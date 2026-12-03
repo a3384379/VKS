@@ -14,6 +14,7 @@ from playwright.async_api import async_playwright
 from vks_api import mcp_gateway  # noqa: F401  # Loads the source connector package.
 from vks_connect import library, library_mcp
 from vks_connect.library_embeddings import EmbeddingSettings, LibraryEmbeddings
+from vks_connect.library_retrieval import planned_search, query_plan
 from vks_connect.local_embeddings import DIMENSIONS, MODEL, PROFILE, LocalModelError
 
 from tests.ui.test_frontend_browser import chromium_path
@@ -213,6 +214,61 @@ async def test_default_library_search_never_uses_cloud(tmp_path, monkeypatch):
         assert result["retrieval"]["fallback"] == "no_local_index" and not remote.calls
         result = (await client.call_tool("search_vks_library", {**args, "retrieval_mode": "hybrid"})).structuredContent
         assert result["retrieval"]["vector_source"] == "cloud" and len(remote.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_library_subqueries_are_merged_in_one_local_mcp_call(tmp_path):
+    class NoNetwork:
+        async def query(self, *_):
+            pytest.fail("local subqueries made an external request")
+
+    path = tmp_path / "export.html"
+    write_library(path, "v33")
+    store = library.LibraryStore(tmp_path / "default.library.json")
+    snapshot = store.select(path)
+    server = library_mcp.create_library_server(store, "test", NoNetwork())
+    async with create_connected_server_and_client_session(server, raise_exceptions=True) as client:
+        args = {"library_ref": snapshot.ref, "query": "核对实际规则",
+                "subqueries": ["收费标准公式", "首次开通月卡", "计费基数"], "limit": 2}
+        result = (await client.call_tool(library_mcp.SEARCH, args)).structuredContent
+        assert result["retrieval"]["query_count"] == 3
+        assert result["retrieval"]["used"] == "keyword"
+        assert [row["section_id"] for row in result["data"]] == ["charge-formula", "monthly-card"]
+        result = await client.call_tool(library_mcp.SEARCH, {**args, "retrieval_mode": "hybrid"})
+        assert result.isError and result.structuredContent["error"]["code"] == "VKS_INVALID_INPUT"
+        result = await client.call_tool(library_mcp.SEARCH, {**args, "subqueries": [" "]})
+        assert result.isError and result.structuredContent["error"]["code"] == "VKS_INVALID_INPUT"
+
+
+def test_local_decomposition_and_exact_body_excerpt_respect_scope(tmp_path):
+    path = tmp_path / "export.html"
+    write_library(path, "v33")
+    snapshot, _ = library.read_library(path)
+    question = "收费标准公式如何核对基数和单价，同时首次开通月卡要留意什么"
+    queries = query_plan(question, library=snapshot, eligible={"charge-formula"})
+    assert len(queries) > 1 and queries[-1] == question
+    assert query_plan("计费基数", library=snapshot) == ("计费基数",)
+
+    section = snapshot.sections["charge-formula"]
+    section.content = "# 计费基数\r\n\r\n先核对实际账单的计费基数和单价。"
+    rows = planned_search(snapshot, ("计费基数", "首次开通月卡"), 2, eligible={"charge-formula"})
+    assert len(rows) == 1
+    [row] = rows
+    assert row["excerpt"].startswith("先核对")
+    start = row["quote_start"]
+    assert start > 0 and section.content[start:start + len(row["excerpt"])] == row["excerpt"]
+
+
+def test_matrix_shortlists_match_exact_retrieval_under_filters(tmp_path):
+    path = tmp_path / "export.html"
+    write_library(path, "v33", vectors=True)
+    snapshot, _ = library.read_library(path)
+    index = snapshot.vectors
+    vectors = [(1, 0.2), (0, 1), (-1, 0), (0, 0)]
+    for eligible in (None, {"monthly-card"}, set()):
+        assert index.rank_many(vectors, 2, eligible=eligible) == [
+            index.rank(vector, 2, eligible=eligible) for vector in vectors
+        ]
 
 
 @pytest.mark.asyncio
