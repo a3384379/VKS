@@ -4,6 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parents[1] / "tests"
+INTERACTIVE_SHARDS = ("interactive-a", "interactive-b", "interactive-c", "interactive-d")
 
 
 def shard_for_path(path):
@@ -13,15 +14,15 @@ def shard_for_path(path):
     if relative.parts[0] == "interactive":
         # Keep file-scoped fixtures together. Hash only the repository-relative
         # path so checkout directory and collection ordering cannot affect it.
-        bucket = sha256(relative.as_posix().encode()).digest()[0] % 2
-        return ("interactive-a", "interactive-b")[bucket]
+        bucket = sha256(relative.as_posix().encode()).digest()[0] % len(INTERACTIVE_SHARDS)
+        return INTERACTIVE_SHARDS[bucket]
     return "core"
 
 
 def pytest_addoption(parser):
     parser.getgroup("vks-ci").addoption(
         "--vks-ci-shard",
-        choices=("core", "interactive-a", "interactive-b", "ui"),
+        choices=("core", *INTERACTIVE_SHARDS, "ui"),
         default=None,
         help="Run one disjoint VKS CI partition.",
     )

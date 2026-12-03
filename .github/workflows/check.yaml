@@ -60,7 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pytest-shard: [core, interactive-a, interactive-b, ui]
+        pytest-shard: [core, interactive-a, interactive-b, interactive-c, interactive-d, ui]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6

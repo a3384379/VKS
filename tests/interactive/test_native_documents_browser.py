@@ -507,6 +507,8 @@ def test_document_advanced_menu_aligns_actions_and_native_package_picker(materia
             page.set_viewport_size({"width": width, "height": 900})
             more.press("Enter")
             expect(picker).to_be_visible()
+            for action in ("批量编辑", "关联知识", "外部资源访问"):
+                expect(group.get_by_role("button", name=action, exact=True)).to_be_visible()
             geometry = group.evaluate("""panel => {
                 const actions = [...panel.querySelectorAll(':scope > button, :scope > .native-settings > button')];
                 const label = panel.querySelector('.document-advanced-choice > span');
