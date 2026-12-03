@@ -120,6 +120,13 @@
   flex: none;
   white-space: nowrap;
 }
+.contextbar .snapshot-draft-action {
+  flex: none;
+  white-space: nowrap;
+  color: #17634d;
+  background: #eef7f1;
+  border-color: #b7d6c4;
+}
 .contextbar .business-graph-entry {
   flex: none;
   white-space: nowrap;

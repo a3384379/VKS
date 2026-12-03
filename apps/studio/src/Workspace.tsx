@@ -2922,6 +2922,15 @@ export default function Workspace({
       view: inBusinessGraphDirectory || inBusinessGraph ? "business-graphs" : defaultWorkspaceView,
     }, false, { vksOpenFirstGraph: inBusinessGraphDirectory || inBusinessGraph });
   }
+  function openWorkingDraft(view: string = currentView) {
+    const nextView = view === "business-graph" || view === "business-graphs" ? defaultWorkspaceView : view;
+    navigate({
+      ...materialsWorkspaceRoute(),
+      view: nextView,
+      knowledge_tab: nextView === "knowledge-workbench" ? route.knowledge_tab || "library" : "",
+      reference_tab: "", reference_document: "", reference_problem: "",
+    }, false, { vksReturnKey: undefined });
+  }
   async function materialsChanged(result: { analysis_set_id: string }) {
     if (
       getRoute().project !== route.project ||
@@ -3213,6 +3222,7 @@ export default function Workspace({
       : undefined;
     navigate({ view: "business-graphs", analysis: "", release }, false, {
       vksReturnKey: undefined, vksRequestedGraphVersion: requestedGraph,
+      vksDraftLinkedSnapshot: undefined,
     });
   }
   function openGraphGapLocation(location: Partial<Route>) {
@@ -3379,12 +3389,14 @@ export default function Workspace({
                   openGraphDirectory();
                   return;
                 }
-                if (v === "knowledge-workbench") {
-                  navigate({ view: v, knowledge_tab: "library" });
+                if (route.release && (v === "materials" || (
+                  currentView !== v && history.state?.vksDraftLinkedSnapshot === route.project
+                ))) {
+                  openWorkingDraft(v);
                   return;
                 }
-                if (v === "materials" && route.release) {
-                  navigate(materialsWorkspaceRoute(), false, { vksReturnKey: undefined });
+                if (v === "knowledge-workbench") {
+                  navigate({ view: v, knowledge_tab: "library" });
                   return;
                 }
                 if (v === "documents") {
@@ -3421,7 +3433,7 @@ export default function Workspace({
           <span className="draft">
             <i />
             <span title={route.release || undefined}>
-              {route.release ? `知识快照 · ${route.release.slice(0, 8)}` : "当前资料"}
+              {route.release ? `知识快照（只读） · ${route.release.slice(0, 8)}` : "当前资料"}
             </span>
           </span>
           <button
@@ -3488,6 +3500,11 @@ export default function Workspace({
           </span>
         </div>
         <div>
+          {route.release && currentView !== "projects" && (
+            <button type="button" className="snapshot-draft-action" disabled={editing} onClick={() => openWorkingDraft()}>
+              返回工作草稿
+            </button>
+          )}
           {currentView === "documents" && route.project && (
             <button
               type="button"
@@ -3898,7 +3915,7 @@ export default function Workspace({
                 editable={Boolean(workbench.catalog.editable && !workbench.release && !associationBlocked)}
                 documents={workbench.catalog.documents}
                 blockedReason={associationBlocked || undefined}
-                onOpenDraft={() => navigate({ analysis: "", release: "" }, false, { vksWorkbenchChangeSet: undefined })}
+                onOpenDraft={() => openWorkingDraft("knowledge-workbench")}
                 onTab={(tab) => navigate({ knowledge_tab: tab })}
                 onOpenChangeSet={(id) => navigate({ knowledge_tab: "changes" }, false, { vksWorkbenchChangeSet: id })}
                 onOpen={(target, exact) => {

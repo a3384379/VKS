@@ -911,6 +911,40 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             top_directory.click()
             expect(graph_directory.get_by_role("status")).to_have_text("当前范围没有可查看的图谱入口。")
             assert parse_qs(urlsplit(page.url).fragment) == directory_location
+            page.unroute(overview_pattern)
+
+            # A graph selected from the draft can borrow an archived release.
+            # Global navigation must open the draft even after a refresh.
+            page.goto(location(url, exact))
+            expect(entry).to_be_visible()
+            top_directory.click()
+            expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
+            expect(page.locator("header.topbar")).to_contain_text("知识快照（只读）")
+            assert parse_qs(urlsplit(page.url).fragment).get("release")
+            page.reload()
+            expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
+            workbench_tab = page.locator("header.topbar").get_by_role("button", name="知识工作台", exact=True)
+            workbench_tab.click()
+            expect(page.locator(".contextbar")).to_contain_text("当前工作草稿")
+            expect(page).to_have_url(re.compile(rf"analysis={aid}(?:&|$)"))
+            working = parse_qs(urlsplit(page.url).fragment)
+            assert working["analysis"] == [aid] and "release" not in working
+
+            # Direct historical links keep the requested release unless the
+            # reader explicitly returns to the working draft.
+            page.goto(url + "/?archive=explicit#" + urlencode(direct_saved_graph))
+            expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
+            workbench_tab.click()
+            expect(page.locator(".contextbar")).to_contain_text("固定保存版")
+            assert parse_qs(urlsplit(page.url).fragment)["release"] == [release_id]
+            page.set_viewport_size({"width": 390, "height": 840})
+            exit_snapshot = page.locator(".contextbar").get_by_role("button", name="返回工作草稿", exact=True)
+            expect(exit_snapshot).to_be_in_viewport()
+            exit_snapshot.click()
+            expect(page.locator(".contextbar")).to_contain_text("当前工作草稿")
+            expect(page).to_have_url(re.compile(rf"analysis={aid}(?:&|$)"))
+            working = parse_qs(urlsplit(page.url).fragment)
+            assert working["analysis"] == [aid] and "release" not in working
             assert not page_errors
         finally:
             browser.close()

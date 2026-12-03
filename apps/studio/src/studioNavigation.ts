@@ -193,8 +193,17 @@ export function useStudioNavigation() {
     if (next.view === "business-graphs" || next.view === "knowledge-workbench")
       for (const field of graphDirectoryExcludedFields) next[field] = "";
     if (next.view !== "knowledge-workbench") next.knowledge_tab = "";
+    const sameScope = sameWorkspace(previous, next);
+    // A graph may borrow a saved version to display its original evidence.
+    // Remember the draft entry across refreshes and related source links.
+    const graphFromDraft = next.view === "business-graph" && !!previous.analysis;
+    const continueGraphReading = history.state?.vksDraftLinkedSnapshot === next.project &&
+      (sameScope || next.view === "business-graph");
+    const linkedSnapshot = next.release && previous.project === next.project &&
+      (graphFromDraft || continueGraphReading) ? next.project : undefined;
     history[replace ? "replaceState" : "pushState"](
-      { ...(sameWorkspace(previous, next) && { vksReturnKey: history.state?.vksReturnKey }),
+      { ...(sameScope && { vksReturnKey: history.state?.vksReturnKey }),
+        vksDraftLinkedSnapshot: linkedSnapshot,
         ...state, vksInternal: true }, "", routeHash(next),
     );
     select();
