@@ -1116,6 +1116,9 @@
       if (libraryResult?.retrieval?.stop_reasons?.some((reason) => ["index_partial", "index_unavailable"].includes(reason))) {
         status.append(" · 成品库的引用索引覆盖不完整");
       }
+      if (libraryResult?.retrieval?.stop_reasons?.includes("reference_quote_budget")) {
+        status.append(" · 过长的反向引用可打开原文核对");
+      }
       if (libraryResult?.retrieval?.truncated) status.append(" · 部分引用达到检索预算");
     } catch (error) {
       if (ticket === request) status.textContent = error.message;

@@ -21,6 +21,8 @@ except ModuleNotFoundError as error:
     from packages.analyzers.document_references import RANGE_BASIS, SourceLines
 
 PAGE_BYTES = 56 * 1024
+EXCERPT_CHARS = 480
+SEARCH_CHARS = 6000
 REFERENCE_DIRECTIONS = ("outgoing", "incoming", "both")
 KINDS = {"text", "date", "boolean", "number", "select", "multi_select"}
 SYSTEM_FIELDS = {
@@ -512,44 +514,45 @@ class LibraryWorkbench:
                 if occurrence is not None:
                     yield direction, *occurrence
 
-    def _occurrence_excerpt(self, did, sid, loc, *, occurrence_only=False):
+    def _occurrence_span(self, did, sid, loc):
         document = self.library.documents[did].markdown or ""
         section = self.library.sections[sid] if sid else None
         original = section.content if section else document
-        fallback = (None, None) if occurrence_only else (original[:480], 0)
         if isinstance(loc, dict) and loc.get("basis") == RANGE_BASIS:
             begin, end = loc.get("start_offset"), loc.get("end_offset")
             if type(begin) is int and type(end) is int and 0 <= begin < end <= len(document):
                 if section is None:
-                    offset = begin
+                    return original, begin, end
                 elif section.start_line is None:
                     section_start = document.rfind(original, 0, begin + len(original))
                     if not 0 <= section_start <= begin < end <= section_start + len(original):
-                        return fallback
-                    offset = begin - section_start
+                        return None
+                    return original, begin - section_start, end - section_start
                 else:
                     lines = SourceLines(document).offsets
                     if section.start_line > len(lines) or (section_start := lines[section.start_line - 1]) > begin:
-                        return fallback
+                        return None
                     prefix = document[section_start:begin].replace("\r\n", "\n").replace("\r", "\n")
                     occurrence = document[begin:end].replace("\r\n", "\n").replace("\r", "\n")
                     if not original.startswith(prefix + occurrence):
-                        return fallback
-                    offset = len(prefix)
-                start = max(0, offset - 176)
-                return original[start:start + 480], start
-        return fallback
+                        return None
+                    return original, len(prefix), len(prefix) + len(occurrence)
+        return None
 
     def expand(
         self, direct, limit, max_related, depth, *, reference_direction="outgoing",
         allowed=None, within_view=False, eligible=None, checkpoint=lambda: None,
     ):
         refs = self.library.references
-        start = direct[: limit - min(max_related, limit // 2)]
+        slots = min(max_related, limit // 2)
+        if reference_direction != "outgoing":
+            # Broad backlinks should supplement the ranked hits without taking half the page.
+            protected_hits = min(len(direct), limit - max(1, limit // 4))
+            slots = min(slots, limit - protected_hits)
         all_direct = {
             (self.library.sections[row["section_id"]].document_id, row["section_id"]): dict(row) for row in direct
         }
-        seeds = list(all_direct)[:len(start)]
+        seeds = list(all_direct)[:limit - slots]
         stop = []
         summary = {
             "reference_index_state": refs.state,
@@ -625,21 +628,21 @@ class LibraryWorkbench:
                     pinned[destination] = embed
                 yield Edge(destination, step, leaf=historical, source_range=value.get("source_range"))
 
-        graph = traverse(seeds, all_direct, depth, min(max_related, limit // 2), adjacent, project, checkpoint=checkpoint)
+        graph = traverse(seeds, all_direct, depth, slots, adjacent, project, checkpoint=checkpoint)
         output = []
         remaining = list(all_direct)[len(seeds):]
         for key in [*seeds, *graph.added, *remaining][:limit]:
             paths = graph.paths.get(key)
+            occurrence = None
             if key in all_direct:
                 item = all_direct[key]
                 for index, path in enumerate(paths or ()):
                     edge = path.edges[-1]
                     if edge.step["direction"] != "incoming":
                         continue
-                    excerpt, offset = self._occurrence_excerpt(*key, edge.source_range, occurrence_only=True)
-                    if excerpt is None:
+                    occurrence = self._occurrence_span(*key, edge.source_range)
+                    if occurrence is None:
                         continue
-                    item.update(excerpt=excerpt, quote_start=offset, reference_direction="incoming")
                     if index:
                         paths = [path, *paths[:index], *paths[index + 1:]]
                     break
@@ -660,18 +663,20 @@ class LibraryWorkbench:
                     }
                 else:
                     location = paths[0].edges[-1].source_range if step["direction"] == "incoming" else None
-                    excerpt, offset = self._occurrence_excerpt(did, sid, location)
+                    occurrence = self._occurrence_span(did, sid, location)
                     if sid:
+                        original = self.library.sections[sid].content
                         item = self.library.reference(sid)
                     else:
                         document = self.library.documents[did]
+                        original = document.markdown or ""
                         item = {
                             "title": document.title,
                             "document_title": document.title,
                             "section_id": None,
                             "file_url": self.library.url(document_revision_id=did),
                         }
-                    item.update(excerpt=excerpt, quote_start=offset,
+                    item.update(excerpt=original[:EXCERPT_CHARS], quote_start=0,
                                 binding_count=len(self.library.section_bindings.get(sid, ())))
                 item.update(
                     target_kind="section" if sid else "document",
@@ -690,15 +695,35 @@ class LibraryWorkbench:
                 item["traversal"] = paths[0].dto()
                 if len(paths) > 1:
                     item["traversal_paths"] = [path.dto() for path in paths[1:]]
-            output.append(item)
+            output.append((item, occurrence))
 
         summary["reached_depth"] = graph.reached_depth
         stop.extend(graph.stop_reasons)
-        remaining_chars = 6000
+        remaining_chars = SEARCH_CHARS
+        reserved = 0
+        minimums = []
+        for _, occurrence in output:
+            needed = occurrence[2] - occurrence[1] if occurrence else 0
+            if needed > EXCERPT_CHARS or reserved + needed > SEARCH_CHARS:
+                needed = 0
+            minimums.append(needed)
+            reserved += needed
         bounded = []
-        for index, row in enumerate(output):
-            allowance = max(1, remaining_chars // (len(output) - index))
-            if len(row["excerpt"]) > allowance and "response_budget" not in stop:
+        for index, (row, occurrence) in enumerate(output):
+            minimum = minimums[index]
+            allowance = min(EXCERPT_CHARS, minimum + (remaining_chars - reserved) // (len(output) - index))
+            reserved -= minimum
+            if minimum:
+                original, start, _ = occurrence
+                offset = max(0, start - min(176, allowance - minimum))
+                row = {**row, "excerpt": original[offset:offset + allowance], "quote_start": offset,
+                       "reference_direction": "incoming"}
+            elif occurrence:
+                if "reference_quote_budget" not in stop:
+                    stop.append("reference_quote_budget")
+                if row.get("match") == "reference":
+                    row = {**row, "excerpt": ""}
+            if (len(row["excerpt"]) > allowance or (occurrence and not minimum)) and "response_budget" not in stop:
                 stop.append("response_budget")
             row = {**row, "excerpt": row["excerpt"][:allowance]}
             if len(canonical([*bounded, row]).encode()) > PAGE_BYTES:
@@ -854,6 +879,8 @@ class LibraryWorkbench:
             gaps.append({"kind": "missing_evidence", "message": "此成品库中没有可核对的原文。"})
         if {"index_unavailable", "index_partial"} & set(retrieval["stop_reasons"]):
             gaps.append({"kind": "reference_index_incomplete", "message": "当前成品库的引用索引无法覆盖全部引用。"})
+        if "reference_quote_budget" in retrieval["stop_reasons"]:
+            gaps.append({"kind": "reference_quote_budget", "message": "部分反向引用超出原文片段预算，未截取为引文。"})
         return passages, {**retrieval, "retrieval_mode": retrieval_mode}, gaps
 
     def evidence(

@@ -532,6 +532,8 @@ async function run(action) {
       status.textContent = (items.length ? "找到 " + items.length + " 项" : "没有找到相关结果。")
         + (data.retrieval?.stop_reasons?.some((reason) => ["index_partial", "index_unavailable"].includes(reason))
           ? " · 成品库的引用索引覆盖不完整" : "")
+        + (data.retrieval?.stop_reasons?.includes("reference_quote_budget")
+          ? " · 过长的反向引用可打开原文核对" : "")
         + (data.retrieval?.truncated ? " · 已达到检索预算" : "");
     }
   } catch (error) { showError(error); }

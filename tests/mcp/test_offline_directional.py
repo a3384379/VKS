@@ -33,11 +33,18 @@ def directional_export(indexed_library, tmp_path, request):  # noqa: F811
         root["sections"][0]["title"] = "settlementanchor 核销交接"
     prefix = "# 核销交接\n\n" + "无关内容。" * 210 + "\n\n🧾 仅在原款核销后执行。"
     root["markdown"] = prefix + root["markdown"][root["markdown"].index("[修正后"):]
+    if variant in ("long_citation", "oversize_citation"):
+        repetitions = 28 if variant == "long_citation" else 75
+        root["markdown"] = root["markdown"].replace("修正后的引用", "修正后的引用" + "请复核计费凭证。" * repetitions)
+        target["sections"][0]["title"] = "settlementanchor 准入规则"
+        for doc in docs:
+            if doc not in (root, target, denied):
+                doc["markdown"] = doc["sections"][0]["content"] = "settlementanchor " + "本期应收按规则核定。" * 70
     root["sections"][0]["content"] = root["markdown"]
     target["markdown"] = target["sections"][0]["content"] = "settlementanchor 冻结的归档准入规则。"
     denied["markdown"] = denied["sections"][0]["content"] = "无发送许可的独立附录。"
     assert root["markdown"].index("[修正后") == len(prefix)
-    changed = {doc["id"]: digest(doc["markdown"]) for doc in (root, target, denied)}
+    changed = {doc["id"]: digest(doc["markdown"]) for doc in docs}
     for ref in refs:
         edge_source, edge_target = ref["source"], ref["target"]
         if edge_source["document_revision_id"] in changed:
@@ -183,6 +190,32 @@ def test_older_export_uses_frozen_revision_identity_without_fabricating_keys(dir
     span = source["source_span"]
     assert original[span["start"]:span["end"]] == citation["quote"]
     assert citation["file_url"] == library.path.as_uri() + "#section=section-0"
+
+
+@pytest.mark.parametrize("directional_export", ["long_citation", "oversize_citation"], indirect=True)
+def test_reverse_evidence_keeps_ranked_hits_and_the_whole_citation(directional_export):
+    _, library = directional_export
+    direct = library.search("settlementanchor", 20)
+    rows, _ = library.workbench.expand(direct, 20, 6, 2, reference_direction="both")
+    assert [row["section_id"] for row in rows[:15]] == [row["section_id"] for row in direct[:15]]
+    position = library.references.by_id["ref-00"]["source_range"]
+    content = library.sections["section-0"].content
+    citation = content[position["start_offset"]:position["end_offset"]]
+    pack = library.workbench.evidence(
+        operation="collect", question="settlementanchor", reference_direction="incoming", reference_depth=1,
+    )
+    items = list(library.workbench.packs[pack["pack_id"]]["items"])
+    quotes = [row for row in items if row["source"]["section_revision_id"] == "section-0"]
+    if len(citation) > 480:
+        assert not quotes
+        assert "reference_quote_budget" in pack["stop_reasons"]
+        assert any(gap["kind"] == "reference_quote_budget" for gap in pack["gaps"])
+        return
+    [item] = quotes
+    assert 250 < len(citation) < 300
+    assert citation in item["quote"]
+    span = item["source"]["source_span"]
+    assert content[span["start"]:span["end"]] == item["quote"]
 
 
 def test_reverse_quote_maps_raw_crlf_document_to_exact_exported_section(materials, tmp_path):  # noqa: F811
