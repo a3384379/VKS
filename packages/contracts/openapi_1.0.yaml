@@ -2330,6 +2330,8 @@ components:
           properties:
             retrieval_mode:
               enum: [keyword, hybrid, auto]
+        - required: [reference_depth]
+        - required: [reference_direction]
       then:
         properties:
           query:
@@ -2401,6 +2403,15 @@ components:
           default: 6
           minimum: 0
           maximum: 6
+        reference_depth:
+          type: integer
+          minimum: 0
+          maximum: 3
+        reference_direction:
+          type: string
+          enum: [outgoing, incoming, both]
+          default: outgoing
+          description: 选择引用目标、引用方或双向。同一引用保留原始起点和终点。
     RetrievalSummary:
       type: object
       additionalProperties: false
@@ -2428,6 +2439,9 @@ components:
           type: integer
           minimum: 0
           maximum: 3
+        requested_direction:
+          type: string
+          enum: [outgoing, incoming, both]
         reached_depth:
           type: integer
           minimum: 0
@@ -2471,6 +2485,8 @@ components:
       properties:
         edge_kind:
           enum: [explicit_reference, embed]
+        direction:
+          enum: [outgoing, incoming]
         reference_id:
           type: string
           pattern: '^[A-Za-z0-9_.:-]{1,96}$'
@@ -2496,7 +2512,9 @@ components:
       required: [root_section_revision_id, depth, steps]
       properties:
         root_section_revision_id:
-          $ref: '#/components/schemas/UUID'
+          anyOf:
+          - $ref: '#/components/schemas/UUID'
+          - type: 'null'
         depth:
           type: integer
           minimum: 1
@@ -2613,6 +2631,10 @@ components:
                 - reference
               retrieval_origin:
                 enum: [direct, reference]
+              excerpt_start:
+                type: integer
+                minimum: 0
+                description: 引文在返回原文修订内的 Unicode 码点偏移。
               outside_view:
                 type: boolean
               target_scope:

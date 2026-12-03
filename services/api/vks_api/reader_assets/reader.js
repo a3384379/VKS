@@ -187,7 +187,7 @@
     documentMap,
     index = [];
   let frozenReferences = emptyReferenceIndex(), referenceReturn = null;
-  let frozenEmbeds = null;
+  let frozenEmbeds = null, frozenReverseSearch = null;
   let contentGeneration = 0;
   let navigation = [],
     documentLocations = new Map(),
@@ -1184,7 +1184,7 @@
   }
 
   function emptyReferenceIndex(reason = "当前成品库未包含文档引用索引。") {
-    return { reason, records: [], outgoing: new Map(), sectionOutgoing: new Map(), incoming: new Map(), positions: new Map(), excerpts: new WeakMap(), hrefs: new Map() };
+    return { reason, records: [], byId: new Map(), outgoing: new Map(), sectionOutgoing: new Map(), incoming: new Map(), positions: new Map(), excerpts: new WeakMap(), hrefs: new Map() };
   }
   const referenceId = (value) => typeof value === "string" && /^[A-Za-z0-9_.:-]{1,96}$/.test(value);
   const validReferenceHref = (value) => typeof value === "string" && value.length > 0 &&
@@ -1295,6 +1295,7 @@
           (row.resolution_status === "missing_section" && row.target_kind !== "section")
         ) throw new Error();
         if (tid) indexRow(stored.incoming, tid, row);
+        stored.byId.set(row.id, row);
         indexRow(stored.outgoing, doc.id, row);
         if (source.section_revision_id) indexRow(stored.sectionOutgoing, source.section_revision_id, row);
         if (!stored.hrefs.has(doc.id)) stored.hrefs.set(doc.id, new Map());
@@ -1447,7 +1448,7 @@
               !["unchanged", "changed", "unknown"].includes(target.content_status))))
             throw new Error("Invalid embed traversal target");
         }
-        index.set(hostId, projection);
+        index.set(hostId, { ...projection, byReference: new Map(projection.items.map((item) => [item.reference_id, item])) });
       }
       return index;
     } catch {
@@ -1564,21 +1565,51 @@
     return sectionMap.get(endpoint.section_revision_id)?.title ||
       documentMap.get(endpoint.document_revision_id)?.title || "";
   }
+  function embeddedReference(row) {
+    if (row.role !== "content" || row.excluded) return null;
+    const projection = frozenEmbeds?.get(row.source.document_revision_id);
+    const item = projection?.byReference.get(row.id);
+    if (item) return item;
+    const overrides = projection?.unrendered_targets;
+    if (overrides && Object.hasOwn(overrides, row.id)) {
+      const target = overrides[row.id];
+      return { target, resolution_status: target ? "resolved" : "unavailable", content_status: target?.content_status };
+    }
+    if (projection?.truncated && !overrides) return { resolution_status: "unavailable" };
+    return null;
+  }
+  function frozenOutgoing(did, sid) {
+    return (sid ? frozenReferences.sectionOutgoing.get(sid) : frozenReferences.outgoing.get(did)) || [];
+  }
+  function reverseReferenceSearch() {
+    const feature = globalThis.VksFrozenWorkbench;
+    if (!feature) return null;
+    if (frozenReverseSearch?.references !== frozenReferences || frozenReverseSearch?.embeds !== frozenEmbeds) {
+      frozenReverseSearch = {
+        references: frozenReferences, embeds: frozenEmbeds,
+        incoming: feature.incomingIndex(frozenReferences.outgoing.keys(), frozenOutgoing, frozenEmbeds),
+      };
+    }
+    return frozenReverseSearch.incoming;
+  }
   function showReferencePreview(row, direction, opener) {
     const incoming = direction === "incoming";
-    const endpoint = incoming ? row.source : row.target;
-    const title = referenceLabel(endpoint);
-    const location = sectionMap.get(endpoint.section_revision_id) || documentMap.get(endpoint.document_revision_id);
+    const embed = !incoming && embeddedReference(row);
+    const endpoint = incoming ? row.source : embed ? embed.target : row.target;
+    const title = embed?.target_section_title || embed?.target_document_title || (endpoint && referenceLabel(endpoint));
+    const location = endpoint && (sectionMap.get(endpoint.section_revision_id) || documentMap.get(endpoint.document_revision_id));
     const dialog = referenceDialog("引用原文", opener);
     const body = el("div", { class: "reference-preview" },
       el("h3", {}, title || row.raw_href),
-      el("p", { role: "status" }, referenceMessage(row)),
+      el("p", { role: "status" }, referenceMessage(embed ? { ...row, ...embed } : row)),
     );
-    if (location && (incoming || row.resolution_status === "resolved" && !row.excluded)) {
+    if (embed?.target?.scope_relation === "pinned_dependency") {
+      body.append(el("p", {}, "固定保存版"), embed.markdown == null ? null : embedContent(embed));
+    } else if (location && (incoming || (embed || row).resolution_status === "resolved" && !row.excluded)) {
       let excerpt;
       if (incoming && row.source_range) {
         const markdown = documentMap.get(endpoint.document_revision_id).markdown;
-        const range = frozenReferences.excerpts.get(row);
+        const range = frozenReferences.excerpts.get(frozenReferences.byId.get(row.id) || row);
         if (range) excerpt = markdown.slice(range[0], range[1]);
       }
       excerpt ??= location.content?.slice(0, 800) ||
@@ -1687,12 +1718,16 @@
     dialog.append(tabs, body);
     function render() {
       for (const tab of tabs.children) tab.setAttribute("aria-pressed", String(tab.dataset.mode === mode));
-      const from = frozenReferences.outgoing.get(doc.id) || [], to = frozenReferences.incoming.get(doc.id) || [];
       const section = state.section;
-      const rows = (mode === "incoming" ? to : mode === "check" ? frozenReferences.records : from)
-        .filter((row) => mode === "check" || (
-          !row.excluded && (!section || (mode === "incoming" ? row.target : row.source).section_revision_id === section)
-        ));
+      const incoming = mode === "incoming" && reverseReferenceSearch();
+      const rows = mode === "check" ? frozenReferences.records : mode === "outgoing"
+        ? frozenOutgoing(doc.id, section).filter((row) => !row.excluded)
+        : [
+          ...(incoming?.(doc.id, section) || []).flat().map(([row]) => ({ ...row, id: row.id || row.reference_id })),
+          ...(frozenReferences.incoming.get(doc.id) || []).filter((row) =>
+            !row.excluded && !embeddedReference(row) && (!incoming || row.resolution_status !== "resolved") &&
+            (!section || !row.target.section_revision_id || section === row.target.section_revision_id)),
+        ];
       const reason = frozenReferences.reason;
       const checked = rows.filter((row) => !row.excluded);
       const stats = mode === "check" && frozenReferences.generation
@@ -1706,8 +1741,12 @@
         : rows;
       const pageRows = matching.slice(page * 20, (page + 1) * 20);
       const list = pageRows.length ? el("ul", {}, pageRows.map((row) => {
-        const endpoint = mode === "incoming" ? row.source : row.target;
-        return referenceListItem(row, referenceLabel(endpoint) || row.raw_href, referenceMessage(row), mode);
+        const override = mode !== "incoming" && embeddedReference(row);
+        const endpoint = mode === "incoming" ? row.source : override ? override.target : row.target;
+        const title = override?.target_section_title || override?.target_document_title || (endpoint && referenceLabel(endpoint));
+        const whole = mode === "incoming" && section && !row.target.section_revision_id ? "（引用整篇）" : "";
+        return referenceListItem(row, (title || row.raw_href) + whole,
+          referenceMessage(override ? { ...row, ...override } : row), mode);
       })) : frozenReferences.generation ? el("p", { role: "status" },
         mode === "check" && rows.length ? "本次检查未发现需处理的引用。" :
         mode === "incoming" ? "当前范围没有被引用记录。" : "当前范围无引用记录。") : null;
@@ -2264,9 +2303,19 @@
       }
       const returnFromGraph = params.get("fromGraph") === "1" && sectionMap.has(params.get("section"));
       setGraphReturn(returnFromGraph);
+      const documentId = params.get("doc");
       if (sectionMap.has(params.get("section"))) openSection(params.get("section"), false);
-      else if (documentMap.has(params.get("doc"))) openDocument(params.get("doc"), false);
-      else if (graphView) {
+      else if (documentMap.has(documentId)) {
+        openDocument(documentId, false);
+        const id = params.get("embed");
+        const item = id && frozenEmbeds?.get(documentId)?.items.find((entry) =>
+          entry.reference_id === id && entry.resolution_status === "resolved" && entry.markdown != null);
+        if (item) {
+          const dialog = referenceDialog("嵌入原文");
+          dialog.append(el("h3", {}, item.target_section_title || item.target_document_title), embedContent(item));
+          dialog.showModal();
+        }
+      } else if (graphView) {
         const view = params.get("view");
         if (view === "prototype" || view === "documents") setView(view);
         else if (!location.hash) setView(state.prototype ? "prototype" : "documents");
@@ -3282,12 +3331,18 @@
     const depth = el("select", { "aria-label": "本地引用深度", onchange: () => renderResults() },
       el("option", { value: "0" }, "仅原文"),
       ...[1, 2, 3].map((level) => el("option", { value: String(level) }, `${level} 跳`)));
+    const direction = el("select", { "aria-label": "引用方向", hidden: true, onchange: () => renderResults() },
+      el("option", { value: "outgoing" }, "查找引用目标"),
+      el("option", { value: "incoming" }, "反查引用方"),
+      el("option", { value: "both" }, "双向查找"));
     const restrict = el("input", { type: "checkbox", onchange: () => renderResults() });
     const restriction = el("label", { class: "frozen-search-restriction", hidden: true }, restrict, "仅沿筛选范围内的引用");
     const canExpand = Boolean(frozenReferences.generation || frozenEmbeds?.size);
+    const referenceCoverage = frozenReferences.reason || ([...(frozenEmbeds?.values() || [])]
+      .some((projection) => projection.truncated) ? "部分嵌入未纳入完整的引用路径" : "");
     const filters = el("div", { class: "frozen-search-filters" },
       ...(context ? [view, field, value, option] : []),
-      ...(canExpand ? [depth, restriction] : []));
+      ...(canExpand ? [depth, direction, restriction] : []));
     const summary = el("div", { class: "search-summary", role: "status" });
     const dialog = el(
       "dialog",
@@ -3323,12 +3378,13 @@
     function searchPath(title, paths) {
       return el("details", { class: "search-path" },
         el("summary", {}, `${title}的引用路径 · ${paths.length} 条`),
-        paths.map((path) => el("ol", {}, path.map(({ row, embed }) => {
+        paths.map((path) => el("ol", {}, path.map(({ row, embed, direction: side }) => {
           const source = endpointTitle(row.source);
           const target = embed && row.target.scope_relation === "pinned_dependency"
             ? row.target_section_title || row.target_document_title : endpointTitle(row.target);
           const kind = embed || row.presentation === "embed" ? "内容嵌入" : "显式引用";
-          return el("li", {}, `${source || "源文档"} → ${target || "目标文档"} · ${kind}`);
+          const reverse = side === "incoming" ? row.target.section_revision_id ? "（反查）" : "（反查整篇）" : "";
+          return el("li", {}, `${source || "源文档"} → ${target || "目标文档"} · ${kind}${reverse}`);
         }))),
       );
     }
@@ -3339,16 +3395,21 @@
       if (!activeFilters || activeFilters.viewRow !== viewRow || activeFilters.property !== property || activeFilters.filterValue !== filterValue)
         activeFilters = { viewRow, property, filterValue, eligible: context?.selection(viewRow, property, filterValue) };
       const eligible = activeFilters.eligible;
-      restriction.hidden = !eligible || !Number(depth.value);
+      const level = Number(depth.value);
+      direction.hidden = !level;
+      restriction.hidden = !eligible || !level;
       const direct = lexical(state.search, 20, "", eligible?.sections);
-      const expanded = state.search.trim() && Number(depth.value) && feature
-        ? feature.expand(direct, Number(depth.value), (did, sid) =>
-          (sid ? frozenReferences.sectionOutgoing.get(sid) : frozenReferences.outgoing.get(did)) || [],
-          frozenEmbeds, { restriction: restrict.checked ? eligible : undefined })
+      const expanded = direct.length && level && feature
+        ? feature.expand(direct, level, frozenOutgoing, frozenEmbeds, {
+          direction: direction.value,
+          incoming: direction.value === "outgoing" ? undefined : reverseReferenceSearch(),
+          restriction: restrict.checked ? eligible : undefined,
+        })
         : { items: direct, partial: false };
       const found = expanded.items;
       summary.textContent = state.search
-        ? `找到 ${found.length} 项原文${expanded.partial ? " · 查询达到展开预算" : ""}` : "从项目文档开始";
+        ? [`找到 ${found.length} 项原文`, level && referenceCoverage,
+          expanded.partial && "查询达到展开预算"].filter(Boolean).join(" · ") : "从项目文档开始";
       replace(results);
       for (const hit of found) {
         const section = hit.section || (hit.sid && sectionMap.get(hit.sid));
@@ -3371,9 +3432,13 @@
             target?.focus({ preventScroll: true });
           }
         }, "search-result");
-        const attribution = hit.path ? `引用补充 · ${hit.path.length} 跳` : "直接命中";
+        const backlink = hit.path?.at(-1)?.direction === "incoming";
+        const attribution = hit.path ? `${backlink ? "反查引用方" : "引用补充"} · ${hit.path.length} 跳` : "直接命中";
+        const range = backlink && frozenReferences.excerpts.get(
+          frozenReferences.byId.get(hit.row.id || hit.row.reference_id) || hit.row);
+        const occurrence = range && documentMap.get(hit.row.source.document_revision_id)?.markdown?.slice(...range);
         result.append(el("span", {}, attribution), el("strong", {}, title),
-          el("p", {}, trim(pinned?.markdown || section?.content || doc?.markdown || "", 160)));
+          el("p", {}, trim(occurrence || pinned?.markdown || section?.content || doc?.markdown || "", 160)));
         if (hit.path && eligible && (pinned || !(hit.sid ? eligible.sections.has(hit.sid) : eligible.documents.has(hit.did)))) {
           result.append(el("small", {}, "筛选范围外"));
         }

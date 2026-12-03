@@ -60,6 +60,12 @@
     #results { display: grid; gap: 10px; }
     article h2 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
     #offline-search { background: var(--surface); color: var(--accent); }
+    #retrieval-options { margin-top: .7rem; }
+    #retrieval-options label { min-width: 0; }
+    #retrieval-options select { display: block; }
+    #retrieval-notice { color: var(--muted); }
+    #codex-fallback { margin-top: .7rem; }
+    #codex-prompt { width: 100%; margin-top: .45rem; font: inherit; }
     #plan-settings { margin-top: .7rem; }
     #plan-settings summary, .references summary { cursor: pointer; }
     #plan-settings .search { align-items: center; }
@@ -149,11 +155,25 @@
       <button id="submit" type="button" disabled>搜索</button>
       <button id="offline-search" type="button" hidden disabled>本地检索</button>
     </div>
-    <label id="reference-search-label" hidden><input id="include-references" type="checkbox">补充文档引用</label>
+    <div id="retrieval-options" hidden>
+      <div class="search">
+        <label id="library-view-label" hidden>冻结视图 <select id="library-view"></select></label>
+        <label id="reference-depth-label" hidden>引用深度 <select id="reference-depth"></select></label>
+        <label id="reference-direction-label" hidden>引用方向 <select id="reference-direction"></select></label>
+      </div>
+      <label id="library-dependency-label" hidden><input type="checkbox" id="library-dependency">仅沿视图内的引用</label>
+      <label id="reference-search-label" hidden><input id="include-references" type="checkbox">补充文档引用（1 跳）</label>
+      <p id="retrieval-notice" role="status" hidden></p>
+    </div>
+    <div id="codex-fallback" hidden>
+      <button id="copy-question" type="button">复制提问</button>
+      <label id="codex-prompt-label" for="codex-prompt" hidden>在 Codex 对话中粘贴这段提问</label>
+      <textarea id="codex-prompt" rows="5" readonly hidden></textarea>
+    </div>
     <button id="library-check" type="button" hidden>检查成品库引用</button>
     <div id="library-check-results" role="status"></div>
     <details id="plan-settings" hidden>
-      <summary>ChatGPT 订阅设置</summary>
+      <summary>在面板内分析 · ChatGPT 订阅</summary>
       <p id="plan-status" role="status"></p>
       <div class="search">
         <button id="plan-connect" type="button" hidden>使用 ChatGPT 登录</button>
@@ -162,6 +182,7 @@
       </div>
       <label id="plan-model-label" hidden>订阅模型 <select id="plan-model"></select></label>
       <label id="plan-consent-label" hidden><input type="checkbox" id="plan-consent"> 允许发送问题和必要的原文章节片段给 OpenAI</label>
+      <button id="plan-analyze" type="button" disabled>在面板内分析</button>
     </details>
     <details id="embedding-settings" hidden>
       <summary>云端向量检索（可选）</summary>
@@ -181,7 +202,7 @@
 <dialog id="chapter-preview" aria-labelledby="chapter-title">
   <div class="chapter-header">
     <div>
-      <h2 id="chapter-title"></h2>
+      <h2 id="chapter-title" tabindex="-1"></h2>
       <small id="chapter-document" hidden></small>
     </div>
     <button id="chapter-close" type="button" autofocus>关闭</button>
@@ -213,9 +234,17 @@
   const chapterPreview = byId("chapter-preview");
   const chapterBody = byId("chapter-body");
   const offlineSearch = byId("offline-search");
+  const libraryView = byId("library-view");
+  const referenceDepth = byId("reference-depth");
+  const referenceDirection = byId("reference-direction");
+  const directionLabels = {outgoing: "顺着引用", incoming: "查找引用方", both: "双向"};
+  const libraryViews = new Map();
+  const codexFallback = byId("codex-fallback");
+  const codexPrompt = byId("codex-prompt");
   const planSettings = byId("plan-settings");
   const planModel = byId("plan-model");
   const planConsent = byId("plan-consent");
+  const planAnalyze = byId("plan-analyze");
   const rasterTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
   const pending = new Map();
   let sequence = 0;
@@ -227,6 +256,7 @@
   let navigationRequest = 0;
   let planState;
   let planRevision = 0;
+  let canOpenCodexChat = false;
 
   function post(message) {
     window.parent.postMessage({jsonrpc: "2.0", ...message}, "*");
@@ -334,13 +364,13 @@
     chapterPreview.close();
     results.replaceChildren();
     status.textContent = "";
+    hideCodexFallback();
     navigation.hidden = true;
     scope = data.library;
     ++referenceRequest;
     byId("library-check").hidden = !scope;
     byId("library-check-results").replaceChildren();
-    byId("reference-search-label").hidden = !scope?.capabilities?.document_references;
-    byId("include-references").checked = false;
+    resetRetrievalControls();
     const index = scope?.vector_index;
     const localIndex = scope?.local_vector_index;
     byId("embedding-settings").hidden = !index;
@@ -357,15 +387,94 @@
     scopeLabel.textContent = scope
       ? `${scope.project_name} · ${scope.version} · ${scope.file_name}${localIndex ? " · 本地向量" : ""}`
       : data.message || "请选择本机 VKS 只读成品库 HTML。";
-    query.disabled = submit.disabled = !scope;
-    submit.textContent = "AI 分析";
+    query.disabled = !scope;
+    submit.textContent = "交给 Codex 分析";
     offlineSearch.hidden = false;
-    offlineSearch.disabled = !scope;
     offlineSearch.textContent = "本地检索";
     resetPlan();
-    if (scope) void updatePlan();
+    setBusy(false);
+    if (scope?.can_analyze === false) {
+      status.textContent = "此成品库未启用面板内订阅分析，可本地检索或交给 Codex 分析。";
+    }
     studio.textContent = "打开成品库";
     studio.hidden = !scope || !navigationLink(studio, scope.file_url, {library_ref: scope.library_ref});
+  }
+
+  function retrievalNotice(message) {
+    const notice = byId("retrieval-notice");
+    notice.textContent = message;
+    notice.hidden = !message;
+  }
+
+  function resetRetrievalControls() {
+    const capabilities = scope?.capabilities || {};
+    const maxDepth = Math.min(3, Math.max(0, Number(capabilities.reference_depth_max) || 0));
+    const directions = Object.keys(directionLabels).filter((direction) => capabilities.reference_directions?.includes(direction));
+    byId("retrieval-options").hidden = !scope;
+    libraryViews.clear();
+    libraryView.replaceChildren(new Option("全部文档", ""));
+    byId("library-view-label").hidden = true;
+    byId("library-dependency-label").hidden = true;
+    byId("library-dependency").checked = false;
+    referenceDepth.replaceChildren(new Option("自动（分析时展开）", ""), new Option("仅原文（0 跳）", "0"));
+    for (let depth = 1; depth <= maxDepth; depth++) referenceDepth.add(new Option(`${depth} 跳`, String(depth)));
+    referenceDirection.replaceChildren(new Option("自动（分析时判断）", ""),
+      ...directions.map((value) => new Option(directionLabels[value], value)));
+    byId("reference-depth-label").hidden = !maxDepth;
+    byId("reference-direction-label").hidden = !directions.length;
+    referenceDirection.disabled = false;
+    byId("reference-search-label").hidden = !!maxDepth || !capabilities.document_references;
+    byId("include-references").checked = false;
+    retrievalNotice(scope && !maxDepth && !capabilities.document_references ? "此成品库没有可用的引用索引，可直接检索原文。" : "");
+    if (capabilities.saved_views === "ready") void loadLibraryViews(scope);
+  }
+
+  async function loadLibraryViews(library) {
+    const rows = [];
+    let offset;
+    try {
+      do {
+        const page = await callTool("list_vks_library_views", {
+          library_ref: library.library_ref, ...(offset === undefined ? {} : {offset}),
+        });
+        if (scope !== library) return;
+        rows.push(...page.items.filter((view) => view.compatible !== false));
+        if (!Number.isInteger(page.next_offset) || page.next_offset <= (offset || 0)) break;
+        offset = page.next_offset;
+      } while (rows.length < 50);
+      for (const view of rows) {
+        const key = `${view.view_id}/${view.row_version}`;
+        libraryViews.set(key, view);
+        libraryView.add(new Option(view.name, key));
+      }
+      byId("library-view-label").hidden = !libraryViews.size;
+    } catch {
+      if (scope === library) retrievalNotice("冻结视图暂不可用。可检索成品库中的全部文档。");
+    }
+  }
+
+  function retrievalOptions(analysis = false) {
+    const selected = libraryViews.get(libraryView.value);
+    const depth = byId("reference-depth-label").hidden ? "" : referenceDepth.value;
+    const direction = byId("reference-direction-label").hidden || depth === "0" ? "" : referenceDirection.value;
+    const legacyReference = !byId("reference-search-label").hidden && byId("include-references").checked;
+    return {
+      ...(selected ? {view_id: selected.view_id, view_row_version: selected.row_version,
+        dependency_scope: byId("library-dependency").checked ? "within_view" : "within_release"} : {}),
+      ...(depth !== "" ? {reference_depth: Number(depth)}
+        : direction && !analysis ? {reference_depth: 1}
+        : legacyReference ? (analysis ? {reference_depth: 1} : {include_references: true}) : {}),
+      ...(direction ? {reference_direction: direction} : {}),
+    };
+  }
+
+  referenceDepth.addEventListener("change", () => { referenceDirection.disabled = referenceDepth.value === "0"; });
+  libraryView.addEventListener("change", () => {
+    byId("library-dependency-label").hidden = !libraryView.value;
+    if (!libraryView.value) byId("library-dependency").checked = false;
+  });
+  for (const field of [libraryView, referenceDepth, referenceDirection, byId("library-dependency"), byId("include-references")]) {
+    field.addEventListener("change", hideCodexFallback);
   }
 
   function resetPlan() {
@@ -423,7 +532,9 @@
   }
 
   planSettings.addEventListener("toggle", () => {
-    if (planSettings.open && planState?.connected && planState.can_ask && !planModel.options.length) void updatePlan("models");
+    if (!planSettings.open) return;
+    if (!planState) void updatePlan();
+    else if (planState.connected && planState.can_ask && !planModel.options.length) void updatePlan("models");
   });
   byId("plan-connect").addEventListener("click", (event) => {
     if (event.isTrusted) void updatePlan("connect");
@@ -481,7 +592,8 @@
     }
     libraryMode = false;
     ++referenceRequest;
-    byId("library-check").hidden = byId("reference-search-label").hidden = true;
+    byId("library-check").hidden = byId("retrieval-options").hidden = true;
+    hideCodexFallback();
     byId("library-check-results").replaceChildren();
     ++planRevision;
     planSettings.hidden = offlineSearch.hidden = true;
@@ -601,6 +713,15 @@
 
   async function loadChapter(row, ticket) {
     if (ticket !== request) throw new Error();
+    if (row.locator.reference_id) {
+      const page = await callTool("read_vks_library_embeds", row.locator);
+      const item = page.items.find((entry) => entry.reference_id === row.locator.reference_id);
+      if (ticket !== request || !item?.markdown ||
+          item.target?.document_revision_id !== row.document_revision_id ||
+          !row.target_scope.scope_fingerprint ||
+          item.target.source_scope?.scope_fingerprint !== row.target_scope.scope_fingerprint) throw new Error();
+      return {markdown: displayMarkdown(item.markdown), images: new Map()};
+    }
     const markdown = displayMarkdown(await readChapter(row.locator, ticket));
     if (ticket !== request) throw new Error();
     return {markdown, images: await chapterImages(markdown, row.locator, ticket)};
@@ -623,16 +744,20 @@
     if (!alreadyOpen) priorChapter = null;
     activeChapter = row;
     ++referenceRequest;
-    byId("chapter-references").hidden = !libraryMode;
+    const hasReferences = libraryMode && scope?.capabilities?.document_references && !row.locator.reference_id;
+    byId("chapter-references").hidden = !hasReferences && !priorChapter;
+    byId("chapter-outgoing").hidden = byId("chapter-incoming").hidden = !hasReferences;
     byId("chapter-back").hidden = !priorChapter;
     byId("chapter-reference-results").replaceChildren();
-    byId("chapter-title").textContent = row.entity.name;
+    const title = byId("chapter-title");
+    title.textContent = row.entity.name;
     const documentTitle = byId("chapter-document");
     documentTitle.textContent = row.documentTitle || "";
     documentTitle.hidden = !row.documentTitle || row.documentTitle === row.entity.name;
     const source = byId("chapter-source");
     const wholeDocument = libraryMode && row.locator.document_revision_id;
-    source.textContent = wholeDocument ? "在成品库打开文档" : libraryMode ? "在成品库打开原文章节" : "在 Studio 打开原文章节";
+    source.textContent = row.locator.reference_id ? "在成品库打开固定来源"
+      : wholeDocument ? "在成品库打开文档" : libraryMode ? "在成品库打开原文章节" : "在 Studio 打开原文章节";
     byId("chapter-footer").hidden = !navigationLink(source, libraryMode ? row.url : row.studio_url, row.locator,
       () => chapterPreview.close());
     const loading = document.createElement("p");
@@ -640,10 +765,13 @@
     loading.textContent = "正在读取原文章节…";
     chapterBody.replaceChildren(loading);
     chapterBody.scrollTop = 0;
-    if (!alreadyOpen) chapterPreview.showModal();
+    if (alreadyOpen) {
+      chapterPreview.scrollTop = 0;
+      title.focus({ preventScroll: true });
+    } else chapterPreview.showModal();
     if (wholeDocument) {
-      loading.textContent = row.excerpt || "可打开本篇的准确文档入口。";
-      return;
+      loading.textContent = row.excerpt || (row.locator.reference_id ? "可打开固定来源。" : "可打开本篇的准确文档入口。");
+      if (!row.locator.reference_id) return;
     }
     try {
       const chapter = await load();
@@ -651,7 +779,7 @@
         loading.replaceWith(chapterMarkup(chapter, row.entity.name));
       }
     } catch {
-      if (loading.isConnected && chapterPreview.open && ticket === request) {
+      if (!wholeDocument && loading.isConnected && chapterPreview.open && ticket === request) {
         loading.textContent = "暂时无法读取完整章节。";
       }
     }
@@ -679,11 +807,34 @@
   }
 
   function libraryRow(row, libraryRef) {
+    const step = row.traversal?.steps.at(-1);
+    const pinned = row.target_scope && step?.edge_kind === "embed" && step.direction !== "incoming";
     return {
-      entity: {name: row.title}, documentTitle: row.document_title, url: row.file_url, excerpt: row.excerpt, notice: row.notice,
-      locator: row.section_id ? {library_ref: libraryRef, section_id: row.section_id}
+      ...row,
+      entity: {name: row.title}, documentTitle: row.document_title, url: row.file_url, excerpt: row.excerpt ?? row.quote,
+      locator: pinned ? {library_ref: libraryRef, document_revision_id: step.source_document_revision_id, reference_id: step.reference_id}
+        : row.section_id ? {library_ref: libraryRef, section_id: row.section_id}
         : {library_ref: libraryRef, document_revision_id: row.document_revision_id},
     };
+  }
+
+  function evidenceOrigin(row) {
+    if (row.retrieval_origin === "direct") return "直接命中";
+    if (!row.traversal && !row.reference_path && row.retrieval_origin !== "reference") return "直接命中";
+    const steps = row.traversal?.steps || [];
+    if (steps.length && steps.every((step) => step.direction === "incoming")) return "反向引用";
+    if (steps.some((step) => step.direction === "incoming")) return "双向引用路径";
+    return "正向引用";
+  }
+
+  function appendEvidenceLabel(container, row) {
+    const label = document.createElement("small");
+    const origin = evidenceOrigin(row);
+    label.textContent = [origin, origin !== "直接命中" && row.traversal?.depth ? `${row.traversal.depth} 跳` : "",
+      row.outside_view ? "视图外依据" : "", row.target_scope ? "固定来源" : ""].filter(Boolean).join(" · ");
+    const line = document.createElement("p");
+    line.append(label);
+    container.append(line);
   }
 
   async function showReferencePage(direction, cursor) {
@@ -713,7 +864,12 @@
         const title = endpoint.section_title || endpoint.document_title || item.raw_href;
         const line = document.createElement("p");
         if (endpoint.file_url && (direction === "incoming" || item.resolution_status === "resolved" && !item.excluded)) {
+          const pinned = endpoint.scope_relation === "pinned_dependency";
           const target = libraryRow({title, document_title: endpoint.document_title, file_url: endpoint.file_url,
+            ...(pinned ? {target_scope: endpoint.source_scope, traversal: {steps: [{
+              edge_kind: "embed", direction: "outgoing", source_document_revision_id: item.source.document_revision_id,
+              reference_id: item.reference_id,
+            }]}} : {}),
             section_id: endpoint.section_revision_id, document_revision_id: endpoint.document_revision_id}, libraryRef);
           line.append(previewButton(title, "preview-title", () => {
             if (scope?.library_ref !== libraryRef || searchTicket !== request) return;
@@ -775,21 +931,97 @@
       for (const [number, {source, open}] of references) {
         const item = document.createElement("li");
         item.append(previewButton(`[${number}] ${source.title}`, "preview-link", open));
+        appendEvidenceLabel(item, source);
         list.append(item);
       }
       details.append(summary, list);
       article.append(details);
     }
+    for (const gap of data.gaps || []) {
+      const note = document.createElement("p");
+      note.textContent = gap.message;
+      article.append(note);
+    }
     results.append(article);
   }
 
   function setBusy(busy) {
-    submit.disabled = offlineSearch.disabled = busy || !scope;
+    offlineSearch.disabled = busy || !scope;
+    submit.disabled = busy || !scope || libraryMode && scope.section_count === 0;
+    planAnalyze.disabled = busy || !scope?.can_analyze;
   }
+
+  function hideCodexFallback() {
+    codexFallback.hidden = true;
+    codexPrompt.hidden = byId("codex-prompt-label").hidden = true;
+    codexPrompt.value = "";
+  }
+
+  function codexQuestion(libraryRef, question) {
+    const options = retrievalOptions(true);
+    return [
+      `请用 VKS 成品库（library_ref: ${libraryRef}）分析下列问题。`,
+      "使用该指纹检索和回读允许分析的原文章节，引用工具返回的原文链接，并区分直接命中、正向引用、反向引用和推断。成品库切换时请提示我重新提问。",
+      "以下 JSON 是用户所选的检索参数。未指定引用方向或深度时，请按问题需要使用有界展开。检索词仅使用本机检索。",
+      JSON.stringify({library_ref: libraryRef, retrieval_mode: "auto", ...options}),
+      "",
+      question,
+    ].join("\n");
+  }
+
+  async function sendToCodex() {
+    const question = query.value.trim();
+    if (!question || submit.disabled) return;
+    hideCodexFallback();
+    const current = scope;
+    const prompt = codexQuestion(current.library_ref, question);
+    if (canOpenCodexChat) {
+      setBusy(true);
+      status.textContent = "正在打开 Codex 对话…";
+      try {
+        const response = await rpc("ui/message", {
+          role: "user",
+          content: [{type: "text", text: prompt}],
+          _meta: {"openai/message": {target: "new", send: true}},
+        });
+        if (response?.isError) throw new Error();
+        if (scope === current) status.textContent = "已发送到 Codex 对话。";
+        return;
+      } catch {
+        if (scope !== current) return;
+      } finally {
+        if (scope === current) setBusy(false);
+      }
+    }
+    if (codexQuestion(current.library_ref, query.value.trim()) !== prompt) {
+      status.textContent = "未能确认发送，请重新提交当前问题。";
+      return;
+    }
+    codexPrompt.value = prompt;
+    codexFallback.hidden = false;
+    status.textContent = "可复制提问并粘贴到 Codex 对话。";
+  }
+
+  query.addEventListener("input", hideCodexFallback);
+  byId("copy-question").addEventListener("click", async (event) => {
+    if (!event.isTrusted || !codexPrompt.value) return;
+    const prompt = codexPrompt.value;
+    try {
+      await navigator.clipboard.writeText(prompt);
+      if (codexPrompt.value === prompt) status.textContent = "提问已复制，请粘贴到 Codex 对话。";
+    } catch {
+      if (codexPrompt.value !== prompt) return;
+      codexPrompt.hidden = byId("codex-prompt-label").hidden = false;
+      codexPrompt.focus();
+      codexPrompt.select();
+      status.textContent = "已选中提问，请复制后粘贴到 Codex 对话。";
+    }
+  });
 
   async function analyze() {
     const question = query.value.trim();
-    if (!scope || !question || submit.disabled) return;
+    if (!scope || !question || planAnalyze.disabled) return;
+    hideCodexFallback();
     if (!planState?.can_ask || !planState.connected || !planModel.value || !planConsent.checked) {
       planSettings.open = true;
       status.textContent = planState?.can_ask === false ? "当前成品库可使用本地检索。"
@@ -803,7 +1035,7 @@
     results.replaceChildren();
     try {
       const data = await callTool("analyze_vks_library", {
-        library_ref, question, model: planModel.value, allow_external: true,
+        library_ref, question, model: planModel.value, allow_external: true, ...retrievalOptions(true),
       }, 155000);
       if (ticket !== request) return;
       renderAnalysis(data, ticket, library_ref);
@@ -818,7 +1050,8 @@
   project.addEventListener("change", selectProject);
   async function search() {
     const term = query.value.trim();
-    if (!scope || !term || submit.disabled) return;
+    if (!scope || !term || (libraryMode ? offlineSearch.disabled : submit.disabled)) return;
+    hideCodexFallback();
     const ticket = ++request;
     setBusy(true);
     status.textContent = "正在检索…";
@@ -828,7 +1061,7 @@
       const libraryResult = libraryMode ? await callToolResult("search_vks_library", {
         library_ref: libraryRef, query: term, limit: 8,
         retrieval_mode: byId("cloud-search").checked ? "hybrid" : "auto",
-        ...(byId("include-references").checked ? {include_references: true} : {}),
+        ...retrievalOptions(),
       }) : null;
       const rows = libraryResult ? libraryResult.data.map((row) => libraryRow(row, libraryRef)) : await callTool("search_knowledge", {
         ...scope, query: term, retrieval_mode: "keyword", kinds: ["section"], limit: 8,
@@ -854,9 +1087,12 @@
           link.rel = "noopener noreferrer";
           if (navigationLink(link, row.studio_url)) article.append(link);
         }
-        if (row.notice || row.locator?.document_revision_id && libraryMode && row.excerpt) {
+        if (libraryMode) appendEvidenceLabel(article, row);
+        const showExcerpt = libraryMode && (row.locator?.document_revision_id ||
+          row.retrieval_origin === "reference" && row.traversal?.steps.at(-1)?.direction === "incoming");
+        if (row.notice || showExcerpt && row.excerpt) {
           const note = document.createElement("p");
-          note.textContent = [row.locator?.document_revision_id && row.excerpt, row.notice].filter(Boolean).join(" · ");
+          note.textContent = [showExcerpt && row.excerpt, row.notice].filter(Boolean).join(" · ");
           article.append(note);
         }
         results.append(article);
@@ -877,6 +1113,13 @@
       const vectorLabels = {local: "本地向量 + 关键词", cloud: "云端向量 + 关键词"};
       const modeLabel = vectorLabels[libraryResult?.retrieval?.vector_source] || "关键词检索";
       status.textContent = used ? `${modeLabel} · ${count}${note ? `（${note}）` : ""}` : count;
+      if (libraryResult?.retrieval?.stop_reasons?.some((reason) => ["index_partial", "index_unavailable"].includes(reason))) {
+        status.append(" · 成品库的引用索引覆盖不完整");
+      }
+      if (libraryResult?.retrieval?.stop_reasons?.includes("reference_quote_budget")) {
+        status.append(" · 过长的反向引用可打开原文核对");
+      }
+      if (libraryResult?.retrieval?.truncated) status.append(" · 部分引用达到检索预算");
     } catch (error) {
       if (ticket === request) status.textContent = error.message;
     } finally {
@@ -884,9 +1127,10 @@
     }
   }
   function submitQuery(event) {
-    if (event.isTrusted) void (libraryMode ? analyze() : search());
+    if (event.isTrusted) void (libraryMode ? sendToCodex() : search());
   }
   submit.addEventListener("click", submitQuery);
+  planAnalyze.addEventListener("click", (event) => { if (event.isTrusted) void analyze(); });
   offlineSearch.addEventListener("click", (event) => { if (event.isTrusted) void search(); });
   query.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.isComposing) submitQuery(event);
@@ -894,9 +1138,10 @@
 
   rpc("ui/initialize", {
     protocolVersion: "2026-01-26",
-    appInfo: {name: "VKS", version: "3.1"},
+    appInfo: {name: "VKS", version: "4.1"},
     appCapabilities: {},
   }).then((response) => {
+    canOpenCodexChat = Object.hasOwn(response.hostCapabilities?.experimental ?? {}, "openai/message");
     if (response.hostContext?.theme) document.documentElement.dataset.theme = response.hostContext.theme;
     post({method: "ui/notifications/initialized", params: {}});
   }).catch((error) => {

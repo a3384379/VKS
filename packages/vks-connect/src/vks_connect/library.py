@@ -35,6 +35,7 @@ SHA256 = re.compile(r"[a-f0-9]{64}")
 IDENTITY = re.compile(r"[a-zA-Z0-9_.:-]{1,96}")
 ASCII_TERMS = re.compile(r"[a-z0-9_]+")
 CJK_TERMS = re.compile(r"[\u3400-\u9fff]+")
+MARKDOWN_MARKER = re.compile(r"#{1,6}\s|`{3,}|~{3,}")
 
 
 class LibraryError(ValueError):
@@ -87,6 +88,7 @@ class Section:
     indexed_text: str
     counts: Counter
     document_id: str | None
+    start_line: int | None = None
 
 
 @dataclass
@@ -130,6 +132,7 @@ class Library:
                     raise ValueError("sections")
                 heading = string(section, "title", 2000)
                 content = string(section, "content", 2_000_000)
+                start_line = section.get("start_line")
                 indexed_title, indexed_text = normalized(title + " " + heading), normalized(content)
                 self.sections[sid] = Section(
                     heading,
@@ -140,6 +143,7 @@ class Library:
                     indexed_text,
                     Counter(terms(indexed_title + " " + indexed_text)),
                     did,
+                    start_line if type(start_line) is int and start_line > 0 else None,
                 )
                 section_ids.append(sid)
             if did is not None:
@@ -205,13 +209,16 @@ class Library:
             raise LibraryError("成品库未包含该章节。", "VKS_LIBRARY_SECTION_MISSING")
         return self.sections[section_id]
 
-    def url(self, section_id=None, *, document_revision_id=None):
+    def url(self, section_id=None, *, document_revision_id=None, reference_id=None):
         if document_revision_id is not None:
             if section_id is not None:
                 raise LibraryError("文档和章节只能选择一项。", "VKS_INVALID_INPUT")
             if document_revision_id not in self.documents:
                 raise LibraryError("成品库未包含该文档。", "VKS_TARGET_UNAVAILABLE")
-            return self.path.as_uri() + "#" + urlencode({"doc": document_revision_id})
+            params = {"doc": document_revision_id}
+            if reference_id is not None:
+                params["embed"] = reference_id
+            return self.path.as_uri() + "#" + urlencode(params)
         if section_id is None:
             return self.path.as_uri()
         self.section(section_id)
@@ -227,6 +234,14 @@ class Library:
         }
 
     def search(self, query, limit, vector=None, *, index=None, eligible=None):
+        if not normalized(query).strip():
+            return []
+        index = self.vectors if index is None else index
+        semantic = index.rank(vector, max(30, limit * 2), eligible=eligible) if vector is not None and index else ()
+        ranked = self.search_candidates(query, limit, semantic=semantic, eligible=eligible)
+        return [self.search_result(sid, query, match) for sid, match in ranked]
+
+    def search_candidates(self, query, limit, *, semantic=(), eligible=None):
         query = normalized(query).strip()
         if not query:
             return []
@@ -249,8 +264,6 @@ class Library:
                 scored.append((-score, sid))
         candidates = max(30, limit * 2)
         lexical = [sid for _, sid in sorted(scored)[:candidates]]
-        index = index if index is not None else self.vectors
-        semantic = index.rank(vector, candidates, eligible=eligible) if vector is not None and index else []
         ranking = lexical
         if semantic:
             fusion = defaultdict(float)
@@ -258,27 +271,31 @@ class Library:
                 for rank, sid in enumerate(matches, 1):
                     fusion[sid] += 1 / (60 + rank)
             ranking = sorted(fusion, key=lambda sid: (-fusion[sid], sid))
-        results = []
-        for sid in ranking[:limit]:
-            section = self.sections[sid]
-            # Search text is normalized, but excerpts always use original characters.
-            paragraph = next(
-                (part for part in section.content.splitlines() if query_terms.intersection(terms(normalized(part)))),
-                section.content,
-            )
-            results.append(
-                {
-                    **self.reference(sid),
-                    "excerpt": paragraph[:480],
-                    "binding_count": len(self.section_bindings.get(sid, ())),
-                    "match": "hybrid"
-                    if sid in semantic and sid in lexical
-                    else "semantic"
-                    if sid in semantic
-                    else "keyword",
-                }
-            )
-        return results
+        return [(sid, "hybrid" if sid in semantic and sid in lexical else "semantic" if sid in semantic else "keyword")
+                for sid in ranking[:limit]]
+
+    def search_result(self, sid, query, match):
+        content = self.sections[sid].content
+        query_terms = set(terms(normalized(query)))
+        best_score = (-1, False)
+        perfect = (len(query_terms), True)
+        start = offset = 0
+        for raw in content.splitlines(keepends=True):
+            line = raw.rstrip("\r\n")
+            stripped = line.lstrip()
+            if stripped and not MARKDOWN_MARKER.match(stripped):
+                for left in range(0, len(line), 360):
+                    part = line[left:left + 480]
+                    score = (len(query_terms.intersection(terms(normalized(part)))), len(part) >= 24)
+                    if score > best_score:
+                        best_score, start = score, offset + left
+                    if score == perfect or left + 480 >= len(line):
+                        break
+            if best_score == perfect:
+                break
+            offset += len(raw)
+        return {**self.reference(sid), "excerpt": content[start:start + 480].rstrip(), "quote_start": start,
+                "binding_count": len(self.section_bindings.get(sid, ())), "match": match}
 
     def read(self, section_id, offset, max_chars):
         content = self.section(section_id).content

@@ -16,6 +16,16 @@
         "default": null,
         "title": "Reference Depth"
       },
+      "reference_direction": {
+        "default": "outgoing",
+        "enum": [
+          "outgoing",
+          "incoming",
+          "both"
+        ],
+        "title": "Reference Direction",
+        "type": "string"
+      },
       "view_id": {
         "anyOf": [
           {
@@ -4406,7 +4416,7 @@
     },
     {
       "name": "collect_knowledge_evidence",
-      "description": "确定性收集准确原文与引用路径，或分页续读证据包。",
+      "description": "按指定方向收集准确原文与引用路径，或分页续读证据包。",
       "required_scopes": [
         "knowledge:read"
       ],
@@ -4482,6 +4492,16 @@
             "minimum": 0,
             "title": "Reference Depth",
             "type": "integer"
+          },
+          "reference_direction": {
+            "default": "outgoing",
+            "enum": [
+              "outgoing",
+              "incoming",
+              "both"
+            ],
+            "title": "Reference Direction",
+            "type": "string"
           },
           "dependency_scope": {
             "default": "within_release",
@@ -4610,6 +4630,16 @@
                 "minimum": 0,
                 "title": "Reference Depth",
                 "type": "integer"
+              },
+              "reference_direction": {
+                "default": "outgoing",
+                "enum": [
+                  "outgoing",
+                  "incoming",
+                  "both"
+                ],
+                "title": "Reference Direction",
+                "type": "string"
               },
               "dependency_scope": {
                 "default": "within_release",
@@ -4772,6 +4802,11 @@
                 },
                 {
                   "required": [
+                    "reference_direction"
+                  ]
+                },
+                {
+                  "required": [
                     "view_id"
                   ]
                 },
@@ -4824,22 +4859,19 @@
               "traversal": {
                 "anyOf": [
                   {
-                    "additionalProperties": true,
-                    "type": "object"
+                    "$ref": "#/$defs/ReferenceTraversalPath"
                   },
                   {
                     "type": "null"
                   }
                 ],
-                "default": null,
-                "title": "Traversal"
+                "default": null
               },
               "traversal_paths": {
                 "anyOf": [
                   {
                     "items": {
-                      "additionalProperties": true,
-                      "type": "object"
+                      "$ref": "#/$defs/ReferenceTraversalPath"
                     },
                     "type": "array"
                   },
@@ -5092,6 +5124,142 @@
               "scope_relation"
             ],
             "title": "EvidenceRef",
+            "type": "object"
+          },
+          "ReferenceTraversalPath": {
+            "properties": {
+              "root_section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Root Section Revision Id"
+              },
+              "depth": {
+                "maximum": 3,
+                "minimum": 1,
+                "title": "Depth",
+                "type": "integer"
+              },
+              "steps": {
+                "items": {
+                  "$ref": "#/$defs/ReferenceTraversalStep"
+                },
+                "maxItems": 3,
+                "minItems": 1,
+                "title": "Steps",
+                "type": "array"
+              }
+            },
+            "required": [
+              "root_section_revision_id",
+              "depth",
+              "steps"
+            ],
+            "title": "ReferenceTraversalPath",
+            "type": "object"
+          },
+          "ReferenceTraversalStep": {
+            "properties": {
+              "edge_kind": {
+                "enum": [
+                  "explicit_reference",
+                  "embed"
+                ],
+                "title": "Edge Kind",
+                "type": "string"
+              },
+              "direction": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "outgoing",
+                      "incoming"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Direction"
+              },
+              "reference_id": {
+                "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+                "title": "Reference Id",
+                "type": "string"
+              },
+              "source_document_revision_id": {
+                "format": "uuid",
+                "title": "Source Document Revision Id",
+                "type": "string"
+              },
+              "source_section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Source Section Revision Id"
+              },
+              "target_document_revision_id": {
+                "format": "uuid",
+                "title": "Target Document Revision Id",
+                "type": "string"
+              },
+              "target_section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Target Section Revision Id"
+              },
+              "content_status": {
+                "enum": [
+                  "unchanged",
+                  "changed",
+                  "unknown"
+                ],
+                "title": "Content Status",
+                "type": "string"
+              },
+              "source_scope": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Scope"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "edge_kind",
+              "reference_id",
+              "source_document_revision_id",
+              "source_section_revision_id",
+              "target_document_revision_id",
+              "target_section_revision_id",
+              "content_status"
+            ],
+            "title": "ReferenceTraversalStep",
             "type": "object"
           },
           "Scope": {

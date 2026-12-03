@@ -20,6 +20,8 @@ from .library import LibraryError
 from .library_analysis import analyze_library
 from .library_embeddings import DEFAULT_ENDPOINT, EmbeddingSettings, LibraryEmbeddings
 from .library_references import CHECK_PROPERTIES, ID_PROPERTY, READ_PROPERTIES
+from .library_retrieval import planned_search, query_plan
+from .library_workbench import REFERENCE_DIRECTIONS
 from .local_embeddings import LocalModelError, local_query, model_directory
 from .sidebar import SIDEBAR_TOOL, open_browser_url, register_sidebar, sidebar_action, sidebar_tool
 
@@ -43,17 +45,44 @@ WORKBENCH_TOOLS = {SCHEMA, VIEWS, EMBEDS, EVIDENCE}
 VIEW_FIELDS = {"view_id": ID_PROPERTY, "view_row_version": {"type": "integer", "minimum": 1}}
 DEPENDENCY_FIELD = {"enum": ["within_release", "within_view"], "default": "within_release"}
 DEPTH_FIELD = {"type": "integer", "minimum": 0, "maximum": 3}
+DIRECTION_FIELD = {"enum": list(REFERENCE_DIRECTIONS)}
+LOCAL_MODE_FIELD = {"enum": ["auto", "keyword"]}
 PROPERTY_FILTER_FIELD = {"type": "object", "maxProperties": 3}
-EVIDENCE_FIELDS = {
+SCOPE_FIELDS = {
     **VIEW_FIELDS,
+    "reference_depth": DEPTH_FIELD,
+    "reference_direction": DIRECTION_FIELD,
+    "dependency_scope": DEPENDENCY_FIELD,
+    "property_filter": PROPERTY_FILTER_FIELD,
+}
+EVIDENCE_FIELDS = {
+    **SCOPE_FIELDS,
+    "retrieval_mode": LOCAL_MODE_FIELD,
     "operation": {"enum": ["collect", "read"]},
     "pack_id": ID_PROPERTY,
     "cursor": {"type": "string", "maxLength": 120},
     "question": {"type": "string", "minLength": 1, "maxLength": 1000},
-    "reference_depth": DEPTH_FIELD,
-    "dependency_scope": DEPENDENCY_FIELD,
-    "property_filter": PROPERTY_FILTER_FIELD,
 }
+ANALYSIS_FIELDS = {
+    **SCOPE_FIELDS,
+    "question": {"type": "string", "minLength": 1, "maxLength": 2000},
+    "model": {"type": "string", "minLength": 1, "maxLength": 160},
+    "allow_external": {"const": True},
+    "retrieval_mode": LOCAL_MODE_FIELD,
+}
+OPEN_FIELDS = {"document_revision_id": ID_PROPERTY, "section_id": ID_PROPERTY, "reference_id": ID_PROPERTY}
+
+
+def reference_options(arguments):
+    depth = arguments.get("reference_depth")
+    include = arguments.get("include_references")
+    direction = arguments.get("reference_direction")
+    if depth is not None and include is not None and depth != int(include):
+        raise LibraryError("引用跳数与 include_references 参数不一致。", "VKS_INVALID_INPUT")
+    if depth is None:
+        depth = int(include if include is not None else direction is not None)
+    return depth, direction or "outgoing"
+
 
 MAC_PICKER = 'POSIX path of (choose file with prompt "选择 VKS 只读成品库 HTML" of type {"public.html"})'
 WINDOWS_PICKER = """
@@ -218,18 +247,19 @@ def library_tools():
             (
                 "在同一成品库中检索原文。auto 默认在本机做向量及关键词检索，无本地索引或模型时回退关键词。"
                 "keyword 只搜关键词。仅显式使用 hybrid 时允许调用已配置的云端嵌入服务。"
+                "复杂问题可提供本机子查询，或由插件按语句拆分。"
+                "可按引用方向和跳数补充原文，incoming 返回实际引用方。"
             ),
             {
                 **frozen,
                 "query": {"type": "string", "minLength": 1, "maxLength": 1000},
+                "subqueries": {"type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": True,
+                               "items": {"type": "string", "minLength": 1, "maxLength": 240}},
                 "limit": size,
                 "retrieval_mode": {"enum": ["auto", "keyword", "hybrid"], "default": "auto"},
                 "include_references": {"type": "boolean", "default": False},
                 "max_related": {"type": "integer", "minimum": 0, "maximum": 6, "default": 6},
-                "reference_depth": DEPTH_FIELD,
-                "dependency_scope": DEPENDENCY_FIELD,
-                "property_filter": PROPERTY_FILTER_FIELD,
-                **VIEW_FIELDS,
+                **SCOPE_FIELDS,
             },
             ["library_ref", "query"],
             True,
@@ -237,7 +267,7 @@ def library_tools():
         (SCHEMA, "读取当前成品库冻结的属性定义。", frozen, ["library_ref"], True),
         (VIEWS, "分页读取当前成品库冻结的视图。", {**frozen, "offset": offset}, ["library_ref"], True),
         (EMBEDS, "读取准确文档或章节位置的冻结嵌入。", {
-            **section, "document_revision_id": ID_PROPERTY, "offset": offset,
+            **section, "document_revision_id": ID_PROPERTY, "offset": offset, "reference_id": ID_PROPERTY,
         }, ["library_ref", "document_revision_id"], True),
         (EVIDENCE, "在当前文件内确定性收集证据或续读已收集证据。",
          {**frozen, **EVIDENCE_FIELDS}, ["library_ref", "operation"], True),
@@ -271,7 +301,7 @@ def library_tools():
         ),
         (PICK, "打开本机文件选择器并记住所选的成品库。", {}, [], False),
         (OPEN, "打开成品库首页或按准确修订 ID 打开原文。",
-         {**section, "document_revision_id": ID_PROPERTY}, ["library_ref"], False),
+         {**frozen, **OPEN_FIELDS}, ["library_ref"], False),
         (
             CONFIGURE,
             "使用本机系统密钥输入窗口配置成品库查询嵌入服务。",
@@ -300,9 +330,7 @@ def library_tools():
         ),
         sidebar_action(
             ANALYZE, "按用户的明确请求，对选定成品库中获准使用的章节做带引用的 AI 分析。",
-            {**frozen, "question": {"type": "string", "minLength": 1, "maxLength": 2000},
-             "model": {"type": "string", "minLength": 1, "maxLength": 160},
-             "allow_external": {"const": True}},
+            {**frozen, **ANALYSIS_FIELDS},
             ["library_ref", "question", "model", "allow_external"], open_world=True,
         ),
     ]
@@ -311,11 +339,17 @@ def library_tools():
     return tools
 
 
-async def open_library_section(library, section, directory, *, document_revision_id=None):
+async def open_library_section(library, section, directory, *, document_revision_id=None, reference_id=None):
+    if reference_id is not None:
+        if section is not None or document_revision_id is None:
+            raise LibraryError("请提供准确的嵌入宿主文档。", "VKS_INVALID_INPUT")
+        embed = library.workbench.exact_embed(document_revision_id, reference_id)
+        if not embed or embed["resolution_status"] != "resolved" or not embed.get("markdown"):
+            raise LibraryError("此成品库未包含该嵌入原文。", "VKS_TARGET_UNAVAILABLE")
     destination = library.path
     if section is not None or document_revision_id is not None:
         # A local redirect preserves the fragment when the OS opens the file.
-        target = escape(library.url(section, document_revision_id=document_revision_id), quote=True)
+        target = escape(library.url(section, document_revision_id=document_revision_id, reference_id=reference_id), quote=True)
         with NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".html", dir=directory, delete=False) as link:
             link.write(
                 '<!doctype html><html lang="zh-CN"><meta charset="utf-8">'
@@ -423,7 +457,9 @@ def create_library_server(store, version, embedding=None, plan=None):
                         store.current(library.ref)
                         anyio.from_thread.check_cancelled()
 
-                    return analyze_library(library, plan, arguments, check_scope)
+                    return analyze_library(
+                        library, plan, arguments, check_scope, checkpoint=anyio.from_thread.check_cancelled,
+                    )
 
                 return ok(await anyio.to_thread.run_sync(analyze, limiter=analysis_capacity))
             if name == CONFIGURE:
@@ -448,7 +484,18 @@ def create_library_server(store, version, embedding=None, plan=None):
             if name == SEARCH:
                 term = arguments["query"].strip()
                 mode = arguments.get("retrieval_mode", "auto")
-                vector, fallback, source = None, None, None
+                subqueries = arguments.get("subqueries", ())
+                if subqueries and (mode == "hybrid" or any(not text.strip() for text in subqueries)):
+                    raise LibraryError("子查询仅支持本机构建，且每项都须包含查询文字。", "VKS_INVALID_INPUT")
+                depth, direction = reference_options(arguments)
+                filtered = {key: arguments[key] for key in (*VIEW_FIELDS, "property_filter") if key in arguments}
+                docs, sections = await anyio.to_thread.run_sync(lambda: library.workbench.selection(**filtered))
+                queries = (term,)
+                if mode == "auto" or subqueries:
+                    queries = await anyio.to_thread.run_sync(
+                        lambda: query_plan(term, library=library, eligible=sections, subqueries=subqueries),
+                    )
+                vectors, fallback, source = (), None, None
                 index = library.vectors
                 if mode == "auto" and term:
                     index = library.local_vectors
@@ -456,7 +503,9 @@ def create_library_server(store, version, embedding=None, plan=None):
                         fallback = "no_local_index"
                     else:
                         try:
-                            vector = await anyio.to_thread.run_sync(local_query, term, limiter=local_capacity)
+                            vectors = await anyio.to_thread.run_sync(
+                                lambda: tuple(local_query(query) for query in queries), limiter=local_capacity,
+                            )
                             source = "local"
                         except LocalModelError:
                             fallback = "local_model_unavailable"
@@ -464,25 +513,27 @@ def create_library_server(store, version, embedding=None, plan=None):
                 elif mode == "hybrid" and term:
                     vector, fallback = await embedding.query(library.vectors, term)
                     source = "cloud" if vector is not None else None
+                    vectors = (vector,) if vector is not None else ()
                     await anyio.to_thread.run_sync(store.current, library.ref)
                 limit = arguments.get("limit", 8)
 
                 def search():
-                    depth = arguments.get("reference_depth")
-                    include = arguments.get("include_references", False)
-                    filtered = {key: arguments[key] for key in (*VIEW_FIELDS, "property_filter") if key in arguments}
-                    if depth is not None and "include_references" in arguments and depth != int(include):
-                        raise LibraryError("引用跳数与 include_references 参数不一致。", "VKS_INVALID_INPUT")
-                    docs, sections = library.workbench.selection(**filtered)
-                    rows = library.search(term, limit, vector, index=index, eligible=sections)
-                    if depth is not None or filtered:
+                    if mode == "hybrid":
+                        rows = library.search(term, limit, vectors[0] if vectors else None, index=index,
+                                              eligible=sections)
+                    else:
+                        rows = planned_search(library, queries, limit, vectors=vectors, index=index, eligible=sections,
+                                              primary=None if subqueries else term,
+                                              checkpoint=anyio.from_thread.check_cancelled)
+                    if ("reference_depth" in arguments or "reference_direction" in arguments or filtered
+                            or (depth and library.workbench.embeds)):
                         return library.workbench.expand(
-                            rows, limit, arguments.get("max_related", 6), depth if depth is not None else int(include),
-                            allowed=(docs | sections) if filtered else None,
+                            rows, limit, arguments.get("max_related", 6), depth, reference_direction=direction,
+                            allowed=(docs | sections) if docs is not None else None,
                             within_view=arguments.get("dependency_scope") == "within_view",
                             checkpoint=anyio.from_thread.check_cancelled,
                         )
-                    if not include:
+                    if not depth:
                         return rows, {}
                     return library.references.expand_search(
                         rows, limit, arguments.get("max_related", 6), checkpoint=anyio.from_thread.check_cancelled
@@ -494,9 +545,10 @@ def create_library_server(store, version, embedding=None, plan=None):
                     rows,
                     retrieval={
                         "requested": mode,
-                        "used": "hybrid" if vector is not None else "keyword",
+                        "used": "hybrid" if vectors else "keyword",
                         "fallback": fallback,
                         "vector_source": source,
+                        **({"query_count": len(queries)} if len(queries) > 1 else {}),
                         **reference_retrieval,
                     },
                 )
@@ -510,7 +562,7 @@ def create_library_server(store, version, embedding=None, plan=None):
                 return types.CallToolResult(content=[types.ImageContent(type="image", data=data, mimeType=media)])
             await open_library_section(
                 library, section, server.request_context.lifespan_context,
-                document_revision_id=arguments.get("document_revision_id"),
+                document_revision_id=arguments.get("document_revision_id"), reference_id=arguments.get("reference_id"),
             )
             return ok({"requested": True})
         except (LibraryError, PlanError) as error:

@@ -579,7 +579,7 @@
     },
     {
       "name": "search_knowledge",
-      "description": "搜索已授权的固定保存版本或工作草稿。include_references=true 时沿明确的文档引用补充一跳。省略 retrieval_mode 沿用旧检索。keyword 支持中英文词项，hybrid 或 auto 可将检索词交给实例配置的嵌入服务。增强检索最多 1000 字符、20 项。 指定 reference_depth 可在同一预算内追踪 0–3 跳，并选择属性筛选或保存视图。",
+      "description": "搜索已授权的固定保存版本或工作草稿。include_references=true 时沿明确的文档引用补充一跳。省略 retrieval_mode 沿用旧检索。keyword 支持中英文词项，hybrid 或 auto 可将检索词交给实例配置的嵌入服务。增强检索最多 1000 字符、20 项。 指定 reference_depth 可在同一预算内追踪 0–3 跳，并选择属性筛选或保存视图。 reference_direction 可选择引用目标、引用方或双向，默认沿引用目标追踪。",
       "required_scopes": [
         "knowledge:read"
       ],
@@ -708,6 +708,16 @@
             ],
             "default": null,
             "title": "Reference Depth"
+          },
+          "reference_direction": {
+            "default": "outgoing",
+            "enum": [
+              "outgoing",
+              "incoming",
+              "both"
+            ],
+            "title": "Reference Direction",
+            "type": "string"
           },
           "view_id": {
             "anyOf": [
@@ -1388,6 +1398,11 @@
             },
             {
               "required": [
+                "reference_direction"
+              ]
+            },
+            {
+              "required": [
                 "view_id"
               ]
             },
@@ -1642,6 +1657,14 @@
                 "minimum": 0,
                 "maximum": 3
               },
+              "requested_direction": {
+                "type": "string",
+                "enum": [
+                  "outgoing",
+                  "incoming",
+                  "both"
+                ]
+              },
               "reached_depth": {
                 "type": "integer",
                 "minimum": 0,
@@ -1880,6 +1903,11 @@
                     "reference"
                   ]
                 },
+                "excerpt_start": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "引文在返回原文修订内的 Unicode 码点偏移。"
+                },
                 "outside_view": {
                   "type": "boolean"
                 },
@@ -1955,8 +1983,15 @@
                   ],
                   "properties": {
                     "root_section_revision_id": {
-                      "type": "string",
-                      "format": "uuid"
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "format": "uuid"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     },
                     "depth": {
                       "type": "integer",
@@ -1984,6 +2019,12 @@
                             "enum": [
                               "explicit_reference",
                               "embed"
+                            ]
+                          },
+                          "direction": {
+                            "enum": [
+                              "outgoing",
+                              "incoming"
                             ]
                           },
                           "reference_id": {
@@ -2107,8 +2148,15 @@
                     ],
                     "properties": {
                       "root_section_revision_id": {
-                        "type": "string",
-                        "format": "uuid"
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       },
                       "depth": {
                         "type": "integer",
@@ -2136,6 +2184,12 @@
                               "enum": [
                                 "explicit_reference",
                                 "embed"
+                              ]
+                            },
+                            "direction": {
+                              "enum": [
+                                "outgoing",
+                                "incoming"
                               ]
                             },
                             "reference_id": {
@@ -25588,7 +25642,7 @@
     },
     {
       "name": "collect_knowledge_evidence",
-      "description": "确定性收集准确原文与引用路径，或分页续读证据包。",
+      "description": "按指定方向收集准确原文与引用路径，或分页续读证据包。",
       "required_scopes": [
         "knowledge:read"
       ],
@@ -25664,6 +25718,16 @@
             "minimum": 0,
             "title": "Reference Depth",
             "type": "integer"
+          },
+          "reference_direction": {
+            "default": "outgoing",
+            "enum": [
+              "outgoing",
+              "incoming",
+              "both"
+            ],
+            "title": "Reference Direction",
+            "type": "string"
           },
           "dependency_scope": {
             "default": "within_release",
@@ -25792,6 +25856,16 @@
                 "minimum": 0,
                 "title": "Reference Depth",
                 "type": "integer"
+              },
+              "reference_direction": {
+                "default": "outgoing",
+                "enum": [
+                  "outgoing",
+                  "incoming",
+                  "both"
+                ],
+                "title": "Reference Direction",
+                "type": "string"
               },
               "dependency_scope": {
                 "default": "within_release",
@@ -25950,6 +26024,11 @@
                 {
                   "required": [
                     "reference_depth"
+                  ]
+                },
+                {
+                  "required": [
+                    "reference_direction"
                   ]
                 },
                 {
@@ -26373,21 +26452,468 @@
                     "traversal": {
                       "anyOf": [
                         {
-                          "additionalProperties": true,
+                          "properties": {
+                            "root_section_revision_id": {
+                              "anyOf": [
+                                {
+                                  "format": "uuid",
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "title": "Root Section Revision Id"
+                            },
+                            "depth": {
+                              "maximum": 3,
+                              "minimum": 1,
+                              "title": "Depth",
+                              "type": "integer"
+                            },
+                            "steps": {
+                              "items": {
+                                "properties": {
+                                  "edge_kind": {
+                                    "enum": [
+                                      "explicit_reference",
+                                      "embed"
+                                    ],
+                                    "title": "Edge Kind",
+                                    "type": "string"
+                                  },
+                                  "direction": {
+                                    "anyOf": [
+                                      {
+                                        "enum": [
+                                          "outgoing",
+                                          "incoming"
+                                        ],
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Direction"
+                                  },
+                                  "reference_id": {
+                                    "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+                                    "title": "Reference Id",
+                                    "type": "string"
+                                  },
+                                  "source_document_revision_id": {
+                                    "format": "uuid",
+                                    "title": "Source Document Revision Id",
+                                    "type": "string"
+                                  },
+                                  "source_section_revision_id": {
+                                    "anyOf": [
+                                      {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "title": "Source Section Revision Id"
+                                  },
+                                  "target_document_revision_id": {
+                                    "format": "uuid",
+                                    "title": "Target Document Revision Id",
+                                    "type": "string"
+                                  },
+                                  "target_section_revision_id": {
+                                    "anyOf": [
+                                      {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "title": "Target Section Revision Id"
+                                  },
+                                  "content_status": {
+                                    "enum": [
+                                      "unchanged",
+                                      "changed",
+                                      "unknown"
+                                    ],
+                                    "title": "Content Status",
+                                    "type": "string"
+                                  },
+                                  "source_scope": {
+                                    "anyOf": [
+                                      {
+                                        "additionalProperties": false,
+                                        "oneOf": [
+                                          {
+                                            "required": [
+                                              "release_id"
+                                            ]
+                                          },
+                                          {
+                                            "required": [
+                                              "analysis_set_id"
+                                            ]
+                                          }
+                                        ],
+                                        "properties": {
+                                          "release_id": {
+                                            "anyOf": [
+                                              {
+                                                "format": "uuid",
+                                                "type": "string"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ],
+                                            "default": null,
+                                            "title": "Release Id"
+                                          },
+                                          "analysis_set_id": {
+                                            "anyOf": [
+                                              {
+                                                "format": "uuid",
+                                                "type": "string"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ],
+                                            "default": null,
+                                            "title": "Analysis Set Id"
+                                          },
+                                          "project_id": {
+                                            "format": "uuid",
+                                            "title": "Project Id",
+                                            "type": "string"
+                                          },
+                                          "selection_version": {
+                                            "anyOf": [
+                                              {
+                                                "minimum": 1,
+                                                "type": "integer"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ],
+                                            "default": null,
+                                            "title": "Selection Version"
+                                          },
+                                          "manifest_sha256": {
+                                            "anyOf": [
+                                              {
+                                                "pattern": "^[a-f0-9]{64}$",
+                                                "type": "string"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ],
+                                            "default": null,
+                                            "title": "Manifest Sha256"
+                                          },
+                                          "scope_fingerprint": {
+                                            "pattern": "^[a-f0-9]{64}$",
+                                            "title": "Scope Fingerprint",
+                                            "type": "string"
+                                          },
+                                          "generation": {
+                                            "anyOf": [
+                                              {
+                                                "pattern": "^[a-f0-9]{64}$",
+                                                "type": "string"
+                                              },
+                                              {
+                                                "type": "null"
+                                              }
+                                            ],
+                                            "default": null,
+                                            "title": "Generation"
+                                          }
+                                        },
+                                        "required": [
+                                          "project_id",
+                                          "scope_fingerprint"
+                                        ],
+                                        "title": "Scope",
+                                        "type": "object"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null
+                                  }
+                                },
+                                "required": [
+                                  "edge_kind",
+                                  "reference_id",
+                                  "source_document_revision_id",
+                                  "source_section_revision_id",
+                                  "target_document_revision_id",
+                                  "target_section_revision_id",
+                                  "content_status"
+                                ],
+                                "title": "ReferenceTraversalStep",
+                                "type": "object"
+                              },
+                              "maxItems": 3,
+                              "minItems": 1,
+                              "title": "Steps",
+                              "type": "array"
+                            }
+                          },
+                          "required": [
+                            "root_section_revision_id",
+                            "depth",
+                            "steps"
+                          ],
+                          "title": "ReferenceTraversalPath",
                           "type": "object"
                         },
                         {
                           "type": "null"
                         }
                       ],
-                      "default": null,
-                      "title": "Traversal"
+                      "default": null
                     },
                     "traversal_paths": {
                       "anyOf": [
                         {
                           "items": {
-                            "additionalProperties": true,
+                            "properties": {
+                              "root_section_revision_id": {
+                                "anyOf": [
+                                  {
+                                    "format": "uuid",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "title": "Root Section Revision Id"
+                              },
+                              "depth": {
+                                "maximum": 3,
+                                "minimum": 1,
+                                "title": "Depth",
+                                "type": "integer"
+                              },
+                              "steps": {
+                                "items": {
+                                  "properties": {
+                                    "edge_kind": {
+                                      "enum": [
+                                        "explicit_reference",
+                                        "embed"
+                                      ],
+                                      "title": "Edge Kind",
+                                      "type": "string"
+                                    },
+                                    "direction": {
+                                      "anyOf": [
+                                        {
+                                          "enum": [
+                                            "outgoing",
+                                            "incoming"
+                                          ],
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "default": null,
+                                      "title": "Direction"
+                                    },
+                                    "reference_id": {
+                                      "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+                                      "title": "Reference Id",
+                                      "type": "string"
+                                    },
+                                    "source_document_revision_id": {
+                                      "format": "uuid",
+                                      "title": "Source Document Revision Id",
+                                      "type": "string"
+                                    },
+                                    "source_section_revision_id": {
+                                      "anyOf": [
+                                        {
+                                          "format": "uuid",
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "title": "Source Section Revision Id"
+                                    },
+                                    "target_document_revision_id": {
+                                      "format": "uuid",
+                                      "title": "Target Document Revision Id",
+                                      "type": "string"
+                                    },
+                                    "target_section_revision_id": {
+                                      "anyOf": [
+                                        {
+                                          "format": "uuid",
+                                          "type": "string"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "title": "Target Section Revision Id"
+                                    },
+                                    "content_status": {
+                                      "enum": [
+                                        "unchanged",
+                                        "changed",
+                                        "unknown"
+                                      ],
+                                      "title": "Content Status",
+                                      "type": "string"
+                                    },
+                                    "source_scope": {
+                                      "anyOf": [
+                                        {
+                                          "additionalProperties": false,
+                                          "oneOf": [
+                                            {
+                                              "required": [
+                                                "release_id"
+                                              ]
+                                            },
+                                            {
+                                              "required": [
+                                                "analysis_set_id"
+                                              ]
+                                            }
+                                          ],
+                                          "properties": {
+                                            "release_id": {
+                                              "anyOf": [
+                                                {
+                                                  "format": "uuid",
+                                                  "type": "string"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null,
+                                              "title": "Release Id"
+                                            },
+                                            "analysis_set_id": {
+                                              "anyOf": [
+                                                {
+                                                  "format": "uuid",
+                                                  "type": "string"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null,
+                                              "title": "Analysis Set Id"
+                                            },
+                                            "project_id": {
+                                              "format": "uuid",
+                                              "title": "Project Id",
+                                              "type": "string"
+                                            },
+                                            "selection_version": {
+                                              "anyOf": [
+                                                {
+                                                  "minimum": 1,
+                                                  "type": "integer"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null,
+                                              "title": "Selection Version"
+                                            },
+                                            "manifest_sha256": {
+                                              "anyOf": [
+                                                {
+                                                  "pattern": "^[a-f0-9]{64}$",
+                                                  "type": "string"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null,
+                                              "title": "Manifest Sha256"
+                                            },
+                                            "scope_fingerprint": {
+                                              "pattern": "^[a-f0-9]{64}$",
+                                              "title": "Scope Fingerprint",
+                                              "type": "string"
+                                            },
+                                            "generation": {
+                                              "anyOf": [
+                                                {
+                                                  "pattern": "^[a-f0-9]{64}$",
+                                                  "type": "string"
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ],
+                                              "default": null,
+                                              "title": "Generation"
+                                            }
+                                          },
+                                          "required": [
+                                            "project_id",
+                                            "scope_fingerprint"
+                                          ],
+                                          "title": "Scope",
+                                          "type": "object"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "default": null
+                                    }
+                                  },
+                                  "required": [
+                                    "edge_kind",
+                                    "reference_id",
+                                    "source_document_revision_id",
+                                    "source_section_revision_id",
+                                    "target_document_revision_id",
+                                    "target_section_revision_id",
+                                    "content_status"
+                                  ],
+                                  "title": "ReferenceTraversalStep",
+                                  "type": "object"
+                                },
+                                "maxItems": 3,
+                                "minItems": 1,
+                                "title": "Steps",
+                                "type": "array"
+                              }
+                            },
+                            "required": [
+                              "root_section_revision_id",
+                              "depth",
+                              "steps"
+                            ],
+                            "title": "ReferenceTraversalPath",
                             "type": "object"
                           },
                           "type": "array"

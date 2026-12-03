@@ -23,7 +23,7 @@ def test_library_and_evidence_usable_with_keyboard_and_mobile(materials, tmp_pat
             "[规则](rules.md#保存规则)\n\n![开票示意图](https://example.invalid/invoice.png)\n"
         ),
         "rules.md": (
-            "# 保存规则\n\n保存七日。\n\n- 归档原件\n- 复核有效期\n\n"
+            "# 保存规则\n\n保存七日。 ruletestneedle\n\n- 归档原件\n- 复核有效期\n\n"
             "| 对象 | 期限 | 部门 | 路径 | 负责人 | 状态 | 批次 | 备注 |\n"
             "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
             "| 发票 | 七日 | 财务 | 归档 | 经办人 | 完成 | 当前 | 无 |\n\n"
@@ -56,10 +56,11 @@ def test_library_and_evidence_usable_with_keyboard_and_mobile(materials, tmp_pat
 
             library.get_by_role("button", name="保存为新视图").click()
             dialog = page.get_by_role("dialog", name="保存视图")
-            dialog.get_by_label("名称").fill("开票资料视图")
+            view_name = "开票资料视图" + "归档规则" * 20
+            dialog.get_by_label("名称").fill(view_name)
             dialog.get_by_role("button", name="保存视图", exact=True).click()
             expect(dialog).to_have_count(0)
-            expect(page.get_by_role("navigation", name="保存视图").get_by_role("button", name="开票资料视图")).to_be_visible()
+            expect(page.get_by_role("navigation", name="保存视图").get_by_role("button", name=view_name)).to_be_visible()
 
             panel_nav = page.get_by_role("navigation", name="知识工作台功能")
             panel_nav.get_by_role("button", name="证据检索").click()
@@ -93,7 +94,7 @@ def test_library_and_evidence_usable_with_keyboard_and_mobile(materials, tmp_pat
                 expect(diagram.get_by_role("img", name=label)).to_be_visible(timeout=20000)
             expect(result.get_by_text("1 跳引用路径")).to_be_visible()
             result.get_by_text("1 跳引用路径").press("Enter")
-            expect(result.get_by_text("显式引用")).to_be_visible()
+            expect(result.get_by_text("1. 正向 · 显式引用")).to_be_visible()
             page.get_by_role("button", name="收集证据包").click()
             expect(page.get_by_role("heading", name="证据包 · 2 条原文")).to_be_visible()
             pack = page.get_by_label("检索范围和证据包")
@@ -101,10 +102,11 @@ def test_library_and_evidence_usable_with_keyboard_and_mobile(materials, tmp_pat
             expect(pack.get_by_role("button", name="打开证据原文")).to_have_count(2)
             pack.locator(".markdown-attachment").scroll_into_view_if_needed()
             expect(pack.get_by_role("img", name="规则附件")).to_have_js_property("naturalWidth", 32)
-            for width in (1440, 736, 390):
+            for width in (1440, 737, 736, 390):
                 page.set_viewport_size({"width": width, "height": 900})
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-                expect(page.get_by_label("需要查找什么依据")).to_be_visible()
+                query = page.get_by_label("需要查找什么依据")
+                assert query.evaluate("element => element.getBoundingClientRect().width") >= 160
                 assert page.locator(".ke-page").evaluate("(element) => element.scrollWidth <= element.clientWidth")
             assert rules.get_by_role("table").evaluate("(table) => table.scrollWidth > table.clientWidth")
             assert code.evaluate("(code) => code.scrollWidth > code.clientWidth")
@@ -120,4 +122,14 @@ def test_library_and_evidence_usable_with_keyboard_and_mobile(materials, tmp_pat
             expect(page.get_by_label("需要查找什么依据")).to_have_value("invoiceworkbench")
             expect(page.get_by_role("heading", name="证据包 · 2 条原文")).to_be_visible()
             expect(source).to_be_focused()
+
+            page.get_by_label("需要查找什么依据").fill("ruletestneedle")
+            page.get_by_label("引用方向").select_option("incoming")
+            page.get_by_role("button", name="检索", exact=True).click()
+            expect(intake.get_by_text("反向引用", exact=True)).to_be_visible()
+            expect(rules.get_by_text("直接命中", exact=True)).to_be_visible()
+            intake.get_by_text("1 跳引用路径").click()
+            expect(intake.get_by_text("1. 反向 · 显式引用")).to_be_visible()
+            page.get_by_role("button", name="收集证据包").click()
+            expect(pack.get_by_text("反向引用", exact=True)).to_be_visible()
             assert not errors

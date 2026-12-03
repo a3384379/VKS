@@ -15,25 +15,27 @@ from .chatgpt_plan import PlanError, PlanSession
 from .config import default_directory
 from .credentials import CredentialError
 from .library import LibraryError, LibraryStore
-from .library_analysis import analyze_library, local_search, string
+from .library_analysis import analyze_library, string
 from .library_mcp import (
-    DEPENDENCY_FIELD,
-    DEPTH_FIELD,
+    ANALYSIS_FIELDS,
     EVIDENCE_FIELDS,
-    PROPERTY_FILTER_FIELD,
+    LOCAL_MODE_FIELD,
+    OPEN_FIELDS,
+    SCOPE_FIELDS,
     VIEW_FIELDS,
     choose_library_file,
     open_library_section,
+    reference_options,
 )
 from .library_references import CHECK_PROPERTIES, ID_PROPERTY, READ_PROPERTIES
+from .library_retrieval import local_search
 from .sidebar import markdown_assets
 
 SEARCH_PROPERTIES = {
-    **VIEW_FIELDS,
+    **SCOPE_FIELDS,
     "question": EVIDENCE_FIELDS["question"],
-    "reference_depth": DEPTH_FIELD,
-    "dependency_scope": DEPENDENCY_FIELD,
-    "property_filter": PROPERTY_FILTER_FIELD,
+    "retrieval_mode": LOCAL_MODE_FIELD,
+    "include_references": {"type": "boolean"},
 }
 OFFSET = {"type": "integer", "minimum": 0}
 
@@ -73,13 +75,17 @@ class LibraryReader:
         if action == "models":
             return self.plan.models(self.plan.status()["profile_id"])
         if action == "search":
-            if data.keys() & (SEARCH_PROPERTIES.keys() - {"question"}):
-                validate_options(data, SEARCH_PROPERTIES, ("question",))
+            validate_options(data, SEARCH_PROPERTIES, ("question",))
+            if data.keys() - {"question", "include_references"}:
+                depth, direction = reference_options(data)
                 selection = {key: data[key] for key in (*VIEW_FIELDS, "property_filter") if key in data}
                 docs, sections = workbench.selection(**selection)
-                rows = local_search(library, string(data, "question", 1000), 20, eligible=sections)
+                rows = local_search(
+                    library, string(data, "question", 1000), 20, eligible=sections,
+                    retrieval_mode=data.get("retrieval_mode", "auto"),
+                )
                 rows, retrieval = workbench.expand(
-                    rows, 20, 6, data.get("reference_depth", 0),
+                    rows, 20, 6, depth, reference_direction=direction,
                     allowed=docs | sections if docs is not None else None,
                     within_view=data.get("dependency_scope") == "within_view",
                 )
@@ -87,7 +93,10 @@ class LibraryReader:
                 return {"items": rows, "retrieval": retrieval}
             rows = local_search(library, string(data, "question", 1000))
             if data.get("include_references") is True:
-                rows, _ = library.references.expand_search(rows, 8, 6)
+                if workbench.embeds:
+                    rows, _ = workbench.expand(rows, 8, 6, 1)
+                else:
+                    rows, _ = library.references.expand_search(rows, 8, 6)
                 self.store.current(self.library_ref)
             return rows
         if action == "workbench":
@@ -131,17 +140,22 @@ class LibraryReader:
             media, encoded = library.image(string(data, "section_id", 96), unquote(string(data, "path", 2048)))
             return {"url": f"data:{media};base64,{encoded}"}
         if action == "open":
+            validate_options(data, OPEN_FIELDS)
             section_id = string(data, "section_id", 96) if "section_id" in data else None
             document_id = string(data, "document_revision_id", 96) if "document_revision_id" in data else None
             if (section_id is None) == (document_id is None):
                 raise ValueError("请输入一个准确的文档或章节修订 ID。")
             try:
-                asyncio.run(open_library_section(library, section_id, self.link_directory, document_revision_id=document_id))
+                asyncio.run(open_library_section(
+                    library, section_id, self.link_directory, document_revision_id=document_id,
+                    reference_id=data.get("reference_id"),
+                ))
             except (OSError, TimeoutError, RuntimeError, subprocess.CalledProcessError) as exc:
                 raise PlanError("VKS_LIBRARY_OPEN_FAILED", "无法打开原文件，可复制预览底部的地址。") from exc
             return {}
         if action != "ask":
             raise ValueError("未知成品库操作。")
+        validate_options(data, {**ANALYSIS_FIELDS, "allow_external": {"type": "boolean"}}, ("question", "model"))
         return analyze_library(library, self.plan, data, lambda: self.store.current(self.library_ref))
 
 

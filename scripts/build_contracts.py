@@ -68,7 +68,10 @@ def build() -> dict:
     search["inputSchema"]["if"]["anyOf"].extend(
         {"required": [key]} for key in additions["properties"]
     )
-    search["description"] += " 指定 reference_depth 可在同一预算内追踪 0–3 跳，并选择属性筛选或保存视图。"
+    search["description"] += (
+        " 指定 reference_depth 可在同一预算内追踪 0–3 跳，并选择属性筛选或保存视图。"
+        " reference_direction 可选择引用目标、引用方或双向，默认沿引用目标追踪。"
+    )
 
     def extend_job_enums(value):
         if isinstance(value, dict):

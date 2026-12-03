@@ -40,6 +40,7 @@ class Edge:
     target: Node
     step: dict[str, Any]
     leaf: bool = False
+    source_range: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -125,7 +126,10 @@ def traverse(seeds, existing, max_depth, max_new_targets, outgoing, visible_edge
                 if target == path.root or any(item.target == target for item in path.edges):
                     continue
                 candidate = Path(path.root, (*path.edges, edge))
-                signature = path.root, tuple(item.step["reference_id"] for item in candidate.edges)
+                signature = path.root, tuple(
+                    (item.step["reference_id"], item.step.get("direction", "outgoing"))
+                    for item in candidate.edges
+                )
                 if signature in signatures:
                     continue
                 signatures.add(signature)

@@ -2,6 +2,7 @@
 
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import event
 from vks_api.document_embeds import document_embeds
 from vks_api.document_references import DocumentReferenceService
@@ -127,7 +128,8 @@ def test_warm_http_embed_reads_use_the_verified_release_index(materials):
     assert not any("knowledge_release.manifest_json" in statement for statement in statements)
 
 
-def test_search_returns_both_saved_revisions_of_one_pinned_chapter(materials):
+@pytest.mark.parametrize("same_revision", [False, True], ids=["different-revisions", "same-revision"])
+def test_search_returns_both_saved_revisions_of_one_pinned_chapter(materials, same_revision):
     from vks_api.project_tools import ProjectTools
 
     from tests.documents.test_reference_core import documents, install, write_doc
@@ -137,7 +139,8 @@ def test_search_returns_both_saved_revisions_of_one_pinned_chapter(materials):
 
     workspace = service, owner, pid, aid, manager
     host_text = "# Host\n\npinneedle ![[Rules#Limit]]\n\nSecond exact edition ![[Rules#Limit]]"
-    install(workspace, {"host.md": host_text, "rules.md": "# Rules\n\n## Limit\n\nEarlier limit."})
+    rules = "# Rules\n\n## Limit\n\nEarlier limit. ![[Basis#Basis]]"
+    install(workspace, {"host.md": host_text, "rules.md": rules, "basis.md": "# Basis\n\nEarlier basis."})
     docs = documents(workspace)
     host = docs["Host"]
 
@@ -148,10 +151,15 @@ def test_search_returns_both_saved_revisions_of_one_pinned_chapter(materials):
     first, _ = read_items()
     earlier = manager.checkpoint(owner, pid, aid, "Earlier", str(uuid4()))
     ProjectTools(service).save_document(
-        owner, pid, write_doc(workspace, docs["Rules"], "# Rules\n\n## Limit\n\nUpdated limit."), str(uuid4()),
+        owner, pid, write_doc(
+            workspace,
+            docs["Basis" if same_revision else "Rules"],
+            "# Basis\n\nUpdated basis." if same_revision else rules.replace("Earlier limit.", "Updated limit."),
+        ), str(uuid4()),
     )
     _, second = read_items()
     later = manager.checkpoint(owner, pid, aid, "Later", str(uuid4()))
+    assert (first["target"]["section_revision_id"] == second["target"]["section_revision_id"]) == same_revision
     patches = []
     for item, snapshot in [(first, earlier), (second, later)]:
         target = item["target"]
@@ -186,7 +194,7 @@ def test_search_returns_both_saved_revisions_of_one_pinned_chapter(materials):
     })
     assert collected.is_success, collected.text
     pack_id = collected.json()["data"]["pack_id"]
-    cursor, quotes = None, {}
+    cursor, quotes, composites = None, {}, set()
     while True:
         response = web.get(f"{path}/{pack_id}", headers=auth, params={"cursor": cursor} if cursor else {})
         assert response.is_success, response.text
@@ -198,12 +206,83 @@ def test_search_returns_both_saved_revisions_of_one_pinned_chapter(materials):
             key = source["source_scope"]["release_id"], source["section_revision_id"]
             assert key not in quotes
             quotes[key] = item["quote"]
+            composites.add(source["composite_content_fingerprint"])
         cursor = page["next_cursor"]
         if not cursor:
             break
     assert quotes.keys() == found
+    assert len(composites) == 2
     assert "Earlier limit." in quotes[earlier["id"], first["target"]["section_revision_id"]]
-    assert "Updated limit." in quotes[later["id"], second["target"]["section_revision_id"]]
+    assert ("Earlier limit." if same_revision else "Updated limit.") in quotes[
+        later["id"], second["target"]["section_revision_id"]
+    ]
+
+
+@pytest.mark.parametrize("target_section", [True, False], ids=["section", "document"])
+def test_incoming_search_uses_the_effective_embed_target_in_each_scope(materials, target_section):
+    from vks_api.project_tools import ProjectTools
+
+    from tests.documents.test_reference_core import documents, install, write_doc
+
+    _, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    workspace = service, owner, pid, aid, manager
+    host_text = "# Host\n\n![[Original#Original]]"
+    install(workspace, {
+        "host.md": host_text,
+        "original.md": "# Original\n\noriginalmarker.",
+        "actual.md": "# Actual\n\nactualmarker.",
+        "native.md": "# Native\n\n![[Actual#Actual]]",
+    })
+    docs = documents(workspace)
+    earlier = manager.checkpoint(owner, pid, aid, "Before changing the embed target", str(uuid4()))
+
+    def read_embed(name, doc):
+        with ReadingService(service).db() as s:
+            [item] = document_embeds(service, s, owner, s.get(Analysis, aid), None, doc["revision_id"])["items"]
+            assert item["target"]["document_revision_id"] == docs[name]["revision_id"]
+            return item
+
+    def replace_embed(previous, mode, target):
+        ProjectTools(service).save_document(owner, pid, write_doc(
+            workspace, documents(workspace)["Host"], host_text, embed_patches=[{
+                "op": "set", "mode": mode, "embed_id": previous["embed_id"],
+                "reference_id": previous["reference_id"], "target": target,
+            }],
+        ), str(uuid4()))
+
+    original = read_embed("Original", docs["Host"])
+    actual = read_embed("Actual", docs["Native"])["target"]
+    if not target_section:
+        actual = {**actual, "section_key": None, "section_revision_id": None}
+    replace_embed(original, "follow_scope", {key: actual[key] for key in ("document_key", "section_key")})
+    rebound = manager.checkpoint(owner, pid, aid, "After replacing the embed target", str(uuid4()))
+
+    def incoming(marker, scope):
+        hits = service.search(owner, pid, {
+            **scope, "query": marker, "retrieval_mode": "keyword", "reference_depth": 1,
+            "reference_direction": "incoming", "kinds": ["section"], "limit": 8,
+        })
+        related = {hit["entity"]["name"]: hit["traversal"]["steps"][0] for hit in hits
+                   if hit["match_kind"] == "reference"}
+        assert all(step["edge_kind"] == "embed" and step["direction"] == "incoming" for step in related.values())
+        return related
+
+    for scope in ({"analysis_set_id": aid}, {"release_id": rebound["id"]}):
+        assert not incoming("originalmarker", scope)
+        references = incoming("actualmarker", scope)
+        assert references.keys() == {"Native", "Host"}
+        assert references["Host"]["target_section_revision_id"] == actual["section_revision_id"]
+    assert incoming("originalmarker", {"release_id": earlier["id"]}).keys() == {"Host"}
+    assert incoming("actualmarker", {"release_id": earlier["id"]}).keys() == {"Native"}
+
+    replace_embed(original, "pinned", {
+        **{key: actual[key] for key in ("document_key", "section_key", "document_revision_id", "section_revision_id")},
+        "release_id": earlier["id"],
+    })
+    pinned = manager.checkpoint(owner, pid, aid, "Pinned embed target", str(uuid4()))
+    for scope in ({"analysis_set_id": aid}, {"release_id": pinned["id"]}):
+        assert incoming("actualmarker", scope).keys() == {"Native"}
 
 
 def test_search_resolves_pins_beyond_the_readers_card_budget(materials, tmp_path):
@@ -277,6 +356,14 @@ def test_search_resolves_pins_beyond_the_readers_card_budget(materials, tmp_path
     path.write_bytes(html_library(data))
     library = LibraryStore(tmp_path / "old-selected.json").select(path)
     assert all(row.get("match") != "reference" for row in search_file("pinneedle")[0])
+    rows, summary = search_file("followneedle")
+    assert all(row.get("match") != "reference" for row in rows)
+    assert "index_partial" in summary["stop_reasons"]
+    rows, summary = library.workbench.expand(
+        library.search("Another source", 8), 8, 4, 1, reference_direction="incoming",
+    )
+    assert all(row.get("match") != "reference" for row in rows)
+    assert "index_partial" in summary["stop_reasons"]
 
 
 def test_source_edit_changes_follow_fingerprint_and_preserves_pinned_content(materials):

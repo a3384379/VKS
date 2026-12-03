@@ -1,18 +1,92 @@
 """Authorized online adapter for exact, bounded reference traversal."""
 
+from collections import defaultdict, deque
+
+from sqlalchemy import JSON, and_, func, literal, or_, select
+
 from .connector_source import ROOT  # noqa: F401 - register connector source tree
-from .document_embeds import TraversalEmbeds
+from .document_embeds import EMBED_VERSION, TraversalEmbeds
 from .document_references import (
+    RELATED_SCAN_PAGE,
+    _draft_occurrence_pages,
     _draft_search_occurrences,
     _endpoint_visible,
     _index_data,
     _release_extension,
+    _round_robin_occurrences,
     _visible_endpoints,
     body_hash,
 )
+from .models import DocumentReferenceIndex, Entity, Revision, Selection
+from .reading import ReadingService
 
 # isort: split
 from vks_connect.reference_traversal import Edge, traverse
+
+
+def _draft_embed_selectors(s, analysis_id, readable_revisions, check):
+    by_target = defaultdict(set)
+    statement = (
+        select(Revision.id, Revision.metadata_json["document_embeds"]["items"])
+        .join(Selection, Selection.entity_revision_id == Revision.id)
+        .where(
+            Selection.analysis_set_id == analysis_id,
+            Revision.metadata_json["document_embeds"]["version"].as_integer() == EMBED_VERSION,
+        )
+    )
+    check()
+    for revision, declarations in s.execute(statement).yield_per(RELATED_SCAN_PAGE):
+        check()
+        if revision not in readable_revisions:
+            continue
+        for declaration in declarations or ():
+            target = declaration["target"]
+            if declaration["mode"] == "follow_scope" and target and "document_key" in target:
+                key = target["document_key"], target["section_key"]
+                by_target[key].add(declaration["reference_id"])
+                by_target[key[0], ""].add(declaration["reference_id"])
+    return by_target
+
+
+def _draft_embed_occurrences(s, analysis_id, did, sid, check, filters, selectors):
+    """Find explicit follow-scope overrides whose effective target differs from the reference index."""
+    if not selectors:
+        return
+    check()
+    keys = dict(s.execute(
+        select(Revision.id, Entity.stable_key)
+        .join(Entity, Entity.id == Revision.entity_id)
+        .where(Revision.id.in_([did, sid] if sid else [did]))
+    ).all())
+    if did not in keys or (sid and sid not in keys):
+        return
+    # Document node selectors include every target in that document. For a
+    # section node, include the exact chapter and the file-level declarations.
+    ids = selectors.get((keys[did], keys[sid] if sid else ""), set())
+    if sid:
+        ids = ids | selectors.get((keys[did], None), set())
+    if not ids:
+        return
+    expand = func.json_array_elements_text if s.bind.dialect.name == "postgresql" else func.json_each
+    candidates = expand(literal(sorted(ids), type_=JSON)).table_valued("value")
+    index = DocumentReferenceIndex
+    different_target = index.target_document_revision_id.is_distinct_from(did)
+    if sid:
+        indexed_section = index.target_section_revision_id
+        different_target = or_(different_target, and_(indexed_section.is_not(None), indexed_section != sid))
+    statement = (
+        select(index.reference_id, index.payload)
+        .where(
+            index.analysis_set_id == analysis_id,
+            index.reference_id.in_(select(candidates.c.value)),
+            index.excluded.is_(False),
+            different_target,
+            *filters,
+        )
+        .order_by(index.reference_id)
+        .limit(RELATED_SCAN_PAGE)
+    )
+    yield from _draft_occurrence_pages(s, statement, check)
 
 
 def related_paths(
@@ -26,44 +100,101 @@ def related_paths(
     seeds,
     existing,
     depth,
+    direction,
     slots,
     eligible,
     check,
+    selected_revisions,
+    readable_revisions,
     within_view=None,
 ):
     """Return paths using one index generation and one global budget."""
     if release:
-        extension, details, maps = _release_extension(service, s, release)
+        extension, _, maps = _release_extension(service, s, release)
         if extension is None:
             return "not_available", None, None
         state, generation = extension["index_state"], extension["generation"]
 
-        def occurrences(node):
+        embed_incoming = ReadingService(service).index(s, release).embed_incoming
+
+        def rows(node, travel):
             did, sid = node
-            kind, key = ("section", sid) if sid else ("document", did)
-            for row in maps[("source", kind)].get(key, ()):
-                yield row, details.get(row["id"], {})
+            keys = [("section", sid)] if sid else [("document", did)]
+            endpoint = "source" if travel == "outgoing" else "target"
+            if travel == "incoming" and sid:
+                keys.append(("document_level", did))
+            streams = deque(iter(maps[endpoint, kind].get(key, ())) for kind, key in keys)
+            if travel == "incoming":
+                streams.extend(iter(embed_incoming[key]) for key in keys if key in embed_incoming)
+            yield from _round_robin_occurrences(streams)
     else:
         state, generation, _, _ = _index_data(service, s, analysis, None, metadata_only=True)
         if not generation:
             return state, None, None
+        incoming_filters = ()
+        if direction != "outgoing" and (hidden := set(selected_revisions) - readable_revisions):
+            index = DocumentReferenceIndex
+            expand = func.json_array_elements_text if s.bind.dialect.name == "postgresql" else func.json_each
+            rows_to_filter = expand(literal(sorted(hidden), type_=JSON)).table_valued("value")
+            hidden_ids = select(rows_to_filter.c.value).cte("hidden_reference_endpoints")
+            hidden_selection = select(hidden_ids.c.value)
+            incoming_filters = (
+                index.source_document_revision_id.not_in(hidden_selection),
+                or_(index.source_section_revision_id.is_(None),
+                    index.source_section_revision_id.not_in(hidden_selection)),
+            )
+        selectors = (
+            _draft_embed_selectors(s, analysis.id, readable_revisions, check) if direction != "outgoing" else None
+        )
 
-        def occurrences(node):
+        def rows(node, travel):
             did, sid = node
-            yield from _draft_search_occurrences(s, analysis.id, did, sid, check)
+            indexed = (row for row, _ in _draft_search_occurrences(
+                s, analysis.id, did, sid, check, direction=travel,
+                filters=incoming_filters if travel == "incoming" else (),
+            ))
+            if travel == "outgoing":
+                yield from indexed
+            else:
+                streams = deque([indexed])
+                if sid:
+                    streams.append(row for row, _ in _draft_search_occurrences(
+                        s, analysis.id, did, None, check, direction=travel,
+                        document_level=True, filters=incoming_filters,
+                    ))
+                streams.append(row for row, _ in _draft_embed_occurrences(
+                    s, analysis.id, did, sid, check, incoming_filters, selectors,
+                ))
+                yield from _round_robin_occurrences(streams)
 
     embeds = TraversalEmbeds(service, s, actor, analysis, release)
 
+    def occurrences(node):
+        directions = ("outgoing", "incoming") if direction == "both" else (direction,)
+
+        def stream(travel):
+            seen = set()
+            for index, row in enumerate(rows(node, travel)):
+                if travel == "incoming":
+                    if index % RELATED_SCAN_PAGE == 0:
+                        check()
+                    if row["id"] in seen or not _endpoint_visible(row["source"], readable_revisions):
+                        continue
+                    seen.add(row["id"])
+                yield row, node, travel
+
+        yield from _round_robin_occurrences(deque(stream(travel) for travel in directions))
+
     def visible_edges(page):
         check()
-        valid = [row for row, _ in page if row["role"] == "content" and not row["excluded"]]
+        valid = [row for row, _, _ in page if row["role"] == "content" and not row["excluded"]]
         endpoints = _visible_endpoints(service, s, actor, pid, valid, load_body=False)
-        for row, _ in page:
+        for row, node, travel in page:
             source = row["source"]
             if row["role"] != "content" or row["excluded"] or not _endpoint_visible(source, endpoints):
                 yield None
                 continue
-            embed = embeds.edge(row)
+            embed = embeds.edge(row, endpoints[source["document_revision_id"]])
             origin = None
             if embed is not None:
                 if embed.status != "resolved":
@@ -71,37 +202,49 @@ def related_paths(
                     continue
                 document, section = embed.document.revision, embed.section
                 target = {"document_revision_id": document.id, "section_revision_id": section.id if section else None}
-                revision = section or document
                 if embed.selection is not embeds.catalogue.root or embed.declaration["mode"] == "pinned":
                     origin = embed.selection.scope
                 basis = row.get("basis_target_content_sha256")
-                state = ("unchanged" if basis == body_hash(revision) else "changed") if basis else "unknown"
+                revision = section or document
+                content_state = ("unchanged" if basis == body_hash(revision) else "changed") if basis else "unknown"
             else:
                 target = row["target"]
                 if row["resolution_status"] != "resolved" or not _endpoint_visible(target, endpoints):
                     yield None
                     continue
                 revision = endpoints[target["section_revision_id"] or target["document_revision_id"]]
-                state = row["content_status"]
+                content_state = row["content_status"]
             did, sid = target["document_revision_id"], target["section_revision_id"]
+            reached = target
+            if travel == "incoming":
+                # A pin is scoped to its saved release, even when its revision
+                # IDs also occur in the release or draft being searched.
+                if origin is not None or did != node[0] or (node[1] is not None and sid not in (None, node[1])):
+                    yield None
+                    continue
+                reached = source
+                revision = endpoints[source["section_revision_id"] or source["document_revision_id"]]
+            reached_node = reached["document_revision_id"], reached["section_revision_id"]
             if (
-                not eligible(target, revision, pinned=origin is not None)
-                or (within_view is not None and (origin is not None or (sid or did) not in within_view))
+                not eligible(reached, revision, pinned=origin is not None)
+                or (within_view is not None and (origin is not None or revision.id not in within_view))
             ):
                 yield None
                 continue
             step = {
                 "edge_kind": "embed" if embed is not None else "explicit_reference",
+                "direction": travel,
                 "reference_id": row["id"],
                 "source_document_revision_id": source["document_revision_id"],
                 "source_section_revision_id": source["section_revision_id"],
                 "target_document_revision_id": did,
                 "target_section_revision_id": sid,
-                "content_status": state,
+                "content_status": content_state,
             }
             if origin is not None:
                 step["source_scope"] = origin
-            yield Edge((did, sid), step, leaf=origin is not None)
+                reached_node = ("@" + origin["scope_fingerprint"] + ":" + did, sid)
+            yield Edge(reached_node, step, leaf=origin is not None, source_range=row["source_range"])
 
     result = traverse(seeds, existing, depth, slots, occurrences, visible_edges, checkpoint=check)
     return state, generation, result

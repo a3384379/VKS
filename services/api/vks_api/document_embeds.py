@@ -286,17 +286,14 @@ class TraversalEmbeds:
     def catalogue(self):
         return _Catalogue(self.service, self.s, self.actor, self.analysis, self.release)
 
-    def edge(self, row):
+    def edge(self, row, source):
         did, rid = row["source"]["document_revision_id"], row["id"]
         if self.frozen is not None:
             if record := self.frozen.get(did, {}).get(rid):
                 return _frozen_edge(self.catalogue, self.catalogue.root, record)
             return None
         if did not in self.drafts:
-            revision = self.s.scalar(select(Revision).where(
-                Revision.id == did, Revision.metadata_json["document_embeds"]["version"].as_integer() == EMBED_VERSION,
-            ))
-            saved, suppressed = _sidecar(revision) if revision else ((), ())
+            saved, suppressed = _sidecar(source)
             self.drafts[did] = {item["reference_id"]: item for item in saved}, set(suppressed)
         saved, suppressed = self.drafts[did]
         declaration = saved.get(rid)

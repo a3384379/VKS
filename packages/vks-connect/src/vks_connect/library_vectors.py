@@ -5,9 +5,11 @@ import sys
 from array import array
 from base64 import b64decode
 from dataclasses import dataclass
+from functools import cached_property
 
 MAX_DIMENSIONS = 8192
 MAX_CHUNKS = 60000
+MAX_MATRIX_BYTES = 64 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -70,3 +72,55 @@ class LibraryVectors:
             if score > ranked.get(section_id, 0):
                 ranked[section_id] = score
         return sorted(ranked, key=lambda sid: (-ranked[sid], sid))[:limit]
+
+    @cached_property
+    def _matrix(self):
+        if not self.chunks or len(self.chunks) * self.dimensions * 4 > MAX_MATRIX_BYTES:
+            return None
+        try:
+            import numpy as np
+
+            ids = sorted({sid for sid, _, _ in self.chunks})
+            indices = {sid: i for i, sid in enumerate(ids)}
+            owners = np.array([indices[sid] for sid, _, _ in self.chunks], dtype=np.int32)
+            values = np.array([vector for _, vector, _ in self.chunks], dtype=np.float32)
+            inverse_norms = np.asarray([inv for _, _, inv in self.chunks], dtype=np.float64)
+            np.multiply(values, inverse_norms[:, None], out=values)
+            groups = {sid: [] for sid in ids}
+            for sid, vector, inv in self.chunks:
+                groups[sid].append((vector, inv))
+            return np, ids, owners, values, groups
+        except (ImportError, MemoryError, ValueError):
+            return None
+
+    def rank_many(self, vectors, limit, *, eligible=None):
+        if not vectors or self._matrix is None:
+            return [self.rank(vector, limit, eligible=eligible) for vector in vectors]
+        np, ids, owners, matrix, groups = self._matrix
+        allowed = np.array([eligible is None or sid in eligible for sid in ids])
+        cutoff = min(int(allowed.sum()), max(80, 2 * limit))
+        if not cutoff:
+            return [[] for _ in vectors]
+        norms = [math.sqrt(math.sumprod(vector, vector)) for vector in vectors]
+        valid = [norm > 0 and math.isfinite(norm) for norm in norms]
+        unit_vectors = np.zeros((len(vectors), self.dimensions), dtype=np.float32)
+        for i, (vector, norm) in enumerate(zip(vectors, norms, strict=True)):
+            if valid[i]:
+                np.divide(np.asarray(vector, dtype=np.float64), norm, out=unit_vectors[i])
+        shortlist_scores = matrix @ unit_vectors.T
+        results = []
+        # Include near-ties in the shortlist and rerank them with the original scalar score.
+        tolerance = 2 * self.dimensions * np.finfo(np.float32).eps
+        for i, (vector, norm, column) in enumerate(zip(vectors, norms, shortlist_scores.T, strict=True)):
+            if not valid[i]:
+                results.append([])
+                continue
+            scores = np.full(len(ids), -np.inf, dtype=np.float32)
+            np.maximum.at(scores, owners, column)
+            scores[~allowed] = -np.inf
+            floor = np.partition(scores, -cutoff)[-cutoff] - tolerance
+            candidates = (ids[i] for i in np.flatnonzero(allowed & (scores >= floor)))
+            ranked = {sid: max(math.sumprod(vector, v) * inv / norm for v, inv in groups[sid]) for sid in candidates}
+            results.append(sorted((sid for sid, score in ranked.items() if score > 0),
+                                  key=lambda sid: (-ranked[sid], sid))[:limit])
+        return results

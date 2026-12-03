@@ -107,7 +107,8 @@ def mcp_document():
 
     search = SearchInput.model_json_schema()
     search_properties = {key: search["properties"][key] for key in
-                         ("reference_depth", "view_id", "view_row_version", "property_filter", "dependency_scope")}
+                         ("reference_depth", "reference_direction", "view_id", "view_row_version", "property_filter",
+                          "dependency_scope")}
 
     def tool(name, description, model, result, *, write=False, exact_scope=False):
         inputs = model.model_json_schema()
@@ -138,7 +139,7 @@ def mcp_document():
             tool("save_knowledge_schema", "按准确 schema 版本保存属性定义。", PropertySchemaWrite, PropertySchema, write=True),
             tool("list_knowledge_views", "读取当前身份可见的视图及准确版本。", ViewsRead, SavedViewPage, exact_scope=True),
             operation_tool("save_knowledge_view", "保存、更新或归档一个知识视图。", [ViewWrite, SaveViewArchive], SavedView, write=True),
-            operation_tool("collect_knowledge_evidence", "确定性收集准确原文与引用路径，或分页续读证据包。",
+            operation_tool("collect_knowledge_evidence", "按指定方向收集准确原文与引用路径，或分页续读证据包。",
                            [PackCollect, PackRead], EvidencePage),
             operation_tool("prepare_knowledge_changes", "按准确范围准备提供的正文、模型任务或大批次变更。",
                            [ChangeSetPrepare, ChangeSetAI, ChangeSetBatch], ChangeSetPlan | ChangeSetAccepted, write=True),

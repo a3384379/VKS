@@ -82,7 +82,8 @@ class ReferenceIndex:
             "manifest_sha256": library.manifest,
         }
         self.state, self.generation, self.reason, self.error = "not_available", None, NO_INDEX_NOTICE, None
-        self.rows, self.outgoing, self.incoming = [], defaultdict(list), defaultdict(list)
+        self.rows, self.by_id = [], {}
+        self.outgoing, self.incoming = defaultdict(list), defaultdict(list)
         extension = payload.get("document_references")
         if "document_references" not in payload:
             return
@@ -165,6 +166,7 @@ class ReferenceIndex:
                 raise ValueError("source link")
 
         self.rows = sorted(rows, key=lambda row: row["id"])
+        self.by_id = {row["id"]: row for row in self.rows}
         self.outgoing = {key: sorted(value, key=lambda row: row["id"]) for key, value in outgoing.items()}
         self.incoming = {key: sorted(value, key=lambda row: row["id"]) for key, value in incoming.items()}
         self.state = state
@@ -298,8 +300,39 @@ class ReferenceIndex:
             "file_url": self.library.url(sid, document_revision_id=None if sid else did) if document else None,
         }
 
+    def _effective(self, row):
+        override = self.library.workbench.embed_overrides.get(row["id"])
+        if override is None:
+            return row
+        updated, embed = override
+        if updated is not None:
+            sid = updated["target"]["section_revision_id"]
+            target = {key: updated["target"].get(key) for key in row["target"]}
+            return {**updated, "target": target, "target_kind": "section" if sid else "document"}
+        target = {**dict.fromkeys(row["target"]), **((embed or {}).get("target") or {})}
+        return {
+            **row,
+            "target": target,
+            "resolution_status": embed["resolution_status"] if embed else "unavailable",
+            "content_status": embed["content_status"] if embed else "unknown",
+            "embed_projection": embed,
+        }
+
     def _item(self, row, direction):
         source, target = self._describe(row["source"]), self._describe(row["target"])
+        if row["resolution_status"] == "resolved" and target["content_sha256"] is None:
+            sid, did = target["section_revision_id"], target["document_revision_id"]
+            content = self.library.sections[sid].content if sid else self.library.documents[did].markdown
+            if content is not None:
+                target["content_sha256"] = _digest(content)
+        embed = row.get("embed_projection")
+        if embed and target.get("scope_relation") == "pinned_dependency":
+            file_url = self.library.url(document_revision_id=source["document_revision_id"], reference_id=row["id"])
+            target.update(document_title=embed.get("target_document_title"), section_title=embed.get("target_section_title"),
+                          file_url=file_url if embed.get("markdown") else None)
+        kind = row["target_kind"]
+        if embed and row["resolution_status"] == "resolved":
+            kind = "section" if target["section_revision_id"] else "document"
         position = row["source_range"]
         excerpt = None
         if position is not None:
@@ -312,7 +345,7 @@ class ReferenceIndex:
             "kind": row["kind"],
             "origin": row["origin"],
             "role": row["role"],
-            "target_kind": row["target_kind"],
+            "target_kind": kind,
             "source": source,
             "target": target,
             **{f"{side}_{key}": endpoint[key] for side, endpoint in (("source", source), ("target", target))
@@ -365,6 +398,13 @@ class ReferenceIndex:
             not content_status or row["content_status"] in content_status
         )
 
+    def _incoming_rows(self, node):
+        for _, row, embed in self.library.workbench._adjacent(node, "incoming"):
+            if embed:
+                row = self.by_id.get(embed["reference_id"])
+            if row is not None:
+                yield row
+
     def read(self, *, document_revision_id=None, section_id=None, direction="both", resolution_status=(),
              content_status=(), include_excluded=False, limit=20, cursor=None):
         if (document_revision_id is None) == (section_id is None):
@@ -376,10 +416,16 @@ class ReferenceIndex:
         result = self._base()
         key = ("section", section_id) if section_id else ("document", document_revision_id)
         by_id = {}
-        for side, index in (("outgoing", self.outgoing), ("incoming", self.incoming)):
+        for side in ("outgoing", "incoming"):
             if direction not in ("both", side):
                 continue
-            for row in index.get(key, ()):
+            if side == "incoming":
+                did = self.library.sections[section_id].document_id if section_id else document_revision_id
+                rows = self._incoming_rows((did, section_id))
+            else:
+                rows = self.outgoing.get(key, ())
+            for row in rows:
+                row = self._effective(row)
                 if (include_excluded or not row["excluded"]) and self._matches_states(row, resolution_status, content_status):
                     rid = row["id"]
                     by_id[rid] = (row, "both" if rid in by_id else side)
@@ -395,7 +441,8 @@ class ReferenceIndex:
             raise LibraryError("成品库未包含指定的文档。", "VKS_TARGET_UNAVAILABLE")
         result = self._base()
         documents = set(document_revision_ids)
-        relevant = [row for row in self.rows if not documents or row["source"]["document_revision_id"] in documents]
+        relevant = [self._effective(row) for row in self.rows
+                    if not documents or row["source"]["document_revision_id"] in documents]
         active = [row for row in relevant if not row["excluded"]]
         result["summary"] = {
             "checked_reference_count": len(relevant),

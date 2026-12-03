@@ -11,7 +11,7 @@ from fastapi import Depends, Query, Request
 from pydantic import BaseModel, Field
 
 from .connector_source import ROOT as _CONNECTOR_ROOT  # noqa: F401 - add connector sources
-from .document_reference_contracts import Digest, ReferenceBaseline
+from .document_reference_contracts import ContentStatus, Digest, Direction, ReferenceBaseline, ReferenceId
 from .documents import DocumentService
 from .knowledge_workbench_contracts import EvidenceRef, Scope
 from .knowledge_workbench_scope import resolve_scope
@@ -33,11 +33,30 @@ class EvidenceCollect(ReferenceBaseline):
     view_id: UUID | None = None
     view_row_version: int | None = Field(default=None, ge=1, strict=True)
     reference_depth: int = Field(default=2, ge=0, le=3, strict=True)
+    reference_direction: Direction = "outgoing"
     dependency_scope: Literal["within_view", "within_release"] = "within_release"
     max_items: int = Field(default=40, ge=1, le=40, strict=True)
     max_total_chars: int = Field(default=24000, ge=1, le=24000, strict=True)
     page_size: int = Field(default=8, ge=1, le=40, strict=True)
     max_page_chars: int = Field(default=6000, ge=1, le=6000, strict=True)
+
+
+class ReferenceTraversalStep(BaseModel):
+    edge_kind: Literal["explicit_reference", "embed"]
+    direction: Literal["outgoing", "incoming"] | None = None
+    reference_id: ReferenceId
+    source_document_revision_id: UUID
+    source_section_revision_id: UUID | None
+    target_document_revision_id: UUID
+    target_section_revision_id: UUID | None
+    content_status: ContentStatus
+    source_scope: Scope | None = None
+
+
+class ReferenceTraversalPath(BaseModel):
+    root_section_revision_id: UUID | None
+    depth: int = Field(ge=1, le=3)
+    steps: list[ReferenceTraversalStep] = Field(min_length=1, max_length=3)
 
 
 class EvidenceItem(BaseModel):
@@ -47,8 +66,8 @@ class EvidenceItem(BaseModel):
     quote_range: dict
     retrieval_origin: Literal["direct", "reference"]
     reference_ids: list[str]
-    traversal: dict | None = None
-    traversal_paths: list[dict] | None = None
+    traversal: ReferenceTraversalPath | None = None
+    traversal_paths: list[ReferenceTraversalPath] | None = None
     outside_view: bool | None = None
 
 
@@ -300,15 +319,16 @@ def _page(service, pack, cursor=None):
     return data
 
 
-def _collect_items(service, s, actor, pid, hits, scope, question, max_items, max_chars, max_page_chars):
+def _collect_items(service, s, actor, pid, hits, scope, question, max_items, max_chars, max_page_chars, evidence_spans):
     from .interactive_ai import tokens
-    from .knowledge_search import MAX_EXCERPT, _excerpt
+    from .knowledge_search import MAX_EXCERPT, _excerpt, _reference_quote
 
     scopes = {}
     root = _selected_scope(service, s, actor, pid, scope, scopes)
     _check_generation(service, s, root[0], root[1], scope)
     terms = tokens(question)
     items, used, reasons, checked = [], 0, [], set()
+    omitted_incoming = False
     candidates = []
     for hit in hits:
         row = hit["entity"]
@@ -333,32 +353,50 @@ def _collect_items(service, s, actor, pid, hits, scope, question, max_items, max
             continue
         original = section or document
         excerpt = hit.get("excerpt", "")
-        if not excerpt.strip():
-            # The ranked hit can survive search's 6,000-character response cap
-            # with no excerpt. Its authorized original still fits the pack's own budget.
-            if hit["match_kind"] == "reference":
-                excerpt = original.content[:MAX_EXCERPT]
-            else:
-                excerpt, _ = _excerpt(original.content, question, terms, None, MAX_EXCERPT)
-            if not excerpt.strip():
+        allowance = min(max_page_chars, max_chars - used)
+        steps = (hit.get("traversal") or {}).get("steps", ())
+        occurrence = evidence_spans.get(steps[-1]["reference_id"]) if steps and steps[-1].get("direction") == "incoming" else None
+        if occurrence:
+            begin, end = occurrence
+            if end - begin > allowance:
+                omitted_incoming = True
+                reasons.append("response_budget")
+                if not allowance:
+                    break
                 continue
-        start = original.content.find(excerpt)
-        if start < 0:
-            continue
+            quote, start = _reference_quote(
+                original.content, begin, end, min(allowance, max(len(excerpt), end - begin)),
+            )
+            if len(quote) < len(excerpt):
+                reasons.append("response_budget")
+        else:
+            if not excerpt.strip():
+                # A ranked hit with no search preview can still use the evidence pack's own budget.
+                if hit["match_kind"] == "reference":
+                    excerpt = original.content[:MAX_EXCERPT]
+                else:
+                    excerpt, _ = _excerpt(original.content, question, terms, None, MAX_EXCERPT)
+                if not excerpt.strip():
+                    continue
+            start = hit.get("excerpt_start")
+            if start is None:
+                start = original.content.find(excerpt)
+            elif original.content[start : start + len(excerpt)] != excerpt:
+                continue
+            if start < 0:
+                continue
+            quote = excerpt[:allowance]
+            if len(quote) < len(excerpt):
+                reasons.append("response_budget")
+                if not allowance:
+                    break
+                if not quote.strip():
+                    stripped = excerpt.lstrip()
+                    start += len(excerpt) - len(stripped)
+                    quote = stripped[:allowance]
         if len(items) == max_items:
             reasons.append("result_limit")
             break
-        allowance = min(max_page_chars, max_chars - used)
-        quote = excerpt[:allowance]
-        if len(quote) < len(excerpt):
-            if "response_budget" not in reasons:
-                reasons.append("response_budget")
-            if not allowance:
-                break
-            if not quote.strip():
-                stripped = excerpt.lstrip()
-                start += len(excerpt) - len(stripped)
-                quote = stripped[:allowance]
         span = {"start": start, "end": start + len(quote)}
         source = EvidenceRef(
             document_id=entity.id,
@@ -390,17 +428,17 @@ def _collect_items(service, s, actor, pid, hits, scope, question, max_items, max
         }
         items.append(item)
         used += len(quote)
-    return items, reasons
+    return items, reasons, omitted_incoming
 
 
 def collect_evidence(service, actor, pid, request, *, control=None):
     question = request["question"].strip()
     if not question:
         raise DomainError("VKS_INVALID_INPUT", "请输入需要检索的问题")
-    from .knowledge_search import SearchControl
+    from .knowledge_search import MAX_EXCERPT, SearchControl
 
     control = control or SearchControl()
-    output, meta = {}, {}
+    output, meta = {}, {"_evidence_spans": {}}
     output.update(
         {
             key: request[key]
@@ -410,12 +448,15 @@ def collect_evidence(service, actor, pid, request, *, control=None):
                 "view_id",
                 "view_row_version",
                 "reference_depth",
+                "reference_direction",
                 "dependency_scope",
             )
             if key in request
         }
     )
     output.update(query=question, retrieval_mode="keyword", kinds=["section", "document"], limit=20)
+    if request.get("reference_direction") in ("incoming", "both"):
+        output["max_excerpt_chars"] = min(request["max_page_chars"], MAX_EXCERPT)
     hits = service.search(actor, pid, output, metadata=meta, control=control)
     scope = meta["scope"]
     guard = None
@@ -430,7 +471,7 @@ def collect_evidence(service, actor, pid, request, *, control=None):
         }
     with service.db() as s:
         _check_view(service, s, actor, pid, guard)
-        items, limits = _collect_items(
+        items, limits, omitted_incoming = _collect_items(
             service,
             s,
             actor,
@@ -441,6 +482,7 @@ def collect_evidence(service, actor, pid, request, *, control=None):
             request["max_items"],
             request["max_total_chars"],
             request["max_page_chars"],
+            meta["_evidence_spans"],
         )
         reasons = list(dict.fromkeys([*meta["retrieval"].get("stop_reasons", []), *limits]))
         gaps = []
@@ -451,6 +493,10 @@ def collect_evidence(service, actor, pid, request, *, control=None):
         if "index_unavailable" in reasons:
             gaps.append(
                 {"kind": "reference_index_unavailable", "message": "引用索引暂不可用，当前结果只包含可读取的原文。"}
+            )
+        if omitted_incoming:
+            gaps.append(
+                {"kind": "reference_quote_budget", "message": "证据字符预算不足，已省略无法完整引用的引用方原文。"}
             )
         pack = {
             "schema_version": EVIDENCE_VERSION,

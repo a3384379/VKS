@@ -1,9 +1,11 @@
 from typing import Literal
 from uuid import UUID
+
 from pydantic import BaseModel, ConfigDict, Field
 
-from .document_reference_contracts import ReferenceEdit
+from .document_reference_contracts import Direction, ReferenceEdit
 from .knowledge_views import FilterExpression
+
 
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -68,6 +70,7 @@ class SearchInput(Input):
     include_references: bool = False
     max_related: int = Field(default=6, ge=0, le=6, strict=True)
     reference_depth: int | None = Field(default=None, ge=0, le=3, strict=True)
+    reference_direction: Direction = "outgoing"
     view_id: str | None = Field(default=None, min_length=1, max_length=36)
     view_row_version: int | None = Field(default=None, ge=1, strict=True)
     dependency_scope: Literal["within_view", "within_release"] = "within_release"
