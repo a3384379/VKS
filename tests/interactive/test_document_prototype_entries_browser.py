@@ -89,8 +89,34 @@ def test_chapter_entries_fold_other_pages_and_restore_reading(materials, tmp_pat
             login(page, url, pid, aid, f"&doc={revision}&reader={reader_mode}")
             article = page.locator(".document-reader")
             selected = article.locator("#section-" + chapter["revision_id"])
+            toggle = selected.get_by_role("button", name="章节操作 · 收费标准设置", exact=True)
             launch = selected.get_by_role("button", name="查看原型入口", exact=True)
+            expect(toggle).to_have_attribute("aria-expanded", "false")
+            expect(toggle).to_have_css("opacity", "0")
+            expect(launch).to_have_count(0)
+            expect(selected.get_by_role("button", name="查看引用", exact=True)).to_have_count(0)
+            toggle.scroll_into_view_if_needed()
+            section_height = selected.evaluate("node => node.offsetHeight")
+            toggle.press("Enter")
             expect(launch).to_be_visible()
+            expect(toggle).to_have_css("opacity", "1")
+            assert selected.evaluate("node => node.offsetHeight") == section_height
+            toggle.press("Tab")
+            reference = selected.get_by_role("button", name="查看引用", exact=True)
+            expect(reference).to_be_focused()
+            reference.press("Escape")
+            expect(toggle).to_be_focused()
+            expect(launch).to_have_count(0)
+            page.set_viewport_size({"width": 390, "height": 844})
+            toggle.click()
+            actions = selected.get_by_role("group", name="章节操作 · 收费标准设置")
+            expect(actions).to_be_visible()
+            assert actions.evaluate("el => el.getBoundingClientRect().left >= 0 && el.getBoundingClientRect().right <= innerWidth")
+            assert toggle.bounding_box()["width"] >= 44
+            selected.get_by_role("heading", name="收费标准设置", exact=True).click()
+            expect(actions).to_have_count(0)
+            expect(toggle).to_have_css("opacity", "1")
+            page.set_viewport_size({"width": 1440, "height": 950})
             expect(selected.locator(".chapter-heading")).to_contain_text("收费标准设置")
             expect(page.locator(".related-sidebar")).to_have_count(0)
             expect(
@@ -98,11 +124,12 @@ def test_chapter_entries_fold_other_pages_and_restore_reading(materials, tmp_pat
                     "button", name="查看原型入口", exact=True
                 )
             ).to_have_count(0)
-            launch.scroll_into_view_if_needed()
+            toggle.scroll_into_view_if_needed()
             scroll = "e => (e.closest('.hb-main') || e).scrollTop"
             position = article.evaluate(scroll)
             assert position > 300
             source_hash = parse_qs(urlsplit(page.url).fragment)
+            toggle.click()
             launch.click()
             dialog = page.get_by_role("dialog", name="原型入口", exact=True)
             expect(dialog.get_by_role("heading", name="收费配置 / 收费标准设置", exact=True)).to_be_visible()
@@ -125,7 +152,8 @@ def test_chapter_entries_fold_other_pages_and_restore_reading(materials, tmp_pat
             expect(page.locator(".toast")).to_have_count(0)
 
             def check_return():
-                expect(launch).to_be_in_viewport()
+                expect(toggle).to_be_in_viewport()
+                expect(launch).to_have_count(0)
                 page.wait_for_function(
                     "(top) => { const r=document.querySelector('.document-reader'); return r && Math.abs((r.closest('.hb-main') || r).scrollTop - top) <= 2; }",
                     arg=position,
@@ -134,6 +162,7 @@ def test_chapter_entries_fold_other_pages_and_restore_reading(materials, tmp_pat
 
             page.locator(".contextbar").get_by_role("button", name="返回文档", exact=True).click()
             check_return()
+            toggle.click()
             launch.click()
             dialog.get_by_text("关联控件（2）", exact=True).click()
             dialog.get_by_role("listitem").filter(has_text="编辑时选择公式").get_by_role(

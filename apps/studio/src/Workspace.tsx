@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { DetachedPortal, useDetachedAssistant } from "./DetachedAssistant";
+import { ChapterActions } from "./ChapterActions";
 import {
   BookOpen,
   ChevronRight,
@@ -2686,7 +2687,7 @@ export default function Workspace({
       const hasEntries =
         chapterEntries && chapterEntries.has(section.revision_id);
       return (
-        <div className="chapter-actions">
+        <ChapterActions key={section.revision_id} name={section.name}>
           <button type="button" onClick={() => {
             if (route.section !== section.revision_id) navigate({ section: section.revision_id });
             setReferencePanel(workspaceReferenceKey);
@@ -2705,7 +2706,6 @@ export default function Workspace({
           {catalog?.editable && (
             <button
               type="button"
-              className="chapter-association-edit"
               disabled={!!associationBlocked}
               title={associationBlocked || undefined}
               onClick={() => {
@@ -2724,7 +2724,7 @@ export default function Workspace({
               <Link2 size={13} /> 将本章关联到原型
             </button>
           )}
-        </div>
+        </ChapterActions>
       );
     },
     [chapterEntries, catalog?.editable, editing, navigate, viewDoc, associationBlocked, workspaceReferenceKey, route.section, copyChapterReference, copyableChapters],

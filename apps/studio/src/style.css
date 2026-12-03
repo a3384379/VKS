@@ -784,36 +784,89 @@
   padding-left: 18px;
 }
 .chapter-actions {
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-inline-start: auto;
+}
+.chapter-actions-toggle {
+  display: grid;
+  place-content: center;
+  color: #526c61;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 0;
+  min-inline-size: 27px;
+  min-block-size: 27px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .chapter-actions-toggle {
+    opacity: 0;
+  }
+  .chapter-heading:hover .chapter-actions-toggle,
+  .chapter-actions:hover .chapter-actions-toggle,
+  .chapter-actions-toggle:is(:focus, [aria-expanded="true"]) {
+    opacity: 1;
+  }
+}
+.chapter-actions-toggle:hover,
+.chapter-actions-toggle[aria-expanded="true"] {
+  background: #eff5f1;
+  color: #17634d;
+}
+.chapter-actions :is(button, summary):focus-visible {
+  outline: 2px solid #176b57;
+  outline-offset: 2px;
+}
+.chapter-actions-panel {
+  position: absolute;
+  z-index: 4;
+  inset-block-start: calc(100% + 3px);
+  inset-inline-end: 0;
+  display: grid;
+  gap: 2px;
+  inline-size: max-content;
+  max-inline-size: min(16rem, calc(100vw - 2rem));
+  padding: 4px;
+  border: 1px solid #dce7df;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 5px 18px #1b39241c;
+}
+.chapter-actions-panel button {
+  display: flex;
   align-items: center;
-  gap: 4px 8px;
+  gap: 8px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #254e40;
+  font-size: 13px;
+  text-align: start;
 }
-.chapter-actions button {
-  font-size: 11px;
-  padding: 5px 8px;
-  color: #286451;
+.chapter-actions-panel button:enabled:hover {
+  background: #edf5ef;
 }
-.chapter-actions .chapter-association-edit {
-  border-color: transparent;
-  color: #607d6c;
-  opacity: 0;
-  transition: opacity 0.15s;
-}
-.chapter-actions button:hover {
-  border-color: #d3e3d8;
-}
-.chapter:hover .chapter-association-edit,
-.chapter:focus-within .chapter-association-edit,
-.document-title:hover .chapter-association-edit,
-.document-title:focus-within .chapter-association-edit {
-  opacity: 1;
+.chapter-actions-panel button:disabled {
+  opacity: .5;
 }
 .chapter-heading {
   display: flex;
   align-items: baseline;
-  flex-wrap: wrap;
-  gap: 0 12px;
+  gap: 0 8px;
+}
+.chapter-heading > :is(h1, h2, h3, h4, h5, h6) {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse), (max-width: 700px) {
+  .chapter-actions-toggle {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+    opacity: 1;
+  }
 }
 .markdown {
   line-height: 1.85;
@@ -3311,11 +3364,6 @@
   font-size: inherit;
   line-height: inherit;
   color: inherit;
-}
-@media (hover: none) {
-  .chapter-actions .chapter-association-edit {
-    opacity: 1;
-  }
 }
 @media (max-width: 750px) {
   .document-reader {

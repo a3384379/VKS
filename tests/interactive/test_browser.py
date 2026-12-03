@@ -140,14 +140,24 @@ def test_original_interaction_links_refresh_and_runtime_isolation(interactive, w
                         page.get_by_role("dialog", name="引用原文预览", exact=True).get_by_role("button", name="打开文档原文", exact=True).click()
                         expect(page.locator(".chapter-selected")).to_be_in_viewport()
                         expect(page.locator(".document-reader .reverse-link")).to_have_count(0)
-                        entry = page.locator(".document-reader").get_by_role("button", name="查看原型入口", exact=True).first
-                        entry.click()
+                        def open_chapter_prototype():
+                            article = page.locator(".document-reader")
+                            section = article.locator(".chapter-selected")
+                            actions = section.get_by_role("button", name="章节操作", exact=False)
+                            if not actions.count():
+                                # The opening chapter's actions sit next to the document title.
+                                section = article.locator(".document-title")
+                                actions = section.get_by_role("button", name="章节操作", exact=False)
+                            actions.click()
+                            section.get_by_role("button", name="查看原型入口", exact=True).click()
+
+                        open_chapter_prototype()
                         entries = page.get_by_role("dialog", name="原型入口", exact=True)
                         entries.get_by_role("button", name="打开原型", exact=True).click()
                         expect(page.get_by_text("已打开原型页面", exact=True)).to_be_visible()
                         page.locator(".contextbar").get_by_role("button", name="返回文档", exact=True).click()
                         expect(page.locator(".contextbar").get_by_role("button", name="返回上一步", exact=True)).to_be_visible()
-                        entry.click()
+                        open_chapter_prototype()
                         entries.get_by_text("关联控件（1）", exact=True).click()
                         entries.get_by_role("listitem").filter(has_text="Add").get_by_role("button", name="打开原型").click()
                         expect(add).to_be_visible()
@@ -242,7 +252,12 @@ def test_original_interaction_links_refresh_and_runtime_isolation(interactive, w
                         page.locator(".knowledge-window .citation").first.click()
                         page.get_by_role("dialog", name="引用原文预览", exact=True).get_by_role("button", name="打开文档原文", exact=True).click()
                         expect(page.locator(".chapter-selected")).to_be_in_viewport()
-                        page.locator(".document-reader").get_by_role("button", name="查看原型入口", exact=True).first.click()
+                        article = page.locator(".document-reader")
+                        section = article.locator(".chapter-selected")
+                        if not section.get_by_role("button", name="章节操作", exact=False).count():
+                            section = article.locator(".document-title")
+                        section.get_by_role("button", name="章节操作", exact=False).click()
+                        section.get_by_role("button", name="查看原型入口", exact=True).click()
                         entries = page.get_by_role("dialog", name="原型入口", exact=True)
                         entries.get_by_role("article").filter(has_text="收费项管理").first.get_by_role("button", name="打开原型").first.click()
                         expect(page.get_by_text("已定位到 收费项管理", exact=True)).to_be_visible()
