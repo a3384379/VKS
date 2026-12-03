@@ -16,6 +16,22 @@
   background: #e9f4ee;
   border-color: #a8cbbb;
 }
+.reference-scope-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.reference-scope-row > .reference-scope {
+  flex: 1 1 8rem;
+  overflow-wrap: anywhere;
+}
+.reference-scope-row > .reference-graph-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
 .reference-management-nav {
   width: min(calc(100% - 32px), 1480px);
   margin: 16px auto 0;

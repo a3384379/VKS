@@ -169,6 +169,8 @@ def test_selection_offers_explanation_without_opening_or_focusing_assistant(
             select_text(second)
             expect(action).to_have_count(0)
             expect(page.locator(".document-ai-window:visible")).to_have_count(0)
+            if host == "studio" and source_kind == "native":
+                page.locator(".document-advanced-tools summary").click()
             page.get_by_role(
                 "button",
                 name="关联知识" if host == "studio" and source_kind == "native" else "打开知识助手",

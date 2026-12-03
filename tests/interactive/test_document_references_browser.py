@@ -173,6 +173,7 @@ def test_studio_reference_preview_incoming_repair_and_frozen_navigation(material
             page.go_back()
             expect(reader).to_contain_text("操作说明")
             open_editor = page.get_by_role("button", name="编辑草稿文档", exact=True)
+            page.locator(".document-advanced-tools summary").click()
             open_editor.click()
             editor = page.get_by_role("dialog", name="编辑草稿文档")
             markdown = editor.get_by_role("textbox", name="Markdown 正文")
@@ -191,6 +192,7 @@ def test_studio_reference_preview_incoming_repair_and_frozen_navigation(material
             expect(preview).to_contain_text("这里是准确章节原文。")
             page.keyboard.press("Escape")
 
+            page.locator(".document-advanced-tools summary").click()
             open_editor.click()
             pending = markdown.input_value() + "\n\n本窗口保留输入。"
             markdown.fill(pending)
@@ -218,6 +220,7 @@ def test_studio_reference_preview_incoming_repair_and_frozen_navigation(material
             expect(reader).to_contain_text("其他会话补充的来源说明。")
 
             page.goto(url + f"/#project={pid}&analysis={aid}&view=documents&doc={b['revision_id']}&reader=standard")
+            page.locator(".document-advanced-tools summary").click()
             open_editor.click()
             edited_target = markdown.input_value().replace(
                 "## 准确规则\n\n这里是准确章节原文。",

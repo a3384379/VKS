@@ -12,6 +12,7 @@ import {
 } from "react";
 import { DetachedPortal, useDetachedAssistant } from "./DetachedAssistant";
 import { ChapterActions } from "./ChapterActions";
+import { DocumentAdvancedTools } from "./DocumentAdvancedTools";
 import {
   BookOpen,
   ChevronRight,
@@ -58,7 +59,7 @@ import type {
 import "./document-references.css";
 import type { OpenReference } from "./DocumentReferences";
 import type { ReferenceSaveResult, ReferenceUndo } from "./ReferenceEdit";
-import { ReferencePreview } from "./ReferencePreview";
+import { ReferenceDialog, ReferencePreview } from "./ReferencePreview";
 import {
   markdownReference,
   type DocumentReference,
@@ -2420,6 +2421,8 @@ export default function Workspace({
   } : null, [catalog?.selection_version, route.project, route.release, route.analysis]);
   const [associationPreference] = useState(() => localStorage.getItem("vks.studio.association-tab"));
   const [referencePanel, setReferencePanel] = useState("");
+  const [referenceGraph, setReferenceGraph] = useState("");
+  const referenceGraphKey = JSON.stringify([workspaceReferenceKey, generation, route.doc, route.section]);
   const referenceToggle = useRef<HTMLButtonElement>(null);
   const [referenceSearch, setReferenceSearch] = useState<number | null>(null);
   const [documentEditor, setDocumentEditor] = useState<{
@@ -2758,10 +2761,6 @@ export default function Workspace({
             </h1>
             {titleChapter && chapterTools(titleChapter)}
           </div>
-          {viewDoc && referenceContext && (
-            <DocumentLocalReferenceGraph context={referenceContext} document={viewDoc}
-              section={route.section} embeds={embedProjection?.items} onOpen={openEmbedLocation} />
-          )}
           {embedError && <p role="status" className="reference-muted">{embedError} <button type="button" onClick={refreshEmbeds}>重试嵌入读取</button></p>}
           {embedProjection?.truncated && <p role="status" className="reference-muted">部分嵌入已达到本篇展开上限。</p>}
           {!viewDoc &&
@@ -3300,6 +3299,11 @@ export default function Workspace({
     (section) => section.revision_id === prototypeChapter,
   )?.name;
 
+  const batchEditCatalog = referenceContext && catalog?.editable && route.analysis && !route.release && !associationBlocked
+    ? catalog : undefined;
+  const toolbarDocument = referenceContext && catalog?.editable && viewDoc?.row_version != null && !associationBlocked
+    ? { workspace: workspaceReferenceKey, document: viewDoc, context: referenceContext } : undefined;
+
   const body = (
     <div
       className="studio"
@@ -3500,27 +3504,6 @@ export default function Workspace({
               ))}
             </select>
           )}
-          {currentView === "documents" && handbookPackages.length > 1 && (
-            <select
-              aria-label="原始文档包"
-              value={nativePackage?.id || ""}
-              onChange={(e) => {
-                navigate({
-                  book: e.target.value,
-                  doc: "",
-                  section: "",
-                  reader: "source",
-                });
-              }}
-            >
-              {!nativePackage && <option value="">选择原样资料包</option>}
-              {handbookPackages.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          )}
           {currentView === "prototype" && picking && (
             <button
               className="picker-active"
@@ -3535,53 +3518,68 @@ export default function Workspace({
           )}
           {currentView === "documents" && referenceContext && (
             <div className="reference-context-actions">
-              <button type="button" aria-label="检索知识" title="检索知识（Ctrl+K / ⌘K）" onClick={() => setReferenceSearch(generation)}><Search size={16} /><span>检索</span></button>
-              {catalog?.editable && route.analysis && !route.release && !associationBlocked && (
-                <Suspense fallback={null}>
-                  <DocumentChangeSets project={route.project} analysis={route.analysis} documents={catalog.documents}
-                    selectionVersion={catalog.selection_version} onApplied={refreshReferenceWorkspace} />
-                </Suspense>
-              )}
-              {viewDoc && <button type="button" ref={referenceToggle} aria-expanded={referencePanelOpen} aria-label="文档引用" title="文档引用" onClick={() => referencePanelOpen ? closeReferencePanel() : setReferencePanel(workspaceReferenceKey)}><Link2 size={16} /><span>引用</span></button>}
-              {catalog?.editable && viewDoc?.row_version != null && !associationBlocked && <button type="button" aria-label="编辑草稿文档" title="编辑草稿文档" onClick={() => setDocumentEditor({ workspace: workspaceReferenceKey, document: viewDoc, context: referenceContext })}><FileText size={16} /><span>编辑</span></button>}
+              <button type="button" aria-label="检索知识" title="检索知识（Ctrl+K / ⌘K）"
+                onClick={() => setReferenceSearch(generation)}>
+                <Search size={16} aria-hidden="true" /><span>检索</span>
+              </button>
+              {viewDoc && <button type="button" ref={referenceToggle} aria-expanded={referencePanelOpen}
+                aria-label="文档引用" title="文档引用"
+                onClick={() => referencePanelOpen ? closeReferencePanel() : setReferencePanel(workspaceReferenceKey)}>
+                <Link2 size={16} aria-hidden="true" /><span>引用</span>
+              </button>}
             </div>
           )}
-          {currentView === "documents" && nativePackage && (
-            <button
-              onClick={() => {
-                navigate({ reader: originalBook ? "standard" : "source" });
-              }}
-            >
-              <FileText size={14} />
-              {originalBook
-                ? "返回文档"
-                : nativeDetail && !nativeDetail.matches_index
-                  ? "查看导入原件"
-                  : "查看原文"}
-            </button>
+          {currentView === "documents" && (nativePackage || handbookPackages.length > 1 || batchEditCatalog ||
+            toolbarDocument || (route.release && canCopyDocument)) && (
+            <DocumentAdvancedTools key={workspaceReferenceKey}>
+              {(dismiss) => <>
+                {toolbarDocument && <button type="button" aria-label="编辑草稿文档" onClick={() => {
+                  dismiss();
+                  setDocumentEditor(toolbarDocument);
+                }}><FileText size={16} aria-hidden="true" /> 编辑文档</button>}
+                {batchEditCatalog && (
+                  <Suspense fallback={null}>
+                    <DocumentChangeSets project={route.project} analysis={route.analysis} documents={batchEditCatalog.documents}
+                      selectionVersion={batchEditCatalog.selection_version} onApplied={refreshReferenceWorkspace} />
+                  </Suspense>
+                )}
+                {route.release && canCopyDocument && <button type="button" onClick={() => { dismiss(); copyPosition(); }}>
+                  <Copy size={14} aria-hidden="true" /> 复制准确位置
+                </button>}
+                {nativePackage && !originalBook && <button type="button" onClick={() => {
+                  dismiss();
+                  navigate({ reader: "source" });
+                }}><FileText size={14} aria-hidden="true" />
+                  {nativeDetail && !nativeDetail.matches_index ? "查看导入原件" : "查看原文"}
+                </button>}
+                {originalBook && <button type="button" onClick={() => { dismiss(); toggleAssistant(); }}>
+                  <Link2 size={14} aria-hidden="true" /> 关联知识
+                </button>}
+                {handbookPackages.length > 1 && <label>原始文档包
+                  <select aria-label="原始文档包" value={nativePackage?.id || ""} onChange={(event) => {
+                    const book = event.target.value;
+                    dismiss();
+                    navigate({ book, doc: "", section: "", reader: "source" });
+                  }}>
+                    {!nativePackage && <option value="">选择原样资料包</option>}
+                    {handbookPackages.map((pack) => <option key={pack.id} value={pack.id}>{pack.name}</option>)}
+                  </select>
+                </label>}
+                {nativePackage && accountId && (
+                  <NativeNetworkSettings account={accountId} project={route.project}
+                    packageId={nativePackage.package_key || nativePackage.id}
+                    onOrigins={(origins) => setNetwork({ key: networkKey, origins })} />
+                )}
+              </>}
+            </DocumentAdvancedTools>
           )}
-          {currentView === "documents" && nativePackage && accountId && (
-            <details className="document-advanced-tools">
-              <summary>高级</summary>
-              <NativeNetworkSettings
-                account={accountId}
-                project={route.project}
-                packageId={nativePackage.package_key || nativePackage.id}
-                onOrigins={(origins) =>
-                  setNetwork({ key: networkKey, origins })
-                }
-              />
-            </details>
-          )}
-          {currentView === "documents" && originalBook && (
-            <button onClick={toggleAssistant}>
-              <Link2 size={14} />
-              关联知识
-            </button>
-          )}
-          {route.release && canCopyDocument && (
+          {currentView === "documents" && nativePackage && originalBook && <button type="button"
+            className="document-overview-action" onClick={() => navigate({ reader: "standard" })}>
+            <FileText size={14} aria-hidden="true" /> 返回文档
+          </button>}
+          {currentView !== "documents" && route.release && canCopyDocument && (
             <button type="button" onClick={copyPosition}>
-              <Copy size={14} /> 复制准确位置
+              <Copy size={14} aria-hidden="true" /> 复制准确位置
             </button>
           )}
           {graphEntry && (
@@ -3861,7 +3859,8 @@ export default function Workspace({
           )}
         {referencePanelOpen && viewDoc && referenceContext && (
           <Panel>
-            <DocumentReferences context={referenceContext} document={viewDoc} section={route.section} drawer onClose={closeReferencePanel} onPreview={showReference} onCheck={inspectReference} onCopy={copyChapterReference} />
+            <DocumentReferences context={referenceContext} document={viewDoc} section={route.section} drawer onClose={closeReferencePanel} onPreview={showReference} onCheck={inspectReference} onCopy={copyChapterReference}
+              onOpenGraph={!originalBook ? () => setReferenceGraph(referenceGraphKey) : undefined} />
           </Panel>
         )}
         {workbench && (
@@ -4123,6 +4122,16 @@ export default function Workspace({
         <Panel>
           <RepairReference item={referenceRepair.item} context={referenceRepair.context} documents={catalog.documents} packages={catalog.packages} load={(revision) => documentCache.load(revision)} onClose={() => setReferenceRepair(undefined)} onSaved={(result, undo) => void referenceChanged(result, undo)} onRefresh={refreshDraftDocument} />
         </Panel>
+      )}
+      {referencePanelOpen && !originalBook && referenceGraph === referenceGraphKey && viewDoc && referenceContext && (
+        <ReferenceDialog title="局部引用图" onClose={() => setReferenceGraph("")}>
+          <DocumentLocalReferenceGraph context={referenceContext} document={viewDoc} section={route.section}
+            embeds={embedProjection?.items} onOpen={(location, release) => {
+              setReferenceGraph("");
+              setReferencePanel("");
+              openEmbedLocation(location, release);
+            }} />
+        </ReferenceDialog>
       )}
       {referencePreview.preview && referenceContext && (
         <ReferencePreview {...referencePreview.preview} context={referenceContext} load={(revision) => documentCache.load(revision)} onClose={referencePreview.close} onOpen={openReferenceLocation} onCheck={inspectReference} />

@@ -4883,24 +4883,88 @@
 
 .document-advanced-tools {
   position: relative;
+  flex: none;
 }
 .document-advanced-tools > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 9px;
+  border: 1px solid #dce7df;
+  border-radius: 6px;
+  background: #fff;
+  color: #345648;
   cursor: pointer;
-  padding: 7px 10px;
-  font-size: 12px;
-  color: #6e8277;
+  list-style: none;
+  white-space: nowrap;
 }
-.document-advanced-tools[open] > .native-settings {
+.document-advanced-tools > summary::-webkit-details-marker { display: none; }
+.document-advanced-tools > summary:focus-visible {
+  outline: 2px solid #176b57;
+  outline-offset: 2px;
+}
+.document-advanced-tools[open] > summary {
+  background: #edf5ef;
+  border-color: #b5cdbf;
+}
+.document-advanced-options {
   position: absolute;
-  right: 0;
-  top: 35px;
+  inset-inline-end: 0;
+  inset-block-start: calc(100% + 7px);
   z-index: 70;
-  background: white;
+  width: min(19rem, calc(100vw - 24px));
+  max-height: min(72dvh, 33rem);
+  overflow: auto;
+  display: grid;
+  gap: 4px;
+  padding: 6px;
   border: 1px solid #d6e2dc;
   border-radius: 8px;
-  padding: 8px;
+  background: #fff;
   box-shadow: 0 8px 28px #173a2720;
-  white-space: nowrap;
+}
+.document-advanced-options > button,
+.document-advanced-options > .native-settings > button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 13px;
+  color: #244b3d;
+}
+.document-advanced-options > button:enabled:hover,
+.document-advanced-options > .native-settings > button:enabled:hover {
+  background: #edf5ef;
+}
+.document-advanced-options > label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 6px 10px;
+}
+.document-advanced-options select {
+  max-width: 100%;
+}
+.document-advanced-options .native-settings-panel {
+  position: static;
+  width: 100%;
+  padding: 10px;
+  box-shadow: none;
+}
+@media (max-width: 700px) {
+  .document-advanced-tools > summary,
+  .document-advanced-options > button,
+  .document-advanced-options > .native-settings > button {
+    min-height: 44px;
+  }
+  .studio[data-document-view] .contextbar > div:has(.document-advanced-tools) {
+    flex: none;
+    gap: 4px;
+  }
 }
 .material-recycle-actions {
   display: flex;

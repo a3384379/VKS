@@ -1,4 +1,4 @@
-import { ArrowLeft, ExternalLink, GitFork, PanelRight, RefreshCw } from "lucide-react";
+import { ArrowLeft, ExternalLink, PanelRight, RefreshCw } from "lucide-react";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, mutation } from "../../web/src/api";
 import { MarkdownReadingContext, RichMarkdown, type EmbedCardPlacement } from "./RichMarkdown";
@@ -302,15 +302,13 @@ export function DocumentLocalReferenceGraph({
   embeds?: readonly ResolvedEmbed[];
   onOpen: OpenSource;
 }) {
-  const [open, setOpen] = useState(false);
   const [result, setResult] = useState<{ key: string; page?: ReferencePage; error?: string }>();
   const key = JSON.stringify([context.project, context.scope, context.version, document.revision_id, section]);
   const current = result?.key === key ? result : undefined;
   const [branch, setBranch] = useState<{ key: string; id: string; location: ReferenceLocation }>();
   const [expanded, setExpanded] = useState<{ id: string; page?: ReferencePage; error?: string }>();
-  const activeBranch = open && branch?.key === key ? branch : undefined;
+  const activeBranch = branch?.key === key ? branch : undefined;
   useEffect(() => {
-    if (!open) return;
     const controller = new AbortController();
     void referenceQuery(context, "query", {
       document_id: document.id,
@@ -322,7 +320,7 @@ export function DocumentLocalReferenceGraph({
       (error) => { if (!controller.signal.aborted) setResult({ key, error: errorMessage(error) }); },
     );
     return () => controller.abort();
-  }, [key, open]);
+  }, [key]);
   useEffect(() => {
     if (!activeBranch) return;
     const controller = new AbortController();
@@ -366,41 +364,36 @@ export function DocumentLocalReferenceGraph({
   );
   return (
     <div className="studio-local-references">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}><GitFork size={16} /> 局部引用图</button>
-      {open && (
-        <section aria-label="局部引用图">
-          {!current && <p role="status">正在读取局部引用…</p>}
-          {current?.error && <p role="alert">{current.error}</p>}
-          {page?.reason && <p role="status">{page.reason}</p>}
-          {page && (
-            <div className="studio-local-reference-columns">
-              <div><h3>引用来源</h3>{nodes("incoming")}</div>
-              <div className="studio-local-reference-current"><h3>当前文档</h3><strong>{document.name}</strong></div>
-              <div><h3>引用目标</h3>{nodes("outgoing")}</div>
-            </div>
-          )}
-          {page?.next_cursor && <small>仅显示部分关系，完整列表见文档引用。</small>}
-          {activeBranch && <section className="studio-local-reference-branch" aria-label="两跳引用">
-            <header>
-              <h3>继续查看 · {activeBranch.location.document_title}</h3>
-              <button type="button" onClick={() => setBranch(undefined)}>收起第二跳</button>
-            </header>
-            {!expanded && <p role="status">正在读取第二跳…</p>}
-            {expanded?.error && <p role="alert">{expanded.error}</p>}
-            {expanded?.page && <ul>
-              {expanded.page.items.flatMap((item) => {
-                const place = referenceLocation(item, item.direction === "incoming" ? "incoming" : "outgoing");
-                if (!place || place.document_revision_id === document.revision_id) return [];
-                return [<li key={item.reference_id}>
-                  <button type="button" onClick={() => onOpen(place)}>
-                    {[place.document_title, place.section_title].filter(Boolean).join(" / ")}
-                  </button>
-                </li>];
-              })}
-            </ul>}
-          </section>}
-        </section>
+      {!current && <p role="status">正在读取局部引用…</p>}
+      {current?.error && <p role="alert">{current.error}</p>}
+      {page?.reason && <p role="status">{page.reason}</p>}
+      {page && (
+        <div className="studio-local-reference-columns">
+          <div><h3>引用来源</h3>{nodes("incoming")}</div>
+          <div className="studio-local-reference-current"><h3>当前文档</h3><strong>{document.name}</strong></div>
+          <div><h3>引用目标</h3>{nodes("outgoing")}</div>
+        </div>
       )}
+      {page?.next_cursor && <small>仅显示部分关系，完整列表见文档引用。</small>}
+      {activeBranch && <section className="studio-local-reference-branch" aria-label="两跳引用">
+        <header>
+          <h3>继续查看 · {activeBranch.location.document_title}</h3>
+          <button type="button" onClick={() => setBranch(undefined)}>收起第二跳</button>
+        </header>
+        {!expanded && <p role="status">正在读取第二跳…</p>}
+        {expanded?.error && <p role="alert">{expanded.error}</p>}
+        {expanded?.page && <ul>
+          {expanded.page.items.flatMap((item) => {
+            const place = referenceLocation(item, item.direction === "incoming" ? "incoming" : "outgoing");
+            if (!place || place.document_revision_id === document.revision_id) return [];
+            return [<li key={item.reference_id}>
+              <button type="button" onClick={() => onOpen(place)}>
+                {[place.document_title, place.section_title].filter(Boolean).join(" / ")}
+              </button>
+            </li>];
+          })}
+        </ul>}
+      </section>}
     </div>
   );
 }

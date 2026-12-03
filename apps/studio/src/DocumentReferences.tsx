@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { X } from "lucide-react";
+import { GitFork, X } from "lucide-react";
 import { ReferenceDialog } from "./ReferencePreview";
 import {
   chapterPath,
@@ -198,6 +198,7 @@ export function DocumentReferences({
   onPreview,
   onCheck,
   onCopy,
+  onOpenGraph,
 }: {
   context: ReferenceContext;
   document: ReferenceDocumentDetail;
@@ -207,6 +208,7 @@ export function DocumentReferences({
   onPreview: OpenReference;
   onCheck?: (item: DocumentReference) => void;
   onCopy?: (section: string) => void;
+  onOpenGraph?: () => void;
 }) {
   const [direction, setDirection] = useState<ReferenceDirection>("outgoing");
   const [wholeDocument, setWholeDocument] = useState(false);
@@ -232,9 +234,12 @@ export function DocumentReferences({
   });
   const content = (
     <>
-      <p className="reference-scope">
-        {context.label} · {document.name}
-      </p>
+      <div className="reference-scope-row">
+        <p className="reference-scope">{context.label} · {document.name}</p>
+        {onOpenGraph && <button type="button" className="reference-graph-action" onClick={onOpenGraph}>
+          <GitFork size={15} aria-hidden="true" /> 局部引用图
+        </button>}
+      </div>
       {selected && (
         <p className="reference-muted">
           {chapterPath(document.sections, selected.revision_id)}

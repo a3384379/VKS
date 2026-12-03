@@ -182,6 +182,7 @@ def test_native_handbook_home_controls_fake_ai_storage_reader_switch_and_exact_l
                 "id", "section-" + exact["revision_id"]
             )
             expect(page.locator(".document-reader .markdown")).to_be_visible()
+            page.locator(".document-advanced-tools summary").click()
             page.get_by_role("button", name="查看原文", exact=True).click()
             expect(source.get_by_role("heading", name="Exact rule", exact=True)).to_be_in_viewport()
             expect(page.locator(".document-reader")).to_have_count(0)
@@ -214,6 +215,7 @@ def test_native_handbook_home_controls_fake_ai_storage_reader_switch_and_exact_l
             )
             page.get_by_role("button", name="返回文档", exact=True).click()
             expect(page.locator(".document-reader")).to_be_visible()
+            page.locator(".document-advanced-tools summary").click()
             page.get_by_role("button", name="查看原文", exact=True).click()
             expect(source.get_by_label("Original note", exact=True)).to_have_value("Keep native form state")
             assert source.locator("body").evaluate("()=>window.instanceMarker") == original_frame
@@ -230,6 +232,7 @@ def test_native_handbook_home_controls_fake_ai_storage_reader_switch_and_exact_l
                 toc.locator("summary").click()
             toc.get_by_role("link", name="Exact rule", exact=True).click()
             expect(page.locator(".document-reader .chapter-selected")).to_contain_text("Exact rule")
+            page.locator(".document-advanced-tools summary").click()
             page.get_by_role("button", name="查看原文", exact=True).click()
             expect(source.get_by_role("heading", name="Exact rule", exact=True)).to_be_in_viewport()
             external = f"project={pid}&analysis={aid}&view=documents&doc={document['revision_id']}&section={no_id['revision_id']}"
@@ -294,6 +297,7 @@ def test_modified_index_defaults_standard_with_source_notice_and_markdown_stays_
             expect(page.locator(".document-reader")).to_contain_text("Latest authored rule text.")
             expect(page.locator(".native-document-space")).not_to_be_visible()
             expect(page.locator(".native-source-notice")).to_contain_text("工作区正文已有修改")
+            page.locator(".document-advanced-tools summary").click()
             page.get_by_role("button", name="查看导入原件", exact=True).click()
             source = source_frame(page)
             expect(source.locator("body")).to_contain_text("Exact original rule text.", timeout=30000)
@@ -304,7 +308,9 @@ def test_modified_index_defaults_standard_with_source_notice_and_markdown_stays_
             expect(page.locator(".native-document-space")).not_to_be_visible()
             expect(page.get_by_role("button", name="查看原文", exact=True)).to_have_count(0)
             expect(page.get_by_role("button", name="外部资源访问", exact=True)).to_have_count(0)
-            expect(page.locator(".document-advanced-tools")).to_have_count(0)
+            page.locator(".document-advanced-tools summary").click()
+            expect(page.get_by_role("button", name="外部资源访问", exact=True)).to_have_count(0)
+            expect(page.get_by_role("button", name="查看原文", exact=True)).to_have_count(0)
         finally:
             context.close()
             browser.close()
