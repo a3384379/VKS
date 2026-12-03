@@ -3,7 +3,15 @@ import { ArrowUpRight, FileDown, Search } from "lucide-react";
 import { api, apiResponse } from "../../web/src/api";
 import { knowledgePath, scopeParams } from "./knowledgePropertiesModel";
 import type { KnowledgeScope, Target } from "./knowledgePropertiesModel";
+import { RichMarkdown } from "./RichMarkdown";
 import "./knowledge-evidence.css";
+
+function EvidenceExcerpt({ text, title }: { text: string; title?: string }) {
+  if (!text) return null;
+  return <blockquote className="ke-excerpt">
+    <RichMarkdown preview omitInitialTitle={title}>{text}</RichMarkdown>
+  </blockquote>;
+}
 
 type Scope = KnowledgeScope & { selection_version?: number; manifest_sha256?: string };
 type Step = {
@@ -241,7 +249,7 @@ export function KnowledgeEvidencePanel({ projectId, scope, onOpen }: {
           return <article key={hit.entity.entity_revision_id}>
             <p className="ke-origin">{hit.retrieval_origin === "reference" ? "引用补充" : "直接命中"}{hit.outside_view ? " · 视图外依据" : ""}</p>
             <h2>{hit.entity.name}</h2>
-            {hit.excerpt && <blockquote>{hit.excerpt}</blockquote>}
+            <EvidenceExcerpt text={hit.excerpt} title={hit.entity.name} />
             {hit.traversal && <PathDetails path={hit.traversal} />}
             {hit.traversal_paths?.map((path) => <PathDetails key={path.steps.map((step) => step.reference_id).join("/")} path={path} />)}
             {did && <button type="button" onClick={() => onOpen({
@@ -256,7 +264,7 @@ export function KnowledgeEvidencePanel({ projectId, scope, onOpen }: {
           {suggestions.map((item) => <article key={item.entity.entity_revision_id}>
             <p className="ke-origin">非显式引用</p>
             <h3>{item.entity.name}</h3>
-            <blockquote>{item.excerpt}</blockquote>
+            <EvidenceExcerpt text={item.excerpt} title={item.entity.name} />
             {item.document_revision_id && <button type="button" onClick={() => onOpen({
               document_id: "", document_revision_id: item.document_revision_id!,
               section_revision_id: item.entity.entity_revision_id,
@@ -289,7 +297,7 @@ export function KnowledgeEvidencePanel({ projectId, scope, onOpen }: {
           {pack.gaps.map((gap) => <p key={gap.kind}>{gap.message}</p>)}
           <ol>{pack.items.map((item) => <li key={item.item_id}>
             {item.outside_view && <span>视图外依据</span>}
-            <blockquote>{item.quote}</blockquote>
+            <EvidenceExcerpt text={item.quote} />
             {item.traversal && <PathDetails path={item.traversal} />}
             {item.traversal_paths?.map((path) => <PathDetails key={path.steps.map((step) => step.reference_id).join("/")} path={path} />)}
             <button type="button" onClick={() => onOpen(item.source, item.source.source_scope)}>打开证据原文</button>

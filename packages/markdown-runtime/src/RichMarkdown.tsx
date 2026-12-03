@@ -228,6 +228,7 @@ export const RichMarkdown = memo(function RichMarkdown({
   sectionHeadingActions,
   embedCards = noEmbedCards,
   streaming = false,
+  preview = false,
 }: {
   children: string;
   documentId?: string;
@@ -240,6 +241,7 @@ export const RichMarkdown = memo(function RichMarkdown({
   sections?: MarkdownSection[];
   selectedSection?: string;
   streaming?: boolean;
+  preview?: boolean;
   embedCards?: readonly EmbedCardPlacement[];
   sectionActions?: (
     section: MarkdownSection,
@@ -321,6 +323,7 @@ export const RichMarkdown = memo(function RichMarkdown({
     referenceDocuments,
     cardsById,
     streaming,
+    preview,
   });
   latest.current = {
     reading,
@@ -337,6 +340,7 @@ export const RichMarkdown = memo(function RichMarkdown({
     referenceDocuments,
     cardsById,
     streaming,
+    preview,
   };
   const sourceImages = useRef(new Map<string, Set<string>>());
   const referencePlugin = useMemo(
@@ -607,7 +611,7 @@ export const RichMarkdown = memo(function RichMarkdown({
           props?.className || "",
         )?.[1];
         const kind = diagramKind(language);
-        return kind && !latest.current.streaming ? (
+        return kind && !latest.current.streaming && !latest.current.preview ? (
           <DiagramBlock
             kind={kind}
             source={String(props?.children ?? "").replace(/\n$/, "")}
@@ -630,7 +634,10 @@ export const RichMarkdown = memo(function RichMarkdown({
           className || "",
         )?.[1];
         const value = String(children ?? "");
-        if (!language || diagramKind(language) || latest.current.streaming)
+        if (
+          !language || diagramKind(language) ||
+          latest.current.streaming || latest.current.preview
+        )
           return <code className={className}>{children}</code>;
         return (
           <RenderBoundary fallback={<code>{value}</code>}>
@@ -641,7 +648,10 @@ export const RichMarkdown = memo(function RichMarkdown({
         );
       },
       img: ({ src, alt, title }) => {
-        const { reading, documentId, revisionId } = latest.current;
+        const { reading, documentId, revisionId, preview } = latest.current;
+        if (preview) return (
+          <span className="attachment-note">{alt || "图片"}（打开原文查看）</span>
+        );
         const source = typeof src === "string" ? src : "";
         const inline = inlineRaster(source),
           remote = remoteImage(source);
