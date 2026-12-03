@@ -17,6 +17,7 @@ import {
   BookOpen,
   ChevronRight,
   FolderOpen,
+  FileDiff,
   FileText,
   Link2,
   MousePointer2,
@@ -3554,7 +3555,9 @@ export default function Workspace({
                   setDocumentEditor(toolbarDocument);
                 }}><FileText size={16} aria-hidden="true" /><span>编辑文档</span></button>}
                 {batchEditCatalog && (
-                  <Suspense fallback={null}>
+                  <Suspense fallback={<button type="button" disabled>
+                    <FileDiff size={16} aria-hidden="true" /><span>批量编辑</span>
+                  </button>}>
                     <DocumentChangeSets project={route.project} analysis={route.analysis} documents={batchEditCatalog.documents}
                       selectionVersion={batchEditCatalog.selection_version} onApplied={refreshReferenceWorkspace} />
                   </Suspense>

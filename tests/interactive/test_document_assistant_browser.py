@@ -128,10 +128,12 @@ def test_selection_offers_explanation_without_opening_or_focusing_assistant(
 
             expect(page.get_by_role("button", name="打开知识助手", exact=True)).to_be_visible()
             if host == "studio" and source_kind == "native":
+                expect(first).to_be_visible()
                 advanced = page.locator(".document-advanced-tools")
                 expect(advanced.locator("summary")).to_have_text("高级")
                 expect(page.get_by_role("button", name="外部资源访问", exact=True)).to_be_hidden()
                 advanced.locator("summary").click()
+                expect(advanced.get_by_role("button", name="批量编辑", exact=True)).to_be_enabled()
                 page.get_by_role("button", name="外部资源访问", exact=True).click()
                 settings = page.get_by_role("region", name="外部资源访问", exact=True)
                 expect(settings).to_contain_text("平台 AI 连接请在“AI 设置”中配置")
