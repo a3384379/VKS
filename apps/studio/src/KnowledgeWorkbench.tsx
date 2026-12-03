@@ -43,7 +43,7 @@ export function KnowledgeWorkbench({ projectId, scope, tab, changeSetId, editabl
     </nav>
     <div className="vks-workbench-content" key={selected}>
       {selected === "library" && <KnowledgeLibrary {...{ projectId, scope, editable, selectionVersion, onOpen, onSaved }} />}
-      {selected === "evidence" && <KnowledgeEvidencePanel {...{ projectId, scope, onOpen }} />}
+      {selected === "evidence" && <KnowledgeEvidencePanel {...{ projectId, scope, documents, onOpen }} />}
       {selected === "maintenance" && <KnowledgeMaintenance projectId={projectId} scope={scope}
         editable={editable} selectionVersion={selectionVersion} onOpenSource={onOpen} onOpenChangeSet={onOpenChangeSet} />}
       {selected === "directory" && editableAnalysis && <LocalDirectorySync variant="workspace"

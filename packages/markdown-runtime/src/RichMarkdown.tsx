@@ -611,7 +611,7 @@ export const RichMarkdown = memo(function RichMarkdown({
           props?.className || "",
         )?.[1];
         const kind = diagramKind(language);
-        return kind && !latest.current.streaming && !latest.current.preview ? (
+        return kind && !latest.current.streaming ? (
           <DiagramBlock
             kind={kind}
             source={String(props?.children ?? "").replace(/\n$/, "")}
@@ -649,9 +649,6 @@ export const RichMarkdown = memo(function RichMarkdown({
       },
       img: ({ src, alt, title }) => {
         const { reading, documentId, revisionId, preview } = latest.current;
-        if (preview) return (
-          <span className="attachment-note">{alt || "图片"}（打开原文查看）</span>
-        );
         const source = typeof src === "string" ? src : "";
         const inline = inlineRaster(source),
           remote = remoteImage(source);
@@ -704,7 +701,7 @@ export const RichMarkdown = memo(function RichMarkdown({
           reading,
         );
         return target ? (
-          <MarkdownAttachment source={target} alt={alt || "文档图片"} />
+          <MarkdownAttachment source={target} alt={alt || "文档图片"} deferLoad={preview} />
         ) : (
           <span className="attachment-note" role="status">
             {alt || "图片"}：
@@ -718,12 +715,12 @@ export const RichMarkdown = memo(function RichMarkdown({
         return <aside>{children}</aside>;
       },
       a: ({ href, id, node, children }) => {
-        const { reading, references, onReferenceLink } = latest.current;
+        const { reading, references, onReferenceLink, preview } = latest.current;
         const source = href || "";
         const name = node?.properties.name;
         const anchor = id || (typeof name === "string" ? name : undefined);
         if (anchor && !source) return <span id={anchor}>{children}</span>;
-        const doc = sourceDocument();
+        const doc = preview ? undefined : sourceDocument();
         const canonical = canonicalReference.test(source) || wikiReference.test(source);
         const ordinaryRelative = !!source && !/^(?:[a-z][a-z\d+.-]*:|\/)/i.test(source);
         const legacyTarget = () => {

@@ -28,6 +28,8 @@
 .ke-excerpt .markdown > :last-child { margin-block-end: 0; }
 .ke-excerpt .markdown pre { max-width: 100%; padding: 10px 12px; }
 .ke-excerpt .markdown table { min-width: 0; }
+.ke-excerpt .diagram-block figcaption { flex-wrap: wrap; gap: 6px; }
+.ke-excerpt .diagram-image { padding: 8px; }
 .ke-results aside dl { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
 .ke-results aside dd { margin: 0; }
 .ke-path { margin-block: 9px; }

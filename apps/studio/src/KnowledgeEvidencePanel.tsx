@@ -3,17 +3,35 @@ import { ArrowUpRight, FileDown, Search } from "lucide-react";
 import { api, apiResponse } from "../../web/src/api";
 import { knowledgePath, scopeParams } from "./knowledgePropertiesModel";
 import type { KnowledgeScope, Target } from "./knowledgePropertiesModel";
-import { RichMarkdown } from "./RichMarkdown";
+import { MarkdownReadingContext, RichMarkdown, type MarkdownDocument } from "./RichMarkdown";
 import "./knowledge-evidence.css";
 
-function EvidenceExcerpt({ text, title }: { text: string; title?: string }) {
+function EvidenceExcerpt({ text, title, source, scope }: {
+  text: string;
+  title?: string;
+  source?: Target;
+  scope: Scope;
+}) {
   if (!text) return null;
   return <blockquote className="ke-excerpt">
-    <RichMarkdown preview omitInitialTitle={title}>{text}</RichMarkdown>
+    <MarkdownReadingContext.Provider value={{
+      documents: [],
+      analysisSetId: scope.analysis_set_id,
+      releaseId: scope.release_id,
+      selectionVersion: scope.selection_version,
+    }}>
+      <RichMarkdown
+        preview
+        documentId={source?.document_id}
+        revisionId={source?.document_revision_id}
+        omitInitialTitle={title}
+      >{text}</RichMarkdown>
+    </MarkdownReadingContext.Provider>
   </blockquote>;
 }
 
 type Scope = KnowledgeScope & { selection_version?: number; manifest_sha256?: string };
+type DocumentIdentity = Pick<MarkdownDocument, "id" | "revision_id">;
 type Step = {
   edge_kind: "embed" | "explicit_reference";
   reference_id: string;
@@ -29,12 +47,27 @@ type Hit = {
   excerpt: string;
   match_kind?: string;
   document_revision_id?: string;
+  locator?: Pick<Target, "document_id" | "document_revision_id">;
   target_scope?: Scope;
   retrieval_origin?: "direct" | "reference";
   outside_view?: boolean;
   traversal?: Path;
   traversal_paths?: Path[];
 };
+function hitSource(hit: Hit, documents: readonly DocumentIdentity[]): Target | undefined {
+  if (hit.entity.type === "document") {
+    return { document_id: hit.entity.entity_id, document_revision_id: hit.entity.entity_revision_id };
+  }
+  const revision = hit.document_revision_id ?? hit.locator?.document_revision_id;
+  if (!revision) return undefined;
+  const document = hit.locator?.document_revision_id === revision ? hit.locator.document_id
+    : documents.find((item) => item.revision_id === revision)?.id;
+  return {
+    document_id: document ?? "",
+    document_revision_id: revision,
+    section_revision_id: hit.entity.entity_revision_id,
+  };
+}
 type Retrieval = {
   reached_depth: number;
   reference_result_count?: number;
@@ -88,9 +121,10 @@ function PathDetails({ path }: { path: Path }) {
   </details>;
 }
 
-export function KnowledgeEvidencePanel({ projectId, scope, onOpen }: {
+export function KnowledgeEvidencePanel({ projectId, scope, documents, onOpen }: {
   projectId: string;
   scope: Scope;
+  documents: readonly DocumentIdentity[];
   onOpen: (target: Target, scope: KnowledgeScope) => void;
 }) {
   const [question, setQuestion] = useState("");
@@ -244,32 +278,32 @@ export function KnowledgeEvidencePanel({ projectId, scope, onOpen }: {
       <div className="ke-hits" aria-label="检索结果">
         {!result.data.length && <p>当前范围没有匹配原文。</p>}
         {result.data.map((hit) => {
-          const section = hit.entity.type === "section";
-          const did = hit.document_revision_id ?? (!section ? hit.entity.entity_revision_id : undefined);
+          const source = hitSource(hit, documents);
+          const origin = hit.target_scope ?? result.scope;
           return <article key={hit.entity.entity_revision_id}>
             <p className="ke-origin">{hit.retrieval_origin === "reference" ? "引用补充" : "直接命中"}{hit.outside_view ? " · 视图外依据" : ""}</p>
             <h2>{hit.entity.name}</h2>
-            <EvidenceExcerpt text={hit.excerpt} title={hit.entity.name} />
+            <EvidenceExcerpt text={hit.excerpt} title={hit.entity.name} source={source} scope={origin} />
             {hit.traversal && <PathDetails path={hit.traversal} />}
             {hit.traversal_paths?.map((path) => <PathDetails key={path.steps.map((step) => step.reference_id).join("/")} path={path} />)}
-            {did && <button type="button" onClick={() => onOpen({
-              document_id: section ? "" : hit.entity.entity_id, document_revision_id: did,
-              section_revision_id: section ? hit.entity.entity_revision_id : undefined,
-            }, hit.target_scope ?? result.scope)}><ArrowUpRight size={15} /> 打开原文</button>}
+            {source && <button type="button" onClick={() => onOpen(source, origin)}>
+              <ArrowUpRight size={15} /> 打开原文
+            </button>}
           </article>;
         })}
         {(suggestionStatus || suggestions.length > 0) && <section className="ke-suggestions" aria-label="AI 建议证据">
           <h2>AI 建议证据</h2>
           {suggestionStatus && <p role="status">{suggestionStatus}</p>}
-          {suggestions.map((item) => <article key={item.entity.entity_revision_id}>
-            <p className="ke-origin">非显式引用</p>
-            <h3>{item.entity.name}</h3>
-            <EvidenceExcerpt text={item.excerpt} title={item.entity.name} />
-            {item.document_revision_id && <button type="button" onClick={() => onOpen({
-              document_id: "", document_revision_id: item.document_revision_id!,
-              section_revision_id: item.entity.entity_revision_id,
-            }, result.scope)}>打开原文</button>}
-          </article>)}
+          {suggestions.map((item) => {
+            const source = hitSource(item, documents);
+            const origin = item.target_scope ?? result.scope;
+            return <article key={item.entity.entity_revision_id}>
+              <p className="ke-origin">非显式引用</p>
+              <h3>{item.entity.name}</h3>
+              <EvidenceExcerpt text={item.excerpt} title={item.entity.name} source={source} scope={origin} />
+              {source && <button type="button" onClick={() => onOpen(source, origin)}>打开原文</button>}
+            </article>;
+          })}
         </section>}
       </div>
       <aside aria-label="检索范围和证据包">
@@ -297,7 +331,7 @@ export function KnowledgeEvidencePanel({ projectId, scope, onOpen }: {
           {pack.gaps.map((gap) => <p key={gap.kind}>{gap.message}</p>)}
           <ol>{pack.items.map((item) => <li key={item.item_id}>
             {item.outside_view && <span>视图外依据</span>}
-            <EvidenceExcerpt text={item.quote} />
+            <EvidenceExcerpt text={item.quote} source={item.source} scope={item.source.source_scope} />
             {item.traversal && <PathDetails path={item.traversal} />}
             {item.traversal_paths?.map((path) => <PathDetails key={path.steps.map((step) => step.reference_id).join("/")} path={path} />)}
             <button type="button" onClick={() => onOpen(item.source, item.source.source_scope)}>打开证据原文</button>

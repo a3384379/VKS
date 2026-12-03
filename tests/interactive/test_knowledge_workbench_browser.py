@@ -1,5 +1,9 @@
 """Desktop and mobile Studio uses real workbench routes and keyboard controls."""
 
+from io import BytesIO
+from urllib.parse import parse_qs, urlsplit
+
+from PIL import Image
 from playwright.sync_api import expect, sync_playwright
 
 from tests.documents.test_reference_core import install
@@ -11,6 +15,8 @@ from tests.ui.test_frontend_browser import chromium_path
 def test_library_and_evidence_usable_with_keyboard_and_mobile(materials, tmp_path, monkeypatch):
     web, service, owner, manager, projects = materials
     pid, aid = projects[0]
+    png = BytesIO()
+    Image.new("RGB", (32, 24), "#168568").save(png, "PNG")
     install((service, owner, pid, aid, manager), {
         "intake.md": (
             "---\nmodule: 开票\n---\n# 开票申请\n\ninvoiceworkbench **提交开票**。\n\n"
@@ -21,14 +27,24 @@ def test_library_and_evidence_usable_with_keyboard_and_mobile(materials, tmp_pat
             "| 对象 | 期限 | 部门 | 路径 | 负责人 | 状态 | 批次 | 备注 |\n"
             "| --- | --- | --- | --- | --- | --- | --- | --- |\n"
             "| 发票 | 七日 | 财务 | 归档 | 经办人 | 完成 | 当前 | 无 |\n\n"
-            "```sh\narchive " + "invoice-" * 18 + "\n```\n"
+            "```sh\narchive " + "invoice-" * 18 + "\n```\n\n"
+            "![规则附件](figures/rules.png)\n\n"
+            "```mermaid\nflowchart LR\n A[归档] --> B[保存]\n```\n\n"
+            "```plantuml\n@startuml\nUser -> Archive : save\n@enduml\n```\n"
         ),
+        "figures/rules.png": png.getvalue(),
     })
     with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
         with playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser:
             page = browser.new_page(viewport={"width": 1440, "height": 960})
             errors = []
+            attachment_urls = []
             page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on("request", lambda request: attachment_urls.append(request.url)
+                    if "/attachments?" in request.url else None)
+            page.route("https://example.invalid/invoice.png", lambda route: route.fulfill(
+                content_type="image/png", body=png.getvalue(),
+            ))
             login(page, url, pid, aid)
             page.get_by_role("button", name="知识工作台", exact=True).click()
             library = page.get_by_role("region", name="资料库查询")
@@ -55,14 +71,26 @@ def test_library_and_evidence_usable_with_keyboard_and_mobile(materials, tmp_pat
                 has=page.get_by_role("heading", name="开票申请", level=2, exact=True),
             )
             expect(intake.locator("strong")).to_have_text("提交开票")
-            expect(intake.get_by_text("开票示意图（打开原文查看）")).to_be_visible()
-            expect(intake.locator("img")).to_have_count(0)
+            expect(intake.get_by_role("img", name="开票示意图")).to_have_js_property("naturalWidth", 32)
             rules = result.get_by_role("article").filter(
                 has=page.get_by_role("heading", name="保存规则", level=2, exact=True),
             )
             expect(rules.get_by_role("listitem").filter(has_text="归档原件")).to_be_visible()
             expect(rules.get_by_role("table").get_by_role("cell", name="七日", exact=True)).to_be_visible()
-            expect(rules.locator("pre code")).to_contain_text("archive invoice-")
+            code = rules.locator("pre:has(> code.language-sh)")
+            expect(code).to_contain_text("archive invoice-")
+            rules.locator(".markdown-attachment").scroll_into_view_if_needed()
+            attachment = rules.get_by_role("img", name="规则附件")
+            expect(attachment).to_have_js_property("naturalWidth", 32)
+            assert any(
+                query.get("path") == ["figures/rules.png"]
+                and query.get("analysis_set_id") == [aid] and "selection_version" in query
+                for query in (parse_qs(urlsplit(url).query) for url in attachment_urls)
+            )
+            for label in ("Mermaid 图表", "PlantUML 图表"):
+                diagram = rules.get_by_role("figure", name=label)
+                diagram.scroll_into_view_if_needed()
+                expect(diagram.get_by_role("img", name=label)).to_be_visible(timeout=20000)
             expect(result.get_by_text("1 跳引用路径")).to_be_visible()
             result.get_by_text("1 跳引用路径").press("Enter")
             expect(result.get_by_text("显式引用")).to_be_visible()
@@ -71,13 +99,19 @@ def test_library_and_evidence_usable_with_keyboard_and_mobile(materials, tmp_pat
             pack = page.get_by_label("检索范围和证据包")
             expect(pack.get_by_role("table").get_by_role("cell", name="七日", exact=True)).to_be_visible()
             expect(pack.get_by_role("button", name="打开证据原文")).to_have_count(2)
+            pack.locator(".markdown-attachment").scroll_into_view_if_needed()
+            expect(pack.get_by_role("img", name="规则附件")).to_have_js_property("naturalWidth", 32)
             for width in (1440, 736, 390):
                 page.set_viewport_size({"width": width, "height": 900})
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 expect(page.get_by_label("需要查找什么依据")).to_be_visible()
                 assert page.locator(".ke-page").evaluate("(element) => element.scrollWidth <= element.clientWidth")
             assert rules.get_by_role("table").evaluate("(table) => table.scrollWidth > table.clientWidth")
-            assert rules.locator("pre").evaluate("(code) => code.scrollWidth > code.clientWidth")
+            assert code.evaluate("(code) => code.scrollWidth > code.clientWidth")
+            attachment.click()
+            viewer = page.get_by_role("dialog", name="规则附件")
+            expect(viewer).to_be_visible()
+            viewer.get_by_role("button", name="关闭大图").click()
             source = rules.get_by_role("button", name="打开原文")
             source.press("Enter")
             expect(page.locator(".document-reader")).to_contain_text("保存七日。")
