@@ -134,6 +134,162 @@ def test_document_only_results_seed_exact_document_targets(materials):
     assert target["traversal"]["steps"][0]["source_document_revision_id"] == docs["Document seed"]["revision_id"]
 
 
+def test_bidirectional_search_and_quoted_incoming_evidence(materials):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    workspace = service, owner, pid, aid, manager
+    citation = "[Here is the limit](seed.md#Seed)"
+    install(workspace, {
+        "seed.md": "# Seed\n\naxiommarker\n\n[Details](detail.md#Detail)\n\n## Sibling\n\nConcerning another rule.",
+        "detail.md": "# Detail\n\nForward dependency.",
+        "policy.md": "# Policy\r\n\r\n" + "留" * 1600 + "\r\n\r\n🐣 " + citation + "\r\n",
+        "procedure.md": "# Procedure\n\n[Apply the policy](policy.md#Policy)",
+        "whole.md": "# Whole document\n\n[See the complete policy](seed.md).",
+        "sibling.md": "# Sibling reference\n\n[See another rule](seed.md#Sibling).",
+        "private.md": "# Hidden incoming\n\n[Internal-only citation](seed.md#Seed).",
+    })
+    docs = documents(workspace)
+    release = manager.checkpoint(owner, pid, aid, "Mixed direction", str(uuid4()))
+    token = service.create_token(owner, pid, {"name": "Evidence reader", "scopes": ["knowledge:read"]})["token"]
+    auth = {"Authorization": f"Bearer {token}"}
+    editor = service.create_token(owner, pid, {
+        "name": "Draft evidence reader", "scopes": ["knowledge:read", "knowledge:edit"],
+    })["token"]
+    search = f"/api/v1/projects/{pid}/search"
+    evidence = f"/api/v4/projects/{pid}/knowledge/evidence-packs"
+
+    def make_confidential(name):
+        with service.db() as s:
+            doc = s.get(Revision, docs[name]["revision_id"])
+            s.get(Artifact, doc.artifact_id).sensitivity = "confidential"
+
+    make_confidential("Hidden incoming")
+    for scope in ({"analysis_set_id": aid}, {"release_id": release["id"]}):
+        for direction, names in (
+            ("outgoing", {"Detail"}),
+            ("incoming", {"Policy", "Procedure", "Whole document"}),
+            ("both", {"Policy", "Procedure", "Detail", "Whole document"}),
+        ):
+            form = {
+                **scope, "query": "axiommarker", "retrieval_mode": "keyword",
+                "reference_direction": direction, "reference_depth": 2, "kinds": ["section"],
+                "max_excerpt_chars": 120,
+            }
+            scope_auth = {"Authorization": f"Bearer {editor}"} if "analysis_set_id" in scope else auth
+            response = web.post(search, headers=scope_auth, json=form)
+            assert response.is_success, response.text
+            assert "Hidden incoming" not in response.text and docs["Hidden incoming"]["revision_id"] not in response.text
+            data = response.json()
+            assert data["retrieval"]["requested_direction"] == direction
+            [seed] = [hit for hit in data["data"] if hit["entity"]["name"] == "Seed"]
+            related = {hit["entity"]["name"]: hit for hit in data["data"] if hit["match_kind"] == "reference"}
+            assert related.keys() == names
+            if "Policy" in related:
+                policy = related["Policy"]
+                [step] = policy["traversal"]["steps"]
+                assert step["direction"] == "incoming"
+                assert step["source_section_revision_id"] == policy["entity"]["entity_revision_id"]
+                assert step["target_section_revision_id"] == seed["entity"]["entity_revision_id"]
+                assert step["source_document_revision_id"] == policy["document_revision_id"]
+                assert "reference_path" not in policy and citation in policy["excerpt"]
+                assert policy["excerpt_start"] > 1200
+                assert [item["direction"] for item in related["Procedure"]["traversal"]["steps"]] == [
+                    "incoming", "incoming",
+                ]
+                [whole] = related["Whole document"]["traversal"]["steps"]
+                assert whole["direction"] == "incoming"
+                assert whole["target_document_revision_id"] == docs["Seed"]["revision_id"]
+                assert whole["target_section_revision_id"] is None
+
+    filtered = {
+        "release_id": release["id"], "query": "axiommarker", "retrieval_mode": "keyword", "kinds": ["section"],
+        "reference_direction": "incoming", "reference_depth": 2,
+        "property_filter": {"field": "title", "op": "eq", "value": "Seed"},
+    }
+    within = web.post(search, headers=auth, json={**filtered, "dependency_scope": "within_view"})
+    assert within.is_success, within.text
+    assert all(row["entity"]["name"] == "Seed" for row in within.json()["data"])
+    within_release = web.post(search, headers=auth, json={**filtered, "dependency_scope": "within_release"})
+    assert within_release.is_success, within_release.text
+    assert {
+        row["entity"]["name"] for row in within_release.json()["data"] if row.get("outside_view")
+    } == {"Policy", "Procedure", "Whole document"}
+
+    collected = web.post(evidence, headers=auth, json={
+        "release_id": release["id"], "question": "axiommarker", "reference_direction": "incoming",
+        "reference_depth": 2, "max_page_chars": 120, "page_size": 3,
+    })
+    assert collected.is_success, collected.text
+    pack = collected.json()["data"]
+    rows = pack["items"]
+    while pack["next_cursor"]:
+        page = web.get(f"{evidence}/{pack['pack_id']}", headers=auth, params={"cursor": pack["next_cursor"]})
+        assert page.is_success, page.text
+        pack = page.json()["data"]
+        rows.extend(pack["items"])
+    [quote] = [row for row in rows if row["source"]["document_revision_id"] == docs["Policy"]["revision_id"]]
+    assert citation in quote["quote"]
+    assert quote["traversal"]["steps"][0]["direction"] == "incoming"
+    source = quote["source"]
+    with service.db() as s:
+        original = s.get(Revision, source["section_revision_id"]).content
+        span = source["source_span"]
+        assert original[span["start"]:span["end"]] == quote["quote"]
+    make_confidential("Policy")
+    assert web.get(f"{evidence}/{pack['pack_id']}", headers=auth).status_code == 404
+    assert web.post(search, headers=auth, json={
+        "release_id": release["id"], "query": "axiommarker", "reference_direction": "reverse",
+    }).status_code == 422
+
+
+def test_direct_match_keeps_rank_and_quotes_its_verified_incoming_occurrence(materials):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    workspace = service, owner, pid, aid, manager
+    citation = "[Follow the governing limit](seed.md#Seed)"
+    install(workspace, {
+        "seed.md": "# Seed\n\nimpactneedle establishes the limit.",
+        "source.md": "# Procedure\n\nimpactneedle appears in the index.\n\n"
+        + "其他流程。" * 400 + "\n\n🧾 Apply " + citation + " before closing.\n",
+    })
+    docs = documents(workspace)
+    release = manager.checkpoint(owner, pid, aid, "Direct and incoming", str(uuid4()))
+    token = service.create_token(owner, pid, {"name": "Evidence reader", "scopes": ["knowledge:read"]})["token"]
+    auth = {"Authorization": f"Bearer {token}"}
+    form = {
+        "release_id": release["id"], "query": "impactneedle", "retrieval_mode": "keyword", "kinds": ["section"],
+        "max_excerpt_chars": 120,
+    }
+    direct = web.post(f"/api/v1/projects/{pid}/search", headers=auth, json=form)
+    both = web.post(f"/api/v1/projects/{pid}/search", headers=auth, json={
+        **form, "reference_direction": "both", "reference_depth": 1,
+    })
+    assert direct.is_success and both.is_success
+    ranked = both.json()["data"]
+    assert [row["entity"]["entity_revision_id"] for row in ranked] == [
+        row["entity"]["entity_revision_id"] for row in direct.json()["data"]
+    ]
+    [procedure] = [row for row in ranked if row["entity"]["name"] == "Procedure"]
+    assert procedure["match_kind"] != "reference" and procedure["retrieval_origin"] == "direct"
+    assert procedure["excerpt_start"] > 1200 and citation in procedure["excerpt"]
+    assert procedure["traversal"]["steps"][-1]["direction"] == "incoming"
+
+    evidence = web.post(f"/api/v4/projects/{pid}/knowledge/evidence-packs", headers=auth, json={
+        "release_id": release["id"], "question": "impactneedle", "reference_direction": "both", "reference_depth": 1,
+    })
+    assert evidence.is_success, evidence.text
+    [quote] = [
+        row for row in evidence.json()["data"]["items"]
+        if row["source"]["document_revision_id"] == docs["Procedure"]["revision_id"]
+    ]
+    assert quote["retrieval_origin"] == "direct" and citation in quote["quote"]
+    source = quote["source"]
+    with service.db() as s:
+        content = s.get(Revision, source["section_revision_id"]).content
+    span = source["source_span"]
+    assert content[span["start"]:span["end"]] == quote["quote"]
+
+
 def test_evidence_keeps_and_reauthorizes_each_path_to_one_passage(materials, tmp_path, monkeypatch):
     from vks_api.readonly_export import html_library, projection
     from vks_connect.library import LibraryStore

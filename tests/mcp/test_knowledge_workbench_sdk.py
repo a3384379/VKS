@@ -52,7 +52,7 @@ async def test_workbench_read_tools_use_the_exact_frozen_scope(materials, transp
     install((service, owner, pid, aid, manager), {
         "a.md": "# Entry\n\nsdkneedle request. [Next](b.md#Middle)\n",
         "b.md": "# Middle\n\nFirst requirement. [More](c.md#End)\n",
-        "c.md": "# End\n\nSecond requirement.\n",
+        "c.md": "# End\n\nendsentinel Second requirement.\n",
     })
     saved = save_view(service, owner, pid, ViewWrite.model_validate({
         "workspace": {"analysis_set_id": aid}, "name": "SDK fixed entry", "visibility": "project",
@@ -97,6 +97,20 @@ async def test_workbench_read_tools_use_the_exact_frozen_scope(materials, transp
             assert "First requirement" in more["items"][0]["quote"]
             hit = next(row for row in result["data"] if row["entity"]["entity_revision_id"] == exact["section_revision_id"])
             assert all(value in hit["studio_url"] for value in (release["id"], exact["section_revision_id"]))
+            incoming = await call("search_knowledge", {
+                **scope, "query": "endsentinel", "reference_depth": 2,
+                "reference_direction": "incoming", "retrieval_mode": "keyword",
+            })
+            assert incoming["retrieval"]["requested_direction"] == "incoming"
+            assert [
+                (row["entity"]["name"], [step["direction"] for step in row["traversal"]["steps"]])
+                for row in incoming["data"] if row["match_kind"] == "reference"
+            ] == [("Middle", ["incoming"]), ("Entry", ["incoming", "incoming"])]
+            reverse_pack = await call("collect_knowledge_evidence", {
+                **scope, "operation": "collect", "question": "endsentinel", "reference_direction": "incoming",
+            })
+            assert any("More" in item["quote"] and item["traversal"]["steps"][-1]["direction"] == "incoming"
+                       for item in reverse_pack["data"]["items"] if item.get("traversal"))
             wrong = await sdk.call_tool("collect_knowledge_evidence", {
                 "project_id": pid, "analysis_set_id": aid, "operation": "collect", "question": "sdkneedle",
             })

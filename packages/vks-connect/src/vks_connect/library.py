@@ -87,6 +87,7 @@ class Section:
     indexed_text: str
     counts: Counter
     document_id: str | None
+    start_line: int | None = None
 
 
 @dataclass
@@ -130,6 +131,7 @@ class Library:
                     raise ValueError("sections")
                 heading = string(section, "title", 2000)
                 content = string(section, "content", 2_000_000)
+                start_line = section.get("start_line")
                 indexed_title, indexed_text = normalized(title + " " + heading), normalized(content)
                 self.sections[sid] = Section(
                     heading,
@@ -140,6 +142,7 @@ class Library:
                     indexed_text,
                     Counter(terms(indexed_title + " " + indexed_text)),
                     did,
+                    start_line if type(start_line) is int and start_line > 0 else None,
                 )
                 section_ids.append(sid)
             if did is not None:
@@ -205,13 +208,16 @@ class Library:
             raise LibraryError("成品库未包含该章节。", "VKS_LIBRARY_SECTION_MISSING")
         return self.sections[section_id]
 
-    def url(self, section_id=None, *, document_revision_id=None):
+    def url(self, section_id=None, *, document_revision_id=None, reference_id=None):
         if document_revision_id is not None:
             if section_id is not None:
                 raise LibraryError("文档和章节只能选择一项。", "VKS_INVALID_INPUT")
             if document_revision_id not in self.documents:
                 raise LibraryError("成品库未包含该文档。", "VKS_TARGET_UNAVAILABLE")
-            return self.path.as_uri() + "#" + urlencode({"doc": document_revision_id})
+            params = {"doc": document_revision_id}
+            if reference_id is not None:
+                params["embed"] = reference_id
+            return self.path.as_uri() + "#" + urlencode(params)
         if section_id is None:
             return self.path.as_uri()
         self.section(section_id)

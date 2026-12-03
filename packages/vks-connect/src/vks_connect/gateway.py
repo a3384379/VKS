@@ -49,7 +49,7 @@ from .sidebar import (
     sidebar_tool,
 )
 
-VERSION = "4.1.0-rc.1"
+VERSION = "4.1.0-rc.2"
 HTTP_TOKEN: ContextVar[str | None] = ContextVar("vks_mcp_http_token", default=None)
 CATALOG: dict = {}
 TOOLS: dict = {}
@@ -631,7 +631,9 @@ def create_server(bridge: APIBridge, profile=FULL, *, default_project_id=None, s
                 arguments.setdefault("max_chars", 4000)
             enhanced_search = name == "search_knowledge" and (
                 arguments.get("include_references") or arguments.get("retrieval_mode", "legacy") != "legacy"
-                or any(field in arguments for field in ("reference_depth", "view_id", "property_filter", "dependency_scope"))
+                or any(field in arguments for field in (
+                    "reference_depth", "reference_direction", "view_id", "property_filter", "dependency_scope",
+                ))
             )
             if enhanced_search and isinstance(request := server.request_context.request, Request):
                 result = await _dispatch_http_search(bridge, arguments, request)

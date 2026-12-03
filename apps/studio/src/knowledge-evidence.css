@@ -1,12 +1,13 @@
 .ke-page {
   background: #f6f8f6;
   color: #223b31;
+  container-type: inline-size;
   min-height: 100%;
   padding: clamp(16px, 3vw, 32px);
 }
 .ke-page header, .ke-form, .ke-results, .ke-alert, .ke-loading { margin-inline: auto; max-width: 1440px; }
 .ke-page > header h1 { font-size: 1.55rem; margin-block: 0 16px; }
-.ke-form { align-items: end; background: #fff; border: 1px solid #dce6df; border-radius: 9px; display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr) auto minmax(115px, 220px) auto; padding: 16px; }
+.ke-form { align-items: end; background: #fff; border: 1px solid #dce6df; border-radius: 9px; display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr) auto auto minmax(115px, 220px) auto; padding: 16px; }
 .ke-form label { display: grid; gap: 5px; min-width: 0; font-weight: 600; }
 .ke-form input, .ke-form select { background: #fff; border: 1px solid #8b9e92; border-radius: 6px; color: #223b31; font: inherit; max-width: 100%; padding: 8px; width: 100%; }
 .ke-form .ke-restrict { align-items: center; display: flex; flex-direction: row; grid-column: 1 / -1; font-weight: 400; }
@@ -39,9 +40,9 @@
 .ke-loading:empty { display: none; }
 .ke-pack > ol { padding-inline-start: 20px; }
 .ke-pack > ol > li { margin-block: 10px; }
-@media (max-width: 736px) {
+@container (max-width: 720px) {
   .ke-form { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .ke-question, .ke-form button[type="submit"] { grid-column: 1 / -1; }
+  .ke-question, .ke-range, .ke-form button[type="submit"] { grid-column: 1 / -1; }
   .ke-results { grid-template-columns: minmax(0, 1fr); }
 }
 .ke-suggestions { display: grid; gap: 10px; border-top: 2px solid #cbdad1; padding-top: 12px; }

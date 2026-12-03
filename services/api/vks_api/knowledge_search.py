@@ -11,6 +11,8 @@ from urllib.parse import urlencode
 
 import anyio
 
+from packages.analyzers.document_references import RANGE_BASIS, SourceLines
+
 from .interactive import InteractiveKnowledgeService
 from .interactive_ai import ChapterIndex, tokens
 from .knowledge_locator import saved_scope
@@ -32,7 +34,7 @@ def enhanced_request(payload):
     return (
         payload.get("retrieval_mode", "legacy") != "legacy"
         or bool(payload.get("include_references"))
-        or any(key in payload for key in ("reference_depth", "view_id", "view_row_version", "property_filter",
+        or any(key in payload for key in ("reference_depth", "reference_direction", "view_id", "view_row_version", "property_filter",
                                           "dependency_scope"))
     )
 
@@ -482,7 +484,8 @@ def _related_candidates(reader, s, actor, pid, view, seeds, existing_ids, payloa
 
 def _reference_hit(rid, target, edge, pid, analysis, release, base_url):
     _, eid, name, content, digest, semantic, schema, _, _, _, kind, _ = target
-    document_rid = edge["target_document_revision_id"]
+    incoming = edge.get("direction") == "incoming"
+    document_rid = edge["source_document_revision_id" if incoming else "target_document_revision_id"]
     hit = {
         "entity": {
             "entity_id": eid, "entity_revision_id": rid, "type": kind, "name": name,
@@ -493,32 +496,34 @@ def _reference_hit(rid, target, edge, pid, analysis, release, base_url):
         "retrieval_origin": "reference",
         "target_kind": kind,
         "target_section_revision_id": rid if kind == "section" else None,
-        "reference_path": {
+        "content_status": edge["content_status"],
+        "resolution_status": edge["resolution_status"],
+        "source_kind": "original_section" if kind == "section" else "authored_knowledge",
+        "evidence_ids": [],
+    }
+    if not incoming:
+        hit["reference_path"] = {
             "seed_section_revision_id": edge["source_section_revision_id"],
             "reference_id": edge["reference_id"],
             "target_kind": kind,
             "target_document_revision_id": document_rid,
             "target_section_revision_id": rid if kind == "section" else None,
             "depth": 1,
-        },
-        "content_status": edge["content_status"],
-        "resolution_status": edge["resolution_status"],
-        "source_kind": "original_section" if kind == "section" else "authored_knowledge",
-        "evidence_ids": [],
-    }
+        }
     if edge["content_status"] == "changed":
         hit["reference_notice"] = "目标内容已变化，引用含义待复核"
     if edge.get("excerpt") or edge.get("link_text"):
         hit["reference_excerpt"] = (edge.get("excerpt") or edge["link_text"])[:240]
-    if kind == "document" and base_url:
+    if base_url and (kind == "document" or (incoming and not release)):
         key, scope_id = ("release", release.id) if release else ("analysis", analysis.id)
         hit["studio_url"] = base_url + "#" + urlencode({
             "project": pid, key: scope_id, "view": "documents", "doc": document_rid,
+            **({"section": rid} if kind == "section" else {}),
         })
     return hit, content
 
 
-def _fit_reference_excerpts(found, rows, related_content, query, terms, semantic, payload):
+def _fit_reference_excerpts(found, rows, related_content, query, terms, semantic, payload, *, citations=None):
     if not found:
         return [], False
     total = payload.get("max_total_chars", MAX_TOTAL)
@@ -529,23 +534,34 @@ def _fit_reference_excerpts(found, rows, related_content, query, terms, semantic
 
     def excerpt(rid, hit, allowance):
         match = hit["match_kind"]
+        if citations and (citation := citations.get(rid)):
+            content, start, end = citation
+            leading = min(80, allowance // 4, max(0, allowance - (end - start)))
+            offset = max(0, min(start - leading, len(content) - allowance))
+            return content[offset : offset + allowance], offset > 0 or offset + allowance < len(content), offset
         if match == "reference":
             content = related_content[rid]
-            return content[:allowance], len(content) > allowance
-        return _excerpt(
+            return content[:allowance], len(content) > allowance, None
+        preview, partial = _excerpt(
             rows[rid].content, query, terms, semantic.get(rid) if match in {"hybrid", "semantic"} else None, allowance,
         )
+        return preview, partial, None
+
+    def save_excerpt(hit, preview, partial, offset):
+        hit["excerpt"], hit["excerpt_truncated"] = preview, partial
+        if offset is not None:
+            hit["excerpt_start"] = offset
 
     for rid, hit in limited:
-        hit["excerpt"], hit["excerpt_truncated"] = excerpt(rid, hit, minimum)
+        save_excerpt(hit, *excerpt(rid, hit, minimum))
     remaining = total - sum(len(hit["excerpt"]) for _, hit in limited)
     # Short previews return capacity to ranked direct results first.
     for rid, hit in sorted(limited, key=lambda pair: pair[1]["match_kind"] == "reference"):
         if remaining and hit["excerpt_truncated"]:
             before = len(hit["excerpt"])
-            preview, partial = excerpt(rid, hit, min(per_hit, before + remaining))
+            preview, partial, offset = excerpt(rid, hit, min(per_hit, before + remaining))
             if len(preview) >= before:
-                hit["excerpt"], hit["excerpt_truncated"] = preview, partial
+                save_excerpt(hit, preview, partial, offset)
                 remaining -= len(preview) - before
         truncated |= hit["excerpt_truncated"]
     return limited, truncated
@@ -612,6 +628,28 @@ def _expand_references(reader, s, actor, pid, view, rows, ranked, query, terms, 
     return limited, truncated or partial or scan_truncated, state
 
 
+def _citation_offsets(document, section_locator, content, position):
+    if position is None or position["basis"] != RANGE_BASIS:
+        return None
+    start, end = position["start_offset"], position["end_offset"]
+    if not 0 <= start < end <= len(document):
+        return None
+    if section_locator is None:
+        return (start, end) if content == document else None
+    first_line = section_locator.get("startLine") or section_locator.get("line_start")
+    lines = SourceLines(document)
+    if not first_line or not 1 <= first_line <= len(lines.offsets):
+        return None
+    first = lines.offsets[first_line - 1]
+    if first > start:
+        return None
+    before = document[first:start].replace("\r\n", "\n").replace("\r", "\n")
+    excerpt = document[start:end].replace("\r\n", "\n").replace("\r", "\n")
+    if content.startswith(before + excerpt):
+        return len(before), len(before) + len(excerpt)
+    return None
+
+
 def _expand_traversal(reader, s, actor, pid, view, selected, rows, ranked, query, terms, semantic, payload, control):
     from .knowledge_locator import section_reference
     from .knowledge_reference_traversal import related_paths
@@ -626,9 +664,9 @@ def _expand_traversal(reader, s, actor, pid, view, selected, rows, ranked, query
     direct_by_node = {}
     for rid, hit in primary:
         if hit.get("source_kind") == "original_section":
-            direct_by_node[(hit["document_revision_id"], rid)] = hit
+            direct_by_node[(hit["document_revision_id"], rid)] = (rid, hit)
         elif hit["entity"]["type"] == "document":
-            direct_by_node[(hit["entity"]["entity_revision_id"], None)] = hit
+            direct_by_node[(hit["entity"]["entity_revision_id"], None)] = (rid, hit)
     scope_limited = selected if payload.get("dependency_scope") == "within_view" else None
     extra = {
         "requested_depth": depth,
@@ -653,54 +691,79 @@ def _expand_traversal(reader, s, actor, pid, view, selected, rows, ranked, query
 
     state, generation, graph = related_paths(
         reader.service, s, actor, pid, analysis, release, seeds=direct_by_node, existing=direct_by_node,
-        depth=depth, slots=slots, eligible=eligible, check=control.check, within_view=scope_limited,
+        depth=depth, direction=payload.get("reference_direction", "outgoing"),
+        slots=slots, eligible=eligible, check=control.check, within_view=scope_limited,
+        selected_revisions=choices.values(), readable_revisions=endpoints,
     )
     if graph is None:
         extra["stop_reasons"].append("index_unavailable")
         found, truncated = _budget(rows, ranked, query, terms, semantic, payload)
         return found, truncated, state, generation, extra
 
-    revision_ids = {sid or did for did, sid in graph.added}
-    matching_revisions = {eid: rid for eid, rid in choices.items() if rid in revision_ids}
-    pinned_revisions = {}
-    for did, sid in graph.added:
-        last = graph.paths[(did, sid)][0].edges[-1]
+    revision_ids, pinned_revisions, reached_nodes = set(), {}, []
+    for node in graph.added:
+        paths = graph.paths[node]
+        last = paths[0].edges[-1]
         if last.leaf:
-            # Different saved scopes can point to exact revisions of one identity.
+            did, sid = last.step["target_document_revision_id"], last.step["target_section_revision_id"]
             rid = sid or did
             pinned_revisions[rid] = rid
+        else:
+            did, sid = node
+            revision_ids.add(sid or did)
+        reached_nodes.append((node, did, sid, paths))
+    matching_revisions = {eid: rid for eid, rid in choices.items() if rid in revision_ids}
 
     def search_targets(revisions):
         return {row[0]: row for row in reader._search_rows(s, pid, revisions, payload, check=control.check)}
 
     targets = {rid: row for rid, row in search_targets(matching_revisions).items() if rid in endpoints}
     targets.update(search_targets(pinned_revisions))
-    additions, related_content = [], {}
+    additions, related_content, citations = [], {}, {}
 
-    def attach_paths(hit, paths, *, primary_hit=False):
+    def attach_paths(hit, paths):
         if not paths:
             return
         hit["traversal"] = paths[0].dto()
         if len(paths) > 1:
             hit["traversal_paths"] = [item.dto() for item in paths[1:]]
-        if primary_hit:
-            hit["retrieval_origin"] = "direct"
 
-    for node, hit in direct_by_node.items():
+    def incoming_citation(path, did, content, locator):
+        final = path.edges[-1]
+        if final.step["direction"] == "incoming" and final.source_range:
+            document = s.get(Revision, did)
+            if offsets := _citation_offsets(document.content, locator, content, final.source_range):
+                return content, *offsets
+        return None
+
+    for node, (rid, hit) in direct_by_node.items():
         hit["retrieval_origin"] = "direct"
-        attach_paths(hit, graph.paths.get(node, ()), primary_hit=True)
-    for did, sid in graph.added:
+        paths = graph.paths.get(node, ())
+        did, sid = node
+        for index, path in enumerate(paths):
+            if path.edges[-1].step["direction"] != "incoming" or not path.edges[-1].source_range:
+                continue
+            if sid:
+                content, locator = rows[rid].content, s.get(Revision, sid).locator
+            else:
+                content, locator = _visible_document_contents(s, did, hit["entity"]["entity_id"], endpoints), None
+            if citation := incoming_citation(path, did, content, locator):
+                citations[rid] = citation
+                paths = [path, *paths[:index], *paths[index + 1:]]
+                break
+        attach_paths(hit, paths)
+    for node, did, sid, paths in reached_nodes:
         rid = sid or did
         if rid not in targets:
             continue
-        paths = graph.paths[(did, sid)]
         first = paths[0]
         edge = {**first.edges[-1].step, "resolution_status": "resolved"}
         pinned = edge.get("source_scope")
+        excerpt_key = node if pinned else rid
         origin = s.get(Release, pinned["release_id"]) if pinned else release
         hit, content = _reference_hit(rid, targets[rid], edge, pid, analysis, origin, reader.service.studio_base_url)
         if len(first.edges) != 1:
-            hit.pop("reference_path")
+            hit.pop("reference_path", None)
         if pinned:
             hit["target_scope"] = pinned
             if sid is None:
@@ -711,17 +774,19 @@ def _expand_traversal(reader, s, actor, pid, view, selected, rows, ranked, query
                 ))
         elif sid is None:
             content = _visible_document_contents(s, did, targets[rid][1], endpoints)
+        if citation := incoming_citation(first, did, content, targets[rid][8] if sid else None):
+            citations[excerpt_key] = citation
         if selected is not None and (pinned or rid not in selected):
             hit["outside_view"] = True
         attach_paths(hit, paths)
-        related_content[rid] = content
-        additions.append((rid, hit))
+        related_content[excerpt_key] = content
+        additions.append((excerpt_key, hit))
 
-    emitted = {hit["entity"]["entity_revision_id"] for _, hit in primary + additions}
+    emitted = {hit["entity"]["entity_revision_id"] for _, hit in primary + additions if "target_scope" not in hit}
     combined = primary + additions
     combined.extend((rid, hit) for rid, hit in direct[len(primary):] if hit["entity"]["entity_revision_id"] not in emitted)
     found, partial = _fit_reference_excerpts(
-        combined[:limit], rows, related_content, query, terms, semantic, payload,
+        combined[:limit], rows, related_content, query, terms, semantic, payload, citations=citations,
     )
     extra["reached_depth"] = graph.reached_depth
     extra["stop_reasons"] = graph.stop_reasons
@@ -764,7 +829,13 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
     ):
         raise DomainError("VKS_INVALID_INPUT", "请输入 1–1000 字符的检索词并使用有效的结果和摘要预算", 422)
     depth = reference_depth(payload)
-    workbench = "reference_depth" in payload or _uses_filter(payload) or "dependency_scope" in payload
+    direction = payload.get("reference_direction", "outgoing")
+    if direction not in ("outgoing", "incoming", "both"):
+        raise DomainError("VKS_INVALID_INPUT", "请选择有效的引用追踪方向", 422)
+    workbench = (
+        "reference_depth" in payload or "reference_direction" in payload
+        or _uses_filter(payload) or "dependency_scope" in payload
+    )
     control = control or SearchControl()
     terms = tokens(query)
     service = reader.service
@@ -863,7 +934,8 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
             retrieval = {"requested_mode": mode, "used_mode": used, "truncated": truncated or capped}
             if workbench:
                 retrieval.update({
-                    "requested_depth": depth, "reached_depth": 0, "scope_limited": "current_access",
+                    "requested_depth": depth, "requested_direction": direction, "reached_depth": 0,
+                    "scope_limited": "current_access",
                     "stop_reasons": [], **traversal,
                 })
                 if capped and "response_budget" not in retrieval["stop_reasons"]:

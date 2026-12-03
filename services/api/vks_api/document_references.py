@@ -1472,23 +1472,33 @@ def _index_data(service, s, analysis, release, *, condition=None, metadata_only=
     )
 
 
-def _draft_search_occurrences(s, analysis_id, document_id, section_id, check):
+def _draft_search_occurrences(
+    s, analysis_id, document_id, section_id, check, *, direction="outgoing", document_level=False, filters=(),
+):
     index = DocumentReferenceIndex
+    incoming = direction == "incoming"
+    document = index.target_document_revision_id if incoming else index.source_document_revision_id
+    section = index.target_section_revision_id if incoming else index.source_section_revision_id
     statement = (
         select(index.reference_id, index.payload)
         .where(
             index.analysis_set_id == analysis_id,
-            index.source_document_revision_id == document_id,
+            document == document_id,
+            *filters,
         )
         .order_by(index.reference_id)
         .limit(RELATED_SCAN_PAGE)
     )
-    if section_id is not None:
-        statement = statement.where(index.source_section_revision_id == section_id)
+    if section_id is not None or document_level:
+        statement = statement.where(section == section_id)
+    yield from _draft_occurrence_pages(s, statement, check)
+
+
+def _draft_occurrence_pages(s, statement, check):
     cursor = ""
     while True:
         check()
-        page = s.execute(statement.where(index.reference_id > cursor)).all()
+        page = s.execute(statement.where(DocumentReferenceIndex.reference_id > cursor)).all()
         for cursor, item in page:
             yield item["reference"], item["detail"]
         if len(page) < RELATED_SCAN_PAGE:

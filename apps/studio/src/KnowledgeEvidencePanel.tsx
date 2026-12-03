@@ -32,8 +32,13 @@ function EvidenceExcerpt({ text, title, source, scope }: {
 
 type Scope = KnowledgeScope & { selection_version?: number; manifest_sha256?: string };
 type DocumentIdentity = Pick<MarkdownDocument, "id" | "revision_id">;
+type ReferenceDirection = "outgoing" | "incoming" | "both";
+const directionLabels: Record<ReferenceDirection, string> = {
+  outgoing: "顺着引用", incoming: "查找引用方", both: "双向",
+};
 type Step = {
   edge_kind: "embed" | "explicit_reference";
+  direction?: Exclude<ReferenceDirection, "both">;
   reference_id: string;
   source_document_revision_id: string;
   source_section_revision_id?: string;
@@ -70,6 +75,7 @@ function hitSource(hit: Hit, documents: readonly DocumentIdentity[]): Target | u
 }
 type Retrieval = {
   reached_depth: number;
+  requested_direction?: ReferenceDirection;
   reference_result_count?: number;
   truncated: boolean;
   stop_reasons: string[];
@@ -80,6 +86,7 @@ type SearchResult = { data: Hit[]; scope: Scope; retrieval: Retrieval };
 type View = { view_id: string; row_version: number; name: string; compatible?: boolean };
 type EvidenceItem = {
   item_id: string; source: Target & { source_scope: Scope }; quote: string;
+  retrieval_origin?: Hit["retrieval_origin"];
   traversal?: Path; traversal_paths?: Path[]; outside_view?: boolean;
 };
 type EvidencePack = {
@@ -90,7 +97,12 @@ type EvidencePack = {
   items: EvidenceItem[];
   gaps: { kind: string; message: string }[];
 };
-type Form = { question: string; reference_depth: number; dependency_scope: "within_view" | "within_release" }
+type Form = {
+  question: string;
+  reference_depth: number;
+  reference_direction: ReferenceDirection;
+  dependency_scope: "within_view" | "within_release";
+}
   & Partial<{ view_id: string; view_row_version: number }>;
 
 const reasons: Record<string, string> = {
@@ -102,21 +114,30 @@ const reasons: Record<string, string> = {
   response_budget: "部分摘要已按输出预算截断",
 };
 
+function originLabel(origin: Hit["retrieval_origin"], path?: Path) {
+  if (origin !== "reference") return "直接命中";
+  if (path?.steps.length && path.steps.every((step) => step.direction === "incoming")) return "反向引用";
+  if (path?.steps.some((step) => step.direction === "incoming")) return "双向引用路径";
+  return "正向引用";
+}
+
 function PathDetails({ path }: { path: Path }) {
   return <details className="ke-path">
     <summary>{path.depth} 跳引用路径</summary>
     <ol>
-      {path.steps.map((step, index) => <li key={step.reference_id}>
-        <strong>{index + 1}. {step.edge_kind === "embed" ? "嵌入" : "显式引用"}</strong>
-        <span title={step.source_section_revision_id || step.source_document_revision_id}>
-          {(step.source_section_revision_id || step.source_document_revision_id).slice(0, 8)}
-        </span>
-        <span aria-hidden="true">→</span>
-        <span title={step.target_section_revision_id || step.target_document_revision_id}>
-          {(step.target_section_revision_id || step.target_document_revision_id).slice(0, 8)}
-        </span>
-        {step.source_scope?.release_id && <small>固定保存版</small>}
-      </li>)}
+      {path.steps.map((step, index) => {
+        const source = step.source_section_revision_id || step.source_document_revision_id;
+        const target = step.target_section_revision_id || step.target_document_revision_id;
+        const reverse = step.direction === "incoming";
+        const [start, end] = reverse ? [target, source] : [source, target];
+        return <li key={step.reference_id}>
+          <strong>{index + 1}. {reverse ? step.target_section_revision_id ? "反向" : "反查整篇" : "正向"} · {step.edge_kind === "embed" ? "嵌入" : "显式引用"}</strong>
+          <span title={start}>{start.slice(0, 8)}</span>
+          <span aria-hidden="true">→</span>
+          <span title={end}>{end.slice(0, 8)}</span>
+          {step.source_scope?.release_id && <small>固定保存版</small>}
+        </li>;
+      })}
     </ol>
   </details>;
 }
@@ -129,6 +150,7 @@ export function KnowledgeEvidencePanel({ projectId, scope, documents, onOpen }: 
 }) {
   const [question, setQuestion] = useState("");
   const [depth, setDepth] = useState(2);
+  const [direction, setDirection] = useState<ReferenceDirection>("outgoing");
   const [viewId, setViewId] = useState("");
   const [views, setViews] = useState<View[]>([]);
   const [restrict, setRestrict] = useState(false);
@@ -180,7 +202,8 @@ export function KnowledgeEvidencePanel({ projectId, scope, documents, onOpen }: 
   function search() {
     const selected = views.find((view) => view.view_id === viewId);
     const query: Form = {
-      question: question.trim(), reference_depth: depth, dependency_scope: selected && restrict ? "within_view" : "within_release",
+      question: question.trim(), reference_depth: depth, reference_direction: direction,
+      dependency_scope: selected && restrict ? "within_view" : "within_release",
       ...(selected ? { view_id: selected.view_id, view_row_version: selected.row_version } : {}),
     };
     if (!query.question) return;
@@ -256,7 +279,12 @@ export function KnowledgeEvidencePanel({ projectId, scope, documents, onOpen }: 
           {[1, 2, 3].map((level) => <option key={level} value={level}>{level} 跳</option>)}
         </select>
       </label>
-      <label>查询范围
+      <label>引用方向
+        <select value={direction} disabled={!depth} onChange={(event) => setDirection(event.target.value as ReferenceDirection)}>
+          {Object.entries(directionLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </label>
+      <label className="ke-range">查询范围
         <select value={viewId} onChange={(event) => setViewId(event.target.value)}>
           <option value="">当前范围</option>
           {views.map((view) => <option key={view.view_id} value={view.view_id}>{view.name}</option>)}
@@ -281,7 +309,7 @@ export function KnowledgeEvidencePanel({ projectId, scope, documents, onOpen }: 
           const source = hitSource(hit, documents);
           const origin = hit.target_scope ?? result.scope;
           return <article key={hit.entity.entity_revision_id}>
-            <p className="ke-origin">{hit.retrieval_origin === "reference" ? "引用补充" : "直接命中"}{hit.outside_view ? " · 视图外依据" : ""}</p>
+            <p className="ke-origin">{originLabel(hit.retrieval_origin, hit.traversal)}{hit.outside_view ? " · 视图外依据" : ""}</p>
             <h2>{hit.entity.name}</h2>
             <EvidenceExcerpt text={hit.excerpt} title={hit.entity.name} source={source} scope={origin} />
             {hit.traversal && <PathDetails path={hit.traversal} />}
@@ -311,6 +339,8 @@ export function KnowledgeEvidencePanel({ projectId, scope, documents, onOpen }: 
         <dl>
           <dt>范围</dt><dd>{result.scope?.release_id ? "固定保存版" : "工作草稿"}</dd>
           <dt>展开深度</dt><dd>{result.retrieval.reached_depth} 跳</dd>
+          {result.retrieval.requested_direction && !!form?.reference_depth &&
+            <><dt>引用方向</dt><dd>{directionLabels[result.retrieval.requested_direction]}</dd></>}
           <dt>引用补充</dt><dd>{result.retrieval.reference_result_count ?? 0} 项</dd>
         </dl>
         {result.retrieval.stop_reasons.map((reason) => <p key={reason}>{reasons[reason] ?? "检索达到预算"}</p>)}
@@ -330,7 +360,7 @@ export function KnowledgeEvidencePanel({ projectId, scope, documents, onOpen }: 
           {copiedPack === pack.pack_id && <span role="status">已复制</span>}
           {pack.gaps.map((gap) => <p key={gap.kind}>{gap.message}</p>)}
           <ol>{pack.items.map((item) => <li key={item.item_id}>
-            {item.outside_view && <span>视图外依据</span>}
+            <p className="ke-origin">{originLabel(item.retrieval_origin, item.traversal)}{item.outside_view ? " · 视图外依据" : ""}</p>
             <EvidenceExcerpt text={item.quote} source={item.source} scope={item.source.source_scope} />
             {item.traversal && <PathDetails path={item.traversal} />}
             {item.traversal_paths?.map((path) => <PathDetails key={path.steps.map((step) => step.reference_id).join("/")} path={path} />)}

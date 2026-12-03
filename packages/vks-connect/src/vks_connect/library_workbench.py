@@ -1,16 +1,27 @@
 """Read immutable knowledge workbench extensions in one selected HTML file."""
 
 import json
-from collections import OrderedDict
+from collections import OrderedDict, defaultdict
 from hashlib import sha256
+from itertools import zip_longest
 from threading import RLock
 from uuid import NAMESPACE_URL, uuid5
 
 from .knowledge_filters import matches
 from .library import IDENTITY, SHA256, LibraryError
+from .library_references import CONTENT_STATES, RESOLUTIONS
+from .local_embeddings import LocalModelError, local_query
 from .reference_traversal import Edge, direct_reference_path, evidence_attribution, traverse
 
+try:
+    from .document_references import RANGE_BASIS, SourceLines
+except ModuleNotFoundError as error:
+    if error.name != f"{__package__}.document_references":
+        raise
+    from packages.analyzers.document_references import RANGE_BASIS, SourceLines
+
 PAGE_BYTES = 56 * 1024
+REFERENCE_DIRECTIONS = ("outgoing", "incoming", "both")
 KINDS = {"text", "date", "boolean", "number", "select", "multi_select"}
 SYSTEM_FIELDS = {
     "title",
@@ -23,6 +34,17 @@ SYSTEM_FIELDS = {
     "references.content_status",
     "references.resolution_status",
 }
+
+
+def local_search(library, question, limit=8, *, eligible=None, retrieval_mode="auto"):
+    vector = None
+    index = library.local_vectors if retrieval_mode == "auto" else None
+    if index:
+        try:
+            vector = local_query(question)
+        except LocalModelError:
+            pass
+    return library.search(question, limit, vector, index=index, eligible=eligible)
 
 
 def canonical(value):
@@ -54,6 +76,23 @@ class LibraryWorkbench:
         self.properties = self._load(payload, "knowledge_properties", self._properties) if self.schema else None
         self.views = self._load(payload, "knowledge_views", self._views)
         self.embeds = self._load(payload, "document_embeds", self._embeds)
+        self.partial_embed_traversal = False
+        self.embed_overrides = {}
+        self.embed_outgoing = defaultdict(list)
+        self.embed_incoming = defaultdict(list)
+        self.reference_incoming = {}
+        self._index_embeds()
+        self.whole_document_incoming = defaultdict(list)
+        for (kind, did), rows in library.references.incoming.items():
+            if kind == "document":
+                for row in self.reference_incoming.get((kind, did), rows):
+                    if row["target"]["section_revision_id"] is None:
+                        self.whole_document_incoming[did].append((row, None))
+        for (did, sid), rows in self.embed_incoming.items():
+            if sid is None:
+                for row, embed in rows:
+                    if (embed or row)["target"].get("section_revision_id") is None:
+                        self.whole_document_incoming[did].append((row, embed))
         self.packs = OrderedDict()
         self.lock = RLock()
 
@@ -138,8 +177,11 @@ class LibraryWorkbench:
 
     def _embeds(self, ext):
         def check_item(item, depth):
-            if depth > 4 or not IDENTITY.fullmatch(item["reference_id"]):
-                raise ValueError("embed depth")
+            if (
+                depth > 4 or not IDENTITY.fullmatch(item["reference_id"])
+                or item["resolution_status"] not in RESOLUTIONS or item["content_status"] not in CONTENT_STATES
+            ):
+                raise ValueError("embed declaration")
             source = item["source"]
             if source["source_scope"]["project_id"] != self.library.project_id:
                 raise ValueError("embed source")
@@ -149,6 +191,7 @@ class LibraryWorkbench:
                 scope = ref["source_scope"]
                 if (
                     not IDENTITY.fullmatch(ref["document_revision_id"])
+                    or (ref.get("section_revision_id") is not None and not IDENTITY.fullmatch(ref["section_revision_id"]))
                     or not SHA256.fullmatch(ref["content_sha256"])
                     or scope["project_id"] != self.library.project_id
                     or not SHA256.fullmatch(scope["manifest_sha256"])
@@ -166,10 +209,9 @@ class LibraryWorkbench:
                     ):
                         raise ValueError("embed membership")
             target = item.get("target")
-            if (
-                "markdown" in item
-                and item["markdown"] is not None
-                and (not target or digest(item["markdown"]) != target["content_sha256"])
+            if item.get("markdown") is not None and (
+                not target or digest(item["markdown"]) != target["content_sha256"]
+                or not isinstance(item["target_document_title"], str)
             ):
                 raise ValueError("embed text")
             for child in item["dependencies"]:
@@ -218,7 +260,8 @@ class LibraryWorkbench:
                 else "ready"
             ),
             "reference_depth_max": 3 if self.library.references.generation or self.embeds else 0,
-            "evidence_collection": "ready" if self.properties is not None else "not_available",
+            "reference_directions": list(REFERENCE_DIRECTIONS) if self.library.references.generation or self.embeds else [],
+            "evidence_collection": "ready" if self.library.documents else "not_available",
             "maintenance_execution": "not_available",
             "batch_write": "not_available",
             "directory_watch": "not_available",
@@ -341,6 +384,10 @@ class LibraryWorkbench:
             raise invalid() from None
         return documents, sections
 
+    def exact_embed(self, document_revision_id, reference_id):
+        items = (self.embeds or {}).get(document_revision_id, {}).get("items", ())
+        return next((item for item in items if item["reference_id"] == reference_id), None)
+
     def read_embeds(self, *, document_revision_id, section_id=None, offset=0, reference_id=None):
         if self.embeds is None:
             raise unavailable("文档嵌入")
@@ -380,143 +427,271 @@ class LibraryWorkbench:
             page["next_offset"] = end
         return page
 
-    def expand(self, direct, limit, max_related, depth, *, allowed=None, within_view=False, checkpoint=lambda: None):
+    def _index_embeds(self):
+        refs = self.library.references
+
+        def index(row, embed):
+            value = embed or row
+            source, target = value["source"], value.get("target")
+            did, sid = source["document_revision_id"], source.get("section_revision_id")
+            if (sid is not None and
+                    (sid not in self.library.sections or self.library.sections[sid].document_id != did)):
+                return
+            self.embed_outgoing[did, None].append((row, embed))
+            if sid:
+                self.embed_outgoing[did, sid].append((row, embed))
+            if value["resolution_status"] != "resolved" or not target:
+                return
+            if embed and (target["scope_relation"] != "root" or target["source_scope"] != self.scope):
+                return
+            did, sid = target["document_revision_id"], target.get("section_revision_id")
+            self.embed_incoming[did, None].append((row, embed))
+            if sid:
+                self.embed_incoming[did, sid].append((row, embed))
+
+        overridden_targets = set()
+        for did, projection in (self.embeds or {}).items():
+            items = {item["reference_id"]: item for item in projection["items"]}
+            overrides = projection.get("unrendered_targets", {})
+            legacy_partial = projection.get("truncated") and "unrendered_targets" not in projection
+            if legacy_partial:
+                self.partial_embed_traversal = True
+            for row in refs.outgoing.get(("document", did), ()):
+                rid = row["id"]
+                item = items.pop(rid, None)
+                if row["role"] != "content" or row["excluded"]:
+                    continue
+                if item is not None:
+                    self.embed_overrides[rid] = (None, item)
+                    index(None, item)
+                # The omitted override could belong to an ordinary Markdown link.
+                elif rid in overrides or legacy_partial:
+                    target = overrides.get(rid)
+                    override = dict(
+                        row, presentation="embed", target=target, content_status=target["content_status"],
+                        resolution_status="resolved",
+                    ) if target else None
+                    self.embed_overrides[rid] = (override, None)
+                    if override:
+                        index(override, None)
+                else:
+                    continue
+                target = row["target"]
+                if target["document_revision_id"]:
+                    overridden_targets.add(("document", target["document_revision_id"]))
+                if target["section_revision_id"]:
+                    overridden_targets.add(("section", target["section_revision_id"]))
+            for item in items.values():
+                index(None, item)
+        self.reference_incoming = {
+            key: tuple(row for row in refs.incoming.get(key, ()) if row["id"] not in self.embed_overrides)
+            for key in overridden_targets
+        }
+
+    def _adjacent(self, node, direction):
+        did, sid = node
+        key = ("section", sid) if sid else ("document", did)
+        refs = self.library.references
+        if direction == "outgoing":
+            for row in refs.outgoing.get(key, ()):
+                yield direction, *self.embed_overrides.get(row["id"], (row, None))
+            for row, item in self.embed_outgoing.get(node, ()):
+                if item is not None and item["reference_id"] not in self.embed_overrides:
+                    yield direction, row, item
+            return
+
+        indexed = self.reference_incoming.get(key, refs.incoming.get(key, ()))
+
+        def exact():
+            yield from ((row, None) for row in indexed)
+            yield from self.embed_incoming.get(node, ())
+
+        whole_document = self.whole_document_incoming.get(did, ()) if sid else ()
+        for pair in zip_longest(exact(), whole_document):
+            for occurrence in pair:
+                if occurrence is not None:
+                    yield direction, *occurrence
+
+    def _occurrence_excerpt(self, did, sid, loc, *, occurrence_only=False):
+        document = self.library.documents[did].markdown or ""
+        section = self.library.sections[sid] if sid else None
+        original = section.content if section else document
+        fallback = (None, None) if occurrence_only else (original[:480], 0)
+        if isinstance(loc, dict) and loc.get("basis") == RANGE_BASIS:
+            begin, end = loc.get("start_offset"), loc.get("end_offset")
+            if type(begin) is int and type(end) is int and 0 <= begin < end <= len(document):
+                if section is None:
+                    offset = begin
+                elif section.start_line is None:
+                    section_start = document.rfind(original, 0, begin + len(original))
+                    if not 0 <= section_start <= begin < end <= section_start + len(original):
+                        return fallback
+                    offset = begin - section_start
+                else:
+                    lines = SourceLines(document).offsets
+                    if section.start_line > len(lines) or (section_start := lines[section.start_line - 1]) > begin:
+                        return fallback
+                    prefix = document[section_start:begin].replace("\r\n", "\n").replace("\r", "\n")
+                    occurrence = document[begin:end].replace("\r\n", "\n").replace("\r", "\n")
+                    if not original.startswith(prefix + occurrence):
+                        return fallback
+                    offset = len(prefix)
+                start = max(0, offset - 176)
+                return original[start:start + 480], start
+        return fallback
+
+    def expand(
+        self, direct, limit, max_related, depth, *, reference_direction="outgoing",
+        allowed=None, within_view=False, eligible=None, checkpoint=lambda: None,
+    ):
         refs = self.library.references
         start = direct[: limit - min(max_related, limit // 2)]
-        seeds = {(self.library.sections[row["section_id"]].document_id, row["section_id"]): dict(row) for row in start}
+        all_direct = {
+            (self.library.sections[row["section_id"]].document_id, row["section_id"]): dict(row) for row in direct
+        }
+        seeds = list(all_direct)[:len(start)]
         stop = []
         summary = {
             "reference_index_state": refs.state,
             "requested_depth": depth,
+            "requested_direction": reference_direction,
             "reached_depth": 0,
             "reference_result_count": 0,
             "scope_limited": "exported_current_file",
             "stop_reasons": stop,
+            "truncated": False,
         }
         if not depth or not seeds or not max_related:
             return direct, summary
         if not refs.generation and not self.embeds:
             stop.append("index_unavailable")
             return direct, summary
+        if refs.state == "partial" or self.partial_embed_traversal:
+            stop.append("index_partial")
         pinned = {}
 
-        def outgoing(node):
-            did, sid = node
-            projection = (self.embeds or {}).get(did, {})
-            embedded = {
-                item["reference_id"]: item for item in projection.get("items", ())
-                if not sid or item["source"].get("section_revision_id") == sid
-            }
-            overrides = projection.get("unrendered_targets", {})
-            incomplete = projection.get("truncated") and "unrendered_targets" not in projection
-            for row in refs.outgoing.get(("section", sid) if sid else ("document", did), ()):
-                rid = row["id"]
-                item = embedded.pop(rid, None)
-                if row["role"] != "content" or row["excluded"]:
-                    yield row, None
-                elif item is not None:
-                    yield None, item
-                elif rid in overrides and (target := overrides[rid]) is not None:
-                    yield dict(
-                        row, presentation="embed", target=target,
-                        content_status=target["content_status"], resolution_status="resolved",
-                    ), None
-                elif incomplete or rid in overrides:
-                    if "index_unavailable" not in stop:
-                        stop.append("index_unavailable")
-                    yield None, None
-                else:
-                    yield row, None
-            for item in embedded.values():
-                yield None, item
+        def adjacent(node):
+            if reference_direction == "both":
+                outgoing, incoming = self._adjacent(node, "outgoing"), self._adjacent(node, "incoming")
+                for pair in zip_longest(incoming, outgoing):
+                    yield from (entry for entry in pair if entry is not None)
+            else:
+                yield from self._adjacent(node, reference_direction)
 
         def project(rows):
-            for row, embed in rows:
+            for direction, row, embed in rows:
                 if row is None and embed is None:
-                    yield None
-                    continue
-                if embed and (embed["resolution_status"] != "resolved" or not embed.get("target")):
-                    yield None
-                    continue
-                if row and (row["role"] != "content" or row["resolution_status"] != "resolved" or row["excluded"]):
+                    if "index_unavailable" not in stop:
+                        stop.append("index_unavailable")
                     yield None
                     continue
                 value = row or embed
+                if (value["resolution_status"] != "resolved" or not value.get("target")
+                        or row and (row["role"] != "content" or row["excluded"])):
+                    yield None
+                    continue
                 source, target = value["source"], value["target"]
-                did, sid = target["document_revision_id"], target.get("section_revision_id")
+                original_source = source["document_revision_id"], source.get("section_revision_id")
+                original_target = target["document_revision_id"], target.get("section_revision_id")
                 historical = bool(embed and target["scope_relation"] == "pinned_dependency")
+                if embed and (historical and not embed.get("markdown") or not historical and (
+                        target["scope_relation"] != "root" or target["source_scope"] != self.scope)):
+                    if "index_unavailable" not in stop:
+                        stop.append("index_unavailable")
+                    yield None
+                    continue
+                destination = original_source if direction == "incoming" else original_target
+                did, sid = destination
+                if eligible is not None and (historical or sid not in eligible):
+                    yield None
+                    continue
                 if within_view and allowed is not None and (historical or (sid or did) not in allowed):
                     yield None
                     continue
                 ref_id = value.get("reference_id") or value["id"]
                 step = {
                     "edge_kind": "embed" if embed or row.get("presentation") == "embed" else "explicit_reference",
+                    "direction": direction,
                     "reference_id": ref_id,
-                    "source_document_revision_id": source["document_revision_id"],
-                    "source_section_revision_id": source.get("section_revision_id"),
-                    "target_document_revision_id": did,
-                    "target_section_revision_id": sid,
+                    "source_document_revision_id": original_source[0],
+                    "source_section_revision_id": original_source[1],
+                    "target_document_revision_id": original_target[0],
+                    "target_section_revision_id": original_target[1],
                     "content_status": value["content_status"],
                 }
                 if historical:
                     step["source_scope"] = target["source_scope"]
-                    pinned[ref_id] = embed
-                yield Edge((did, sid), step, leaf=historical)
+                    destination = ("@" + target["source_scope"]["scope_fingerprint"] + ":" + did, sid)
+                    pinned[destination] = embed
+                yield Edge(destination, step, leaf=historical, source_range=value.get("source_range"))
 
-        graph = traverse(seeds, seeds, depth, min(max_related, limit // 2), outgoing, project, checkpoint=checkpoint)
-        output = list(seeds.values())
-        for key, row in seeds.items():
-            if paths := graph.paths.get(key):
-                row["traversal"] = paths[0].dto()
-                if len(paths) > 1:
-                    row["traversal_paths"] = [path.dto() for path in paths[1:]]
-        for did, sid in graph.added:
-            paths = graph.paths[did, sid]
-            step = paths[0].edges[-1].step
-            if embed := pinned.get(step["reference_id"]):
-                host = step["source_document_revision_id"]
-                item = {
-                    "section_id": sid,
-                    "title": embed.get("target_section_title") or embed["target_document_title"],
-                    "document_title": embed["target_document_title"],
-                    "document_revision_id": did,
-                    "excerpt": (embed.get("markdown") or "")[:480],
-                    "file_url": self.library.url(document_revision_id=host),
-                    "target_scope": step["source_scope"],
-                    "binding_count": 0,
-                }
+        graph = traverse(seeds, all_direct, depth, min(max_related, limit // 2), adjacent, project, checkpoint=checkpoint)
+        output = []
+        remaining = list(all_direct)[len(seeds):]
+        for key in [*seeds, *graph.added, *remaining][:limit]:
+            paths = graph.paths.get(key)
+            if key in all_direct:
+                item = all_direct[key]
+                for index, path in enumerate(paths or ()):
+                    edge = path.edges[-1]
+                    if edge.step["direction"] != "incoming":
+                        continue
+                    excerpt, offset = self._occurrence_excerpt(*key, edge.source_range, occurrence_only=True)
+                    if excerpt is None:
+                        continue
+                    item.update(excerpt=excerpt, quote_start=offset, reference_direction="incoming")
+                    if index:
+                        paths = [path, *paths[:index], *paths[index + 1:]]
+                    break
             else:
-                if sid:
-                    item = {**self.library.reference(sid), "excerpt": self.library.sections[sid].content[:480]}
-                else:
-                    document = self.library.documents[did]
+                step = paths[0].edges[-1].step
+                did, sid = key
+                if embed := pinned.get(key):
+                    host = step["source_document_revision_id"]
+                    did = step["target_document_revision_id"]
                     item = {
-                        "title": document.title,
-                        "document_title": document.title,
-                        "section_id": None,
-                        "excerpt": (document.markdown or "")[:480],
-                        "file_url": self.library.url(document_revision_id=did),
+                        "section_id": sid,
+                        "title": embed.get("target_section_title") or embed["target_document_title"],
+                        "document_title": embed["target_document_title"],
+                        "excerpt": embed["markdown"][:480],
+                        "file_url": self.library.url(document_revision_id=host, reference_id=step["reference_id"]),
+                        "target_scope": step["source_scope"],
+                        "binding_count": 0,
                     }
-                item["binding_count"] = len(self.library.section_bindings.get(sid, ()))
-            item.update(
-                target_kind="section" if sid else "document",
-                document_revision_id=did,
-                retrieval_origin="reference",
-                match="reference",
-                traversal=paths[0].dto(),
-                resolution_status="resolved",
-                content_status=step["content_status"],
-            )
-            if len(paths[0].edges) == 1:
-                item["reference_path"] = direct_reference_path(paths[0].root[1], step["reference_id"], did, sid)
-            if len(paths) > 1:
-                item["traversal_paths"] = [path.dto() for path in paths[1:]]
-            if allowed is not None and (step.get("source_scope") or (sid or did) not in allowed):
-                item["outside_view"] = True
+                else:
+                    location = paths[0].edges[-1].source_range if step["direction"] == "incoming" else None
+                    excerpt, offset = self._occurrence_excerpt(did, sid, location)
+                    if sid:
+                        item = self.library.reference(sid)
+                    else:
+                        document = self.library.documents[did]
+                        item = {
+                            "title": document.title,
+                            "document_title": document.title,
+                            "section_id": None,
+                            "file_url": self.library.url(document_revision_id=did),
+                        }
+                    item.update(excerpt=excerpt, quote_start=offset,
+                                binding_count=len(self.library.section_bindings.get(sid, ())))
+                item.update(
+                    target_kind="section" if sid else "document",
+                    document_revision_id=did,
+                    retrieval_origin="reference",
+                    reference_direction=step["direction"],
+                    match="reference",
+                    resolution_status="resolved",
+                    content_status=step["content_status"],
+                )
+                if len(paths[0].edges) == 1 and step["direction"] == "outgoing":
+                    item["reference_path"] = direct_reference_path(paths[0].root[1], step["reference_id"], did, sid)
+                if allowed is not None and (step.get("source_scope") or (sid or did) not in allowed):
+                    item["outside_view"] = True
+            if paths:
+                item["traversal"] = paths[0].dto()
+                if len(paths) > 1:
+                    item["traversal_paths"] = [path.dto() for path in paths[1:]]
             output.append(item)
-        emitted = {item["section_id"] for item in output}
-        output.extend(row for row in direct[len(start) :] if row["section_id"] not in emitted)
-        output = output[:limit]
+
         summary["reached_depth"] = graph.reached_depth
         stop.extend(graph.stop_reasons)
         remaining_chars = 6000
@@ -532,7 +707,7 @@ class LibraryWorkbench:
                 break
             remaining_chars -= len(row["excerpt"])
             bounded.append(row)
-        summary["truncated"] = any(reason != "index_unavailable" for reason in stop)
+        summary["truncated"] = any(reason not in {"index_unavailable", "index_partial"} for reason in stop)
         summary["reference_result_count"] = sum(row.get("match") == "reference" for row in bounded)
         return bounded, summary
 
@@ -574,17 +749,23 @@ class LibraryWorkbench:
         if hit.get("target_scope") and path:
             step = path["steps"][-1]
             host = step["source_document_revision_id"]
-            embed = next(
-                (
-                    item
-                    for item in (self.embeds or {}).get(host, {}).get("items", ())
-                    if item["reference_id"] == step["reference_id"]
-                ),
-                None,
-            )
+            embed = self.exact_embed(host, step["reference_id"])
             if embed and embed.get("markdown"):
                 return embed["target"], embed["markdown"]
             return None, None
+        original = self.library.sections[sid].content if sid else self.library.documents[did].markdown
+        if self.properties is None:
+            document = self.library.documents.get(did)
+            if document is None or original is None or (not sid and document.partial):
+                return None, None
+            # Older files retain immutable revision IDs, but no logical entity identity.
+            return {
+                "document_revision_id": did,
+                "section_revision_id": sid,
+                "content_sha256": digest(original),
+                "source_scope": self.scope,
+                "scope_relation": "root",
+            }, original
         doc = self.properties.get(did)
         section = self.properties.get(sid) if sid else None
         row = section or doc
@@ -602,13 +783,78 @@ class LibraryWorkbench:
         }
         if composite := self._composite((self.embeds or {}).get(did, {}), sid):
             source["composite_content_fingerprint"] = composite
-        return source, self.library.sections[sid].content if sid else self.library.documents[did].markdown
+        return source, original
 
     @staticmethod
     def _composite(projection, sid):
         if sid:
             return projection.get("section_composite_content_fingerprints", {}).get(sid)
         return projection.get("composite_content_fingerprint")
+
+    def collect_passages(
+        self, question, *, limit, reference_depth, reference_direction, retrieval_mode, dependency_scope,
+        view_id=None, view_row_version=None, property_filter=None, eligible=None, checkpoint=lambda: None,
+    ):
+        if (reference_direction not in REFERENCE_DIRECTIONS or retrieval_mode not in ("auto", "keyword")
+                or dependency_scope not in ("within_release", "within_view")
+                or type(reference_depth) is not int or not 0 <= reference_depth <= 3):
+            raise invalid()
+        docs, sections = self.selection(
+            view_id=view_id, view_row_version=view_row_version, property_filter=property_filter,
+        )
+        allowed = docs | sections if docs is not None else None
+        seeds = sections if eligible is None else eligible if sections is None else eligible & sections
+        rows = local_search(self.library, question.strip(), limit, eligible=seeds, retrieval_mode=retrieval_mode)
+        rows, retrieval = self.expand(
+            rows, limit, 6, reference_depth, reference_direction=reference_direction, allowed=allowed,
+            within_view=dependency_scope == "within_view", eligible=eligible, checkpoint=checkpoint,
+        )
+        passages = []
+        for hit in rows:
+            checkpoint()
+            source, original = self._source(hit)
+            if original is None:
+                sid = hit["section_id"]
+                if eligible is None or sid not in self.library.sections or hit.get("target_scope"):
+                    continue
+                original = self.library.sections[sid].content
+            quote = hit["excerpt"]
+            if not quote.strip():
+                continue
+            start = hit.get("quote_start")
+            if start is None:
+                start = original.find(quote)
+            if start < 0 or original[start:start + len(quote)] != quote:
+                continue
+            span = {"start": start, "end": start + len(quote), "unit": "unicode_codepoint"}
+            item = {
+                "quote": quote,
+                "traversal": hit.get("traversal"),
+                **evidence_attribution(hit),
+                "retrieval_origin": hit.get("retrieval_origin", "direct"),
+                "file_url": hit["file_url"],
+            }
+            if hit.get("reference_direction"):
+                item["reference_direction"] = hit["reference_direction"]
+            if source is not None:
+                if "document_id" not in source:
+                    item.update(source_identity="frozen_revision", title=hit["title"], document_title=hit["document_title"])
+                source = {**source, "quote": quote, "source_span": span}
+                item.update(
+                    item_id=digest(canonical(source)), source=source,
+                    quote_range={
+                        "basis": "section_unicode_codepoints" if source.get("section_revision_id") else
+                        "document_unicode_codepoints",
+                        "start": start, "end": start + len(quote),
+                    },
+                )
+            passages.append((hit, item))
+        gaps = []
+        if not passages:
+            gaps.append({"kind": "missing_evidence", "message": "此成品库中没有可核对的原文。"})
+        if {"index_unavailable", "index_partial"} & set(retrieval["stop_reasons"]):
+            gaps.append({"kind": "reference_index_incomplete", "message": "当前成品库的引用索引无法覆盖全部引用。"})
+        return passages, {**retrieval, "retrieval_mode": retrieval_mode}, gaps
 
     def evidence(
         self,
@@ -618,14 +864,16 @@ class LibraryWorkbench:
         cursor=None,
         question=None,
         reference_depth=2,
+        reference_direction="outgoing",
+        retrieval_mode="keyword",
         dependency_scope="within_release",
         view_id=None,
         view_row_version=None,
         property_filter=None,
         checkpoint=lambda: None,
     ):
-        if self.properties is None:
-            raise unavailable("证据收集所需的准确文档标识")
+        if not self.library.documents:
+            raise unavailable("证据收集所需的准确文档修订")
         if operation == "read":
             with self.lock:
                 pack = self.packs.get(pack_id)
@@ -634,55 +882,22 @@ class LibraryWorkbench:
             return self._pack_page(pack, cursor)
         if operation != "collect" or not question or not question.strip():
             raise invalid()
-        docs, sections = self.selection(
-            view_id=view_id, view_row_version=view_row_version, property_filter=property_filter,
+        passages, retrieval, gaps = self.collect_passages(
+            question, limit=20, reference_depth=reference_depth, reference_direction=reference_direction,
+            retrieval_mode=retrieval_mode, dependency_scope=dependency_scope, view_id=view_id,
+            view_row_version=view_row_version, property_filter=property_filter, checkpoint=checkpoint,
         )
-        allowed = docs | sections if docs is not None else None
-        rows = self.library.search(question.strip(), 20, eligible=sections)
-        rows, retrieval = self.expand(
-            rows,
-            20,
-            6,
-            reference_depth,
-            allowed=allowed,
-            within_view=dependency_scope == "within_view",
-            checkpoint=checkpoint,
-        )
-        items = []
-        for hit in rows:
-            checkpoint()
-            source, original = self._source(hit)
-            quote = hit["excerpt"]
-            if not source or not quote.strip() or (start := original.find(quote)) < 0:
-                continue
-            span = {"start": start, "end": start + len(quote), "unit": "unicode_codepoint"}
-            source = {**source, "quote": quote, "source_span": span}
-            items.append(
-                {
-                    "item_id": digest(canonical(source)),
-                    "source": source,
-                    "quote": quote,
-                    "quote_range": {
-                        "basis": "section_unicode_codepoints" if source.get("section_revision_id")
-                        else "document_unicode_codepoints",
-                        "start": start, "end": start + len(quote),
-                    },
-                    "traversal": hit.get("traversal"),
-                    **evidence_attribution(hit),
-                    "retrieval_origin": hit.get("retrieval_origin", "direct"),
-                    "file_url": hit["file_url"],
-                }
-            )
         pack = {
             "schema_version": "vks.evidence-pack/1",
             "question": question,
             "scope": self.scope,
-            "items": items,
+            "items": [item for _, item in passages],
             "assessment": None,
+            "retrieval": retrieval,
             "stop_reasons": retrieval["stop_reasons"],
-            "truncated": retrieval.get("truncated", False),
+            "truncated": retrieval["truncated"],
             "scope_limited": "exported_current_file",
-            "gaps": [] if items else [{"kind": "missing_evidence", "message": "此成品库中没有可核对的原文。"}],
+            "gaps": gaps,
         }
         fingerprint = digest(canonical(pack))
         identifier = str(uuid5(NAMESPACE_URL, f"vks-offline-evidence:{self.library.ref}:{fingerprint}"))

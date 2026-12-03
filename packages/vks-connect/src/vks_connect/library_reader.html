@@ -53,11 +53,11 @@ dialog::backdrop { background: #0008; }
       <div id="workbench" hidden>
         <div class="row">
           <label id="view-label" hidden>冻结视图 <select id="view"><option value="">全部文档</option></select></label>
-          <label id="depth-label" hidden>本地引用深度 <select id="depth">
-            <option value="0">0 跳（仅直接命中）</option><option value="1">1 跳</option>
-            <option value="2">2 跳</option><option value="3">3 跳</option>
+          <label id="depth-label" hidden>引用深度 <select id="depth">
+            <option value="">自动（问答时展开）</option><option value="0">0 跳（仅直接命中）</option>
           </select></label>
-          <label id="dependency-label" hidden><input id="dependency" type="checkbox">仅沿用视图内的来源</label>
+          <label id="direction-label" hidden>引用方向 <select id="direction"><option value="">自动</option></select></label>
+          <label id="dependency-label" hidden><input id="dependency" type="checkbox">仅沿视图内的引用</label>
         </div>
         <div class="row" id="properties" hidden>
           <label>属性筛选 <select id="property"><option value="">不限制</option></select></label>
@@ -66,6 +66,7 @@ dialog::backdrop { background: #0008; }
         <button id="evidence" class="secondary" type="button" hidden>收集本地证据</button>
       </div>
       <label id="reference-search-label" hidden><input id="reference-search" type="checkbox">补充文档引用</label>
+      <p id="reference-unavailable" class="subtle" hidden>此成品库没有可用的引用索引，可直接检索原文。</p>
     </form>
     <button id="reference-check" class="secondary" type="button">检查成品库引用</button>
     <div id="reference-results" aria-live="polite"></div>
@@ -94,7 +95,7 @@ dialog::backdrop { background: #0008; }
 </main>
 <dialog id="chapter" aria-labelledby="chapter-title">
   <div class="row">
-    <h2 id="chapter-title"></h2>
+    <h2 id="chapter-title" tabindex="-1"></h2>
     <button class="secondary" id="close" type="button" autofocus>关闭</button>
   </div>
   <div id="chapter-content"></div>
@@ -114,6 +115,7 @@ dialog::backdrop { background: #0008; }
 const byId = (id) => document.getElementById(id);
 const query = byId("query"), results = byId("results"), status = byId("status"), chapter = byId("chapter");
 const model = byId("model"), consent = byId("consent"), ask = byId("ask");
+const directionLabels = {outgoing: "顺着引用", incoming: "查找引用方", both: "双向"};
 const views = new Map(), properties = new Map();
 let selected, prior, previewRequest = 0, referenceRequest = 0, ready = false, busy = false;
 let capabilities, evidencePage;
@@ -135,8 +137,14 @@ function updateAsk() {
 }
 
 async function loadWorkbench() {
-  const supportsDepth = capabilities.reference_depth_max > 0;
+  const depthMax = Math.min(3, Math.max(0, Number(capabilities.reference_depth_max) || 0));
+  const supportsDepth = depthMax > 0;
+  const directions = Object.keys(directionLabels).filter((value) => capabilities.reference_directions?.includes(value));
   byId("depth-label").hidden = !supportsDepth;
+  for (let depth = 1; depth <= depthMax; depth++) byId("depth").add(new Option(`${depth} 跳`, String(depth)));
+  byId("direction-label").hidden = !directions.length;
+  for (const value of directions) byId("direction").add(new Option(directionLabels[value], value));
+  byId("reference-unavailable").hidden = supportsDepth || !!capabilities.document_references;
   byId("evidence").hidden = capabilities.evidence_collection !== "ready";
   byId("workbench").hidden = !supportsDepth && byId("evidence").hidden && capabilities.saved_views !== "ready";
   if (capabilities.saved_views !== "ready" && capabilities.properties !== "ready") return;
@@ -208,12 +216,16 @@ async function showChapter(row) {
   byId("chapter-back").hidden = !prior;
   byId("chapter-references").replaceChildren();
   byId("chapter-embeds").replaceChildren();
-  byId("chapter-title").textContent = row.title;
+  const title = byId("chapter-title");
+  title.textContent = row.title;
   byId("chapter-address").textContent = "";
   byId("chapter-content").textContent = "正在读取原文章节…";
-  if (!chapter.open) chapter.showModal();
+  if (chapter.open) {
+    chapter.scrollTop = 0;
+    title.focus({ preventScroll: true });
+  } else chapter.showModal();
   byId("outgoing").hidden = byId("incoming").hidden = Boolean(row.target_scope);
-  byId("open").textContent = row.target_scope ? "在原成品库查看嵌入宿主" : "在原成品库打开原文";
+  byId("open").textContent = row.target_scope ? "在原成品库打开嵌入原文" : "在原成品库打开原文";
   if (!locator.section_id || row.target_scope) {
     byId("chapter-content").textContent = row.excerpt || "可打开本篇的准确文档入口。";
     byId("chapter-address").textContent = row.file_url;
@@ -259,7 +271,8 @@ async function showChapter(row) {
 
 function referenceLocator(row) {
   if (row.target_scope && row.traversal) {
-    return {document_revision_id: row.traversal.steps.at(-1).source_document_revision_id};
+    const step = row.traversal.steps.at(-1);
+    return {document_revision_id: step.source_document_revision_id, reference_id: step.reference_id};
   }
   return row.section_id ? {section_id: row.section_id} : {document_revision_id: row.document_revision_id};
 }
@@ -331,6 +344,9 @@ async function showReferences(direction, cursor) {
         title: endpoint.section_title || endpoint.document_title || item.raw_href,
         section_id: endpoint.section_revision_id, document_revision_id: endpoint.document_revision_id,
         file_url: endpoint.file_url,
+        ...(endpoint.scope_relation === "pinned_dependency" ? {target_scope: endpoint.source_scope, traversal: {steps: [{
+          source_document_revision_id: item.source.document_revision_id, reference_id: item.reference_id,
+        }]}} : {}),
       };
       if (destination.file_url && (direction === "incoming" || item.resolution_status === "resolved" && !item.excluded)) {
         const link = document.createElement("button");
@@ -357,6 +373,15 @@ async function showReferences(direction, cursor) {
   }
 }
 
+function evidenceOrigin(row) {
+  if (row.retrieval_origin === "direct") return "直接命中";
+  if (!row.traversal && !row.reference_path && row.retrieval_origin !== "reference") return "直接命中";
+  const steps = row.traversal?.steps || [];
+  if (steps.length && steps.every((step) => step.direction === "incoming")) return "反向引用";
+  if (steps.some((step) => step.direction === "incoming")) return "双向引用路径";
+  return "正向引用";
+}
+
 function showRows(rows) {
   for (const row of rows) {
     const article = document.createElement("article"), title = document.createElement("button");
@@ -366,12 +391,12 @@ function showRows(rows) {
     title.textContent = (row.number ? "[" + row.number + "] " : "") + row.title;
     title.addEventListener("click", () => { prior = null; void showChapter(row); });
     source.className = "subtle";
-    const depth = row.retrieval_origin === "reference" && row.traversal?.depth;
-    source.textContent = row.document_title + (depth ? " · 引用补充 " + depth + " 跳" : "")
-      + (row.outside_view ? " · 视图外来源" : "") + (row.target_scope ? " · 固定来源" : "");
+    const origin = evidenceOrigin(row), depth = row.traversal?.depth;
+    source.textContent = [row.document_title, origin, origin !== "直接命中" && depth ? `${depth} 跳` : "",
+      row.outside_view ? "视图外依据" : "", row.target_scope ? "固定来源" : ""].filter(Boolean).join(" · ");
     article.append(title, source);
-    if (row.excerpt) {
-      excerpt.textContent = row.excerpt + (row.notice ? " · " + row.notice : "");
+    if (row.excerpt || row.quote || row.notice) {
+      excerpt.textContent = [row.excerpt || row.quote, row.notice].filter(Boolean).join(" · ");
       article.append(excerpt);
     }
     results.append(article);
@@ -418,10 +443,18 @@ function searchOptions() {
   };
 }
 
-function traversalOptions() {
+function traversalOptions(action) {
+  const depth = byId("depth-label").hidden ? "" : byId("depth").value;
+  const direction = byId("direction-label").hidden || depth === "0" ? "" : byId("direction").value;
+  const legacy = !byId("reference-search-label").hidden && byId("reference-search").checked;
+  const autoDepth = legacy || direction && action !== "ask" ? 1 : action === "evidence" ? 0 : undefined;
+  const referenceDepth = depth === "" ? autoDepth : Number(depth);
   return {
-    reference_depth: byId("reference-search").checked ? 1 : Number(byId("depth").value),
-    dependency_scope: byId("view").value && byId("dependency").checked ? "within_view" : "within_release",
+    ...(referenceDepth === undefined ? {} : {reference_depth: referenceDepth}),
+    ...(direction ? {reference_direction: direction} : {}),
+    ...(byId("view").value ? {
+      dependency_scope: byId("dependency").checked ? "within_view" : "within_release",
+    } : {}),
   };
 }
 
@@ -438,21 +471,24 @@ function showEvidence(pack) {
     const source = document.createElement("button"), label = document.createElement("p");
     source.type = "button";
     source.className = "link";
-    source.textContent = "查看原文 " + (item.source.section_key || item.source.document_key);
+    const title = item.source.section_key || item.source.document_key || item.title ||
+      item.source.section_revision_id || item.source.document_revision_id;
+    source.textContent = "查看原文 " + title;
     source.onclick = () => {
       prior = null;
       void showChapter({
         section_id: item.source.section_revision_id,
         document_revision_id: item.source.document_revision_id,
-        title: item.source.section_key || item.source.document_key,
+        title,
         excerpt: item.quote, file_url: item.file_url, traversal: item.traversal,
         target_scope: item.source.scope_relation === "pinned_dependency" ? item.source.source_scope : null,
       });
     };
     label.className = "subtle";
     const span = item.source.source_span;
-    label.textContent = "原文位置 " + span.start + "–" + span.end
-      + (item.traversal ? " · 引用 " + item.traversal.depth + " 跳" : "");
+    label.textContent = `原文位置 ${span.start}–${span.end} · ${evidenceOrigin(item)}`
+      + (item.traversal ? ` · ${item.traversal.depth} 跳` : "")
+      + (item.outside_view ? " · 视图外依据" : "");
     quote.textContent = item.quote;
     box.append(source, label, quote);
     parent.append(box);
@@ -472,23 +508,31 @@ async function run(action) {
   byId("evidence-items").replaceChildren();
   byId("next-evidence").hidden = true;
   try {
-    const question = {question: query.value.trim(), ...searchOptions()};
+    const question = {question: query.value.trim(), ...searchOptions(), ...traversalOptions(action)};
     const data = await request(action, action === "ask"
       ? {...question, model: model.value, allow_external: consent.checked}
-      : {...question, ...traversalOptions(), ...(action === "evidence" ? {operation: "collect"} : {})});
+      : {...question, ...(action === "evidence" ? {operation: "collect"} : {})});
     if (action === "ask") {
       const answer = document.createElement("article");
       answer.style.whiteSpace = "pre-wrap";
       answer.textContent = data.answer;
       results.append(answer);
       showRows(data.sources);
+      for (const gap of data.gaps || []) {
+        const note = document.createElement("p");
+        note.textContent = gap.message;
+        results.append(note);
+      }
       status.textContent = "回答完成";
     } else if (action === "evidence") {
       showEvidence(data);
     } else {
-      showRows(data.items);
-      status.textContent = (data.items.length ? "找到 " + data.items.length + " 项" : "没有找到相关结果。")
-        + (data.retrieval.truncated ? " · 已达到检索预算" : "");
+      const items = data.items ?? data;
+      showRows(items);
+      status.textContent = (items.length ? "找到 " + items.length + " 项" : "没有找到相关结果。")
+        + (data.retrieval?.stop_reasons?.some((reason) => ["index_partial", "index_unavailable"].includes(reason))
+          ? " · 成品库的引用索引覆盖不完整" : "")
+        + (data.retrieval?.truncated ? " · 已达到检索预算" : "");
     }
   } catch (error) { showError(error); }
   finally { busy = false; updateAsk(); }
@@ -498,6 +542,7 @@ byId("search").addEventListener("submit", (event) => { event.preventDefault(); v
 ask.onclick = () => void run("ask");
 byId("evidence").onclick = () => void run("evidence");
 byId("property").onchange = updateProperty;
+byId("depth").onchange = () => { byId("direction").disabled = byId("depth").value === "0"; };
 byId("view").onchange = () => { byId("dependency-label").hidden = !byId("view").value; };
 byId("next-evidence").onclick = async (event) => {
   const button = event.currentTarget;

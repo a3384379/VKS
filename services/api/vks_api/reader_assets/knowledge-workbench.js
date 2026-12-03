@@ -84,6 +84,68 @@
   }
 
   const nodeKey = (document, section) => JSON.stringify([document, section ?? null]);
+  function* projectedEdges(doc, section, outgoing, embedIndex) {
+    const projection = embedIndex?.get(doc);
+    const embedded = new Map((projection?.items || []).filter((item) =>
+      !section || item.source.section_revision_id === section).map((item) => [item.reference_id, item]));
+    const overrides = projection?.unrendered_targets ?? {};
+    const incomplete = projection?.truncated && !Object.hasOwn(projection, "unrendered_targets");
+    for (const row of outgoing(doc, section)) {
+      const item = embedded.get(row.id);
+      embedded.delete(row.id);
+      if (row.role !== "content" || row.excluded) yield [row, false];
+      else if (item) yield [item, true];
+      else if (Object.hasOwn(overrides, row.id) && overrides[row.id]) {
+        const target = overrides[row.id];
+        yield [{ ...row, target, content_status: target.content_status, presentation: "embed", resolution_status: "resolved" }, false];
+      } else if (incomplete || Object.hasOwn(overrides, row.id)) {
+        yield [null, false];
+      } else yield [row, false];
+    }
+    for (const item of embedded.values()) yield [item, true];
+  }
+
+  function resolved(row, embed) {
+    return row?.resolution_status === "resolved" && row.target && (embed || (row.role === "content" && !row.excluded));
+  }
+
+  function incomingIndex(documents, outgoing, embedIndex) {
+    const index = new Map();
+    const wholeDocuments = new Map();
+    for (const doc of new Set([...documents, ...(embedIndex?.keys() || [])])) {
+      for (const [row, embed] of projectedEdges(doc, null, outgoing, embedIndex)) {
+        if (!resolved(row, embed) || row.target.scope_relation === "pinned_dependency") continue;
+        const { document_revision_id: did, section_revision_id: sid } = row.target;
+        for (const section of sid ? [null, sid] : [null]) {
+          const key = nodeKey(did, section);
+          if (!index.has(key)) index.set(key, []);
+          index.get(key).push([row, embed]);
+        }
+        if (!sid) {
+          if (!wholeDocuments.has(did)) wholeDocuments.set(did, []);
+          wholeDocuments.get(did).push([row, embed]);
+        }
+      }
+    }
+    return (doc, section) => [index.get(nodeKey(doc, section)) || [], section ? wholeDocuments.get(doc) || [] : []];
+  }
+
+  function* edgesFor(node, outgoing, embedIndex, incoming, direction) {
+    const forward = direction === "incoming"
+      ? null : projectedEdges(node.doc, node.section, outgoing, embedIndex);
+    const reverse = direction === "outgoing" ? [] : incoming?.(node.doc, node.section) || [];
+    const queues = reverse.map((rows) => [rows[Symbol.iterator](), "incoming"]);
+    if (forward) queues.push([forward, "outgoing"]);
+    while (queues.length) {
+      const [rows, side] = queues.shift();
+      const row = rows.next();
+      if (!row.done) {
+        queues.push([rows, side]);
+        yield [...row.value, side];
+      }
+    }
+  }
+
   function* layerRows(frontier, outgoing) {
     const groups = new Map();
     for (const item of frontier) {
@@ -102,7 +164,9 @@
     }
   }
 
-  function expand(direct, depth, outgoing, embedIndex, { limit: requestedLimit = MAX_RESULTS, restriction } = {}) {
+  function expand(direct, depth, outgoing, embedIndex, {
+    limit: requestedLimit = MAX_RESULTS, restriction, incoming, direction = "outgoing",
+  } = {}) {
     const limit = Math.min(MAX_RESULTS, requestedLimit), relatedLimit = Math.min(MAX_RELATED, Math.floor(limit / 2));
     if (!depth || !direct.length || !relatedLimit) return { items: direct.slice(0, limit), partial: false };
     const retained = direct.slice(0, limit - relatedLimit).map((item) => ({ ...item, paths: [] }));
@@ -113,44 +177,25 @@
       included.set(root, item);
       return { root, doc, section, visited: new Set([root]) };
     });
-    function* edges(node) {
-      const projection = embedIndex?.get(node.doc);
-      const embedded = new Map((projection?.items || []).filter((item) =>
-        !node.section || item.source.section_revision_id === node.section).map((item) => [item.reference_id, item]));
-      const overrides = projection?.unrendered_targets ?? {};
-      const incomplete = projection?.truncated && !Object.hasOwn(projection, "unrendered_targets");
-      for (const row of outgoing(node.doc, node.section)) {
-        const item = embedded.get(row.id);
-        embedded.delete(row.id);
-        if (row.role !== "content" || row.excluded) yield [row, false];
-        else if (item) yield [item, true];
-        else if (Object.hasOwn(overrides, row.id) && overrides[row.id]) {
-          const target = overrides[row.id];
-          yield [{ ...row, target, content_status: target.content_status, presentation: "embed", resolution_status: "resolved" }, false];
-        } else if (incomplete || Object.hasOwn(overrides, row.id)) {
-          partial = true;
-          yield [null, false];
-        } else yield [row, false];
-      }
-      for (const item of embedded.values()) yield [item, true];
-    }
+    const edges = (node) => edgesFor(node, outgoing, embedIndex, incoming, direction);
     const additions = [];
     let frontier = seeds.map((node) => ({ node, path: [] }));
     let scanned = 0, visited = seeds.length, partial = false;
     for (let level = 1; level <= depth && frontier.length; level++) {
       const next = [], signatures = new Set();
-      for (const [node, sourcePath, row, embed] of layerRows(frontier, edges)) {
+      for (const [node, sourcePath, row, embed, side] of layerRows(frontier, edges)) {
         if (scanned === MAX_SCAN) { partial = true; break; }
         scanned++;
-        if (!row || row.resolution_status !== "resolved" || !row.target || (!embed && (row.role !== "content" || row.excluded)))
-          continue;
-        const did = row.target.document_revision_id, sid = row.target.section_revision_id;
+        if (!row) partial = true;
+        if (!resolved(row, embed)) continue;
+        const endpoint = side === "incoming" ? row.source : row.target;
+        const did = endpoint.document_revision_id, sid = endpoint.section_revision_id;
         const key = nodeKey(did, sid);
-        const pinned = embed && row.target.scope_relation === "pinned_dependency";
+        const pinned = side === "outgoing" && embed && row.target.scope_relation === "pinned_dependency";
         if (restriction && (pinned || !(sid ? restriction.sections.has(sid) : restriction.documents.has(did)))) continue;
         if (key === node.root || sourcePath.some((edge) => edge.key === key)) continue;
-        const path = [...sourcePath, { key, embed, row }];
-        const signature = JSON.stringify([node.root, ...path.map((edge) => edge.row.reference_id ?? edge.row.id)]);
+        const path = [...sourcePath, { key, embed, row, direction: side }];
+        const signature = JSON.stringify([node.root, ...path.map((edge) => [edge.row.reference_id ?? edge.row.id, edge.direction])]);
         if (signatures.has(signature)) continue;
         signatures.add(signature);
         if (!included.has(key)) {
@@ -180,5 +225,5 @@
     const rest = direct.slice(seeds.length).filter((hit) => !included.has(nodeKey(hit.section.document_id, hit.section.id)));
     return { items: [...retained, ...additions, ...rest].slice(0, limit), partial };
   }
-  globalThis.VksFrozenWorkbench = { searchContext, expand };
+  globalThis.VksFrozenWorkbench = { searchContext, incomingIndex, expand };
 })();

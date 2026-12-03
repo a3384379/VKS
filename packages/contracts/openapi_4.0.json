@@ -4004,6 +4004,16 @@
             "title": "Reference Depth",
             "default": 2
           },
+          "reference_direction": {
+            "type": "string",
+            "enum": [
+              "outgoing",
+              "incoming",
+              "both"
+            ],
+            "title": "Reference Direction",
+            "default": "outgoing"
+          },
           "dependency_scope": {
             "type": "string",
             "enum": [
@@ -4085,21 +4095,18 @@
           "traversal": {
             "anyOf": [
               {
-                "additionalProperties": true,
-                "type": "object"
+                "$ref": "#/components/schemas/ReferenceTraversalPath"
               },
               {
                 "type": "null"
               }
-            ],
-            "title": "Traversal"
+            ]
           },
           "traversal_paths": {
             "anyOf": [
               {
                 "items": {
-                  "additionalProperties": true,
-                  "type": "object"
+                  "$ref": "#/components/schemas/ReferenceTraversalPath"
                 },
                 "type": "array"
               },
@@ -7808,6 +7815,140 @@
           "offset"
         ],
         "title": "ReferenceText"
+      },
+      "ReferenceTraversalPath": {
+        "properties": {
+          "root_section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Root Section Revision Id"
+          },
+          "depth": {
+            "type": "integer",
+            "maximum": 3.0,
+            "minimum": 1.0,
+            "title": "Depth"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/ReferenceTraversalStep"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Steps"
+          }
+        },
+        "type": "object",
+        "required": [
+          "root_section_revision_id",
+          "depth",
+          "steps"
+        ],
+        "title": "ReferenceTraversalPath"
+      },
+      "ReferenceTraversalStep": {
+        "properties": {
+          "edge_kind": {
+            "type": "string",
+            "enum": [
+              "explicit_reference",
+              "embed"
+            ],
+            "title": "Edge Kind"
+          },
+          "direction": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "outgoing",
+                  "incoming"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Direction"
+          },
+          "reference_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+            "title": "Reference Id"
+          },
+          "source_document_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Source Document Revision Id"
+          },
+          "source_section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Section Revision Id"
+          },
+          "target_document_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Target Document Revision Id"
+          },
+          "target_section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Section Revision Id"
+          },
+          "content_status": {
+            "type": "string",
+            "enum": [
+              "unchanged",
+              "changed",
+              "unknown"
+            ],
+            "title": "Content Status"
+          },
+          "source_scope": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Scope"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "edge_kind",
+          "reference_id",
+          "source_document_revision_id",
+          "source_section_revision_id",
+          "target_document_revision_id",
+          "target_section_revision_id",
+          "content_status"
+        ],
+        "title": "ReferenceTraversalStep"
       },
       "RuleDisable": {
         "properties": {

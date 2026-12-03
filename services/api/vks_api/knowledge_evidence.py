@@ -11,7 +11,7 @@ from fastapi import Depends, Query, Request
 from pydantic import BaseModel, Field
 
 from .connector_source import ROOT as _CONNECTOR_ROOT  # noqa: F401 - add connector sources
-from .document_reference_contracts import Digest, ReferenceBaseline
+from .document_reference_contracts import ContentStatus, Digest, Direction, ReferenceBaseline, ReferenceId
 from .documents import DocumentService
 from .knowledge_workbench_contracts import EvidenceRef, Scope
 from .knowledge_workbench_scope import resolve_scope
@@ -33,11 +33,30 @@ class EvidenceCollect(ReferenceBaseline):
     view_id: UUID | None = None
     view_row_version: int | None = Field(default=None, ge=1, strict=True)
     reference_depth: int = Field(default=2, ge=0, le=3, strict=True)
+    reference_direction: Direction = "outgoing"
     dependency_scope: Literal["within_view", "within_release"] = "within_release"
     max_items: int = Field(default=40, ge=1, le=40, strict=True)
     max_total_chars: int = Field(default=24000, ge=1, le=24000, strict=True)
     page_size: int = Field(default=8, ge=1, le=40, strict=True)
     max_page_chars: int = Field(default=6000, ge=1, le=6000, strict=True)
+
+
+class ReferenceTraversalStep(BaseModel):
+    edge_kind: Literal["explicit_reference", "embed"]
+    direction: Literal["outgoing", "incoming"] | None = None
+    reference_id: ReferenceId
+    source_document_revision_id: UUID
+    source_section_revision_id: UUID | None
+    target_document_revision_id: UUID
+    target_section_revision_id: UUID | None
+    content_status: ContentStatus
+    source_scope: Scope | None = None
+
+
+class ReferenceTraversalPath(BaseModel):
+    root_section_revision_id: UUID | None
+    depth: int = Field(ge=1, le=3)
+    steps: list[ReferenceTraversalStep] = Field(min_length=1, max_length=3)
 
 
 class EvidenceItem(BaseModel):
@@ -47,8 +66,8 @@ class EvidenceItem(BaseModel):
     quote_range: dict
     retrieval_origin: Literal["direct", "reference"]
     reference_ids: list[str]
-    traversal: dict | None = None
-    traversal_paths: list[dict] | None = None
+    traversal: ReferenceTraversalPath | None = None
+    traversal_paths: list[ReferenceTraversalPath] | None = None
     outside_view: bool | None = None
 
 
@@ -342,7 +361,11 @@ def _collect_items(service, s, actor, pid, hits, scope, question, max_items, max
                 excerpt, _ = _excerpt(original.content, question, terms, None, MAX_EXCERPT)
             if not excerpt.strip():
                 continue
-        start = original.content.find(excerpt)
+        start = hit.get("excerpt_start")
+        if start is None:
+            start = original.content.find(excerpt)
+        elif original.content[start : start + len(excerpt)] != excerpt:
+            continue
         if start < 0:
             continue
         if len(items) == max_items:
@@ -397,7 +420,7 @@ def collect_evidence(service, actor, pid, request, *, control=None):
     question = request["question"].strip()
     if not question:
         raise DomainError("VKS_INVALID_INPUT", "请输入需要检索的问题")
-    from .knowledge_search import SearchControl
+    from .knowledge_search import MAX_EXCERPT, SearchControl
 
     control = control or SearchControl()
     output, meta = {}, {}
@@ -410,12 +433,15 @@ def collect_evidence(service, actor, pid, request, *, control=None):
                 "view_id",
                 "view_row_version",
                 "reference_depth",
+                "reference_direction",
                 "dependency_scope",
             )
             if key in request
         }
     )
     output.update(query=question, retrieval_mode="keyword", kinds=["section", "document"], limit=20)
+    if request.get("reference_direction") in ("incoming", "both"):
+        output["max_excerpt_chars"] = min(request["max_page_chars"], MAX_EXCERPT)
     hits = service.search(actor, pid, output, metadata=meta, control=control)
     scope = meta["scope"]
     guard = None

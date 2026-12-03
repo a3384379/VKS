@@ -504,6 +504,7 @@ class FrozenIndex:
     reference_maps: dict | None
     embed_by_document: dict | None
     embed_by_reference: dict
+    embed_incoming: dict
     portable_release_no: str | None
     knowledge_property_schema: dict | None
     knowledge_saved_views: list
@@ -537,6 +538,7 @@ class FrozenIndex:
         maps = None
         if isinstance(references, list) and isinstance(details, dict):
             maps = {(end, kind): defaultdict(list) for end in ("source", "target") for kind in ("document", "section")}
+            document_incoming = defaultdict(list)
             selected_revisions = set(selections.values())
             reference_ids = set()
             try:
@@ -550,6 +552,9 @@ class FrozenIndex:
                             if key not in selected_revisions:
                                 raise ValueError("Reference leaves its frozen selection")
                             index[key].append(row)
+                    target = row["target"]
+                    if target["document_revision_id"] and target["section_revision_id"] is None:
+                        document_incoming[target["document_revision_id"]].append(row)
                     for candidate in details.get(rid, {}).get("candidate_endpoints", []):
                         if any(
                             candidate[key] and candidate[key] not in selected_revisions
@@ -558,6 +563,8 @@ class FrozenIndex:
                             raise ValueError("Reference candidate leaves its frozen selection")
             except (AttributeError, KeyError, TypeError, ValueError):
                 maps = None
+            else:
+                maps["target", "document_level"] = document_incoming
         embeds = manifest.get("embed_snapshot")
         embed_map, embed_refs = None, {}
         if isinstance(embeds, dict) and embeds.get("version") == 1 and isinstance(embeds.get("documents"), dict):
@@ -569,11 +576,35 @@ class FrozenIndex:
                 embed_map = embeds["documents"]
             except (KeyError, TypeError):
                 pass
+        embed_incoming = defaultdict(list)
+        if maps is not None and embed_refs:
+            for row in references:
+                record = embed_refs.get(row["source"]["document_revision_id"], {}).get(row["id"])
+                declaration = record.get("declaration") if record else None
+                if not (
+                    record and record.get("resolution_status") == "resolved"
+                    and isinstance(declaration, dict) and declaration.get("mode") == "follow_scope"
+                    and not record.get("origin")
+                    and isinstance(record.get("target"), dict)
+                ):
+                    continue
+                target = record["target"]
+                for kind in ("document", "section"):
+                    key = target.get(kind + "_revision_id")
+                    if isinstance(key, str) and key and key != row["target"][kind + "_revision_id"]:
+                        embed_incoming[kind, key].append(row)
+                whole_document = target.get("document_revision_id")
+                if (
+                    isinstance(whole_document, str) and whole_document and target.get("section_revision_id") is None
+                    and (whole_document != row["target"]["document_revision_id"]
+                         or row["target"]["section_revision_id"] is not None)
+                ):
+                    embed_incoming["document_level", whole_document].append(row)
         origin = manifest.get("portable_embed_origin")
         return cls(
             selections, dict(outgoing), dict(incoming), evidence, {p: {rid: tuple(sorted(adjacent)) for rid, adjacent in v.items()} for p, v in neighbors.items()},
             tuple(binding_edges), snapshot, details, maps, embed_map,
-            embed_refs, origin.get("release_no") if isinstance(origin, dict) else None,
+            embed_refs, dict(embed_incoming), origin.get("release_no") if isinstance(origin, dict) else None,
             manifest.get("knowledge_property_schema"), manifest.get("knowledge_saved_views", []),
         )
 
