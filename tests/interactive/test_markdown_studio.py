@@ -210,7 +210,8 @@ def test_studio_whole_document_diagrams_images_and_assistant_use_rich_markdown(m
                 .get_attribute("src")
             )
             selected = article.locator("#section-" + chapter["revision_id"])
-            selected.hover()
+            toggle = selected.get_by_role("button", name="章节操作", exact=False)
+            toggle.click()
             selected.get_by_role("button", name="将本章关联到原型", exact=True).click()
             picker = page.get_by_role("dialog", name="选择关联模块", exact=True)
             expect(picker).to_be_visible()
@@ -225,6 +226,7 @@ def test_studio_whole_document_diagrams_images_and_assistant_use_rich_markdown(m
             )
             # Existing linked knowledge is opened from the related
             # operation; the chapter action now selects a module.
+            toggle.click()
             selected.get_by_role("button", name="查看原型入口", exact=True).click()
             entries = page.get_by_role("dialog", name="原型入口", exact=True)
             entries.get_by_text("关联控件（1）", exact=True).click()

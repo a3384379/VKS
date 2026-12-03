@@ -177,7 +177,8 @@ def safe_original(service, art):
     return raw
 
 
-def markdown_zip(service, release, capabilities, rows, relations, evidence):
+def markdown_zip(service, release, capabilities, rows, relations, evidence, *, expanded=None):
+    expanded = expanded or {}
     files = {}
     records = []
     originals = set()
@@ -202,6 +203,11 @@ def markdown_zip(service, release, capabilities, rows, relations, evidence):
         raw = rev.content.encode()
         files[path] = raw
         records.append({"path": path, "sha256": digest(raw), "kind": "derived", "original_content": True})
+        if entity.type == "document" and rev.id in expanded:
+            path = f"expanded/{entity.id}.md"
+            raw = expanded[rev.id].encode()
+            files[path] = raw
+            records.append({"path": path, "sha256": digest(raw), "kind": "derived", "original_content": False})
     doc = metadata(service, release, capabilities, relations)
     doc["files"] = records
     doc["evidence"] = [
@@ -588,6 +594,24 @@ def reimport_bundle(service, s, actor, release, capabilities, rows, relations, e
         sensitivity="confidential" if any(row["sensitivity"] == "confidential" for row in records) else "internal",
     ) if portable_references else None
 
+    from .document_embed_export import portable_embeds
+
+    embeds, embed_revisions, embed_artifacts, restricted_embeds = portable_embeds(
+        service, s, actor, release, capabilities, rows, portable_references,
+    )
+    embeds_ref = add_sidecar(
+        "export/document-embeds.json", "fixture", {**identity, **embeds},
+        sensitivity="confidential" if restricted_embeds else "internal",
+    ) if embeds else None
+
+    from .knowledge_property_bundle import portable_properties
+
+    properties = portable_properties(service, s, release, rows, paths, key_by_revision)
+    properties_ref = add_sidecar(
+        "export/knowledge-properties.json", "fixture", {**identity, **properties},
+        sensitivity="confidential" if any(row["sensitivity"] == "confidential" for row in records) else "internal",
+    ) if properties else None
+
     studio, studio_snapshots = export_studio(
         service, s, rows, visible_relations, capabilities, add_file, layout, key_by_revision
     )
@@ -784,6 +808,8 @@ def reimport_bundle(service, s, actor, release, capabilities, rows, relations, e
             **({"prototypeManifests": prototypes} if prototypes else {}),
             **({"studioManifest": studio_ref} if studio_ref else {}),
             **({"documentReferencesManifest": references_ref} if references_ref else {}),
+            **({"documentEmbedsManifest": embeds_ref} if embeds_ref else {}),
+            **({"knowledgePropertiesManifest": properties_ref} if properties_ref else {}),
             **({"businessPointsManifest": point_ref} if point_ref else {}),
             "analysis_origin": "manual",
             # A default-deny artifact can never become an opt-in on export.
@@ -869,10 +895,10 @@ def reimport_bundle(service, s, actor, release, capabilities, rows, relations, e
         m["bindings"] = ref
     raw = pack(m)
     parse_bundle(raw, project.key)
-    return raw, {source["source_snapshot_id"] for source in provenance["sources"]}
+    return raw, {source["source_snapshot_id"] for source in provenance["sources"]}, embed_revisions, embed_artifacts
 
 
-def pdf_report(service, release, rows, relations):
+def pdf_report(service, release, rows, relations, *, expanded=None):
     from reportlab.lib import colors
     from reportlab.lib.enums import TA_LEFT
     from reportlab.lib.pagesizes import A4
@@ -925,7 +951,7 @@ def pdf_report(service, release, rows, relations):
             continue
         story.append(Paragraph(escape(rev.name), heading))
         story.append(Paragraph(f"类型：{entity.type} / 修订：{rev.id}", note))
-        for line in rev.content.splitlines():
+        for line in (expanded or {}).get(rev.id, rev.content).splitlines():
             story.append(Paragraph(escape(line).replace("\t", "    ") or "<br/>", body))
     story.append(Paragraph("已授权关系", heading))
     names = {rev.id: rev.name for _, rev, _ in rows}
@@ -980,11 +1006,18 @@ def perform_export(service, s, job):
     rows, relations, evidence = visible_release(s, release, capabilities)
     format = job.input_json["format"]
     source_snapshots = set()
+    expanded, dependency_revisions, dependency_artifacts = {}, set(), set()
+    if format == "pdf" or format == "markdown_bundle" and capabilities.get("expand_embeds"):
+        from .document_embed_export import export_embedding_text
+
+        expanded, dependency_revisions = export_embedding_text(service, s, actor, release, capabilities, rows)
     if format == "markdown_bundle":
-        raw, suffix = markdown_zip(service, release, capabilities, rows, relations, evidence), ".zip"
+        raw, suffix = markdown_zip(service, release, capabilities, rows, relations, evidence, expanded=expanded), ".zip"
     elif format == "vksbundle":
         try:
-            raw, source_snapshots = reimport_bundle(service, s, actor, release, capabilities, rows, relations, evidence)
+            raw, source_snapshots, dependency_revisions, dependency_artifacts = reimport_bundle(
+                service, s, actor, release, capabilities, rows, relations, evidence,
+            )
         except BundleError as exc:
             raise DomainError(
                 "VKS_INVALID_INPUT",
@@ -994,14 +1027,15 @@ def perform_export(service, s, job):
             ) from exc
         suffix = ".vksbundle.zip"
     elif format == "pdf":
-        raw, suffix = pdf_report(service, release, rows, relations), ".pdf"
+        raw, suffix = pdf_report(service, release, rows, relations, expanded=expanded), ".pdf"
     else:
         raise DomainError("VKS_INVALID_INPUT", "不支持的导出格式")
     # Store capabilities actually used, allowing download to recheck grants.
     job.input_json = dict(
         job.input_json,
         **{k: capabilities[k] for k in ("allowed_source", "allowed_confidential", "allowed_trace")},
-        _export_revision_ids=sorted(revision.id for _, revision, _ in rows),
+        _export_revision_ids=sorted(dependency_revisions | {revision.id for _, revision, _ in rows}),
+        _export_artifact_ids=sorted(dependency_artifacts),
         _export_relation_ids=sorted(row["id"] for row in relations),
         _export_evidence_ids=sorted(evidence),
         _export_source_snapshot_ids=sorted(source_snapshots),

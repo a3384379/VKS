@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { ResolvedEmbed } from "./DocumentEmbed";
 import {
   ReferenceComparison,
   ReferenceMarkdownDiff,
@@ -35,6 +36,37 @@ export type ReferenceSaveResult = {
   entity_revision_id: string;
   document_id: string;
 };
+type EmbedChoiceMode = "link" | "follow_scope" | "pinned";
+type EmbedTarget = {
+  document_key: string;
+  section_key?: string;
+  release_id?: string;
+  document_revision_id?: string;
+  section_revision_id?: string;
+};
+type EmbedEditPatch = {
+  op: "set" | "remove";
+  embed_id: string;
+  reference_id?: string;
+  mode?: "follow_scope" | "pinned";
+  target?: EmbedTarget;
+  source_range?: { start_offset: number; end_offset: number };
+};
+type EmbedRelease = { id: string; release_no: string };
+
+function embedTarget(choice: ReferenceChoice, release?: string): EmbedTarget {
+  const [documentKey, sectionKey] = choice.href.replace(/^vks:document\//, "").split("#", 2);
+  return {
+    document_key: decodeURIComponent(documentKey),
+    ...(sectionKey ? { section_key: decodeURIComponent(sectionKey) } : {}),
+    ...(release ? {
+      release_id: release,
+      document_revision_id: choice.document_revision_id,
+      ...(choice.section_revision_id ? { section_revision_id: choice.section_revision_id } : {}),
+    } : {}),
+  };
+}
+
 type RepairOperation =
   | "bind"
   | "unbind"
@@ -67,6 +99,7 @@ function useSaveDocument(
     changes?: {
       reference_patches?: ReferencePatch[];
       section_identity_map?: SectionIdentityMapping[];
+      embed_patches?: EmbedEditPatch[];
     },
   ) {
     if (
@@ -271,13 +304,24 @@ export function DraftDocumentEditor({
   onSaved,
   onClose,
   onRefresh,
-}: SharedProps & { document: ReferenceDocumentDetail }) {
+  embed,
+}: SharedProps & { document: ReferenceDocumentDetail; embed?: ResolvedEmbed }) {
   const [{ document, context }, setBaseline] = useState({
     document: initialDocument,
     context: initialContext,
   });
   const [markdown, setMarkdown] = useState(document.content || "");
-  const [choosing, setChoosing] = useState(false);
+  const [choosing, setChoosing] = useState(!!embed);
+  const [presentation, setPresentation] = useState<EmbedChoiceMode>(embed?.mode || "link");
+  const [releaseId, setReleaseId] = useState(embed?.target?.source_scope.release_id || "");
+  const [releases, setReleases] = useState<EmbedRelease[]>();
+  const [pinCatalog, setPinCatalog] = useState<{
+    id: string;
+    documents: ReferenceDocument[];
+    packages: { id: string; name: string }[];
+  }>();
+  const [pickerError, setPickerError] = useState("");
+  const [embedEdits, setEmbedEdits] = useState<{ patch: EmbedEditPatch; link?: string }[]>([]);
   const [value, setValue] = useState<ReferenceChoice>();
   const [mapping, setMapping] = useState(false);
   const [identity, setIdentity] = useState<SectionIdentityPlan>();
@@ -290,9 +334,53 @@ export function DraftDocumentEditor({
     context,
     onSaved,
   );
+  useEffect(() => {
+    if (!choosing || presentation !== "pinned") return;
+    const controller = new AbortController();
+    void api<EmbedRelease[]>(`/api/v1/projects/${context.project}/releases`, { signal: controller.signal })
+      .then((versions) => { if (!controller.signal.aborted) setReleases(versions); })
+      .catch((failure) => { if (!controller.signal.aborted) setPickerError(errorMessage(failure)); });
+    return () => controller.abort();
+  }, [choosing, presentation, context.project]);
+  const loadPinned: LoadReferenceDocument = (revision, signal) =>
+    api<ReferenceDocumentDetail>(
+      `/api/v3/projects/${context.project}/interactive/documents/${revision}?release_id=${releaseId}&native=false`,
+      { signal },
+    );
+  useEffect(() => {
+    if (!choosing || presentation !== "pinned" || !releaseId) return;
+    const controller = new AbortController();
+    void api<Omit<NonNullable<typeof pinCatalog>, "id">>(
+      `/api/v3/projects/${context.project}/interactive/catalog?release_id=${releaseId}`,
+      { signal: controller.signal },
+    ).then(
+      (catalog) => { if (!controller.signal.aborted) setPinCatalog({ ...catalog, id: releaseId }); },
+      (failure) => { if (!controller.signal.aborted) setPickerError(errorMessage(failure)); },
+    );
+    return () => controller.abort();
+  }, [choosing, presentation, releaseId, context.project]);
+  const pinned = presentation === "pinned";
+  const pinSource = pinCatalog?.id === releaseId ? pinCatalog : undefined;
   const insert = () => {
-    if (!value) return;
-    const link = markdownReference(value.label, value.href);
+    if (!value || (pinned && !releaseId)) return;
+    let link = markdownReference(value.label, value.href);
+    if (presentation !== "link") {
+      const id = embed?.embed_id || `embed-${crypto.randomUUID()}`;
+      const patch: EmbedEditPatch = {
+        op: "set", embed_id: id, mode: presentation,
+        target: embedTarget(value, pinned ? releaseId : undefined),
+      };
+      if (embed) {
+        patch.reference_id = embed.reference_id;
+        setEmbedEdits([{ patch }]);
+        setChoosing(false);
+        setValue(undefined);
+        return;
+      }
+      link = markdownReference(value.label, value.href.replace("vks:document/", "vks:embed/document/"));
+      link = link.slice(0, -1) + ` "vks:${id}")`;
+      setEmbedEdits((edits) => [...edits, { patch, link }]);
+    }
     const [start, end] = selection.current;
     setMarkdown(`${markdown.slice(0, start)}${link}${markdown.slice(end)}`);
     setChoosing(false);
@@ -305,9 +393,18 @@ export function DraftDocumentEditor({
       );
     });
   };
+  const staged = embedEdits.flatMap(({ patch, link }) => {
+    if (!link) return [patch];
+    const start = markdown.indexOf(link);
+    if (start < 0 || markdown.indexOf(link, start + link.length) >= 0) return [];
+    const offset = Array.from(markdown.slice(0, start)).length;
+    return [{ ...patch, source_range: { start_offset: offset, end_offset: offset + Array.from(link).length } }];
+  });
+  const unboundPin = embedEdits.some(({ patch, link }) => patch.mode === "pinned" && link &&
+    !staged.some((entry) => entry.embed_id === patch.embed_id));
   return (
     <ReferenceDialog
-      title="编辑草稿文档"
+      title={embed ? "编辑内容嵌入" : "编辑草稿文档"}
       onClose={() => {
         if (!saving) onClose();
       }}
@@ -327,22 +424,53 @@ export function DraftDocumentEditor({
           setChoosing((open) => !open);
         }}
       >
-        {choosing ? "收起目标选择" : "插入引用"}
+        {choosing ? "收起目标选择" : embed ? "选择嵌入目标" : "插入引用"}
       </button>
       {choosing && (
         <>
-          <ReferenceTargetPicker
-            documents={documents}
-            packages={packages}
-            load={load}
+          <label className="reference-editor">
+            呈现方式
+            <select value={presentation} onChange={(event) => {
+              setPresentation(event.target.value as EmbedChoiceMode);
+              setValue(undefined);
+              setPickerError("");
+            }}>
+              {!embed && <option value="link">普通引用</option>}
+              <option value="follow_scope">嵌入 · 跟随当前范围</option>
+              <option value="pinned">嵌入 · 固定保存版</option>
+            </select>
+          </label>
+          {pinned && <label className="reference-editor">
+            来源保存版
+            <select value={releaseId} onChange={(event) => {
+              setReleaseId(event.target.value);
+              setValue(undefined);
+              setPickerError("");
+            }}>
+              <option value="">选择保存版</option>
+              {(releases || []).map((version) => <option key={version.id} value={version.id}>{version.release_no}</option>)}
+            </select>
+          </label>}
+          {pinned && releaseId && !pinSource && !pickerError && <p role="status">正在读取来源保存版…</p>}
+          {pickerError && <p role="alert">{pickerError}</p>}
+          {(!pinned || pinSource) && <ReferenceTargetPicker
+            key={pinned ? releaseId : "draft"}
+            documents={pinned ? pinSource!.documents : documents}
+            packages={pinned ? pinSource!.packages : packages}
+            load={pinned ? loadPinned : load}
             value={value}
             onChange={setValue}
-          />
+          />}
           <button type="button" disabled={!value || saving} onClick={insert}>
-            插入选中的引用
+            {embed ? "使用选中的目标" : presentation === "link" ? "插入选中的引用" : "插入选中的嵌入"}
           </button>
         </>
       )}
+      {embed && <button type="button" disabled={saving} onClick={() => {
+        setEmbedEdits([{ patch: { op: "remove", embed_id: embed.embed_id, reference_id: embed.reference_id } }]);
+        setChoosing(false);
+      }}>移除嵌入</button>}
+      {unboundPin && <p role="alert">固定嵌入的链接位置已修改或重复，请恢复该链接后再保存。</p>}
       <label className="reference-editor">
         Markdown 正文
         <textarea
@@ -393,17 +521,20 @@ export function DraftDocumentEditor({
           type="button"
           disabled={
             saving ||
-            (markdown === document.content && !identity?.mappings.length) ||
+            (markdown === document.content && !identity?.mappings.length && !staged.length) ||
             !!conflict ||
-            invalidMapping
+            invalidMapping ||
+            unboundPin ||
+            (!!embed && !staged.length)
           }
           onClick={() =>
             void save(
               document,
               markdown,
-              identity?.mappings.length
-                ? { section_identity_map: identity.mappings }
-                : undefined,
+              {
+                ...(identity?.mappings.length ? { section_identity_map: identity.mappings } : {}),
+                ...(staged.length ? { embed_patches: staged } : {}),
+              },
             )
           }
         >

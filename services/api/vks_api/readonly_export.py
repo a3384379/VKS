@@ -447,6 +447,16 @@ def projection(
         payload["capabilities"] = {"document_references": True, "document_references_version": 1}
         payload["document_references"] = project_references(extension, documents, rows)
     from .business_graph_export import project_business_graphs
+    from .knowledge_workbench_export import project_workbench_extensions
+
+    workbench, dependency_revisions = project_workbench_extensions(
+        service, s, actor, release, rows, documents, caps, payload.get("document_references"),
+    )
+    payload.update(workbench)
+    revisions.update(dependency_revisions)
+    for rid in dependency_revisions:
+        if artifact_id := s.get(Revision, rid).artifact_id:
+            artifacts.add(artifact_id)
 
     if graphs := project_business_graphs(
         service, s, actor, pid, release, choices, documents, payload["prototypes"], bindings,
@@ -513,6 +523,7 @@ def html_library(payload, *, encoded=None):
         .replace("VKS_EXPLANATION_GUIDANCE", json.dumps(EXPLANATION_GUIDANCE, ensure_ascii=False).replace("<", "\\u003c"))
         .replace("VKS_READER_PAYLOAD", encoded)
         .replace("VKS_DOCUMENT_AI_SOURCE", embedded_assistant())
+        .replace("/* VKS_WORKBENCH_JS */", (assets / "knowledge-workbench.js").read_text())
         .replace("/* VKS_READER_JS */", (assets / "reader.js").read_text())
         .replace("/* VKS_ASSISTANT_JS */", (assets / "assistant-runtime.js").read_text())
         .replace("/* VKS_HANDBOOK_JS */", (assets / "handbook.js").read_text())

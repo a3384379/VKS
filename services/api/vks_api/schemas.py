@@ -1,7 +1,9 @@
 from typing import Literal
+from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 from .document_reference_contracts import ReferenceEdit
+from .knowledge_views import FilterExpression
 
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -65,6 +67,11 @@ class SearchInput(Input):
     max_total_chars: int | None = Field(default=None, ge=1, le=6000)
     include_references: bool = False
     max_related: int = Field(default=6, ge=0, le=6, strict=True)
+    reference_depth: int | None = Field(default=None, ge=0, le=3, strict=True)
+    view_id: str | None = Field(default=None, min_length=1, max_length=36)
+    view_row_version: int | None = Field(default=None, ge=1, strict=True)
+    dependency_scope: Literal["within_view", "within_release"] = "within_release"
+    property_filter: FilterExpression | None = None
 
 
 class QuestionInput(Input):
@@ -80,6 +87,7 @@ class ExportInput(Input):
     format: Literal["markdown_bundle", "pdf", "vksbundle", "readonly_html"] = "markdown_bundle"
     include_source: bool = False
     document_mode: Literal["project", "original"] = "project"
+    expand_embeds: bool = False
     local_vectors: bool = False
     include_linked_graphs: bool = False
 
@@ -120,6 +128,12 @@ class MemberInput(Input):
     status: Literal["active", "disabled"]
 
 
+class SnapshotView(Input):
+    view_id: UUID
+    row_version: int = Field(ge=1, strict=True)
+
+
 class SnapshotInput(Input):
     analysis_set_id: str
     change_note: str = Field(default="保存知识版本", max_length=2000)
+    saved_views: list[SnapshotView] | None = Field(default=None, max_length=50)

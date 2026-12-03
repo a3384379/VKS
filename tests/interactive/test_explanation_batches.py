@@ -209,3 +209,29 @@ def test_manager_starts_a_batch_and_recovers_progress_after_reload(assistant, tm
             assert len(calls) == 1
         finally:
             browser.close()
+
+
+def test_opt_in_single_explanation_is_reused_across_a_saved_version(assistant):
+    (web, service, owner, pid, aid, grant, package, section, _), body, calls = assistant
+    reply = web.post(
+        root(pid) + "/bindings", json=form(aid, package, section),
+        headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], "sync-binding"),
+    )
+    assert reply.status_code == 200, reply.text
+    first = saved_binding(web, pid, aid, grant)
+    response = web.post(
+        root(pid) + "/explain", json=body,
+        headers={**_headers(grant, 0, "sync-one"), "X-VKS-Save-Bound-Explanation": "1"},
+    )
+    assert response.status_code == 200, response.text
+    assert len(calls) == 1
+    snapshot = MaterialService(service).checkpoint(owner, pid, aid, "讲解同步基线", "sync-explained-release")
+    result = web.post(
+        root(pid) + "/explain",
+        json={**body, "analysis_set_id": None, "release_id": snapshot["id"]},
+        headers=_headers(grant, 0, "reuse-saved"),
+    )
+    assert result.status_code == 200, result.text
+    answer = result.json()["data"]
+    assert answer["retrieval"] == "已保存 AI 讲解" and answer["cached"]
+    assert len(calls) == 1 and saved_binding(web, pid, aid, grant) == first

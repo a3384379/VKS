@@ -214,11 +214,19 @@ class GraphGapLocation(GraphRecord):
     impact_key: GraphKey | None = None
 
 
+class GraphAssessmentState(GraphRecord):
+    assessment_id: UUID | None = None
+    origin: Literal["service_model", "external_agent", "manual", "legacy"]
+    answerability: Literal["answerable", "insufficient", "conflicting", "unknown"]
+    validity: Literal["current", "stale", "unavailable", "unknown"]
+
+
 class GraphGapOverviewItem(GraphGapState):
     target_kind: Literal["graph", "scenario", "module", "step", "transition", "data_object", "effect", "impact"]
     target_label: GraphText
     locations: list[GraphGapLocation]
     evidence: list[GraphEvidence]
+    assessment_state: GraphAssessmentState | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class GraphMenuGroup(GraphRecord):

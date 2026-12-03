@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "projectKey", "baselineKey", "definitions", "documents"],
+  "properties": {
+    "schemaVersion": {"const": "1.0"},
+    "projectKey": {"type": "string", "minLength": 1, "maxLength": 96},
+    "baselineKey": {"type": "string", "minLength": 1, "maxLength": 96},
+    "definitions": {"type": "array", "maxItems": 64, "items": {"type": "object"}},
+    "documents": {"type": "array", "maxItems": 10000, "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["documentKey", "artifactPath", "contentSha256", "document", "sections"],
+      "properties": {
+        "documentKey": {"type": "string", "minLength": 1, "maxLength": 1000},
+        "artifactPath": {"type": "string", "minLength": 1, "maxLength": 1000},
+        "contentSha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "imported": {
+          "type": ["object", "null"], "additionalProperties": false,
+          "required": ["source_content_sha256", "document"],
+          "properties": {
+            "source_content_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+            "document": {"type": "object", "maxProperties": 64,
+              "propertyNames": {"pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$"},
+              "additionalProperties": {"type": "object", "additionalProperties": false, "required": ["value"],
+                "properties": {
+                  "value": {"$ref": "#/$defs/value"},
+                  "option_bindings": {"type": "object", "maxProperties": 32,
+                    "propertyNames": {"minLength": 1, "maxLength": 120},
+                    "additionalProperties": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$"}}
+                }
+              }
+            }
+          }
+        },
+        "document": {"$ref": "#/$defs/values"},
+        "sections": {"type": "array", "maxItems": 10000, "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sectionKey", "contentSha256", "values"],
+          "properties": {
+            "sectionKey": {"type": "string", "minLength": 1, "maxLength": 1000},
+            "contentSha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+            "values": {"$ref": "#/$defs/values"}
+          }
+        }}
+      }
+    }}
+  },
+  "$defs": {
+    "value": {"type": ["string", "number", "boolean", "array"], "maxLength": 1200,
+      "maxItems": 32, "items": {"type": "string", "maxLength": 1200}},
+    "values": {"type": "object", "maxProperties": 64,
+      "propertyNames": {"pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$"},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "inherit": {"const": false},
+          "value": {"$ref": "#/$defs/value"}
+        },
+        "oneOf": [{"required": ["inherit"]}, {"required": ["value"]}]
+      }
+    }
+  }
+}

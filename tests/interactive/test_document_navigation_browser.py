@@ -195,9 +195,28 @@ def test_studio_categories_source_order_lazy_heading_tree_and_global_search(mate
                         results.first.press("PageDown")
                         expect(results.first).to_be_focused()
                         expect(sidebar.get_by_role("navigation", name="搜索结果分页")).to_contain_text("41–80 / 100")
+                        # Let any focus work scheduled during PageDown run after the next item has focus.
+                        paging_frames = page.evaluate_handle("""() => {
+                            const frames = [];
+                            const schedule = window.requestAnimationFrame;
+                            document.addEventListener("keydown", () => {
+                                window.requestAnimationFrame = callback => {
+                                    frames.push(callback);
+                                    return -frames.length;
+                                };
+                                window.addEventListener("keydown", () => {
+                                    window.requestAnimationFrame = schedule;
+                                }, {once: true});
+                            }, {capture: true, once: true});
+                            return frames;
+                        }""")
                         results.first.press("PageDown")
                         expect(results).to_have_count(20)
-                        results.last.press("Enter")
+                        results.last.focus()
+                        paging_frames.evaluate("frames => frames.splice(0).forEach(callback => callback(performance.now()))")
+                        paging_frames.dispose()
+                        expect(results.last).to_be_focused()
+                        page.keyboard.press("Enter")
                         selected = sidebar.locator(".document-open[aria-current=page]")
                         expect(article.get_by_role("heading", name="分页文档 100", exact=True)).to_be_visible()
                         expect(selected).to_have_text("分页文档 100")

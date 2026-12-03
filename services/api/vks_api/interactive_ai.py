@@ -35,8 +35,14 @@ from .association_text import (
     reassociation_detail_loss,
 )
 from .interactive import DOMTarget, InteractiveBinding, InteractiveCitation, InteractiveKnowledgeService
-from .models import Analysis, Artifact, Idempotency, Job, Revision
-from .project_token_usage import ProjectTokenUsage, TokenPeriodUsage, project_period_usage, project_token_usage, prototype_target
+from .models import Analysis, Artifact, Idempotency, Job, Project, Revision
+from .project_token_usage import (
+    ProjectTokenUsage,
+    TokenPeriodUsage,
+    project_period_usage,
+    project_token_usage,
+    prototype_target,
+)
 from .prototype_contracts import PrototypeEnvelope
 from .prototype_edit import Input, PointText, Ref
 from .prototype_read import missing
@@ -784,7 +790,7 @@ class InteractiveAssistant:
             else vector_available,
         }
 
-    def run(self, actor, pid, form, *, migrate_manual=False, validate_scope=None, preview=False, record_preview=None):
+    def run(self, actor, pid, form, *, migrate_manual=False, validate_scope=None, preview=False, record_preview=None, persist_bound=False):
         if isinstance(form, InteractiveQuestionInput) and form.retrieval_mode == "local":
             return self.local_answer(actor, pid, form)
         # Coalesce the same gesture, without queuing unrelated pages behind an
@@ -807,7 +813,7 @@ class InteractiveAssistant:
         with request_lock:
             return self._run(
                 actor, pid, form, migrate_manual=migrate_manual, validate_scope=validate_scope, preview=preview,
-                record_preview=record_preview
+                record_preview=record_preview, persist_bound=persist_bound,
             )
 
     def local_answer(self, actor, pid, form):
@@ -1189,7 +1195,7 @@ class InteractiveAssistant:
             "selection_version": result["selection_version"],
         }
 
-    def _prepare_inference(self, actor, pid, form, *, migrate_manual=False, validate_scope=None, preview=False):
+    def _prepare_inference(self, actor, pid, form, *, migrate_manual=False, validate_scope=None, preview=False, persist_bound=False):
         guided = isinstance(form, ReassociationInput)
         question = isinstance(form, InteractiveQuestionInput)
         explaining = isinstance(form, ExplanationInput)
@@ -1230,7 +1236,7 @@ class InteractiveAssistant:
         if current and current["excluded"] and not question:
             failure("VKS_STATE_CONFLICT", "此关联已由用户移除，自动关联不会恢复它", 409)
         cached = self.cache.get(key)
-        if cached and not form.refresh and not question:
+        if cached and not form.refresh and not question and not persist_bound:
             return {
                 **cached,
                 "cached": True,
@@ -1556,14 +1562,15 @@ class InteractiveAssistant:
             retained_formulas=retained_formulas,
         )
 
-    def _run(self, actor, pid, form, *, migrate_manual=False, validate_scope=None, preview=False, record_preview=None):
+    def _run(self, actor, pid, form, *, migrate_manual=False, validate_scope=None, preview=False, record_preview=None, persist_bound=False):
         from .inference_pipeline import CURRENT_PIPELINE
 
         pipeline = CURRENT_PIPELINE.get()
 
         def prepare():
             return self._prepare_inference(
-                actor, pid, form, migrate_manual=migrate_manual, validate_scope=validate_scope, preview=preview
+                actor, pid, form, migrate_manual=migrate_manual, validate_scope=validate_scope, preview=preview,
+                persist_bound=persist_bound,
             )
 
         prepared = pipeline.prepare(prepare) if pipeline else prepare()
@@ -1840,6 +1847,26 @@ class InteractiveAssistant:
                     "selection_version": version,
                     **({"suggested_questions": answer.get("suggested_questions", [])} if question else {}),
                 }
+                if (
+                    persist_bound and explaining and not form.refresh and editable and form.analysis_set_id
+                    and not form.release_id and current and current["validity_status"] == "valid"
+                    and chosen and answer["confidence"] >= 0.7
+                ):
+                    from .explanation_batches import binding_reference, store_bound_explanation
+
+                    expected = binding_reference(current)
+                    if set(sent_inputs) <= set(expected["section_ids"]):
+                        with self.service.db() as s:
+                            s.scalar(select(Project.id).where(Project.id == pid).with_for_update())
+                            check_current(s)
+                            if (
+                                current and not current["excluded"] and current["validity_status"] == "valid"
+                                and binding_reference(current) == expected
+                            ):
+                                store_bound_explanation(self.service, s, actor, pid, expected, {
+                                    **{key: result[key] for key in ("title", "explanation", "unknowns", "confidence", "model_id")},
+                                    "section_ids": chosen,
+                                })
                 if preview:
                     if prepared.rebuilt_from_current_sources:
                         result["unknowns"] = [
@@ -1973,7 +2000,7 @@ def install_interactive_ai(app, service, actor, envelope):
         selected, available = studio_plan_readiness(service, request, a, pid)
         return envelope(request, shared.related(a, pid, payload, plan_available=available if selected else None))
 
-    def run_generation(a, pid, payload):
+    def run_generation(a, pid, payload, *, persist_bound=False):
         def validate_scope(s):
             if payload.analysis_set_id and not payload.release_id and pending_migration(s, pid, payload.analysis_set_id):
                 failure("VKS_STATE_CONFLICT", MIGRATION_BLOCKED, 409)
@@ -1984,7 +2011,7 @@ def install_interactive_ai(app, service, actor, envelope):
             with shared.links.reader.reading.db() as s:
                 service.require(s, a, pid, "knowledge:read")
                 validate_scope(s)
-        return shared.run(a, pid, payload, validate_scope=validate_scope)
+        return shared.run(a, pid, payload, validate_scope=validate_scope, persist_bound=persist_bound)
 
     @app.post("/api/v3/projects/{pid}/interactive/assist", response_model=PrototypeEnvelope[AssistanceOutput])
     def assist(pid: str, payload: AssistanceInput, request: Request, a: Annotated[Actor, Depends(actor)]):
@@ -1994,7 +2021,9 @@ def install_interactive_ai(app, service, actor, envelope):
     @app.post("/api/v3/projects/{pid}/interactive/explain", response_model=PrototypeEnvelope[AssistanceOutput])
     def explain(pid: str, payload: ExplanationInput, request: Request, a: Annotated[Actor, Depends(actor)]):
         with studio_plan(service, request, a, pid):
-            return envelope(request, run_generation(a, pid, payload))
+            return envelope(request, run_generation(
+                a, pid, payload, persist_bound=request.headers.get("x-vks-save-bound-explanation") == "1"
+            ))
 
     @app.post("/api/v3/projects/{pid}/interactive/reassociate", response_model=PrototypeEnvelope[ReassociationOutput])
     def reassociate(pid: str, payload: ReassociationInput, request: Request, a: Annotated[Actor, Depends(actor)]):

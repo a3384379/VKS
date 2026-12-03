@@ -68,6 +68,9 @@ JOB_SCOPES = {
     "import_preview": "source:import",
     "material_migrate": "knowledge:edit",
     "document_reference_rebuild": "knowledge:edit",
+    "knowledge_change_prepare": "knowledge:edit",
+    "knowledge_change_batch_prepare": "knowledge:edit",
+    "knowledge_maintenance_run": "knowledge:edit",
     "associate_all": "knowledge:edit",
     "reassociation_preview": "knowledge:edit",
     "explanation_batch": "knowledge:edit",
@@ -141,6 +144,8 @@ class Service:
             oauth,
             ai_gateway,
             documents,
+            document_change_set_models,
+            knowledge_maintenance_models,
             versions,
             relationships,
             modules,
@@ -534,12 +539,14 @@ class Service:
             return self.project_dto(self.require(s, actor, pid))
 
     def patch_project(self, actor, pid, payload, version):
+        from .portable_embed_scope import RELEASE_PREFIX
+
         with self.db() as s:
             p = self.require(s, actor, pid, "project:manage")
             self._version(p.row_version, version)
             if payload.get("current_release_id"):
                 r = s.get(Release, payload["current_release_id"])
-                if not r or r.project_id != pid:
+                if not r or r.project_id != pid or r.release_no.startswith(RELEASE_PREFIX):
                     raise DomainError("VKS_NOT_FOUND", "未找到发布版", 404)
             for k, v in payload.items():
                 if v is not None:
@@ -613,7 +620,10 @@ class Service:
                 content=r.content,
                 metadata={
                     name: value for name, value in r.metadata_json.items()
-                    if name not in {"reference_sidecar", "reference_sidecar_sha256"}
+                    if name not in {
+                        "reference_sidecar", "reference_sidecar_sha256", "document_embeds", "document_embeds_sha256",
+                        "knowledge_properties",
+                    }
                 },
                 locator=r.locator,
                 artifact_id=r.artifact_id,
@@ -717,7 +727,9 @@ class Service:
                 self.require(s, actor, pid, "knowledge:edit")
             return a, release
         if self._can(s, actor, pid, "knowledge:edit"):
-            a = s.scalar(select(Analysis).where(Analysis.project_id == pid).order_by(Analysis.created_at.desc()))
+            from .portable_embed_scope import normal_analysis
+
+            a = s.scalar(select(Analysis).where(Analysis.project_id == pid, normal_analysis()).order_by(Analysis.created_at.desc()))
             return a, s.scalar(select(Release).where(Release.analysis_set_id == a.id)) if a else None
         if p.current_release_id:
             r = s.get(Release, p.current_release_id)
@@ -816,6 +828,8 @@ class Service:
     def workspace(self, actor, pid, analysis_set_id=None, release_id=None):
         from sqlalchemy.orm import load_only
 
+        from .portable_embed_scope import normal_analysis, normal_release
+
         from .reading import (
             UNKNOWN, ReadingService, preload_relation_policies, project_prototype_metadata, relation_is_visible,
         )
@@ -826,7 +840,9 @@ class Service:
             a, release = reading.baseline(s, actor, pid, analysis_set_id, release_id)
             can_edit = self._can(s, actor, pid, "knowledge:edit")
             analyses = (
-                list(s.scalars(select(Analysis).where(Analysis.project_id == pid).order_by(Analysis.created_at.desc())))
+                list(s.scalars(select(Analysis).where(
+                    Analysis.project_id == pid, normal_analysis(),
+                ).order_by(Analysis.created_at.desc())))
                 if can_edit
                 else []
             )
@@ -844,7 +860,7 @@ class Service:
                             Release.published_by,
                         )
                     )
-                    .where(Release.project_id == pid)
+                    .where(Release.project_id == pid, normal_release())
                     .order_by(Release.created_at.desc())
                 )
             )
@@ -1486,7 +1502,11 @@ class Service:
 
     @staticmethod
     def _release_catalog(pid):
-        return select(Release).where(Release.project_id == pid).order_by(Release.created_at.desc(), Release.id.desc())
+        from .portable_embed_scope import normal_release
+
+        return select(Release).where(Release.project_id == pid, normal_release()).order_by(
+            Release.created_at.desc(), Release.id.desc(),
+        )
 
     def releases(self, actor, pid):
         with self.db() as s:
@@ -1786,6 +1806,11 @@ class Service:
                 index = reading.index(s, release)
                 if not has_readable_knowledge(s, index.selections):
                     raise DomainError("VKS_NOT_FOUND", "未找到保存版本", 404)
+            workbench = []
+            if release.manifest_json.get("knowledge_property_schema"):
+                workbench.extend(("knowledge_properties", "saved_views", "knowledge_evidence"))
+            if getattr(index, "embed_by_document", None) is not None:
+                workbench.append("document_embeds")
             snapshot = index.reference_snapshot
             reference_capability = (
                 isinstance(snapshot, dict) and snapshot.get("version") == 1
@@ -1804,7 +1829,8 @@ class Service:
                 **({"prototype_pages_next_offset": next_offset} if next_offset is not None else {}),
                 "sources": self._visible_sources(s, actor, pid, analysis.sources) if analysis else [],
                 "modules": ModuleService(self).selected_context(s, actor, pid, analysis, index.selections),
-                "capabilities": list(WORKSPACE_CAPABILITIES) + (["document_references"] if reference_capability else []),
+                "capabilities": list(WORKSPACE_CAPABILITIES) + workbench +
+                    (["document_references", "deep_reference_search"] if reference_capability else []),
                 **({"document_references_version": 1} if reference_capability else {}),
                 "unknowns": list(UNKNOWN),
             }
@@ -1899,8 +1925,10 @@ class Service:
 
     def _check_snapshot_access(self, s, actor, pid, manifest):
         """Authorize the exact immutable payload against current source policies."""
+        from .document_embeds import check_embed_snapshot_access
         from .reading import ReadingService, chunks
 
+        check_embed_snapshot_access(self, s, actor, pid, manifest.get("embed_snapshot"))
         # Keep exact facts alive for this transaction. The weak ORM identity map
         # otherwise reloads each revision, entity and artifact for every version
         # in the materials library (and again while saving a checkpoint).
@@ -1971,11 +1999,17 @@ class Service:
         ):
             raise DomainError("VKS_INTEGRITY_ERROR", "发布清单摘要不匹配", 409)
         self._check_snapshot_access(s, actor, release.project_id, manifest)
+        for view in manifest.get("knowledge_saved_views", []):
+            if view.get("visibility") == "private" and view.get("owner_id") != actor.id:
+                raise DomainError("VKS_FORBIDDEN", "此清单包含账号专属视图", 403)
         return dict(self.release_dto(release), manifest=manifest)
 
     def save_snapshot(self, actor, pid, payload, key, *, session=None):
         """Save the current knowledge selection as an immutable version."""
+        from .document_embeds import freeze_embeds
         from .document_references import freeze_snapshot
+        from .knowledge_properties import freeze_property_schema
+        from .knowledge_views import freeze_saved_views
         from .prototype_read import validate_snapshot_prototypes
 
         with nullcontext(session) if session is not None else self.db() as s:
@@ -1998,9 +2032,20 @@ class Service:
                 manifest["reference_snapshot"] = reference_snapshot
                 if reference_details:
                     manifest["reference_snapshot_details"] = reference_details
+                properties = freeze_property_schema(s, pid)
+                manifest["knowledge_property_schema"] = properties
+                if payload.get("saved_views"):
+                    manifest["knowledge_saved_views"] = freeze_saved_views(
+                        self, s, actor, pid, release_id, payload["saved_views"], properties,
+                    )
+                manifest["embed_snapshot"] = freeze_embeds(
+                    self, s, analysis, release_id, reference_snapshot, actor=actor,
+                )
                 self._check_snapshot_access(s, actor, pid, manifest)
                 validate_snapshot_prototypes(s, pid, rows)
-                sequence = len(list(s.scalars(select(Release.id).where(Release.project_id == pid)))) + 1
+                from .portable_embed_scope import normal_release
+
+                sequence = len(list(s.scalars(select(Release.id).where(Release.project_id == pid, normal_release())))) + 1
                 result = Release(
                     id=release_id,
                     project_id=pid,
@@ -2023,8 +2068,8 @@ class Service:
 
     def export(self, actor, pid, payload, key):
         # Keep existing idempotency fingerprints when the optional field is omitted.
-        if payload.get("include_linked_graphs") is False:
-            payload = {field: value for field, value in payload.items() if field != "include_linked_graphs"}
+        payload = {field: value for field, value in payload.items()
+                   if field not in {"include_linked_graphs", "expand_embeds"} or value is not False}
         with self.db() as s:
             self.require(s, actor, pid, "knowledge:export")
             r = s.get(Release, payload["release_id"])
@@ -2032,6 +2077,8 @@ class Service:
                 raise DomainError("VKS_NOT_FOUND", "未找到发布版", 404)
             if payload["format"] not in ("markdown_bundle", "pdf", "vksbundle", "readonly_html"):
                 raise DomainError("VKS_INVALID_INPUT", "不支持的导出格式")
+            if payload.get("expand_embeds") and payload["format"] != "markdown_bundle":
+                raise DomainError("VKS_INVALID_INPUT", "展开版 Markdown 仅用于 Markdown 导出")
             if payload.get("document_mode", "project") not in {"project", "original"}:
                 raise DomainError("VKS_INVALID_INPUT", "不支持的文档导出方式")
             if payload.get("include_linked_graphs") and payload["format"] != "readonly_html":

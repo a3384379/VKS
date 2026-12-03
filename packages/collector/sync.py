@@ -1,11 +1,12 @@
 """Explicit, local-only snapshot sync. No background schedule or remote shell."""
 
 import argparse
-from hashlib import sha256
 import json
 import os
-from pathlib import Path
 import tempfile
+from collections import Counter, defaultdict
+from hashlib import sha256
+from pathlib import Path
 
 from .snapshots import CollectionError, Snapshot, bundle_bytes, collect_directory, collect_git, collect_svn
 
@@ -14,32 +15,36 @@ def inventory(snapshot: Snapshot):
     return {path: sha256(raw).hexdigest() for path, raw in sorted(snapshot.files.items())}
 
 
-def snapshot_delta(before, after, *, scope_before, scope_after):
+def snapshot_delta(before, after, *, scope_before, scope_after, confirmed_empty=False):
     """Changes are observations about bytes, never automatic knowledge deletions."""
     if scope_before != scope_after:
         raise CollectionError("VKS_SYNC_SCOPE_CHANGED", "授权范围变化，请重新建立完整基线")
     added, removed = set(after) - set(before), set(before) - set(after)
     changed = sorted(path for path in set(before) & set(after) if before[path] != after[path])
+    added_by_hash = defaultdict(list)
+    for path in added:
+        added_by_hash[after[path]].append(path)
+    before_counts, after_counts = Counter(before.values()), Counter(after.values())
     moves = []
     for old in sorted(removed):
-        targets = [new for new in added if after[new] == before[old]]
-        origins = [path for path in removed if before[path] == before[old]]
-        if len(targets) == len(origins) == 1:
-            moves.append({"from": old, "to": targets[0], "sha256": before[old]})
+        digest = before[old]
+        targets = added_by_hash.get(digest, ())
+        if targets and before_counts[digest] == after_counts[digest] == 1:
+            moves.append({"from": old, "to": targets[0], "sha256": digest})
     moved_old, moved_new = {m["from"] for m in moves}, {m["to"] for m in moves}
-    shrink = len(before) >= 10 and len(removed) / len(before) >= 0.25
-    return dict(
-        added=sorted(added - moved_new),
-        removed=sorted(removed - moved_old),
-        modified=changed,
-        moved=moves,
-        unchanged=sum(before[p] == after[p] for p in set(before) & set(after)),
-        previous_file_count=len(before),
-        current_file_count=len(after),
-        scope_anomaly=shrink,
-        has_changes=bool(added or removed or changed),
-        unknowns=["字节变化未必表示业务规则变化；大规模缺失需要人工核对采集范围"] if shrink else [],
-    )
+    shrink = len(before) >= 10 and len(removed) / len(before) >= 0.25 and (bool(after) or not confirmed_empty)
+    return {
+        "added": sorted(added - moved_new),
+        "removed": sorted(removed - moved_old),
+        "modified": changed,
+        "moved": moves,
+        "unchanged": sum(before[p] == after[p] for p in set(before) & set(after)),
+        "previous_file_count": len(before),
+        "current_file_count": len(after),
+        "scope_anomaly": shrink,
+        "has_changes": bool(added or removed or changed),
+        "unknowns": ["字节变化未必表示业务规则变化；大规模缺失需要人工核对采集范围"] if shrink else [],
+    }
 
 
 def collect_authorized(root, consent_root, provider="directory", revision=None):

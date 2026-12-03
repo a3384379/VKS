@@ -1,0 +1,455 @@
+"""Authenticated graph assessments tied to the actual question and evidence used."""
+
+from __future__ import annotations
+
+import json
+from itertools import batched
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select, tuple_
+
+from .business_graph_contracts import GraphAssessmentState
+from .business_graph_supplements import GraphSupplements
+from .business_graphs import BusinessGraphService
+from .document_reference_contracts import LogicalKey
+from .knowledge_evidence import require_current_evidence_pack, validate_evidence_ref
+from .knowledge_workbench_contracts import Assessment, AssessmentQuote, OriginEvent
+from .knowledge_workbench_scope import resolve_scope
+from .models import Analysis, Artifact, Entity, KnowledgeOriginEvent, Revision, now, uid
+from .reading import ReadingService
+from .service import DomainError, canonical, sha
+
+ASSESSMENT_KIND = "knowledge_assessment"
+EVALUATOR_VERSION = "vks-gap-assessment/2"
+CONFIG_FIELDS = (
+    "endpoint",
+    "model_id",
+    "protocol",
+    "max_input_tokens",
+    "max_output_tokens",
+    "allow_external",
+    "allow_source",
+)
+
+
+class AssessmentInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    graph_release_id: UUID
+    graph_key: LogicalKey
+    gap_key: LogicalKey
+    pack_id: UUID
+    answerability: Literal["answerable", "insufficient", "conflicting", "unknown"]
+    reason: str = Field(min_length=1, max_length=1500)
+    quotes: list[AssessmentQuote] = Field(default_factory=list, max_length=8)
+    evaluator_version: str = Field(min_length=1, max_length=96)
+
+
+def _missing():
+    return DomainError("VKS_TARGET_UNAVAILABLE", "当前范围无法读取此图谱判断或依据", 404)
+
+
+def _stale():
+    return DomainError("VKS_EVIDENCE_STALE", "图谱问题、引文或评估配置已有变化，请重新判断", 412)
+
+
+def graph_question(service, s, actor, pid, graph_release_id, graph_key, gap_key):
+    cache = s.info.setdefault("vks_maintenance_graphs", {}) if s.info.get("vks_read_only") else {}
+    key = (actor, pid, graph_release_id, graph_key)
+    if key not in cache:
+        cache[key] = GraphSupplements(BusinessGraphService(service))._graph(s, actor, pid, graph_release_id, graph_key)
+    data = cache[key]
+    if not data or gap_key not in data[2]:
+        raise _missing()
+    gap = data[2][gap_key]
+    from .document_embeds import may_have_embeds
+    from .knowledge_evidence import _embed_fingerprint
+
+    analysis, release = ReadingService(service).baseline(s, actor, pid, release_id=graph_release_id)
+    supporting = []
+    for evidence in gap.evidence:
+        document = _readable_revision(service, s, actor, pid, str(evidence.document_revision_id))
+        section = _readable_revision(service, s, actor, pid, str(evidence.section_revision_id))
+        composite = (
+            _embed_fingerprint(
+                service,
+                s,
+                actor,
+                analysis,
+                release,
+                s.get(Entity, document.entity_id),
+                document,
+                section,
+            )
+            if may_have_embeds(document)
+            else None
+        )
+        supporting.append(
+            {
+                "document_revision_id": document.id,
+                "section_revision_id": section.id,
+                "content_sha256": section.semantic_content_sha256,
+                "claim": evidence.claim,
+                "composite_content_fingerprint": composite,
+            }
+        )
+    if not supporting:
+        raise _missing()
+    return gap, sorted(supporting, key=canonical)
+
+
+def model_fingerprint(config):
+    from .business_graph_gap_ai import STRUCTURED_INSTRUCTIONS
+
+    return sha(
+        canonical(
+            {key: config[key] for key in CONFIG_FIELDS if key in config}
+            | {"contract": EVALUATOR_VERSION, "prompt_sha256": sha(STRUCTURED_INSTRUCTIONS)}
+        )
+    )
+
+
+def _question_fingerprint(gap, supporting):
+    return sha(canonical([gap.question, gap.missing_evidence, supporting]))
+
+
+def _ref_signature(ref):
+    # Selection version is a concurrency guard. A new selection can still
+    # contain all the exact inputs used by a previous assessment.
+    return {key: value for key, value in ref.items() if key != "source_scope"} | {
+        "source_baseline": ref["source_scope"].get("release_id") or ref["source_scope"].get("analysis_set_id"),
+    }
+
+
+def _input_fingerprint(question, evidence, evaluator, config):
+    return sha(canonical([question, [_ref_signature(ref) for ref in evidence], evaluator, config]))
+
+
+def _checkpoint_event(s, pid, actor, pack, receipt, origin, graph_release_id):
+    aid = pack["scope"].get("analysis_set_id")
+    if not aid or receipt["origin"] not in {"service_model", "external_agent"}:
+        return
+    s.add(
+        KnowledgeOriginEvent(
+            id=uid(),
+            project_id=pid,
+            analysis_set_id=aid,
+            actor_id=actor.id,
+            kind="assessment_current",
+            input_sha256=receipt["input_fingerprint"],
+            inputs_json={
+                "assessment_id": receipt["assessment_id"],
+                "graph_release_id": graph_release_id,
+                "graph_key": receipt["subject"]["graph_key"],
+                "gap_key": receipt["subject"]["gap_key"],
+                "selection_version": pack["scope"]["selection_version"],
+                "origin": origin.model_dump(mode="json") if origin else None,
+            },
+        )
+    )
+
+
+def save_assessment(
+    service,
+    s,
+    actor,
+    pid,
+    request,
+    *,
+    model_config=None,
+    run_id=None,
+    origin: OriginEvent | None = None,
+    used_item_ids=None,
+    permission_check=None,
+):
+    """Register current evidence and derive provenance from the authenticated entry point."""
+    service.require(s, actor, pid, "knowledge:edit")
+    graph_release_id = request["graph_release_id"]
+    gap, supporting = graph_question(service, s, actor, pid, graph_release_id, request["graph_key"], request["gap_key"])
+    pack = require_current_evidence_pack(service, s, actor, pid, request["pack_id"])
+    items = {
+        item["item_id"]: item for item in pack["items"] if used_item_ids is None or item["item_id"] in used_item_ids
+    }
+    if permission_check is not None:
+        permission_check(s, gap, supporting, items)
+    quotes = request.get("quotes", [])
+    chosen = []
+    for citation in quotes:
+        item = items.get(citation["item_id"])
+        if citation["pack_id"] != pack["pack_id"] or item is None or citation["quote"] not in item["quote"]:
+            raise DomainError("VKS_INVALID_EVIDENCE", "引文必须逐字来自本次证据包的可读片段", 422)
+        chosen.append(item["source"])
+    if request["answerability"] == "answerable" and not chosen:
+        raise DomainError("VKS_INVALID_EVIDENCE", "可回答判断需要原文引文", 422)
+    if request["answerability"] == "conflicting" and len({citation["item_id"] for citation in quotes}) < 2:
+        raise DomainError("VKS_INVALID_EVIDENCE", "冲突判断需要至少两条原文引文", 422)
+    evidence = [item["source"] for item in items.values()]
+    question = _question_fingerprint(gap, supporting)
+    evaluator = EVALUATOR_VERSION if model_config is not None else request["evaluator_version"]
+    model = model_fingerprint(model_config) if model_config is not None else None
+    input_fingerprint = _input_fingerprint(question, evidence, evaluator, model)
+    assessment_source = "service_model" if model_config is not None else "manual" if actor.human else "external_agent"
+    record = Assessment(
+        assessment_id=uid(),
+        origin=assessment_source,
+        subject={"graph_key": request["graph_key"], "gap_key": request["gap_key"]},
+        input_fingerprint=input_fingerprint,
+        answerability=request["answerability"],
+        validity="current",
+        reason=request["reason"],
+        quotes=quotes,
+        evidence_refs=chosen,
+        evaluator_version=evaluator,
+        model_config_fingerprint=model,
+        actor_id=actor.id,
+        run_id=run_id or uid(),
+        created_at=now(),
+    ).model_dump(mode="json")
+    data = {
+        "version": 1,
+        "receipt": record,
+        "graph_release_id": graph_release_id,
+        "question": question,
+        "input_scope": pack["scope"],
+        "used_evidence": evidence,
+        "supporting": supporting,
+    }
+    raw = canonical(data).encode()
+    digest = service._put_object(raw)
+    aid = pack["scope"].get("analysis_set_id")
+    s.add(
+        Artifact(
+            id=record["assessment_id"],
+            project_id=pid,
+            snapshot_id=graph_release_id,
+            relative_path=f"assessments/{record['assessment_id']}.json",
+            sha256=digest,
+            size_bytes=len(raw),
+            kind=ASSESSMENT_KIND,
+            media_type="application/json",
+            sensitivity="internal",
+            object_key=digest,
+            metadata_json={
+                "analysis_set_id": aid,
+                "graph_key": request["graph_key"],
+                "gap_key": request["gap_key"],
+                "origin": assessment_source,
+                "fingerprint": input_fingerprint,
+            },
+        )
+    )
+    _checkpoint_event(s, pid, actor, pack, record, origin, graph_release_id)
+    service.audit(s, actor, pid, "knowledge.assessment.create", record["assessment_id"])
+    return record
+
+
+def submit_assessment(service, actor, pid, form, key):
+    with service.db() as s:
+        service.require(s, actor, pid, "knowledge:edit")
+        supplied = form.model_dump(mode="json")
+        result = service.idem(
+            s,
+            actor,
+            pid,
+            "knowledge.assessment.submit",
+            key,
+            supplied,
+            lambda: save_assessment(service, s, actor, pid, supplied),
+        )
+        return _project_receipt(service, s, actor, pid, result["assessment_id"])
+
+
+def _stored_receipt(service, s, actor, pid, assessment_id):
+    service.require(s, actor, pid, "knowledge:read")
+    artifact = s.get(Artifact, assessment_id)
+    if not artifact or artifact.project_id != pid or artifact.kind != ASSESSMENT_KIND:
+        raise _missing()
+    try:
+        raw = (service.data_dir / "objects" / artifact.object_key).read_bytes()
+        if len(raw) != artifact.size_bytes or sha(raw) != artifact.sha256:
+            raise ValueError("Invalid stored digest")
+        saved = json.loads(raw)
+        if saved["version"] != 1 or saved["receipt"]["assessment_id"] != assessment_id:
+            raise ValueError("Invalid stored receipt")
+        return saved
+    except (OSError, ValueError, KeyError) as error:
+        raise DomainError("VKS_INTEGRITY_ERROR", "图谱判断摘要不匹配", 409) from error
+
+
+def _readable_revision(service, s, actor, pid, revision_id):
+    row = s.get(Revision, revision_id)
+    if not row or not service._visible_revision(s, actor, pid, row):
+        raise _missing()
+    return row
+
+
+def _current_refs(service, s, actor, pid, refs):
+    scopes = {}
+    for ref in refs:
+        baseline = ref["source_scope"]
+        if aid := baseline.get("analysis_set_id"):
+            if aid not in scopes:
+                _, _, scopes[aid] = resolve_scope(service, s, actor, pid, {"analysis_set_id": aid})
+            ref = dict(ref, source_scope=scopes[aid])
+        validate_evidence_ref(service, s, actor, pid, ref)
+
+
+def _authorize_receipt_inputs(service, s, actor, pid, record):
+    scopes = [ref["source_scope"] for ref in record["used_evidence"]]
+    if record.get("input_scope"):
+        scopes.append(record["input_scope"])
+    checked = set()
+    for baseline in scopes:
+        if baseline["project_id"] != pid:
+            raise _missing()
+        aid, rid = baseline.get("analysis_set_id"), baseline.get("release_id")
+        if (aid, rid) in checked:
+            continue
+        checked.add((aid, rid))
+        if aid:
+            analysis = s.get(Analysis, aid)
+            if not analysis or analysis.project_id != pid or not service._can(s, actor, pid, "knowledge:edit"):
+                raise _missing()
+        else:
+            _, release, _ = resolve_scope(service, s, actor, pid, {"release_id": rid})
+            if release.manifest_sha256 != baseline["manifest_sha256"]:
+                raise _missing()
+    ids = {
+        rid
+        for item in [*record["supporting"], *record["used_evidence"]]
+        for rid in (item["document_revision_id"], item.get("section_revision_id"))
+        if rid
+    }
+    return tuple(_readable_revision(service, s, actor, pid, rid) for rid in sorted(ids))
+
+
+def _receipt_question(service, s, actor, pid, record):
+    receipt = record["receipt"]
+    try:
+        return graph_question(
+            service,
+            s,
+            actor,
+            pid,
+            record["graph_release_id"],
+            receipt["subject"]["graph_key"],
+            receipt["subject"]["gap_key"],
+        )
+    except DomainError as error:
+        if error.code in {"VKS_NOT_FOUND", "VKS_TARGET_UNAVAILABLE", "VKS_SAVED_SCOPE_REQUIRED", "VKS_FORBIDDEN"}:
+            raise _missing() from error
+        raise
+
+
+def input_revisions(service, s, actor, pid, assessment_id):
+    """Return exact authorized inputs for an assessment-derived revision."""
+    record = _stored_receipt(service, s, actor, pid, assessment_id)
+    _receipt_question(service, s, actor, pid, record)
+    return _authorize_receipt_inputs(service, s, actor, pid, record)
+
+
+def _project_receipt(service, s, actor, pid, assessment_id):
+    from .business_graph_gap_ai import gap_model_config
+
+    record = _stored_receipt(service, s, actor, pid, assessment_id)
+    receipt = record["receipt"]
+    _authorize_receipt_inputs(service, s, actor, pid, record)
+    gap, supporting = _receipt_question(service, s, actor, pid, record)
+    try:
+        question = _question_fingerprint(gap, supporting)
+        if question != record["question"]:
+            raise _stale()
+        _current_refs(service, s, actor, pid, record["used_evidence"])
+        if receipt["origin"] == "service_model":
+            model = model_fingerprint(gap_model_config(service, actor, pid, session=s))
+            if model != receipt["model_config_fingerprint"]:
+                raise _stale()
+    except DomainError as error:
+        if error.code in {
+            "VKS_TARGET_UNAVAILABLE",
+            "VKS_NOT_FOUND",
+            "VKS_EVIDENCE_STALE",
+            "VKS_MODEL_NOT_CONFIGURED",
+            "VKS_INVALID_INPUT",
+        }:
+            return dict(receipt, validity="stale")
+        raise
+    return receipt
+
+
+def read_assessment(service, actor, pid, assessment_id):
+    with ReadingService(service).db() as s:
+        return _project_receipt(service, s, actor, pid, assessment_id)
+
+
+def require_current_assessment(service, s, actor, pid, assessment_id, *, target=None, current=True):
+    receipt = _project_receipt(service, s, actor, pid, assessment_id)
+    if current and (
+        receipt["validity"] != "current"
+        or receipt["origin"] not in {"service_model", "external_agent"}
+        or receipt["answerability"] != "answerable"
+    ):
+        raise _stale()
+    if target is not None:
+        keys = ("document_revision_id", "section_revision_id", "content_sha256", "composite_content_fingerprint")
+        if not any(all(ref.get(field) == target.get(field) for field in keys) for ref in receipt["evidence_refs"]):
+            raise _stale()
+    return receipt
+
+
+def latest_assessments(service, s, actor, pid, subjects):
+    """Find the newest authorized receipt for each exact subject, across its full history."""
+    graph = Artifact.metadata_json["graph_key"].as_string()
+    gap = Artifact.metadata_json["gap_key"].as_string()
+    subject_key = tuple_(Artifact.snapshot_id, graph, gap)
+    position = tuple_(Artifact.created_at, Artifact.id)
+    found = {}
+    for batch in batched(dict.fromkeys(subjects), 128):
+        pending = set(batch)
+        before = None
+        while pending:
+            query = select(Artifact.id, Artifact.created_at, Artifact.snapshot_id, graph, gap).where(
+                Artifact.project_id == pid,
+                Artifact.kind == ASSESSMENT_KIND,
+                Artifact.snapshot_id.in_({key[0] for key in pending}),
+                subject_key.in_(pending),
+            )
+            if before:
+                query = query.where(position < before)
+            rows = s.execute(query.order_by(Artifact.created_at.desc(), Artifact.id.desc()).limit(64)).all()
+            for rid, _, release_id, graph_key, gap_key in rows:
+                key = (release_id, graph_key, gap_key)
+                if key in pending:
+                    try:
+                        found[key] = _project_receipt(service, s, actor, pid, rid)
+                    except DomainError as error:
+                        if error.code != "VKS_TARGET_UNAVAILABLE":
+                            raise
+                    else:
+                        pending.remove(key)
+            if len(rows) < 64:
+                break
+            before = (rows[-1].created_at, rows[-1].id)
+    return found
+
+
+def project_assessment_states(service, s, actor, pid, targets):
+    by_key = {(target.release.id, target.graph_key, gap.key): gap for target in targets for gap in target.gaps}
+    assessments = latest_assessments(service, s, actor, pid, by_key)
+    for key, assessment in assessments.items():
+        by_key[key].assessment_state = GraphAssessmentState(
+            **{
+                field: assessment[field]
+                for field in (
+                    "assessment_id",
+                    "origin",
+                    "answerability",
+                    "validity",
+                )
+            }
+        )
+    for key, gap in by_key.items():
+        if key not in assessments and gap.status == "已核实":
+            gap.assessment_state = GraphAssessmentState(origin="legacy", answerability="unknown", validity="unknown")

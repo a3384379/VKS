@@ -8,6 +8,7 @@ from datetime import datetime
 from hashlib import sha256
 
 from .library import IDENTITY, SHA256, LibraryError
+from .reference_traversal import direct_reference_path
 
 try:
     from .document_references import SourceOccurrences
@@ -15,12 +16,8 @@ except ModuleNotFoundError as error:
     if error.name != f"{__package__}.document_references":
         raise
     # Editable checkouts share the analyzer source with the service.
-    from pathlib import Path
-    from runpy import run_path
+    from packages.analyzers.document_references import SourceOccurrences
 
-    SourceOccurrences = run_path(str(Path(__file__).resolve().parents[3] / "analyzers/document_references.py"))[
-        "SourceOccurrences"
-    ]
 
 RESOLUTIONS = (
     "resolved", "missing_document", "missing_section", "ambiguous", "out_of_scope", "unavailable", "unsupported"
@@ -203,12 +200,13 @@ class ReferenceIndex:
     def _validate(self, row, digests, missing_positions, source_links, previous_candidates, strict_source):
         _shape(row, "id kind origin source target target_kind raw_href source_range resolution_status "
                     "content_status excluded basis_target_content_sha256 occurrence_key declaration_sha256 role",
-               optional=("href",))
+               optional=("href", "presentation"))
         origin, resolution, content = row["origin"], row["resolution_status"], row["content_status"]
         target_kind, href, basis = row["target_kind"], row["raw_href"], row["basis_target_content_sha256"]
         if (
             row["kind"] != "references" or origin not in ("markdown", "html", "explicit_binding")
-            or row["role"] not in ("content", "navigation") or target_kind not in ("document", "section")
+            or row["role"] not in ("content", "navigation")
+            or row.get("presentation", "link") not in ("link", "embed") or target_kind not in ("document", "section")
             or resolution not in RESOLUTIONS or content not in CONTENT_STATES
             or not isinstance(row["excluded"], bool) or not isinstance(href, str) or not 0 < len(href) <= 4096
             or ("href" in row and (not isinstance(row["href"], str) or not 0 < len(row["href"]) <= 4096))
@@ -430,14 +428,12 @@ class ReferenceIndex:
 
     @staticmethod
     def _path(edge):
-        return {
-            "seed_section_revision_id": edge["source"]["section_revision_id"],
-            "reference_id": edge["id"],
-            "target_kind": edge["target_kind"],
-            "target_document_revision_id": edge["target"]["document_revision_id"],
-            "target_section_revision_id": edge["target"]["section_revision_id"],
-            "depth": 1,
-        }
+        return direct_reference_path(
+            edge["source"]["section_revision_id"],
+            edge["id"],
+            edge["target"]["document_revision_id"],
+            edge["target"]["section_revision_id"],
+        )
 
     def expand_search(self, direct, limit, max_related, *, checkpoint=lambda: None):
         slots = min(max_related, limit // 2) if self.generation else 0

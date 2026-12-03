@@ -163,6 +163,12 @@ export type GraphGapItem = {
   question: string;
   missing_evidence: string;
   status?: GraphGapStatus;
+  assessment_state?: {
+    assessment_id: string | null;
+    origin: "service_model" | "external_agent" | "manual" | "legacy";
+    answerability: "answerable" | "insufficient" | "conflicting" | "unknown";
+    validity: "current" | "stale" | "unavailable" | "unknown";
+  };
   locations: GraphGapLocation[];
   evidence: GraphEvidence[];
 };

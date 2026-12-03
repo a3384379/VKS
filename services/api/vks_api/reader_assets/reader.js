@@ -187,6 +187,7 @@
     documentMap,
     index = [];
   let frozenReferences = emptyReferenceIndex(), referenceReturn = null;
+  let frozenEmbeds = null;
   let contentGeneration = 0;
   let navigation = [],
     documentLocations = new Map(),
@@ -626,13 +627,13 @@
       };
     });
   }
-  function lexical(query, limit = 8, documentId = "") {
+  function lexical(query, limit = 8, documentId = "", eligible) {
     const queryTerms = [...new Set(tokens(query))],
       normalized = query.toLowerCase().trim();
     if (!normalized)
-      return sections.slice(0, limit).map((section) => ({ section, score: 0 }));
+      return sections.filter((section) => !eligible || eligible.has(section.id)).slice(0, limit).map((section) => ({ section, score: 0 }));
     return index
-      .filter((item) => !documentId || item.section.document_id === documentId)
+      .filter((item) => (!documentId || item.section.document_id === documentId) && (!eligible || eligible.has(item.section.id)))
       .map((item) => {
         let score = 0;
         for (const term of queryTerms) {
@@ -1183,7 +1184,7 @@
   }
 
   function emptyReferenceIndex(reason = "当前成品库未包含文档引用索引。") {
-    return { reason, records: [], outgoing: new Map(), incoming: new Map(), positions: new Map(), excerpts: new WeakMap(), hrefs: new Map() };
+    return { reason, records: [], outgoing: new Map(), sectionOutgoing: new Map(), incoming: new Map(), positions: new Map(), excerpts: new WeakMap(), hrefs: new Map() };
   }
   const referenceId = (value) => typeof value === "string" && /^[A-Za-z0-9_.:-]{1,96}$/.test(value);
   const validReferenceHref = (value) => typeof value === "string" && value.length > 0 &&
@@ -1295,6 +1296,7 @@
         ) throw new Error();
         if (tid) indexRow(stored.incoming, tid, row);
         indexRow(stored.outgoing, doc.id, row);
+        if (source.section_revision_id) indexRow(stored.sectionOutgoing, source.section_revision_id, row);
         if (!stored.hrefs.has(doc.id)) stored.hrefs.set(doc.id, new Map());
         indexRow(stored.hrefs.get(doc.id), hrefKey(row.href ?? row.raw_href), row);
       }
@@ -1359,6 +1361,9 @@
         if (!exact) throw new Error();
         stored.positions.set(did, exact);
       }
+      const byId = (a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      for (const rows of stored.outgoing.values()) rows.sort(byId);
+      for (const rows of stored.sectionOutgoing.values()) rows.sort(byId);
       return {
         ...stored,
         records: extension.references,
@@ -1370,8 +1375,155 @@
     }
   }
 
+  async function loadEmbedIndex() {
+    const extension = data.document_embeds;
+    if (!extension) return null;
+    const scope = extension.scope;
+    if (extension.version !== 1 || scope?.project_id !== data.project.id ||
+        scope.release_id !== data.snapshot.id || scope.manifest_sha256 !== data.snapshot.sha256 ||
+        !extension.documents || typeof extension.documents !== "object" || Array.isArray(extension.documents))
+      return null;
+    const docs = new Map(data.documents.map((doc) => [doc.id, doc]));
+    const index = new Map();
+    const sectionHosts = new Map(data.documents.flatMap((doc) => doc.sections.map((section) => [section.id, doc.id])));
+    const digests = new Map();
+    try {
+      for (const [hostId, projection] of Object.entries(extension.documents)) {
+        if (!docs.has(hostId) || !Array.isArray(projection?.items)) throw new Error("Invalid embed host");
+        let nodes = 0, chars = 0;
+        async function check(items, documentId, releaseId, depth) {
+          if (depth > 3) throw new Error("Invalid embed depth");
+          for (const item of items) {
+            if (++nodes > 50 || !referenceId(item?.embed_id) || !referenceId(item.reference_id) ||
+                !["pinned", "follow_scope"].includes(item.mode) ||
+                !Object.hasOwn(referenceStatuses, item.resolution_status) ||
+                !["ready", "cycle", "depth_limit", "budget_limit"].includes(item.render_state) ||
+                !Array.isArray(item.dependencies) || item.source?.document_revision_id !== documentId ||
+                item.source?.source_scope?.release_id !== releaseId ||
+                !item.render || typeof item.render.collapsed !== "boolean" || typeof item.render.show_source !== "boolean")
+              throw new Error("Invalid embed declaration");
+            const location = item.source_range;
+            if (location && (location.basis !== "document_markdown_unicode_codepoints" ||
+                !Number.isSafeInteger(location.start_offset) || !Number.isSafeInteger(location.end_offset) ||
+                location.start_offset < 0 || location.end_offset <= location.start_offset))
+              throw new Error("Invalid embed position");
+            if (item.resolution_status !== "resolved") {
+              if (item.target || item.markdown || item.dependencies.length) throw new Error("Invalid hidden dependency");
+              continue;
+            }
+            const target = item.target, origin = target?.source_scope;
+            if (!target || !referenceId(target.document_revision_id) || !referenceDigest(target.content_sha256) ||
+                origin?.project_id !== data.project.id ||
+                !referenceId(origin.release_id) || !referenceDigest(origin.manifest_sha256) ||
+                (item.mode === "follow_scope" && origin.release_id !== releaseId))
+              throw new Error("Invalid embed target");
+            if (origin.release_id === scope.release_id) {
+              const doc = docs.get(target.document_revision_id);
+              const section = target.section_revision_id && doc?.sections.find((entry) => entry.id === target.section_revision_id);
+              const exactBody = target.section_revision_id ? section?.content : doc?.markdown;
+              if (typeof exactBody !== "string" || (item.markdown != null && item.markdown !== exactBody))
+                throw new Error("Embed target is outside the exported scope");
+            }
+            if (item.markdown != null) {
+              if (typeof item.markdown !== "string" || (chars += Array.from(item.markdown).length) > 24000)
+                throw new Error("Embed body limit");
+              const hash = target.content_sha256;
+              if (!digests.has(item.markdown))
+                digests.set(item.markdown, crypto.subtle.digest("SHA-256", new TextEncoder().encode(item.markdown))
+                  .then((value) => Array.from(new Uint8Array(value), (byte) => byte.toString(16).padStart(2, "0")).join("")));
+              if (await digests.get(item.markdown) !== hash) throw new Error("Invalid embed body digest");
+            }
+            if (item.dependencies.length)
+              await check(item.dependencies, target.document_revision_id, origin.release_id, depth + 1);
+          }
+        }
+        await check(projection.items, hostId, scope.release_id, 1);
+        const overrides = projection.unrendered_targets ?? {};
+        if (typeof overrides !== "object" || Array.isArray(overrides) || Object.keys(overrides).length > 200000)
+          throw new Error("Invalid embed traversal overrides");
+        for (const [rid, target] of Object.entries(overrides)) {
+          if (!referenceId(rid) || (target !== null && (!docs.has(target.document_revision_id) ||
+              (target.section_revision_id !== null && sectionHosts.get(target.section_revision_id) !== target.document_revision_id) ||
+              !["unchanged", "changed", "unknown"].includes(target.content_status))))
+            throw new Error("Invalid embed traversal target");
+        }
+        index.set(hostId, projection);
+      }
+      return index;
+    } catch {
+      return null;
+    }
+  }
+
+  function frozenEmbedPlacements(markdown, entries, offset) {
+    const anchors = new Map();
+    for (const entry of entries) {
+      const range = entry.source_range;
+      if (range && range.start_offset >= offset)
+        anchors.set(range.start_offset - offset, { entry, length: range.end_offset - range.start_offset });
+    }
+    const byStart = new Map();
+    const points = Array.from(markdown || "");
+    const offsets = [0];
+    for (const char of points) offsets.push(offsets.at(-1) + char.length);
+    for (const [start, { entry, length }] of anchors) {
+      if (start + length < offsets.length) byStart.set(offsets[start], { entry, end: offsets[start + length] });
+    }
+    return (position) => {
+      const indexed = byStart.get(position?.start?.offset);
+      if (indexed && indexed.end === position?.end?.offset) return () => frozenEmbedCard(indexed.entry);
+    };
+  }
+
+  function embedContent(item) {
+    const origin = item.target?.source_scope?.release_id;
+    const local = origin === data.snapshot.id ? item.target.document_revision_id : undefined;
+    return markdown(item.markdown || "", undefined, local, {
+      ...(item.target_markdown_offset != null && item.dependencies.length ? {
+        embedCard: frozenEmbedPlacements(item.markdown, item.dependencies, item.target_markdown_offset),
+      } : {}),
+    });
+  }
+
+  function frozenEmbedCard(item) {
+    const label = [item.target_document_title, item.target_section_title].filter(Boolean).join(" / ");
+    const container = el("aside", { class: "frozen-embed", "aria-label": label ? "内容嵌入 · " + label : "内容嵌入" },
+      el("header", {}, el("strong", {}, label || "内容嵌入"),
+        el("small", {}, item.mode === "pinned" ? "固定保存版 " + (item.target_release_no || "") : "保存时已冻结")));
+    const status = { cycle: "嵌入形成循环", depth_limit: "已达到嵌套层数上限", budget_limit: "已达到本篇展开上限" };
+    if (item.resolution_status !== "resolved")
+      container.append(el("p", { role: "status" }, referenceStatuses[item.resolution_status]));
+    if (status[item.render_state]) container.append(el("p", { role: "status" }, status[item.render_state]));
+    if (item.markdown != null) {
+      if (item.render.collapsed) {
+        const details = el("details", {}, el("summary", {}, "展开内容"));
+        details.addEventListener("toggle", () => {
+          if (details.open && details.children.length === 1) details.append(embedContent(item));
+        });
+        container.append(details);
+      } else container.append(embedContent(item));
+    }
+    if (item.target && item.render.show_source &&
+        (item.target.source_scope.release_id === data.snapshot.id || item.markdown != null)) {
+      const open = button("查看来源", () => {
+        const target = item.target;
+        if (target.source_scope.release_id === data.snapshot.id) {
+          referenceReturn = { doc: state.doc, section: state.section, scroll: ui.docScroll.scrollTop };
+          if (target.section_revision_id) openSection(target.section_revision_id);
+          else openDocument(target.document_revision_id);
+        } else {
+          const dialog = referenceDialog("固定版原文", open);
+          dialog.append(el("h3", {}, label), embedContent(item));
+          dialog.showModal();
+        }
+      }, "reference-return");
+      container.append(el("footer", {}, open));
+    }
+    return container;
+  }
+
   function isIndexedDestination(href) {
-    if (href.startsWith("vks:document/")) return true;
+    if (/^vks:(?:embed\/)?(?:document|wiki)\//.test(href)) return true;
     if (/^(?:[a-z][a-z+0-9.-]*:|\/)/i.test(href)) return false;
     const [target, fragment] = href.split("#");
     let path = target.split("?")[0];
@@ -1893,6 +2045,7 @@
       el("div", { class: "spacer" }),
       button("搜索文档", openSearch, "search-toggle", {
         "aria-label": "搜索文档",
+        "aria-haspopup": "dialog",
       }),
       button("ⓘ", showInfo, "icon-button", { "aria-label": "知识库信息" }),
     );
@@ -2083,7 +2236,6 @@
     window.addEventListener("message", handleNativeDocumentMessage);
     window.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
-        $(".search-backdrop")?.remove();
         $(".context-menu")?.remove();
       }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
@@ -2263,7 +2415,7 @@
       state.searchResults = [];
       state.context = null;
       clearTimeout(explanationTimer);
-      $(".search-backdrop")?.remove();
+      $(".search-dialog[open]")?.close();
       $(".context-menu")?.remove();
       data = {
         ...data,
@@ -2275,8 +2427,12 @@
         rag: { chunks: [] },
       };
       delete data.document_references;
+      delete data.knowledge_schema;
+      delete data.knowledge_properties;
+      delete data.knowledge_views;
       if (data.capabilities?.document_references) delete data.capabilities;
       frozenReferences = emptyReferenceIndex();
+      frozenEmbeds = null;
       referenceReturn = null;
       expandedFolders.clear();
       expandedDocuments.clear();
@@ -3023,11 +3179,16 @@
         {
           ...markdownOptions(undefined, doc.id),
           referenceLink: (href, position) => referenceLink(doc, href, position),
+          ...(!doc.partial && frozenEmbeds?.has(doc.id) ? {
+            embedCard: frozenEmbedPlacements(doc.markdown, frozenEmbeds.get(doc.id).items, 0),
+          } : {}),
           title: doc.title,
           sections: mapped,
         },
       ),
     );
+    if (doc.partial && frozenEmbeds?.has(doc.id))
+      article.append(...frozenEmbeds.get(doc.id).items.map(frozenEmbedCard));
     replace(ui.docScroll, article, renderDocumentPagination(doc.id));
     ui.docScroll.scrollTop = 0;
     handbookView?.renderArticle();
@@ -3050,7 +3211,7 @@
     const section = sectionMap.get(id);
     if (!section) return notify("该引用未包含在此版本中。");
     offerSelectionExplanation("");
-    $(".search-backdrop")?.remove();
+    $(".search-dialog[open]")?.close();
     state.doc = section.document_id;
     state.section = id;
     revealNativeSelection = true;
@@ -3079,8 +3240,10 @@
         "#" + new URLSearchParams({ section: id }),
       );
   }
-  function openSearch() {
-    if ($(".search-backdrop")) return;
+  function openSearch(event) {
+    if ($(".search-dialog[open]")) return;
+    const opener = event?.currentTarget instanceof HTMLElement ? event.currentTarget : document.activeElement;
+    let restoreFocus = true;
     const input = el("input", {
         placeholder: "搜索模块、功能或问题…",
         "aria-label": "搜索知识库",
@@ -3091,67 +3254,140 @@
         },
       }),
       results = el("div", { class: "search-results" });
-    const overlay = el(
-      "div",
+    const feature = globalThis.VksFrozenWorkbench;
+    const context = feature?.searchContext(data);
+    const view = el("select", { "aria-label": "冻结视图", onchange: () => renderResults() },
+      el("option", { value: "" }, "全部资料"),
+      ...(context?.saved || []).map((row, index) => el("option", { value: String(index) }, row.name)));
+    const field = el("select", { "aria-label": "按属性筛选", onchange: () => {
+      value.value = "";
+      setFilterValue();
+      renderResults();
+    } }, el("option", { value: "" }, "全部属性"),
+      ...(context?.definitions || []).map((row, index) => el("option", { value: String(index) }, row.label)));
+    const value = el("input", { "aria-label": "属性筛选值", maxLength: 120, hidden: true, oninput: () => renderResults() });
+    const option = el("select", { "aria-label": "属性选项", hidden: true, onchange: () => renderResults() });
+    function setFilterValue() {
+      const property = field.value === "" ? null : context?.definitions[Number(field.value)];
+      value.hidden = !property || property.type === "boolean" ||
+        ((property.type === "select" || property.type === "multi_select") && property.options?.length);
+      option.hidden = !property || !value.hidden;
+      const candidates = property?.type === "boolean"
+        ? [{ option_id: "true", label: "是" }, { option_id: "false", label: "否" }] : property?.options || [];
+      replace(option, el("option", { value: "" }, "选择值"),
+        ...candidates.filter((item) => !item.retired).map((item) =>
+          el("option", { value: item.option_id }, item.label)));
+      value.type = property?.type === "number" ? "number" : property?.type === "date" ? "date" : "text";
+    }
+    const depth = el("select", { "aria-label": "本地引用深度", onchange: () => renderResults() },
+      el("option", { value: "0" }, "仅原文"),
+      ...[1, 2, 3].map((level) => el("option", { value: String(level) }, `${level} 跳`)));
+    const restrict = el("input", { type: "checkbox", onchange: () => renderResults() });
+    const restriction = el("label", { class: "frozen-search-restriction", hidden: true }, restrict, "仅沿筛选范围内的引用");
+    const canExpand = Boolean(frozenReferences.generation || frozenEmbeds?.size);
+    const filters = el("div", { class: "frozen-search-filters" },
+      ...(context ? [view, field, value, option] : []),
+      ...(canExpand ? [depth, restriction] : []));
+    const summary = el("div", { class: "search-summary", role: "status" });
+    const dialog = el(
+      "dialog",
       {
-        class: "search-backdrop",
+        class: "search-dialog",
+        "aria-label": "搜索知识库",
         onclick: (event) => {
-          if (event.target === overlay) overlay.remove();
+          if (event.target !== dialog) return;
+          const { left, top, right, bottom } = dialog.getBoundingClientRect();
+          if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom)
+            dialog.close();
         },
       },
       el(
         "div",
-        {
-          class: "search-dialog",
-          role: "dialog",
-          "aria-modal": "true",
-          "aria-label": "搜索知识库",
-        },
-        el(
-          "div",
-          { class: "search-input-row" },
-          el("span", { "aria-hidden": "true" }, "⌕"),
-          input,
-          button("×", () => overlay.remove(), "icon-button", {
-            "aria-label": "关闭搜索",
-          }),
-        ),
-        results,
-        el("footer", {}, "本地检索 · 无需联网或 API Key · Esc 关闭"),
+        { class: "search-input-row" },
+        el("span", { "aria-hidden": "true" }, "⌕"),
+        input,
+        button("×", () => dialog.close(), "icon-button", { "aria-label": "关闭搜索" }),
       ),
+      filters,
+      summary,
+      results,
+      el("footer", {}, "本地检索 · 无需联网或 API Key · Esc 关闭"),
     );
-    function renderResults() {
-      const found = lexical(state.search, 30);
-      replace(
-        results,
-        el(
-          "div",
-          { class: "search-summary" },
-          state.search
-            ? `找到 ${found.length}${found.length === 30 ? "+" : ""} 个相关章节`
-            : "从项目文档开始",
-        ),
-        ...found
-          .map((item) =>
-            button("", () => openSection(item.section.id), "search-result"),
-          )
-          .map((node, i) => {
-            const s = found[i].section;
-            node.append(
-              el("span", {}, s.document_title),
-              el("strong", {}, s.title || s.document_title),
-              el("p", {}, trim(s.content, 160)),
-            );
-            return node;
-          }),
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      if (restoreFocus && opener?.isConnected) opener.focus({ preventScroll: true });
+    });
+    let activeFilters;
+    const endpointTitle = (endpoint) => sectionMap.get(endpoint.section_revision_id)?.title
+      || documentMap.get(endpoint.document_revision_id)?.title;
+    function searchPath(title, paths) {
+      return el("details", { class: "search-path" },
+        el("summary", {}, `${title}的引用路径 · ${paths.length} 条`),
+        paths.map((path) => el("ol", {}, path.map(({ row, embed }) => {
+          const source = endpointTitle(row.source);
+          const target = embed && row.target.scope_relation === "pinned_dependency"
+            ? row.target_section_title || row.target_document_title : endpointTitle(row.target);
+          const kind = embed || row.presentation === "embed" ? "内容嵌入" : "显式引用";
+          return el("li", {}, `${source || "源文档"} → ${target || "目标文档"} · ${kind}`);
+        }))),
       );
+    }
+    function renderResults() {
+      const viewRow = view.value === "" ? null : context?.saved[Number(view.value)];
+      const property = field.value === "" ? null : context?.definitions[Number(field.value)];
+      const filterValue = option.hidden ? value.value : option.value;
+      if (!activeFilters || activeFilters.viewRow !== viewRow || activeFilters.property !== property || activeFilters.filterValue !== filterValue)
+        activeFilters = { viewRow, property, filterValue, eligible: context?.selection(viewRow, property, filterValue) };
+      const eligible = activeFilters.eligible;
+      restriction.hidden = !eligible || !Number(depth.value);
+      const direct = lexical(state.search, 20, "", eligible?.sections);
+      const expanded = state.search.trim() && Number(depth.value) && feature
+        ? feature.expand(direct, Number(depth.value), (did, sid) =>
+          (sid ? frozenReferences.sectionOutgoing.get(sid) : frozenReferences.outgoing.get(did)) || [],
+          frozenEmbeds, { restriction: restrict.checked ? eligible : undefined })
+        : { items: direct, partial: false };
+      const found = expanded.items;
+      summary.textContent = state.search
+        ? `找到 ${found.length} 项原文${expanded.partial ? " · 查询达到展开预算" : ""}` : "从项目文档开始";
+      replace(results);
+      for (const hit of found) {
+        const section = hit.section || (hit.sid && sectionMap.get(hit.sid));
+        const doc = !section && hit.did && documentMap.get(hit.did);
+        const pinned = hit.pinned && hit.row;
+        const title = pinned?.target_section_title || pinned?.target_document_title || section?.title || doc?.title;
+        if (!title) continue;
+        const result = button("", () => {
+          restoreFocus = false;
+          dialog.close();
+          if (pinned) {
+            const preview = referenceDialog("固定版原文", opener);
+            preview.append(el("h3", {}, title), embedContent(pinned));
+            preview.showModal();
+          } else {
+            if (section) openSection(section.id);
+            else openDocument(doc.id);
+            const target = section ? document.getElementById("section-" + section.id) : ui.docScroll.querySelector("h1");
+            target?.setAttribute("tabindex", "-1");
+            target?.focus({ preventScroll: true });
+          }
+        }, "search-result");
+        const attribution = hit.path ? `引用补充 · ${hit.path.length} 跳` : "直接命中";
+        result.append(el("span", {}, attribution), el("strong", {}, title),
+          el("p", {}, trim(pinned?.markdown || section?.content || doc?.markdown || "", 160)));
+        if (hit.path && eligible && (pinned || !(hit.sid ? eligible.sections.has(hit.sid) : eligible.documents.has(hit.did)))) {
+          result.append(el("small", {}, "筛选范围外"));
+        }
+        results.append(result);
+        if (hit.paths?.length) results.append(searchPath(title, hit.paths));
+      }
       if (!found.length)
         results.append(
           empty("没有找到匹配章节", "换用模块名称、按钮文字或更短的关键词。"),
         );
     }
-    document.body.append(overlay);
+    document.body.append(dialog);
     renderResults();
+    dialog.showModal();
     input.focus();
   }
 
@@ -6065,6 +6301,7 @@
       )
         throw new Error("知识库数据版本不受支持。");
       frozenReferences = await loadReferenceIndex();
+      frozenEmbeds = await loadEmbedIndex();
       start();
     } catch (error) {
       replace(

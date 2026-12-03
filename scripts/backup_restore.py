@@ -104,7 +104,7 @@ def _reference_keys(rows):
     keys = set()
     for table, records in rows.items():
         for row in records:
-            if table == "artifact" and row.get("object_key"):
+            if table in {"artifact", "knowledge_evidence_pack"} and row.get("object_key"):
                 keys.add(row["object_key"])
             if table == "upload_session" and row.get("complete") and row.get("sha256"):
                 keys.add(row["sha256"])
@@ -155,7 +155,7 @@ def _sqlite_rows(connection):
     names = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     result = {}
     connection.row_factory = sqlite3.Row
-    for table in ("artifact", "upload_session", "job", "job_checkpoint", "knowledge_release"):
+    for table in ("artifact", "upload_session", "job", "job_checkpoint", "knowledge_release", "knowledge_evidence_pack"):
         result[table] = [dict(r) for r in connection.execute(f"SELECT * FROM {table}")] if table in names else []
     return result
 
@@ -166,7 +166,7 @@ def _postgres_rows(connection):
         table: [dict(row._mapping) for row in connection.execute(text(f"SELECT * FROM {table}"))]
         if table in names
         else []
-        for table in ("artifact", "upload_session", "job", "job_checkpoint", "knowledge_release")
+        for table in ("artifact", "upload_session", "job", "job_checkpoint", "knowledge_release", "knowledge_evidence_pack")
     }
 
 

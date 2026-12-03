@@ -114,11 +114,17 @@ class ExpectedDocumentRevision(Input):
     revision_id: Ref
 
 
+class SavedViewReference(Input):
+    view_id: Ref
+    row_version: int = Field(ge=1, strict=True)
+
+
 class SaveMaterialVersion(Input):
     analysis_set_id: Ref
     name: str = Field(min_length=1, max_length=160)
     expected_selection_version: int | None = Field(default=None, ge=1)
     expected_documents: list[ExpectedDocumentRevision] = Field(default_factory=list, max_length=100)
+    saved_views: list[SavedViewReference] | None = Field(default=None, max_length=50)
 
     @field_validator("expected_documents")
     @classmethod
@@ -504,6 +510,8 @@ class MaterialService:
             }
 
     def _versions(self, s, actor, pid, trash):
+        from .portable_embed_scope import normal_release
+
         versions, removed = [], []
         complete = self.service._can(s, actor, pid, "source:read") and self.service._can(s, actor, pid, "trace:read")
         query = (
@@ -518,7 +526,7 @@ class MaterialService:
                     Release.created_at,
                 )
             )
-            .where(Release.project_id == pid)
+            .where(Release.project_id == pid, normal_release())
             .order_by(Release.created_at.desc())
         )
         for release in s.scalars(query):
@@ -1143,10 +1151,10 @@ class MaterialService:
         return self._prepare(s, actor, pid, analysis, form, parse(form.kind, files), files)
 
     def checkpoint(
-        self, actor, pid, aid, name, key, *, expected_selection_version=None, expected_documents=None, session=None,
+        self, actor, pid, aid, name, key, *, expected_selection_version=None, expected_documents=None, saved_views=None, session=None,
     ):
         # Copy first, so saving a version never freezes the live editable workspace.
-        guarded = expected_selection_version is not None or bool(expected_documents)
+        guarded = expected_selection_version is not None or bool(expected_documents) or bool(saved_views)
         with self.service.db() if guarded and session is None else nullcontext(session) as s:
             if s is not None:
                 project = self.service.require(s, actor, pid, "knowledge:edit")
@@ -1158,7 +1166,8 @@ class MaterialService:
                 session=s,
             )
             return self.service.save_snapshot(
-                actor, pid, {"analysis_set_id": cloned["id"], "change_note": name}, "material-snapshot." + key,
+                actor, pid, {"analysis_set_id": cloned["id"], "change_note": name,
+                             **({"saved_views": saved_views} if saved_views else {})}, "material-snapshot." + key,
                 session=s,
             )
 
@@ -1311,6 +1320,14 @@ class MaterialService:
         from .document_references import refresh_index
 
         refresh_index(self.service, s, analysis)
+        from .knowledge_maintenance_events import record_document_change
+
+        changed_documents = [
+            row.id for eid, row in updates.items()
+            if (previous := selected_before.get(eid)) is None or previous.id != row.id
+            if (item := s.get(Entity, eid)) is not None and item.type == "document"
+        ]
+        record_document_change(self.service, s, actor, analysis, revision_ids=changed_documents, kind="source_imported")
         state = s.get(StudioWorkspace, pid)
         if state:
             state.analysis_set_id = analysis.id
@@ -1485,6 +1502,8 @@ class MaterialService:
         return report, list({canonical(t): t for t in targets}.values()), issues
 
     def restore(self, actor, pid, form, expected, key):
+        from .portable_embed_scope import RELEASE_PREFIX
+
         request = {**form.model_dump(), "expected": expected}
         with self.service.db() as s:
             self.service.require(s, actor, pid, "knowledge:edit")
@@ -1501,7 +1520,9 @@ class MaterialService:
             analysis = self._draft(s, actor, pid, form.analysis_set_id)
             version(analysis.selection_version, expected)
             release = s.get(Release, form.release_id)
-            if not release or release.project_id != pid or s.get(MaterialTrash, (pid, "version", release.id)):
+            if not release or release.project_id != pid or release.release_no.startswith(RELEASE_PREFIX) or s.get(
+                MaterialTrash, (pid, "version", release.id),
+            ):
                 raise missing()
             self.service._saved_snapshot(s, actor, release)
             aid = release.analysis_set_id
@@ -2022,6 +2043,7 @@ def install_materials(app, service, actor, envelope):
             a, pid, payload.analysis_set_id, payload.name, idempotency_key,
             expected_selection_version=payload.expected_selection_version,
             expected_documents={item.document_id: item.revision_id for item in payload.expected_documents},
+            saved_views=[view.model_dump(mode="json") for view in payload.saved_views] if payload.saved_views else None,
         ))
 
     @app.post(prefix + "/restore", response_model=PrototypeEnvelope[dict])

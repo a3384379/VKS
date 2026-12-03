@@ -6,13 +6,15 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog
 import time
+from . import COLLECTOR_VERSION
 from .agent import AgentClient, LocalCollectorAgent, authorize_profile
+from .directory_watch import DirectoryWatch
 
 
 class CollectorWindow:
     def __init__(self, root, directory=None):
         self.root = root
-        root.title("VKS 2.0 · 本机只读采集")
+        root.title(f"VKS {COLLECTOR_VERSION} · 本机只读采集")
         root.geometry("900x740")
         root.minsize(700, 650)
         self.agent = LocalCollectorAgent(directory or Path.home() / ".vks/collector")
@@ -20,6 +22,7 @@ class CollectorWindow:
         self.future = None
         self.client = None
         self.profile = None
+        self.watch = None
         self.next_due = 0
         self.projects = []
         self.fields = {
@@ -83,7 +86,7 @@ class CollectorWindow:
         ).grid(row=11, column=0, columnspan=3, sticky="w", pady=12)
         ttk.Checkbutton(
             frame,
-            text="在本次打开期间周期检查；关闭后停止，重新打开需再次输入令牌与授权。",
+            text="监听本机目录或定期检查固定来源；本次授权在窗口关闭后结束。",
             variable=self.schedule,
             command=self.toggle,
             name="schedule",
@@ -135,6 +138,9 @@ class CollectorWindow:
 
     def edited(self, key):
         self.schedule.set(False)
+        if self.watch is not None and key != "interval":
+            self.watch.close()
+            self.watch = None
         if key not in ("interval", "token"):
             self.consent.set(False)
         if key == "base_url":
@@ -187,6 +193,9 @@ class CollectorWindow:
         self.detect_changes.set(profile.detect_changes)
 
     def new_profile(self):
+        if self.watch is not None:
+            self.watch.close()
+            self.watch = None
         self.profile = None
         self.consent.set(False)
         self.schedule.set(False)
@@ -218,15 +227,25 @@ class CollectorWindow:
             return
         try:
             profile = self.configure()
-            if upload:
-                if self.client:
-                    self.client.close()
-                self.client = AgentClient(profile.base_url, self.fields["token"].get())
-            self.future = (
-                self.pool.submit(self.agent.sync_once, profile, self.client, retry_failed=not scheduled)
-                if upload
-                else self.pool.submit(self.agent.preview, profile)
-            )
+            if upload and (self.schedule.get() or self.watch is not None) and profile.provider == "directory":
+                if self.watch is None or self.watch.profile.id != profile.id:
+                    if self.watch is not None:
+                        self.watch.close()
+                    if self.client:
+                        self.client.close()
+                    self.client = AgentClient(profile.base_url, self.fields["token"].get())
+                    self.watch = DirectoryWatch(self.agent, profile, self.client)
+                self.future = self.pool.submit(self.watch.scan_once, force=not scheduled, replay=not scheduled)
+            else:
+                if upload:
+                    if self.client:
+                        self.client.close()
+                    self.client = AgentClient(profile.base_url, self.fields["token"].get())
+                self.future = (
+                    self.pool.submit(self.agent.sync_once, profile, self.client, retry_failed=not scheduled)
+                    if upload
+                    else self.pool.submit(self.agent.preview, profile)
+                )
             for button in self.buttons:
                 button.configure(state="disabled")
             self.status.set("正在只读处理；原项目文件保持不变…")
@@ -236,10 +255,17 @@ class CollectorWindow:
 
     def toggle(self):
         if self.schedule.get():
-            self.start(True)
-            self.next_due = time.monotonic() + (
-                self.profile.interval_seconds if self.profile and self.profile.interval_seconds else 60
-            )
+            if self.watch is not None:
+                self.watch.resume()
+            self.start(True, scheduled=True)
+            self.next_due = time.monotonic() + self.poll_seconds()
+        elif self.watch is not None:
+            self.watch.pause()
+
+    def poll_seconds(self):
+        if self.watch is not None:
+            return 1.0
+        return self.profile.interval_seconds if self.profile and self.profile.interval_seconds else 60
 
     def tick(self):
         if self.future is not None and self.future.done():
@@ -253,6 +279,18 @@ class CollectorWindow:
                         f"已读取 {len(self.projects)} 个可见项目，请从下方选择。"
                         + ("仅显示前 1000 个，请在 VKS 查询后填写准确项目。" if result["truncated"] else "")
                     )
+                elif "checked_at" in result:
+                    states = {
+                        "watching": "监听中", "paused": "已暂停", "pending": "等待文件稳定",
+                        "unchanged": "没有文件变化", "succeeded": "同步完成", "conflict": "需要处理冲突",
+                        "unavailable": "当前无法同步，稍后重试", "failed": "任务失败，可重试原任务",
+                        "queued": "正在等待同步任务", "running": "正在导入",
+                    }
+                    changes = result.get("changes", {})
+                    self.status.set(
+                        f"{states.get(result['state'], result['state'])} · 检查于 {result['checked_at'][11:19]} UTC · "
+                        f"新增 {changes.get('added', 0)}，修改 {changes.get('modified', 0)}，删除 {changes.get('removed', 0)}。"
+                    )
                 else:
                     self.status.set(
                         f"状态：{result['state']}；文件 {delta.get('current_file_count', 0)}，新增 {len(delta.get('added', []))}，修改 {len(delta.get('modified', []))}，删除 {len(delta.get('removed', []))}，移动 {len(delta.get('moved', []))}。任务：{result.get('job_id', '待提交')}。"
@@ -265,15 +303,18 @@ class CollectorWindow:
             self.future = None
             for button in self.buttons:
                 button.configure(state="normal")
-            self.next_due = time.monotonic() + (
-                self.profile.interval_seconds if self.profile and self.profile.interval_seconds else 60
-            )
-        if self.schedule.get() and self.future is None and time.monotonic() >= self.next_due:
+            self.next_due = time.monotonic() + self.poll_seconds()
+        if self.watch is not None and self.future is None and time.monotonic() >= self.next_due:
+            self.future = self.pool.submit(self.watch.scan_once)
+        elif self.schedule.get() and self.future is None and time.monotonic() >= self.next_due:
             self.start(True, scheduled=True)
         self.root.after(200, self.tick)
 
     def close(self):
         self.schedule.set(False)
+        if self.watch is not None:
+            self.watch.close()
+            self.watch = None
         self.fields["token"].set("")
         if self.client:
             self.client.close()

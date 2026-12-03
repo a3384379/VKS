@@ -153,7 +153,7 @@ class RuntimeHandler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         origin = self.trusted_origin()
         if (
-            urlsplit(self.path).path != "/register"
+            urlsplit(self.path).path not in {"/register", "/collector/directory"}
             or self.allowed_host() != "localhost"
             or not origin
             or self.headers.get("Access-Control-Request-Method") != "POST"
@@ -170,7 +170,8 @@ class RuntimeHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         origin = self.trusted_origin()
-        if urlsplit(self.path).path != "/register" or self.allowed_host() != "localhost" or not origin:
+        route = urlsplit(self.path).path
+        if route not in {"/register", "/collector/directory"} or self.allowed_host() != "localhost" or not origin:
             self.send_error(403)
             return
         if self.headers.get_content_type() != "application/json":
@@ -181,6 +182,16 @@ class RuntimeHandler(BaseHTTPRequestHandler):
             if not 0 < length <= 16 * 1024:
                 raise ValueError("Runtime 登记大小无效")
             data = json.loads(self.rfile.read(length))
+            if route == "/collector/directory":
+                # Use only the current account's fixed collector store.
+                from packages.collector.directory_watch import local_directory_request
+
+                if not isinstance(data, dict) or set(data) - {"project_id", "analysis_set_id", "action", "profile_id"}:
+                    raise ValueError("目录同步请求无效")
+                collector_store = Path(os.getenv("VKS_COLLECTOR_DATA_DIR") or Path.home() / ".vks/collector")
+                result = local_directory_request(collector_store, data, origin)
+                self.json_response(200, result, origin)
+                return
             mode = data.get("mode")
             digest = data.get("digest")
             scope = data.get("storageScope")
@@ -233,7 +244,7 @@ class RuntimeHandler(BaseHTTPRequestHandler):
                 200, {"origin": f"http://{name}:{self.server.server_port}", "registration": token}, origin
             )
         except (ValueError, TypeError, AttributeError, OSError) as exc:
-            self.json_response(400, {"error": str(exc)}, origin)
+            self.json_response(400, {"error": "目录同步请求无效" if route == "/collector/directory" else str(exc)}, origin)
 
     def do_GET(self):
         parsed = urlsplit(self.path)

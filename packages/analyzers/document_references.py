@@ -10,7 +10,7 @@ from html.entities import html5
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
 from types import SimpleNamespace
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
@@ -25,6 +25,29 @@ DOCUMENT_SUFFIXES = {".md", ".markdown", ".txt", ".html", ".htm"}
 SOURCE_PARSER_VERSION = 3
 RANGE_BASIS = "document_markdown_unicode_codepoints"
 STABLE_PREFIX = "vks:document/"
+EMBED_PREFIX = "vks:embed/"
+WIKI_PREFIX = "vks:wiki/"
+_WIKI = re.compile(r"!?\[\[([^\[\]\r\n]{1,4096})\]\]")
+
+
+def embedded_href(href):
+    return href.startswith(EMBED_PREFIX)
+
+
+def _wiki_link(state, silent):
+    if state.linkLevel or state.src[state.pos] not in "[!":
+        return False
+    match = _WIKI.match(state.src, state.pos, state.posMax)
+    if match is None or not match[1].strip():
+        return False
+    if not silent:
+        token = state.push("wiki_link", "a", 0)
+        prefix = EMBED_PREFIX + "wiki/" if match[0].startswith("!") else WIKI_PREFIX
+        token.attrSet("href", _Destination(prefix + quote(match[1], safe=""), match[1]))
+        token.content = match[1]
+        token.meta["span"] = match.span()
+    state.pos = match.end()
+    return True
 REFERENCE_ID_PATTERN = r"[A-Za-z0-9_.:-]{1,96}"
 MAX_REFERENCE_HREF_CHARS = 4096
 
@@ -203,6 +226,25 @@ def _decode(value):
 
 def selector(href, current_path):
     """Return a stable or exact package-relative selector, or None for other links."""
+    if href.startswith(EMBED_PREFIX):
+        href = "vks:" + href.removeprefix(EMBED_PREFIX)
+    if href.startswith(WIKI_PREFIX):
+        try:
+            spelling = _decode(href.removeprefix(WIKI_PREFIX)).strip()
+        except ValueError:
+            return {"unsupported": True}
+        if spelling.startswith(STABLE_PREFIX):
+            return selector(spelling, current_path)
+        path, _, fragment = spelling.partition("#")
+        path = unicodedata.normalize("NFC", path.strip())
+        fragment = unicodedata.normalize("NFC", fragment.strip()) or None
+        if not path:
+            return {"path": current_path, "fragment": fragment, "same_document": True} if fragment else {"unsupported": True}
+        if "/" in path or PurePosixPath(path).suffix.lower() in DOCUMENT_SUFFIXES:
+            # Wiki titles are literal. Encode the input before reusing the exact path rules.
+            relative = path if PurePosixPath(path).suffix.lower() in DOCUMENT_SUFFIXES else path + ".md"
+            return selector(quote(relative, safe="/") + ("#" + quote(fragment, safe="") if fragment else ""), current_path)
+        return {"wiki_title": path, "fragment": fragment}
     if href.startswith(STABLE_PREFIX):
         raw_key, _, raw_fragment = href.removeprefix(STABLE_PREFIX).partition("#")
         try:
@@ -446,7 +488,8 @@ def _anchor_html(content):
 
 
 def extract(
-    markdown, path, *, origin="markdown", navigation_hrefs=(), legacy=False, previous_syntax=False, locators=None
+    markdown, path, *, origin="markdown", navigation_hrefs=(), legacy=False, previous_syntax=False, locators=None,
+    wiki=True,
 ):
     parser = MarkdownIt("commonmark", {"store_labels": True})
     if not legacy:
@@ -459,6 +502,8 @@ def extract(
         parser.block.ruler.before(
             "fence", "math_flow", _math_flow, {"alt": ["paragraph", "reference", "blockquote", "list"]}
         )
+    if wiki and not legacy and not previous_syntax:
+        parser.inline.ruler.before("link", "vks_wiki", _wiki_link)
     parser.inline.ruler.at("autolink", _record_link(autolink))
     # The default helpers are a shared module. Replace them only on this parser.
     parser.helpers = SimpleNamespace(**{**vars(parser.helpers), "parseLinkDestination": _destination})
@@ -466,7 +511,9 @@ def extract(
     parser.inline.ruler.at("link", _record_link(link))
     parser.inline.ruler.at("html_inline", _record_html)
     env = {}
-    tokens = parser.parse(markdown, env)
+    from .markdown_frontmatter import without_frontmatter
+
+    tokens = parser.parse(markdown if legacy or previous_syntax else without_frontmatter(markdown), env)
     lines = SourceLines(markdown)
     declarations = []
     anchors = defaultdict(list)
@@ -547,6 +594,9 @@ def extract(
                     if re.fullmatch(r"\[\d+\]", token.content[start:end]):
                         continue  # Existing numbered source annotations.
                     definition = lines.line_range(*reference["map"])
+                declaration_origin = origin
+            elif child.type == "wiki_link":
+                href, label = child.attrGet("href"), child.content
                 declaration_origin = origin
             elif child.type == "html_inline":
                 anchor = _anchor_html(child.content)

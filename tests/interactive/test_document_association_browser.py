@@ -79,7 +79,11 @@ def test_document_chapter_selects_module_preview_cancel_and_confirm(assistant, t
                 f"project={pid}&analysis={aid}&view=documents&doc={document['revision_id']}&reader=standard",
             )
             article = page.locator(".document-reader")
-            action = article.get_by_role("button", name="将本章关联到原型", exact=True).first
+            toggle = article.get_by_role("button", name="章节操作", exact=False).first
+            expect(toggle).to_be_visible(timeout=20000)
+            action = article.get_by_role("button", name="将本章关联到原型", exact=True)
+            expect(action).to_have_count(0)
+            toggle.click()
             expect(action).to_be_visible(timeout=20000)
             action.click()
             picker = page.get_by_role("dialog", name="选择关联模块", exact=True)
@@ -105,6 +109,7 @@ def test_document_chapter_selects_module_preview_cancel_and_confirm(assistant, t
             assert len(submitted) == 1 and bindings(web, pid, aid, grant) == old
             review.get_by_role("button", name="取消", exact=True).click()
             assert bindings(web, pid, aid, grant) == old
+            toggle.click()
             action.click()
             picker.get_by_role("radio").first.check()
             picker.get_by_role("button", name="下一步：关联预览", exact=True).click()

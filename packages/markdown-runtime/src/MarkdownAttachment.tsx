@@ -58,14 +58,31 @@ export function rasterContentType(value: string | null) {
 export function MarkdownAttachment({
   source,
   alt,
+  deferLoad = false,
 }: {
   source: string;
   alt: string;
+  deferLoad?: boolean;
 }) {
+  const container = useRef<HTMLSpanElement>(null);
   const preview = useRef<HTMLDialogElement | null>(null);
+  const [nearViewport, setNearViewport] = useState(false);
   const [url, setUrl] = useState(""),
     [error, setError] = useState("");
+  const ready = !deferLoad || nearViewport;
   useEffect(() => {
+    if (!deferLoad || !container.current) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        setNearViewport(true);
+        observer.disconnect();
+      }
+    }, { rootMargin: "400px" });
+    observer.observe(container.current);
+    return () => observer.disconnect();
+  }, [deferLoad]);
+  useEffect(() => {
+    if (!ready) return;
     const controller = new AbortController();
     let objectUrl = "";
     setUrl("");
@@ -100,9 +117,9 @@ export function MarkdownAttachment({
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [source]);
+  }, [source, ready]);
   return (
-    <span className="markdown-attachment">
+    <span className="markdown-attachment" ref={container}>
       {error ? (
         <span className="attachment-note" role="status">
           {alt || "图片"}：{error}

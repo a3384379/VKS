@@ -84,7 +84,7 @@ def _verified_sidecar(sidecar, markdown, path, key, section_at):
     if _match_occurrences(rows, links, locations, section_at) is not None:
         return dict(sidecar, parser_version=SOURCE_PARSER_VERSION)
     parser_version = sidecar.get("parser_version")
-    if parser_version not in (None, 2):
+    if parser_version not in (None, 2, SOURCE_PARSER_VERSION):
         raise invalid()
 
     # Only the previous parser's exact declarations qualify for migration.
@@ -92,7 +92,8 @@ def _verified_sidecar(sidecar, markdown, path, key, section_at):
     # alone. This drops literal examples and keeps edits on surviving links.
     previous_locations = []
     previous, _ = extract(
-        markdown, path, legacy=parser_version is None, previous_syntax=True, locators=previous_locations
+        markdown, path, legacy=parser_version is None, previous_syntax=parser_version != SOURCE_PARSER_VERSION,
+        locators=previous_locations, wiki=False,
     )
     verified = _match_occurrences(rows, previous, previous_locations, section_at, previous_document_key=key)
     if verified is None:

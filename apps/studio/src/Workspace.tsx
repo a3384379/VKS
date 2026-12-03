@@ -4,15 +4,20 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
 import { DetachedPortal, useDetachedAssistant } from "./DetachedAssistant";
+import { ChapterActions } from "./ChapterActions";
+import { DocumentAdvancedTools } from "./DocumentAdvancedTools";
 import {
   BookOpen,
   ChevronRight,
+  FolderOpen,
+  FileDiff,
   FileText,
   Link2,
   MousePointer2,
@@ -56,7 +61,7 @@ import type {
 import "./document-references.css";
 import type { OpenReference } from "./DocumentReferences";
 import type { ReferenceSaveResult, ReferenceUndo } from "./ReferenceEdit";
-import { ReferencePreview } from "./ReferencePreview";
+import { ReferenceDialog, ReferencePreview } from "./ReferencePreview";
 import {
   markdownReference,
   type DocumentReference,
@@ -75,6 +80,7 @@ import {
   useKnowledgeChat,
 } from "./KnowledgeChat";
 import { DocumentAssistant } from "./DocumentAssistant";
+import { AssistantFailure, assistantProblem, type AssistantProblem } from "./AssistantFailure";
 import { chatSourceFingerprint } from "./chatSourceFingerprint";
 import { PrototypePreviewAction } from "./PrototypePreviewAction";
 import { useBusinessGraphEntry, type GraphEvidence, type GraphMenu, type GraphPrototype, type GraphReadPosition, type GraphScope, type SavedGraph } from "./businessGraph";
@@ -103,6 +109,14 @@ import {
   type DocumentNavigation,
 } from "./DocumentNavigation";
 import { DocumentBackToTop, DocumentReadingFooter } from "./DocumentReadingFooter";
+import {
+  DocumentEmbedSplit,
+  DocumentLocalReferenceGraph,
+  useDocumentEmbeds,
+  useEmbedCards,
+  useSplitEmbed,
+  type ResolvedEmbed,
+} from "./DocumentEmbed";
 import { DocumentAttachmentPreview } from "./DocumentAttachmentPreview";
 import { DocumentPagePreview } from "./DocumentPagePreview";
 import {
@@ -310,8 +324,12 @@ const BindingsManager = lazy(() => import("./BindingsManager").then(({ BindingsM
 const BatchAssociations = lazy(() => import("./BatchAssociations").then(({ BatchAssociations }) => ({ default: BatchAssociations })));
 const ProjectTokenUsage = lazy(() => import("./ProjectTokenUsage").then(({ ProjectTokenUsage }) => ({ default: ProjectTokenUsage })));
 const BatchExplanations = lazy(() => import("./BatchExplanations").then(({ BatchExplanations }) => ({ default: BatchExplanations })));
+const KnowledgeWorkbench = lazy(() => import("./KnowledgeWorkbench").then(
+  ({ KnowledgeWorkbench }) => ({ default: KnowledgeWorkbench }),
+));
 const AssociationReview = lazy(() => import("./AssociationReview").then(({ AssociationReview }) => ({ default: AssociationReview })));
 const DocumentAssociation = lazy(() => import("./DocumentAssociation").then(({ DocumentAssociation }) => ({ default: DocumentAssociation })));
+const DocumentChangeSets = lazy(() => import("./DocumentChangeSets").then(({ DocumentChangeSets }) => ({ default: DocumentChangeSets })));
 const DocumentReferences = lazy(() => import("./DocumentReferences").then(({ DocumentReferences }) => ({ default: DocumentReferences })));
 const DocumentSearch = lazy(() => import("./DocumentSearch").then(({ DocumentSearch }) => ({ default: DocumentSearch })));
 const ReferenceManagement = lazy(() => import("./ReferenceManagement").then(({ ReferenceManagement }) => ({ default: ReferenceManagement })));
@@ -706,7 +724,7 @@ export default function Workspace({
     [assistantMode, setAssistantMode] = useState<
       "documents" | "explain" | "chat"
     >("documents"),
-    [assistantError, setAssistantError] = useState(""),
+    [assistantError, setAssistantError] = useState<AssistantProblem | null>(null),
     [associationReviewTarget, setAssociationReviewTarget] = useState<{
       items?: ReviewTarget[];
       mode?: "missing" | "all";
@@ -1028,7 +1046,7 @@ export default function Workspace({
     setRelated(null);
     setRetrieving(false);
     setAssisting(false);
-    setAssistantError("");
+    setAssistantError(null);
     setAssociationReviewTarget(null);
     setMenu(null);
     setKnowledge(false);
@@ -1522,7 +1540,7 @@ export default function Workspace({
     }
     setRelated(null);
     setRetrieving(false);
-    setAssistantError("");
+    setAssistantError(null);
     setAssociationReviewTarget(null);
     setAssisting(false);
   }
@@ -1543,7 +1561,7 @@ export default function Workspace({
     }
     if (!control.current) return;
     if (mode === "documents" && related) return;
-    if (mode === "explain" && (assistant || assisting)) return;
+    if (mode === "explain" && assistant) return;
     void assist(
       control.current,
       mode,
@@ -1584,12 +1602,11 @@ export default function Workspace({
       return;
     }
     const identity = explanationIdentity(c);
-    if (
-      mode === "explain" &&
-      !refresh &&
+    const explainingThisTarget =
       explanationRequest.current?.key === identity &&
-      !explanationRequest.current.controller.signal.aborted
-    ) {
+      !explanationRequest.current.controller.signal.aborted;
+    if (mode === "documents" && !revealPanel && explainingThisTarget) return;
+    if (mode === "explain" && !refresh && explainingThisTarget) {
       setAssistantMode("explain");
       if (revealPanel) setKnowledge(true);
       return;
@@ -1610,9 +1627,7 @@ export default function Workspace({
     }
     const existing = bindingForTarget(bindings, p.id, c.target);
     if (existing?.excluded) {
-      setAssistantError(
-        "此关联已被移除，自动关联不会恢复它；可在关联管理中恢复。",
-      );
+      setAssistantError({ message: "此关联已被移除，自动关联不会恢复它；可在关联管理中恢复。" });
       return;
     }
     const previousExplanation = explanations.current.get(identity);
@@ -1623,6 +1638,7 @@ export default function Workspace({
       );
       return;
     }
+    setAssistantError(null);
     assistAbort.current?.abort();
     cancelAutomatic();
     const epoch = ++assistEpoch.current,
@@ -1686,7 +1702,7 @@ export default function Workspace({
         if (explanationRequest.current?.controller === controller)
           explanationRequest.current = null;
         if (epoch === assistEpoch.current && !controller.signal.aborted) {
-          setAssistantError(text(e));
+          setAssistantError(assistantProblem(e));
           setAssisting(false);
         }
         return;
@@ -1697,7 +1713,7 @@ export default function Workspace({
     if (matches.excluded) {
       if (explanationRequest.current?.controller === controller)
         explanationRequest.current = null;
-      setAssistantError("此关联已被移除，自动关联不会恢复它。");
+      setAssistantError({ message: "此关联已被移除，自动关联不会恢复它。" });
       setAssisting(false);
       return;
     }
@@ -1771,7 +1787,7 @@ export default function Workspace({
         setActive(savedBinding || existing || null);
       } catch (e) {
         if (epoch === assistEpoch.current && !controller.signal.aborted)
-          setAssistantError(text(e));
+          setAssistantError(assistantProblem(e));
       } finally {
         if (explanationRequest.current?.controller === controller)
           explanationRequest.current = null;
@@ -1793,7 +1809,7 @@ export default function Workspace({
     if (current?.excluded) return;
     setAssistantMode("documents");
     setAssistantOptions(false);
-    setAssistantError("");
+    setAssistantError(null);
     setAssociationReviewTarget({
       prototype: true,
       items: [
@@ -2002,7 +2018,7 @@ export default function Workspace({
         setAssistant(null);
         setRelated(null);
         setRetrieving(false);
-        setAssistantError("");
+        setAssistantError(null);
         setAssociationReviewTarget(null);
         control.current = null;
         setActive(null);
@@ -2263,7 +2279,7 @@ export default function Workspace({
     setAssistant(null);
     setRelated(null);
     setRetrieving(false);
-    setAssistantError("");
+    setAssistantError(null);
     setAssociationReviewTarget(null);
     setAssisting(false);
     control.current = controlForTarget(target, packageId === p?.id);
@@ -2406,9 +2422,13 @@ export default function Workspace({
   } : null, [catalog?.selection_version, route.project, route.release, route.analysis]);
   const [associationPreference] = useState(() => localStorage.getItem("vks.studio.association-tab"));
   const [referencePanel, setReferencePanel] = useState("");
+  const [referenceGraph, setReferenceGraph] = useState("");
+  const referenceGraphKey = JSON.stringify([workspaceReferenceKey, generation, route.doc, route.section]);
   const referenceToggle = useRef<HTMLButtonElement>(null);
   const [referenceSearch, setReferenceSearch] = useState<number | null>(null);
-  const [documentEditor, setDocumentEditor] = useState<{ workspace: string; document: Document; context: ReferenceContext }>();
+  const [documentEditor, setDocumentEditor] = useState<{
+    workspace: string; document: Document; context: ReferenceContext; embed?: ResolvedEmbed;
+  }>();
   const [referenceRepair, setReferenceRepair] = useState<{ workspace: string; item: DocumentReference; context: ReferenceContext }>();
   const [referenceSaved, setReferenceSaved] = useState<{ workspace: string; result: ReferenceSaveResult; undo?: ReferenceUndo }>();
   const rememberReadingPosition = useCallback(() => {
@@ -2429,18 +2449,50 @@ export default function Workspace({
   const openMarkdownReference = useCallback((link: MarkdownReferenceLink) => {
     if (viewDoc && referenceContext) void referencePreview.resolve(referenceContext, viewDoc, link);
   }, [viewDoc, referenceContext, referencePreview.resolve]);
-  function openReferenceLocation(location: ReferenceLocation) {
-    if (!catalog?.documents.some((doc) => doc.revision_id === location.document_revision_id)) return;
+  const openEmbedLocation = useCallback((location: ReferenceLocation, release?: string) => {
+    const foreignRelease = release && release !== route.release;
+    if (!foreignRelease && !catalog?.documents.some((doc) => doc.revision_id === location.document_revision_id)) return;
     const replacePreview = !!history.state?.vksReferencePreview;
     referencePreview.depart();
     setReferenceSearch(null);
     if (!replacePreview) rememberReadingPosition();
     navigate({
+      ...(foreignRelease ? { release, analysis: "" } : {}),
       view: "documents", doc: location.document_revision_id,
       section: location.section_revision_id || "",
       reader: handbookReader ? "handbook" : "standard", book: "",
     }, replacePreview, { vksReferenceOrigin: true });
-  }
+  }, [catalog?.documents, handbookReader, navigate, referencePreview.depart, rememberReadingPosition, route.release]);
+  const openReferenceLocation = useCallback((location: ReferenceLocation) => openEmbedLocation(location), [openEmbedLocation]);
+  const { projection: embedProjection, embedError, refresh: refreshEmbeds } = useDocumentEmbeds(
+    route.view === "documents" && !originalBook ? referenceContext : null, viewDoc,
+  );
+  const splitEmbed = useSplitEmbed(
+    `${workspaceReferenceKey}:${referenceContext?.version}:${viewDoc?.revision_id}`, embedProjection?.items,
+  );
+  const canEditEmbed = !!catalog?.editable && viewDoc?.row_version != null && !associationBlocked;
+  const editEmbed = useCallback((embed: ResolvedEmbed) => {
+    if (!referenceContext || !viewDoc || !canEditEmbed) return;
+    setDocumentEditor({ workspace: workspaceReferenceKey, document: viewDoc, context: referenceContext, embed });
+  }, [canEditEmbed, referenceContext, viewDoc, workspaceReferenceKey]);
+  const embedCards = useEmbedCards(
+    viewDoc?.partial ? undefined : embedProjection?.items, openEmbedLocation, splitEmbed.compare, refreshEmbeds,
+    0, canEditEmbed ? editEmbed : undefined,
+  );
+  useEffect(() => {
+    if (route.view !== "documents" || !referenceContext) return;
+    const quickOpen = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented || event.repeat || event.altKey || event.shiftKey ||
+        !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" ||
+        document.querySelector("dialog[open]")
+      ) return;
+      event.preventDefault();
+      setReferenceSearch(generation);
+    };
+    window.addEventListener("keydown", quickOpen);
+    return () => window.removeEventListener("keydown", quickOpen);
+  }, [generation, referenceContext, route.view]);
   function inspectReference(item: DocumentReference) {
     const replacePreview = !!history.state?.vksReferencePreview;
     referencePreview.depart();
@@ -2639,7 +2691,7 @@ export default function Workspace({
       const hasEntries =
         chapterEntries && chapterEntries.has(section.revision_id);
       return (
-        <div className="chapter-actions">
+        <ChapterActions key={section.revision_id} name={section.name}>
           <button type="button" onClick={() => {
             if (route.section !== section.revision_id) navigate({ section: section.revision_id });
             setReferencePanel(workspaceReferenceKey);
@@ -2658,7 +2710,6 @@ export default function Workspace({
           {catalog?.editable && (
             <button
               type="button"
-              className="chapter-association-edit"
               disabled={!!associationBlocked}
               title={associationBlocked || undefined}
               onClick={() => {
@@ -2677,7 +2728,7 @@ export default function Workspace({
               <Link2 size={13} /> 将本章关联到原型
             </button>
           )}
-        </div>
+        </ChapterActions>
       );
     },
     [chapterEntries, catalog?.editable, editing, navigate, viewDoc, associationBlocked, workspaceReferenceKey, route.section, copyChapterReference, copyableChapters],
@@ -2700,6 +2751,7 @@ export default function Workspace({
   const documentArticle = useMemo(
     () =>
       !originalBook && route.view === "documents" ? (
+        <DocumentEmbedSplit item={splitEmbed.item} onOpen={openEmbedLocation} onCompare={splitEmbed.compare} onClose={splitEmbed.close}>
         <article className="document-reader" ref={reader} tabIndex={-1}>
           <div className="reader-label">
             工作区文档 <span>· 准确修订</span>
@@ -2710,6 +2762,8 @@ export default function Workspace({
             </h1>
             {titleChapter && chapterTools(titleChapter)}
           </div>
+          {embedError && <p role="status" className="reference-muted">{embedError} <button type="button" onClick={refreshEmbeds}>重试嵌入读取</button></p>}
+          {embedProjection?.truncated && <p role="status" className="reference-muted">部分嵌入已达到本篇展开上限。</p>}
           {!viewDoc &&
             documentRef &&
             (documentError ? (
@@ -2777,6 +2831,7 @@ export default function Workspace({
               sections={documentMarkdownSections(viewDoc)}
               selectedSection={route.section}
               onReferenceLink={openMarkdownReference}
+              embedCards={embedCards}
               sectionHeadingActions={chapterTools}
               sectionActions={(s, position) =>
                 position === "before" &&
@@ -2797,9 +2852,19 @@ export default function Workspace({
             </>
           )}
         </article>
+        </DocumentEmbedSplit>
       ) : null,
     [
       originalBook,
+      splitEmbed.item,
+      splitEmbed.compare,
+      splitEmbed.close,
+      openEmbedLocation,
+      referenceContext,
+      embedProjection,
+      embedError,
+      refreshEmbeds,
+      embedCards,
       handbookReader,
       standardNeighbors,
       openStandardDocument,
@@ -2896,6 +2961,47 @@ export default function Workspace({
       .catch((e) => setError(text(e)));
   }
   const currentView = route.view || "prototype";
+  const returningFromAssistantSettings = currentView === "ai" && !!previousRoute &&
+    history.state?.vksAssistantSettings === true;
+  function openAssistantSettings(setup?: AssistantProblem["setup"]) {
+    setAssistantOptions(false);
+    jump({ view: "ai" }, {}, {
+      vksAssistantSettings: true,
+      vksAssistantSettingsTab: setup === "codex" ? "codex" : "api-key",
+    });
+    window.focus();
+  }
+
+  const inKnowledgeWorkbench = currentView === "knowledge-workbench";
+  const [retainedWorkbench, setRetainedWorkbench] = useState<{
+    key: string;
+    project: string;
+    tab: string;
+    release: string;
+    scope: NonNullable<typeof referenceContext>["scope"];
+    catalog: Catalog;
+    focus: HTMLElement | null;
+    scroll: number;
+  }>();
+  const workbenchHost = useRef<HTMLElement>(null);
+  const visibleWorkbench = inKnowledgeWorkbench && route.project && referenceContext && catalog
+    ? {
+      key: workspaceReferenceKey, project: route.project, tab: route.knowledge_tab, release: route.release,
+      scope: referenceContext.scope, catalog,
+    } : undefined;
+  const returningWorkbench = Boolean(retainedWorkbench?.project === route.project
+    && (currentView === "documents" && history.state?.vksKnowledgeReturn
+      || inKnowledgeWorkbench && retainedWorkbench?.key === workspaceReferenceKey));
+  const workbench = visibleWorkbench || (returningWorkbench ? retainedWorkbench : undefined);
+  const restoreWorkbench = Boolean(visibleWorkbench && retainedWorkbench?.key === visibleWorkbench.key);
+  useLayoutEffect(() => {
+    if (!retainedWorkbench || (returningWorkbench && !restoreWorkbench)) return;
+    if (restoreWorkbench) {
+      retainedWorkbench.focus?.focus({ preventScroll: true });
+      if (workbenchHost.current) workbenchHost.current.scrollTop = retainedWorkbench.scroll;
+    }
+    setRetainedWorkbench(undefined);
+  }, [retainedWorkbench, returningWorkbench, restoreWorkbench]);
   const referencePanelOpen = currentView === "documents" && referencePanel === workspaceReferenceKey && !!viewDoc && !!referenceContext;
   const associationTab = route.reference_tab || associationPreference || "prototype";
   const [hasOpenedLinks, setHasOpenedLinks] = useState(false);
@@ -3205,6 +3311,11 @@ export default function Workspace({
     (section) => section.revision_id === prototypeChapter,
   )?.name;
 
+  const batchEditCatalog = referenceContext && catalog?.editable && route.analysis && !route.release && !associationBlocked
+    ? catalog : undefined;
+  const toolbarDocument = referenceContext && catalog?.editable && viewDoc?.row_version != null && !associationBlocked
+    ? { workspace: workspaceReferenceKey, document: viewDoc, context: referenceContext } : undefined;
+
   const body = (
     <div
       className="studio"
@@ -3218,7 +3329,7 @@ export default function Workspace({
           <b>
             知境 <span>Studio</span>
           </b>
-          <span className="version">4.0</span>
+          <span className="version">4.1</span>
         </div>
         <button
           className="project-center-trigger"
@@ -3245,6 +3356,7 @@ export default function Workspace({
           {[
             ["prototype", "原型"],
             ["documents", "文档"],
+            ["knowledge-workbench", "知识工作台"],
             ["materials", "资料管理"],
             ["links", "关联管理"],
             ["business-graphs", "关联图谱"],
@@ -3254,7 +3366,7 @@ export default function Workspace({
               key={v}
               className={currentView === v || v === "business-graphs" && inBusinessGraph ? "selected" : ""}
               aria-label={v === "business-graphs" ? "关联图谱目录" : undefined}
-              aria-current={v === "business-graphs" && (inBusinessGraph || inBusinessGraphDirectory) ? "page" : undefined}
+              aria-current={currentView === v || v === "business-graphs" && (inBusinessGraph || inBusinessGraphDirectory) ? "page" : undefined}
               onPointerEnter={hostedStudio && v === "prototype" && prototypeMaterial
                 ? () => void prototypeMaterial.load().catch(() => {})
                 : undefined}
@@ -3265,6 +3377,10 @@ export default function Workspace({
                 }
                 if (v === "business-graphs") {
                   openGraphDirectory();
+                  return;
+                }
+                if (v === "knowledge-workbench") {
+                  navigate({ view: v, knowledge_tab: "library" });
                   return;
                 }
                 if (v === "materials" && route.release) {
@@ -3320,12 +3436,17 @@ export default function Workspace({
       <div className="contextbar">
         <div>
           {currentView === "documents" && history.state?.vksReferenceOrigin && (
-            <button type="button" className="reference-context-return" onClick={returnFromReference}>返回引用</button>
+            <button type="button" className="reference-context-return" onClick={returnFromReference}>{history.state?.vksKnowledgeReturn || "返回引用"}</button>
           )}
           {!history.state?.vksReferenceOrigin && !canReturnToReading && previousRoute && (currentView === "documents" || currentView === "prototype") && (
             <button type="button" className="document-overview-action" disabled={editing} onClick={returnToPrevious}>
               <ArrowLeft size={14} /> {previousRoute.view === "business-graphs" ? "返回图谱目录"
                 : previousRoute.view === "business-graph" ? "返回关联图谱" : "返回上一步"}
+            </button>
+          )}
+          {returningFromAssistantSettings && (
+            <button type="button" className="document-overview-action" onClick={returnToPrevious}>
+              <ArrowLeft size={14} /> 返回知识助手
             </button>
           )}
           {canReturnToReading && (
@@ -3336,6 +3457,7 @@ export default function Workspace({
           <span className="context-badge">
             {currentView === "prototype"
               ? "原始交互"
+              : inKnowledgeWorkbench ? "知识工作台"
               : inBusinessGraph || inBusinessGraphDirectory ? "关联图谱" : currentView === "documents"
                 ? "知识文档"
                 : currentView === "ai"
@@ -3350,6 +3472,7 @@ export default function Workspace({
           <span>
             {currentView === "prototype"
               ? target?.label || "在原页面操作，即可查看相关知识"
+              : inKnowledgeWorkbench ? route.release ? "固定保存版" : "当前工作草稿"
               : inBusinessGraph || inBusinessGraphDirectory ? inBusinessGraphDirectory ? "目录" : "业务知识" : currentView === "documents"
                 ? viewDoc?.name ||
                   (originalBook ? nativePackage?.name : "独立阅读与章节关联")
@@ -3398,27 +3521,6 @@ export default function Workspace({
               ))}
             </select>
           )}
-          {currentView === "documents" && handbookPackages.length > 1 && (
-            <select
-              aria-label="原始文档包"
-              value={nativePackage?.id || ""}
-              onChange={(e) => {
-                navigate({
-                  book: e.target.value,
-                  doc: "",
-                  section: "",
-                  reader: "source",
-                });
-              }}
-            >
-              {!nativePackage && <option value="">选择原样资料包</option>}
-              {handbookPackages.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          )}
           {currentView === "prototype" && picking && (
             <button
               className="picker-active"
@@ -3433,47 +3535,74 @@ export default function Workspace({
           )}
           {currentView === "documents" && referenceContext && (
             <div className="reference-context-actions">
-              <button type="button" aria-label="检索知识" title="检索知识" onClick={() => setReferenceSearch(generation)}><Search size={16} /><span>检索</span></button>
-              {viewDoc && <button type="button" ref={referenceToggle} aria-expanded={referencePanelOpen} aria-label="文档引用" title="文档引用" onClick={() => referencePanelOpen ? closeReferencePanel() : setReferencePanel(workspaceReferenceKey)}><Link2 size={16} /><span>引用</span></button>}
-              {catalog?.editable && viewDoc?.row_version != null && !associationBlocked && <button type="button" aria-label="编辑草稿文档" title="编辑草稿文档" onClick={() => setDocumentEditor({ workspace: workspaceReferenceKey, document: viewDoc, context: referenceContext })}><FileText size={16} /><span>编辑</span></button>}
+              <button type="button" aria-label="检索知识" title="检索知识（Ctrl+K / ⌘K）"
+                onClick={() => setReferenceSearch(generation)}>
+                <Search size={16} aria-hidden="true" /><span>检索</span>
+              </button>
+              {viewDoc && <button type="button" ref={referenceToggle} aria-expanded={referencePanelOpen}
+                aria-label="文档引用" title="文档引用"
+                onClick={() => referencePanelOpen ? closeReferencePanel() : setReferencePanel(workspaceReferenceKey)}>
+                <Link2 size={16} aria-hidden="true" /><span>引用</span>
+              </button>}
             </div>
           )}
-          {currentView === "documents" && nativePackage && (
-            <button
-              onClick={() => {
-                navigate({ reader: originalBook ? "standard" : "source" });
-              }}
-            >
-              <FileText size={14} />
-              {originalBook
-                ? "返回文档"
-                : nativeDetail && !nativeDetail.matches_index
-                  ? "查看导入原件"
-                  : "查看原文"}
-            </button>
+          {currentView === "documents" && (nativePackage || handbookPackages.length > 1 || batchEditCatalog ||
+            toolbarDocument || (route.release && canCopyDocument)) && (
+            <DocumentAdvancedTools key={workspaceReferenceKey}>
+              {(dismiss) => <>
+                {toolbarDocument && <button type="button" aria-label="编辑草稿文档" onClick={() => {
+                  dismiss();
+                  setDocumentEditor(toolbarDocument);
+                }}><FileText size={16} aria-hidden="true" /><span>编辑文档</span></button>}
+                {batchEditCatalog && (
+                  <Suspense fallback={<button type="button" disabled>
+                    <FileDiff size={16} aria-hidden="true" /><span>批量编辑</span>
+                  </button>}>
+                    <DocumentChangeSets project={route.project} analysis={route.analysis} documents={batchEditCatalog.documents}
+                      selectionVersion={batchEditCatalog.selection_version} onApplied={refreshReferenceWorkspace} />
+                  </Suspense>
+                )}
+                {route.release && canCopyDocument && <button type="button" onClick={() => { dismiss(); copyPosition(); }}>
+                  <Copy size={14} aria-hidden="true" /><span>复制准确位置</span>
+                </button>}
+                {nativePackage && !originalBook && <button type="button" onClick={() => {
+                  dismiss();
+                  navigate({ reader: "source" });
+                }}><FileText size={14} aria-hidden="true" />
+                  <span>{nativeDetail && !nativeDetail.matches_index ? "查看导入原件" : "查看原文"}</span>
+                </button>}
+                {originalBook && <button type="button" onClick={() => { dismiss(); toggleAssistant(); }}>
+                  <Link2 size={14} aria-hidden="true" /><span>关联知识</span>
+                </button>}
+                {nativePackage && accountId && (
+                  <NativeNetworkSettings account={accountId} project={route.project}
+                    packageId={nativePackage.package_key || nativePackage.id}
+                    onOrigins={(origins) => setNetwork({ key: networkKey, origins })} />
+                )}
+                {handbookPackages.length > 1 && <label className="document-advanced-choice">
+                  <FolderOpen size={16} aria-hidden="true" />
+                  <span>原始文档包</span>
+                  <span className="document-advanced-select">
+                    <select aria-label="原始文档包" value={nativePackage?.id || ""} onChange={(event) => {
+                      const book = event.target.value;
+                      dismiss();
+                      navigate({ book, doc: "", section: "", reader: "source" });
+                    }}>
+                      {!nativePackage && <option value="">选择原样资料包</option>}
+                      {handbookPackages.map((pack) => <option key={pack.id} value={pack.id}>{pack.name}</option>)}
+                    </select>
+                  </span>
+                </label>}
+              </>}
+            </DocumentAdvancedTools>
           )}
-          {currentView === "documents" && nativePackage && accountId && (
-            <details className="document-advanced-tools">
-              <summary>高级</summary>
-              <NativeNetworkSettings
-                account={accountId}
-                project={route.project}
-                packageId={nativePackage.package_key || nativePackage.id}
-                onOrigins={(origins) =>
-                  setNetwork({ key: networkKey, origins })
-                }
-              />
-            </details>
-          )}
-          {currentView === "documents" && originalBook && (
-            <button onClick={toggleAssistant}>
-              <Link2 size={14} />
-              关联知识
-            </button>
-          )}
-          {route.release && canCopyDocument && (
+          {currentView === "documents" && nativePackage && originalBook && <button type="button"
+            className="document-overview-action" onClick={() => navigate({ reader: "standard" })}>
+            <FileText size={14} aria-hidden="true" /> 返回文档
+          </button>}
+          {currentView !== "documents" && route.release && canCopyDocument && (
             <button type="button" onClick={copyPosition}>
-              <Copy size={14} /> 复制准确位置
+              <Copy size={14} aria-hidden="true" /> 复制准确位置
             </button>
           )}
           {graphEntry && (
@@ -3589,8 +3718,10 @@ export default function Workspace({
         </div>
       )}
       <main
+        ref={workbenchHost}
         className={
           "workspace " +
+          (inKnowledgeWorkbench ? "vks-workbench-active " : "") +
           (currentView === "links" ? "links-workspace " : "") +
           (referencePanelOpen ? "reference-sidebar-open " : "") +
           (knowledge &&
@@ -3751,8 +3882,41 @@ export default function Workspace({
           )}
         {referencePanelOpen && viewDoc && referenceContext && (
           <Panel>
-            <DocumentReferences context={referenceContext} document={viewDoc} section={route.section} drawer onClose={closeReferencePanel} onPreview={showReference} onCheck={inspectReference} onCopy={copyChapterReference} />
+            <DocumentReferences context={referenceContext} document={viewDoc} section={route.section} drawer onClose={closeReferencePanel} onPreview={showReference} onCheck={inspectReference} onCopy={copyChapterReference}
+              onOpenGraph={!originalBook ? () => setReferenceGraph(referenceGraphKey) : undefined} />
           </Panel>
+        )}
+        {workbench && (
+          <div hidden={!visibleWorkbench}>
+            <Panel key={workbench.key}>
+              <KnowledgeWorkbench
+                changeSetId={history.state?.vksWorkbenchChangeSet}
+                projectId={workbench.project}
+                scope={workbench.scope}
+                tab={workbench.tab}
+                selectionVersion={workbench.catalog.selection_version}
+                editable={Boolean(workbench.catalog.editable && !workbench.release && !associationBlocked)}
+                documents={workbench.catalog.documents}
+                blockedReason={associationBlocked || undefined}
+                onOpenDraft={() => navigate({ analysis: "", release: "" }, false, { vksWorkbenchChangeSet: undefined })}
+                onTab={(tab) => navigate({ knowledge_tab: tab })}
+                onOpenChangeSet={(id) => navigate({ knowledge_tab: "changes" }, false, { vksWorkbenchChangeSet: id })}
+                onOpen={(target, exact) => {
+                  if (!visibleWorkbench) return;
+                  setRetainedWorkbench({
+                    ...visibleWorkbench,
+                    focus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+                    scroll: workbenchHost.current?.scrollTop || 0,
+                  });
+                  navigate({
+                    view: "documents", doc: target.document_revision_id, section: target.section_revision_id || "",
+                    release: exact.release_id || "", analysis: exact.analysis_set_id || "", reader: "standard",
+                  }, false, { vksReferenceOrigin: true, vksKnowledgeReturn: route.knowledge_tab === "evidence" ? "返回证据检索" : "返回知识工作台" });
+                }}
+                onSaved={refreshReferenceWorkspace}
+              />
+            </Panel>
+          </div>
         )}
         <Panel key={currentView}>
           {inMaterials && !route.analysis && (
@@ -3861,6 +4025,7 @@ export default function Workspace({
               project={route.project}
               analysis={route.analysis}
               release={route.release}
+              initialSource={returningFromAssistantSettings && history.state?.vksAssistantSettingsTab === "codex" ? "codex" : undefined}
             />
           )}
         </Panel>
@@ -3974,13 +4139,23 @@ export default function Workspace({
       )}
       {catalog && documentEditor?.workspace === workspaceReferenceKey && currentView === "documents" && (
         <Panel>
-          <DraftDocumentEditor document={documentEditor.document} context={documentEditor.context} documents={catalog.documents} packages={catalog.packages} load={(revision) => documentCache.load(revision)} onClose={() => setDocumentEditor(undefined)} onSaved={(result) => void referenceChanged(result)} onRefresh={refreshDraftDocument} />
+          <DraftDocumentEditor document={documentEditor.document} embed={documentEditor.embed} context={documentEditor.context} documents={catalog.documents} packages={catalog.packages} load={(revision) => documentCache.load(revision)} onClose={() => setDocumentEditor(undefined)} onSaved={(result) => void referenceChanged(result)} onRefresh={refreshDraftDocument} />
         </Panel>
       )}
       {catalog && referenceRepair?.workspace === workspaceReferenceKey && currentView === "links" && (
         <Panel>
           <RepairReference item={referenceRepair.item} context={referenceRepair.context} documents={catalog.documents} packages={catalog.packages} load={(revision) => documentCache.load(revision)} onClose={() => setReferenceRepair(undefined)} onSaved={(result, undo) => void referenceChanged(result, undo)} onRefresh={refreshDraftDocument} />
         </Panel>
+      )}
+      {referencePanelOpen && !originalBook && referenceGraph === referenceGraphKey && viewDoc && referenceContext && (
+        <ReferenceDialog title="局部引用图" onClose={() => setReferenceGraph("")}>
+          <DocumentLocalReferenceGraph context={referenceContext} document={viewDoc} section={route.section}
+            embeds={embedProjection?.items} onOpen={(location, release) => {
+              setReferenceGraph("");
+              setReferencePanel("");
+              openEmbedLocation(location, release);
+            }} />
+        </ReferenceDialog>
       )}
       {referencePreview.preview && referenceContext && (
         <ReferencePreview {...referencePreview.preview} context={referenceContext} load={(revision) => documentCache.load(revision)} onClose={referencePreview.close} onOpen={openReferenceLocation} onCheck={inspectReference} />
@@ -4181,7 +4356,7 @@ export default function Workspace({
             switchKnowledge("chat");
             if (detached.open) detached.controller.open();
           }}
-          onSettings={() => navigate({ view: "ai" })}
+          onSettings={openAssistantSettings}
           onIndex={() => navigate({ view: "ai" })}
           onCitation={openDoc}
           onUpdated={async (operations) => {
@@ -4337,8 +4512,7 @@ export default function Workspace({
                 <div className="assistant-option-tools">
                   <button
                     onClick={() => {
-                      navigate({ view: "ai" });
-                      collapseAssistant();
+                      openAssistantSettings();
                     }}
                   >
                     <Settings2 size={16} />
@@ -4451,7 +4625,7 @@ export default function Workspace({
                           });
                           openDoc(reference);
                         }}
-                        onSettings={() => navigate({ view: "ai" })}
+                        onSettings={openAssistantSettings}
                       />
                     )}
                   <div
@@ -4480,43 +4654,21 @@ export default function Workspace({
                           : "AI 正在生成讲解，可先切换查看相关文档…"}
                       </div>
                     )}
-                    {!editing && assistantError && (
-                      <div
-                        className={
-                          related?.sections.length
-                            ? "assistant-error assistant-note"
-                            : "assistant-error"
-                        }
-                        role="alert"
-                      >
-                        <b>
-                          {lastAssist.current?.mode === "explain"
-                            ? "暂未完成讲解"
-                            : "暂未完成关联"}
-                        </b>
-                        <p>{assistantError}</p>
-                        <button
-                          disabled={!!associationBlocked}
-                          onClick={() => {
+                    {!editing && assistantError && !assisting &&
+                      lastAssist.current?.mode === assistantMode && (
+                        <AssistantFailure
+                          problem={assistantError}
+                          title={assistantMode === "explain" ? "暂未完成讲解" : "暂未完成关联"}
+                          hasSources={!!related?.sections.length}
+                          retryLabel="重试"
+                          onRetry={() => {
                             const previous = lastAssist.current;
-                            if (previous)
-                              void assist(
-                                previous.control,
-                                previous.mode,
-                                true,
-                                true,
-                              );
-                            else if (control.current)
-                              void assist(control.current, "explain", true);
+                            if (previous && !associationBlocked)
+                              void assist(previous.control, previous.mode, true, true);
                           }}
-                        >
-                          重试
-                        </button>
-                        <button onClick={() => navigate({ view: "ai" })}>
-                          AI 设置
-                        </button>
-                      </div>
-                    )}
+                          onSettings={openAssistantSettings}
+                        />
+                      )}
                     {!editing &&
                       related &&
                       (assistantMode === "documents" || !assistant) && (

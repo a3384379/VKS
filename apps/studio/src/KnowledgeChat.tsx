@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { api, apiResponse, mutation } from "../../web/src/api";
 import { conversationAnswer } from "./chatStream";
+import { AssistantFailure, assistantProblem, type AssistantProblem } from "./AssistantFailure";
 import { useChatGPTPlan } from "./ChatGPTPlanSettings";
 import { TaskTiming, type Timing } from "./TaskTiming";
 import {
@@ -145,8 +146,8 @@ export function useKnowledgeChat(
     draft: string;
     pending: string;
     preview: string;
-    error: string;
-  }>({ key, ...saved, pending: "", preview: "", error: "" });
+    error: AssistantProblem | null;
+  }>({ key, ...saved, pending: "", preview: "", error: null });
   const current =
     state.key === key
       ? state
@@ -159,7 +160,7 @@ export function useKnowledgeChat(
             preview: "",
             draft: "",
           }
-        : { key, ...saved, pending: "", preview: "", error: "" };
+        : { key, ...saved, pending: "", preview: "", error: null };
   const retry = useRef<{ key: string; question: string; id: string } | null>(
     null,
   );
@@ -182,7 +183,7 @@ export function useKnowledgeChat(
       draft: acceptsTransition ? "" : saved.draft,
       pending: "",
       preview: "",
-      error: "",
+      error: null,
     }));
     ownedTransition.current = null;
     return () => {
@@ -239,7 +240,7 @@ export function useKnowledgeChat(
     controller.current = abort;
     inFlight.current = { key, sequence };
     livePreview.current = "";
-    update({ pending: question, preview: "", draft: "", error: "" });
+    update({ pending: question, preview: "", draft: "", error: null });
     const history = current.turns
       .filter((turn) => !turn.incomplete && !turn.answer.operations?.length)
       .slice(-3)
@@ -305,6 +306,7 @@ export function useKnowledgeChat(
           pending: "",
           preview: "",
           draft: "",
+          error: null,
         });
         retry.current = null;
         if (answer.operations?.length && onUpdated) {
@@ -314,7 +316,7 @@ export function useKnowledgeChat(
             if (activeKey.current === key)
               setState((previous) => ({
                 ...previous,
-                error: `操作已完成，工作区刷新失败：${error instanceof Error ? error.message : String(error)}`,
+                error: { message: `操作已完成，工作区刷新失败：${assistantProblem(error).message}` },
               }));
           }
         }
@@ -328,7 +330,7 @@ export function useKnowledgeChat(
           pending: "",
           preview: "",
           draft: question,
-          error: error instanceof Error ? error.message : String(error),
+          error: assistantProblem(error),
         });
     } finally {
       clearTimeout(paint);
@@ -363,7 +365,7 @@ export function useKnowledgeChat(
     clear: () => {
       stop();
       livePreview.current = "";
-      update({ turns: [], pending: "", preview: "", draft: "", error: "" });
+      update({ turns: [], pending: "", preview: "", draft: "", error: null });
     },
   };
 }
@@ -624,7 +626,7 @@ export function KnowledgeChat({
   chat: ReturnType<typeof useKnowledgeChat>;
   label: string;
   onCitation: (reference: MarkdownReference) => void;
-  onSettings: () => void;
+  onSettings: (setup?: AssistantProblem["setup"]) => void;
 }) {
   const end = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -712,11 +714,13 @@ export function KnowledgeChat({
           </>
         )}
         {chat.error && (
-          <div className="assistant-error" role="alert">
-            <p>{chat.error}</p>
-            <button onClick={() => void chat.send()}>重试提问</button>
-            <button onClick={onSettings}>AI 设置</button>
-          </div>
+          <AssistantFailure
+            problem={chat.error}
+            title="暂未完成回答"
+            retryLabel="重试提问"
+            onRetry={() => void chat.send()}
+            onSettings={onSettings}
+          />
         )}
         <div ref={end} />
       </div>

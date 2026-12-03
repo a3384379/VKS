@@ -35,6 +35,25 @@ IMAGE = "read_vks_library_image"
 CONFIGURE = "configure_vks_library_embedding"
 PLAN = "vks_library_chatgpt_plan"
 ANALYZE = "analyze_vks_library"
+SCHEMA = "get_vks_library_schema"
+VIEWS = "list_vks_library_views"
+EMBEDS = "read_vks_library_embeds"
+EVIDENCE = "collect_vks_library_evidence"
+WORKBENCH_TOOLS = {SCHEMA, VIEWS, EMBEDS, EVIDENCE}
+VIEW_FIELDS = {"view_id": ID_PROPERTY, "view_row_version": {"type": "integer", "minimum": 1}}
+DEPENDENCY_FIELD = {"enum": ["within_release", "within_view"], "default": "within_release"}
+DEPTH_FIELD = {"type": "integer", "minimum": 0, "maximum": 3}
+PROPERTY_FILTER_FIELD = {"type": "object", "maxProperties": 3}
+EVIDENCE_FIELDS = {
+    **VIEW_FIELDS,
+    "operation": {"enum": ["collect", "read"]},
+    "pack_id": ID_PROPERTY,
+    "cursor": {"type": "string", "maxLength": 120},
+    "question": {"type": "string", "minLength": 1, "maxLength": 1000},
+    "reference_depth": DEPTH_FIELD,
+    "dependency_scope": DEPENDENCY_FIELD,
+    "property_filter": PROPERTY_FILTER_FIELD,
+}
 
 MAC_PICKER = 'POSIX path of (choose file with prompt "选择 VKS 只读成品库 HTML" of type {"public.html"})'
 WINDOWS_PICKER = """
@@ -146,8 +165,20 @@ def library_output_schema(name):
             },
             "if": {"properties": {"match": {"const": "reference"}}},
             "then": {
-                "required": ["target_kind", "document_revision_id", "reference_path"],
-                "properties": {"document_revision_id": ID_PROPERTY, "reference_path": {"type": "object"}},
+                "required": ["target_kind", "document_revision_id"],
+                "properties": {
+                    "document_revision_id": ID_PROPERTY,
+                    "reference_path": {"type": "object"},
+                    "traversal": {
+                        "type": "object", "required": ["root_section_revision_id", "depth", "steps"],
+                        "properties": {
+                            "root_section_revision_id": ID_PROPERTY,
+                            "depth": {"type": "integer", "minimum": 1, "maximum": 3},
+                            "steps": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "object"}},
+                        },
+                    },
+                },
+                "anyOf": [{"required": ["reference_path"]}, {"required": ["traversal"]}],
                 "oneOf": [
                     {"properties": {"target_kind": {"const": "document"}, "section_id": {"type": "null"}}},
                     {"properties": {"target_kind": {"const": "section"}, "section_id": ID_PROPERTY}},
@@ -195,10 +226,21 @@ def library_tools():
                 "retrieval_mode": {"enum": ["auto", "keyword", "hybrid"], "default": "auto"},
                 "include_references": {"type": "boolean", "default": False},
                 "max_related": {"type": "integer", "minimum": 0, "maximum": 6, "default": 6},
+                "reference_depth": DEPTH_FIELD,
+                "dependency_scope": DEPENDENCY_FIELD,
+                "property_filter": PROPERTY_FILTER_FIELD,
+                **VIEW_FIELDS,
             },
             ["library_ref", "query"],
             True,
         ),
+        (SCHEMA, "读取当前成品库冻结的属性定义。", frozen, ["library_ref"], True),
+        (VIEWS, "分页读取当前成品库冻结的视图。", {**frozen, "offset": offset}, ["library_ref"], True),
+        (EMBEDS, "读取准确文档或章节位置的冻结嵌入。", {
+            **section, "document_revision_id": ID_PROPERTY, "offset": offset,
+        }, ["library_ref", "document_revision_id"], True),
+        (EVIDENCE, "在当前文件内确定性收集证据或续读已收集证据。",
+         {**frozen, **EVIDENCE_FIELDS}, ["library_ref", "operation"], True),
         (
             SECTION,
             "分页读取固定成品库中的指定原文章节。",
@@ -328,7 +370,7 @@ def create_library_server(store, version, embedding=None, plan=None):
                     return ok({"cancelled": True})
                 library = await anyio.to_thread.run_sync(store.select, path)
                 return ok(library.context())
-            if name not in {CONTEXT, SEARCH, SECTION, BINDINGS, REFERENCES, CHECK_REFERENCES, OPEN, IMAGE, CONFIGURE, PLAN, ANALYZE}:
+            if name not in {CONTEXT, SEARCH, SECTION, BINDINGS, REFERENCES, CHECK_REFERENCES, OPEN, IMAGE, CONFIGURE, PLAN, ANALYZE, *WORKBENCH_TOOLS}:
                 raise LibraryError("该工具不在成品库的只读范围。", "VKS_READONLY_PROFILE")
             library = await anyio.to_thread.run_sync(store.current, arguments.get("library_ref"))
             if name == CONTEXT:
@@ -337,6 +379,25 @@ def create_library_server(store, version, embedding=None, plan=None):
                 query = library.references.read if name == REFERENCES else library.references.check
                 options = {key: value for key, value in arguments.items() if key != "library_ref"}
                 result = await anyio.to_thread.run_sync(lambda: query(**options))
+                await anyio.to_thread.run_sync(store.current, library.ref)
+                return ok(result)
+            if name in WORKBENCH_TOOLS:
+                from .library_workbench import unavailable
+
+                options = {key: value for key, value in arguments.items() if key != "library_ref"}
+
+                def workbench():
+                    if name == SCHEMA:
+                        if library.workbench.schema is None:
+                            raise unavailable("属性定义")
+                        return library.workbench.schema
+                    if name == VIEWS:
+                        return library.workbench.view_list(**options)
+                    if name == EMBEDS:
+                        return library.workbench.read_embeds(**options)
+                    return library.workbench.evidence(**options, checkpoint=anyio.from_thread.check_cancelled)
+
+                result = await anyio.to_thread.run_sync(workbench)
                 await anyio.to_thread.run_sync(store.current, library.ref)
                 return ok(result)
             if name == PLAN:
@@ -407,16 +468,28 @@ def create_library_server(store, version, embedding=None, plan=None):
                 limit = arguments.get("limit", 8)
 
                 def search():
-                    rows = library.search(term, limit, vector, index=index)
-                    if not arguments.get("include_references", False):
+                    depth = arguments.get("reference_depth")
+                    include = arguments.get("include_references", False)
+                    filtered = {key: arguments[key] for key in (*VIEW_FIELDS, "property_filter") if key in arguments}
+                    if depth is not None and "include_references" in arguments and depth != int(include):
+                        raise LibraryError("引用跳数与 include_references 参数不一致。", "VKS_INVALID_INPUT")
+                    docs, sections = library.workbench.selection(**filtered)
+                    rows = library.search(term, limit, vector, index=index, eligible=sections)
+                    if depth is not None or filtered:
+                        return library.workbench.expand(
+                            rows, limit, arguments.get("max_related", 6), depth if depth is not None else int(include),
+                            allowed=(docs | sections) if filtered else None,
+                            within_view=arguments.get("dependency_scope") == "within_view",
+                            checkpoint=anyio.from_thread.check_cancelled,
+                        )
+                    if not include:
                         return rows, {}
                     return library.references.expand_search(
                         rows, limit, arguments.get("max_related", 6), checkpoint=anyio.from_thread.check_cancelled
                     )
 
                 rows, reference_retrieval = await anyio.to_thread.run_sync(search)
-                if arguments.get("include_references"):
-                    await anyio.to_thread.run_sync(store.current, library.ref)
+                await anyio.to_thread.run_sync(store.current, library.ref)
                 return ok(
                     rows,
                     retrieval={

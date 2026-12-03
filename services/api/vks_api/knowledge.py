@@ -216,6 +216,8 @@ def persist_bundle(
     actor=None,
     staged_sources=None,
     reuse_imported_manifest=False,
+    preserve_documents=(),
+    remove_documents=(),
 ):
     from copy import deepcopy
 
@@ -228,6 +230,10 @@ def persist_bundle(
     bundle = deepcopy(bundle)
 
     manifest = bundle.manifest
+    if manifest.get("documentEmbedsManifest"):
+        from .portable_embed_scope import restore_portable_pins
+
+        restore_portable_pins(service, s, pid, owner, bundle, actor)
     studio = bundle.studio_manifest
     fingerprint = sha(canonical(manifest))
     a = (
@@ -284,6 +290,10 @@ def persist_bundle(
         )
         s.add(a)
         s.flush()
+    if bundle.knowledge_property_definitions is not None:
+        from .knowledge_property_bundle import install_portable_properties
+
+        install_portable_properties(service, s, actor, pid, bundle.knowledge_property_definitions, bundle.entities)
     # Internal reindex bundles may predate recorded scope. Preserve that unknown
     # state; only a verified material manifest can establish a new scope.
     incoming_scopes = source_scope([source for source in bundle.sources if source.get("root") is not None])
@@ -333,7 +343,10 @@ def persist_bundle(
         previous = (
             s.get(Revision, choice.entity_revision_id)
             if choice
-            else s.scalar(select(Revision).where(Revision.entity_id == entity.id).limit(1))
+            else s.scalar(select(Revision).where(
+                Revision.entity_id == entity.id,
+                Revision.metadata_json["portable_origin_revision_id"].as_string().is_(None),
+            ).limit(1))
             if entity
             else None
         )
@@ -354,7 +367,10 @@ def persist_bundle(
             if selected
             else s.scalar(
                 select(Revision)
-                .where(Revision.entity_id == document.id)
+                .where(
+                    Revision.entity_id == document.id,
+                    Revision.metadata_json["portable_origin_revision_id"].as_string().is_(None),
+                )
                 .order_by(Revision.created_at.desc(), Revision.id.desc())
                 .limit(1)
             )
@@ -389,7 +405,8 @@ def persist_bundle(
             if selected and handbook_refresh
             else None
         )
-        if original:
+        if original or (selected and document.id in preserve_documents):
+            original = original or s.get(Artifact, old.artifact_id)
             original_policy = artifact_policy(s, original)
             if permissions is not None and not ReadingService.policy_visible(
                 original.kind, original.sensitivity, original_policy, *permissions
@@ -471,6 +488,8 @@ def persist_bundle(
         )
         metadata.pop("governed", None)
         metadata.pop("workflow_state", None)
+        if complete_sources and metadata.get("source_kind") == "platform_draft":
+            metadata["source_kind"] = "collected_directory"
         item["metadata"] = metadata
         original_artifact = s.get(Artifact, old.artifact_id)
         if original_artifact:
@@ -485,6 +504,21 @@ def persist_bundle(
         loc = evidence.get("locator", {})
         if loc.get("sectionKey") in aliases:
             loc["sectionKey"] = aliases[loc["sectionKey"]]
+    for eid in remove_documents:
+        choice = s.get(Selection, (a.id, eid))
+        document = s.get(Entity, eid)
+        if not choice or not document:
+            continue
+        revision = s.get(Revision, choice.entity_revision_id)
+        _require_import_revision(service, s, actor, pid, revision)
+        removed_revisions.add(revision.id)
+        for chapter in DocumentService._sections(s, document, revision, a.id):
+            chapter_choice = s.get(Selection, (a.id, chapter.entity_id))
+            if chapter_choice and chapter_choice.entity_revision_id == chapter.id:
+                _require_import_revision(service, s, actor, pid, chapter)
+                removed_revisions.add(chapter.id)
+                s.delete(chapter_choice)
+        s.delete(choice)
     if complete_sources:
         # Only the source-sync service can authorize absence as deletion. Ordinary
         # uploads remain incremental. Ownership comes from the selected revision's
@@ -974,6 +1008,12 @@ def persist_bundle(
     else:
         staged_sources[:] = sources
     refresh_index(service, s, a)
+    if actor is not None and staged_sources is None and not complete_sources and (operations["added"] or operations["updated"]):
+        from .knowledge_maintenance_events import record_document_change
+
+        changed_documents = [row.id for row in entity_map.values()
+                             if (entity := s.get(Entity, row.entity_id)) is not None and entity.type == "document"]
+        record_document_change(service, s, actor, a, revision_ids=changed_documents, kind="source_imported")
     service.audit(
         s, owner, pid, "import.commit", a.id, metadata={"entities": len(entity_map), "relations": len(bundle.relations)}
     )
@@ -1205,8 +1245,10 @@ class KnowledgeService:
             preconditions["expected_documents"] = expected_documents
         with nullcontext(session) if session is not None else service.db() as s:
             service.require(s, actor, pid, "knowledge:edit")
+            from .portable_embed_scope import ANALYSIS_PREFIX
+
             old = s.get(Analysis, aid)
-            if not old or old.project_id != pid:
+            if not old or old.project_id != pid or old.key.startswith(ANALYSIS_PREFIX):
                 error("VKS_NOT_FOUND", "未找到基线", 404)
             if preconditions:
                 s.refresh(old, with_for_update=True)

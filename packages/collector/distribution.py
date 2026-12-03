@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import zipfile
 
+from . import COLLECTOR_VERSION
+
 LAUNCHER = """@echo off
 setlocal
 set PYTHONUTF8=1
@@ -26,7 +28,7 @@ if errorlevel 1 (
 )
 .venv\\Scripts\\pythonw.exe -m packages.collector.agent_gui
 """
-README = """# VKS 2.0 本机只读采集 Agent
+README = f"""# VKS {COLLECTOR_VERSION} 本机只读采集 Agent
 
 1. 在个人安装目录解压，不要覆盖业务仓库。安装官方 Python 3.12（包含 Tcl/Tk 与 py 启动器）。
 2. 双击 start-windows.cmd；首次按带哈希的锁文件安装依赖。支持目录、本机 Git ref、SVN 固定数字 revision；Git/SVN 客户端由用户预先安装。
@@ -58,7 +60,7 @@ def distribution(root=None):
         name = "requirements.lock.txt" if path.name == "requirements.lock.txt" else relative.as_posix()
         files[name] = path.read_bytes()
     manifest = dict(
-        version="2.0-development",
+        version=COLLECTOR_VERSION,
         files=[
             dict(path=name, size_bytes=len(raw), sha256=sha256(raw).hexdigest()) for name, raw in sorted(files.items())
         ],

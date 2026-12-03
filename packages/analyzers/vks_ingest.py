@@ -55,6 +55,7 @@ class ParsedBundle:
     analysis_metrics: dict = field(default_factory=dict)
     studio_manifest: dict | None = None
     studio_descriptors: dict = field(default_factory=dict)
+    knowledge_property_definitions: list[dict] | None = None
 
 
 def _fail(code: str, message: str, **details: Any) -> None:
@@ -282,11 +283,13 @@ class _DOM(HTMLParser):
                 break
 
 
-def _headings(text: str) -> list[dict]:
+def _headings(text: str, *, legacy=False) -> list[dict]:
     from markdown_it import MarkdownIt
 
+    from .markdown_frontmatter import without_frontmatter
+
     out, parents = [], []
-    tokens = MarkdownIt("commonmark").parse(text)
+    tokens = MarkdownIt("commonmark").parse(text if legacy else without_frontmatter(text))
     for index, token in enumerate(tokens):
         if token.type != "heading_open" or token.map is None:
             continue
@@ -319,6 +322,14 @@ def _document_key(path: str) -> str:
 def _parse_markdown(path: str, text: str, explicit: list[dict], document: dict | None = None) -> list[dict]:
     key = document["logicalKey"] if document else _document_key(path)
     headings = _headings(text)
+    if explicit:
+        actual = {(heading["line"], tuple(heading["path"])) for heading in headings}
+        unknown = {(row["startLine"], tuple(row["headingPath"])) for row in explicit} - actual
+        if unknown:
+            # Portable declarations created before frontmatter could include its Setext title.
+            legacy = _headings(text, legacy=True)
+            if unknown <= {(heading["line"], tuple(heading["path"])) for heading in legacy}:
+                headings = legacy
     title = document["name"] if document else headings[0]["title"] if headings else PurePosixPath(path).stem
     if document and explicit and (not headings or headings[0]["line"] > 1):
         preamble = next((row for row in explicit if row["startLine"] == 1), None)
@@ -509,6 +520,7 @@ def parse_bundle(data: bytes, expected_project_key: str) -> ParsedBundle:
                 "businessPointsManifest",
                 "bindings",
                 "selectionManifest",
+                "knowledgePropertiesManifest",
             )
         )
         and len(manifest["artifacts"]) > 1
@@ -627,6 +639,8 @@ def parse_bundle(data: bytes, expected_project_key: str) -> ParsedBundle:
         ("studioManifest", "studio_manifest.schema.json", "fixture"),
         ("selectionManifest", "import_manifest.schema.json", "fixture"),
         ("documentReferencesManifest", "document_reference_manifest.schema.json", "fixture"),
+        ("documentEmbedsManifest", "document_embed_manifest.schema.json", "fixture"),
+        ("knowledgePropertiesManifest", "knowledge_properties_manifest.schema.json", "fixture"),
     ]:
         reference = manifest.get(field)
         if reference is None:
@@ -1113,4 +1127,21 @@ def parse_bundle(data: bytes, expected_project_key: str) -> ParsedBundle:
         from .reference_bundle import attach_reference_manifest
 
         attach_reference_manifest(sidecars["documentReferencesManifest"], artifacts, result.entities)
+    if "documentEmbedsManifest" in sidecars:
+        from .embed_bundle import attach_embed_manifest
+
+        embeds = sidecars["documentEmbedsManifest"]
+        attach_embed_manifest(embeds, artifacts, result.entities)
+        if any(
+            member["requires_source_read"]
+            for origin in embeds.get("origins", []) for doc in origin["documents"]
+            for member in [doc["artifact"], *doc.get("assets", [])]
+        ):
+            artifacts[manifest["documentEmbedsManifest"]["path"]]["sensitivity"] = "confidential"
+    if "knowledgePropertiesManifest" in sidecars:
+        from .property_bundle import attach_property_manifest
+
+        property_manifest = sidecars["knowledgePropertiesManifest"]
+        attach_property_manifest(property_manifest, result.entities, artifacts)
+        result.knowledge_property_definitions = property_manifest["definitions"]
     return result

@@ -1,0 +1,196 @@
+.studio-embed {
+  margin-block: 1rem;
+  border: 1px solid var(--line, #dce6e1);
+  border-inline-start: 3px solid var(--accent, #297265);
+  border-radius: .65rem;
+  min-width: 0;
+}
+
+.studio-embed > header,
+.studio-embed > footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .45rem .8rem;
+  padding: .65rem .85rem;
+}
+
+.studio-embed > header {
+  background: var(--surface-subtle, #f1f7f4);
+}
+
+.studio-embed > header > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .25rem .6rem;
+  min-width: 0;
+}
+
+.studio-embed > header span,
+.studio-embed small {
+  font-size: .76rem;
+}
+
+.studio-embed strong,
+.studio-local-references strong {
+  overflow-wrap: anywhere;
+}
+
+.studio-embed > p,
+.studio-embed > .markdown {
+  margin: .65rem .85rem;
+}
+
+.studio-embed > footer {
+  justify-content: flex-end;
+  border-top: 1px solid var(--line, #dce6e1);
+}
+
+.studio-embed button,
+.studio-embed-source button,
+.studio-local-references button {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+}
+
+.studio-embed-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .75fr);
+  gap: .8rem;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.studio-embed-host {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
+}
+
+.studio-embed-source {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: .9rem;
+  border: 1px solid var(--line, #dce6e1);
+  border-radius: .65rem;
+}
+
+.studio-embed-source > h2 {
+  margin: .7rem 0 .35rem;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.studio-local-references {
+  margin-block: .65rem;
+}
+
+.studio-local-reference-columns {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .65rem;
+  padding-block: .6rem;
+  align-items: start;
+}
+.studio-local-reference-columns > div {
+  min-width: 0;
+}
+.studio-local-reference-columns h3 {
+  font-size: .8rem;
+  margin: 0 0 .45rem;
+}
+.studio-local-reference-columns ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.studio-local-reference-columns li + li {
+  margin-top: .35rem;
+}
+.studio-local-reference-columns li button,
+.studio-local-reference-current {
+  display: grid;
+  gap: .15rem;
+  text-align: left;
+  width: 100%;
+  border: 1px solid var(--line, #dce6e1);
+  border-radius: .55rem;
+  padding: .45rem .55rem;
+}
+.studio-local-reference-current {
+  background: var(--surface-subtle, #f1f7f4);
+}
+@media (max-width: 760px) {
+  .studio-embed-split,
+  .studio-local-reference-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .studio-embed-split {
+    grid-template-rows: minmax(14rem, 1fr) minmax(12rem, .7fr);
+    overflow: auto;
+  }
+}
+
+.studio-embed-gutter,
+.studio-embed-host {
+  display: contents;
+}
+.studio-embed-split > .studio-embed-host {
+  display: grid;
+}
+.studio-local-reference-current {
+  position: relative;
+}
+.studio-local-reference-current::before,
+.studio-local-reference-current::after {
+  position: absolute;
+  top: 50%;
+  width: .65rem;
+  content: "";
+  border-top: 1px solid var(--accent, #297265);
+}
+.studio-local-reference-current::before { inset-inline-end: 100%; }
+.studio-local-reference-current::after { inset-inline-start: 100%; }
+
+@media (max-width: 760px) {
+  .studio-local-reference-current::before,
+  .studio-local-reference-current::after { display: none; }
+}
+
+@media (max-width: 760px) {
+  .documents-space[data-mobile-directory-open] > .studio-embed-gutter .document-reader,
+  .documents-space[data-mobile-directory-open] > .studio-embed-split {
+    visibility: hidden;
+  }
+}
+
+.studio-local-reference-columns details {
+  margin-block: .25rem;
+  font-size: .76rem;
+  overflow-wrap: anywhere;
+}
+.studio-local-reference-columns details p { margin: .25rem 0; }
+.studio-local-reference-columns li .studio-reference-expand {
+  display: inline-flex;
+  width: auto;
+  font-size: .75rem;
+}
+.studio-local-reference-branch {
+  margin-top: .6rem;
+  padding: .55rem .65rem;
+  border: 1px solid var(--line, #dce6e1);
+  border-radius: .45rem;
+}
+.studio-local-reference-branch header {
+  display: flex;
+  justify-content: space-between;
+  gap: .5rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.studio-local-reference-branch h3 { margin: 0; font-size: .85rem; }

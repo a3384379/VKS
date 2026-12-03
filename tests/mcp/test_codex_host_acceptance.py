@@ -168,7 +168,7 @@ def test_ephemeral_native_codex_receives_version_and_registered_image(tmp_path):
             assert {
                 "get_prototype_preview", "get_document_references", "check_document_references",
             } <= set(tools)
-            assert "save_workspace_document" not in tools and len(tools) == 10
+            assert "save_workspace_document" not in tools and len(tools) == 13
             session = host.rpc(
                 "thread/start",
                 {

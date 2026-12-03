@@ -318,3 +318,58 @@ def test_postgres_readonly_graph_search_snapshot_and_current_permissions(postgre
     service.revoke_token(owner, project["id"], token["id"])
     with pytest.raises(DomainError):
         second.graph(actor, project["id"], action, release_id=rid)
+
+
+def test_postgres_workbench_concurrent_schema_cas_and_change_set_replay(postgres):
+    from vks_api.document_change_sets import ChangeSetService
+    from vks_api.knowledge_properties import PropertySchemaWrite, freeze_property_schema, save_property_schema
+    from vks_api.materials import MaterialService
+
+    from tests.documents.test_change_sets import _apply, _scope, _write
+    from tests.documents.test_reference_core import documents, install
+
+    service, second, actor, project = postgres
+    pid = project["id"]
+    manager = MaterialService(service)
+    aid = manager.open(actor, pid)["analysis_set_id"]
+    work = service, actor, pid, aid, manager
+    install(work, {"a.md": "# Alpha\n\nOld. [Next](b.md#Beta)\n", "b.md": "# Beta\n\nOld.\n"})
+    with service.Session() as s:
+        initial = freeze_property_schema(s, pid)
+    gate = Barrier(2)
+
+    def write_schema(instance, index):
+        form = PropertySchemaWrite.model_validate({
+            "expected_schema_version": initial["schema_version"],
+            "properties": initial["properties"] + [{
+                "property_id": f"pg_{index}", "key": f"pg_{index}", "label": f"测试字段 {index}", "type": "text",
+            }],
+        })
+        gate.wait()
+        try:
+            return save_property_schema(instance, actor, pid, form, f"schema-{index}")["schema_version"]
+        except DomainError as error:
+            return error.code
+
+    with ThreadPoolExecutor(2) as pool:
+        pending = [pool.submit(write_schema, instance, index) for index, instance in enumerate((service, second))]
+        assert set(job.result() for job in pending) == {2, "VKS_VERSION_CONFLICT"}
+
+    old = documents(work)
+    request = _scope(work, [
+        _write(work, old["Alpha"], "# Alpha\n\nNew [Next](b.md#Beta).\n"),
+        _write(work, old["Beta"], "# Beta\n\nNew.\n"),
+    ])
+    plan = ChangeSetService(service).prepare(actor, pid, request, "pg-prepare")
+    key = "same-apply"
+    gate = Barrier(2)
+
+    def commit(instance):
+        gate.wait()
+        return ChangeSetService(instance).apply(actor, pid, plan["change_set_id"], _apply(plan), key)
+
+    with ThreadPoolExecutor(2) as pool:
+        results = [pool.submit(commit, instance) for instance in (service, second)]
+        first, replay = [job.result() for job in results]
+    assert first == replay
+    assert first["state"] == "applied" and len(first["receipts"][0]["new_revision_ids"]) == 2

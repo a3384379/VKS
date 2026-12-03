@@ -1536,6 +1536,55 @@
         }
       }
     },
+    "/api/v3/projects/{pid}/interactive/tools/documents/query": {
+      "post": {
+        "summary": "Filtered Documents",
+        "operationId": "filtered_documents_api_v3_projects__pid__interactive_tools_documents_query_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FilteredWorkspaceDocuments"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_QueryPage_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v3/projects/{pid}/interactive/tools/document/save": {
       "post": {
         "summary": "Save Document",
@@ -2709,6 +2758,55 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PrototypeEnvelope_InteractiveSelection_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/projects/{pid}/interactive/embeds/resolve": {
+      "post": {
+        "summary": "Resolve",
+        "operationId": "resolve_api_v3_projects__pid__interactive_embeds_resolve_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmbedRead"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_EmbedProjection_"
                 }
               }
             }
@@ -6333,6 +6431,53 @@
         ],
         "title": "ActivateMaterials"
       },
+      "AllConditions": {
+        "properties": {
+          "and": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/FilterPredicate"
+                },
+                {
+                  "$ref": "#/components/schemas/AllLeafConditions"
+                },
+                {
+                  "$ref": "#/components/schemas/AnyLeafConditions"
+                }
+              ]
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "And"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "and"
+        ],
+        "title": "AllConditions"
+      },
+      "AllLeafConditions": {
+        "properties": {
+          "and": {
+            "items": {
+              "$ref": "#/components/schemas/FilterPredicate"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "And"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "and"
+        ],
+        "title": "AllLeafConditions"
+      },
       "Anchor": {
         "properties": {
           "anchorKey": {
@@ -6476,6 +6621,54 @@
           "anchors"
         ],
         "title": "AnchorEdit"
+      },
+      "AnyConditions": {
+        "properties": {
+          "or": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/FilterPredicate"
+                },
+                {
+                  "$ref": "#/components/schemas/AllLeafConditions"
+                },
+                {
+                  "$ref": "#/components/schemas/AnyLeafConditions"
+                }
+              ]
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Or"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "or"
+        ],
+        "title": "AnyConditions"
+      },
+      "AnyLeafConditions": {
+        "properties": {
+          "or": {
+            "items": {
+              "$ref": "#/components/schemas/FilterPredicate"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Or"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "or"
+        ],
+        "title": "AnyLeafConditions"
       },
       "AssistanceInput": {
         "properties": {
@@ -7559,6 +7752,28 @@
       },
       "DocumentPage": {
         "properties": {
+          "properties": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PropertyProjection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "embeds": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embeds"
+          },
           "document_id": {
             "type": "string",
             "title": "Document Id"
@@ -7686,6 +7901,21 @@
             "minimum": 0.0,
             "title": "Offset",
             "default": 0
+          },
+          "include_properties": {
+            "type": "boolean",
+            "title": "Include Properties",
+            "default": false
+          },
+          "include_embeds": {
+            "type": "boolean",
+            "title": "Include Embeds",
+            "default": false
+          },
+          "include_resolved_content": {
+            "type": "boolean",
+            "title": "Include Resolved Content",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -7860,9 +8090,44 @@
             "title": "Row Version"
           },
           "markdown": {
-            "type": "string",
-            "maxLength": 1000000,
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000000
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Markdown"
+          },
+          "property_patches": {
+            "items": {
+              "$ref": "#/components/schemas/PropertyPatch"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Property Patches"
+          },
+          "expected_property_schema_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Property Schema Version"
+          },
+          "embed_patches": {
+            "items": {
+              "$ref": "#/components/schemas/EmbedPatch"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Embed Patches"
           }
         },
         "additionalProperties": false,
@@ -7871,8 +8136,7 @@
           "analysis_set_id",
           "document_id",
           "base_revision_id",
-          "row_version",
-          "markdown"
+          "row_version"
         ],
         "dependentRequired": {
           "reference_patches": [
@@ -7914,6 +8178,558 @@
           "section_missing"
         ],
         "title": "DraftDocumentLocation"
+      },
+      "DynamicScope": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "dynamic",
+            "title": "Mode"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode"
+        ],
+        "title": "DynamicScope"
+      },
+      "EffectiveProperty": {
+        "properties": {
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "source",
+              "document",
+              "section",
+              "blocked"
+            ],
+            "title": "Origin"
+          },
+          "inherited": {
+            "type": "boolean",
+            "title": "Inherited",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "origin"
+        ],
+        "title": "EffectiveProperty"
+      },
+      "EmbedDeclaration": {
+        "properties": {
+          "embed_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+            "title": "Embed Id"
+          },
+          "reference_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+            "title": "Reference Id"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "follow_scope",
+              "pinned"
+            ],
+            "title": "Mode"
+          },
+          "target": {
+            "$ref": "#/components/schemas/EmbedTarget"
+          },
+          "render": {
+            "$ref": "#/components/schemas/EmbedRender"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "embed_id",
+          "reference_id",
+          "mode",
+          "target"
+        ],
+        "title": "EmbedDeclaration"
+      },
+      "EmbedPatch": {
+        "properties": {
+          "op": {
+            "type": "string",
+            "enum": [
+              "set",
+              "remove"
+            ],
+            "title": "Op"
+          },
+          "embed_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+            "title": "Embed Id"
+          },
+          "reference_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.:-]{1,96}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Id"
+          },
+          "source_range": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EmbedRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "follow_scope",
+                  "pinned"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EmbedTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "render": {
+            "$ref": "#/components/schemas/EmbedRender"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "op",
+          "embed_id"
+        ],
+        "title": "EmbedPatch"
+      },
+      "EmbedProjection": {
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "not_available"
+            ],
+            "title": "State"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ResolvedEmbed"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "composite_content_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Composite Content Fingerprint"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "scope",
+          "state",
+          "items"
+        ],
+        "title": "EmbedProjection"
+      },
+      "EmbedRange": {
+        "properties": {
+          "basis": {
+            "type": "string",
+            "const": "document_markdown_unicode_codepoints",
+            "title": "Basis",
+            "default": "document_markdown_unicode_codepoints"
+          },
+          "start_offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Start Offset"
+          },
+          "end_offset": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "End Offset"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "start_offset",
+          "end_offset"
+        ],
+        "title": "EmbedRange"
+      },
+      "EmbedRead": {
+        "oneOf": [
+          {
+            "required": [
+              "release_id"
+            ]
+          },
+          {
+            "required": [
+              "analysis_set_id"
+            ]
+          }
+        ],
+        "properties": {
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "analysis_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Set Id"
+          },
+          "document_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          },
+          "expected_selection_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Selection Version"
+          },
+          "declarations": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/EmbedDeclaration"
+                },
+                "type": "array",
+                "maxItems": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Declarations"
+          },
+          "include_content": {
+            "type": "boolean",
+            "title": "Include Content",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_revision_id"
+        ],
+        "title": "EmbedRead"
+      },
+      "EmbedRender": {
+        "properties": {
+          "collapsed": {
+            "type": "boolean",
+            "title": "Collapsed",
+            "default": false
+          },
+          "show_source": {
+            "type": "boolean",
+            "title": "Show Source",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "EmbedRender"
+      },
+      "EmbedTarget": {
+        "properties": {
+          "document_key": {
+            "type": "string",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Document Key"
+          },
+          "section_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Key"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "document_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_key"
+        ],
+        "title": "EmbedTarget"
+      },
+      "EvidenceRef": {
+        "properties": {
+          "evidence_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Id"
+          },
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "document_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Revision Id"
+          },
+          "document_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Key"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          },
+          "section_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Key"
+          },
+          "content_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Content Sha256"
+          },
+          "source_span": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SourceSpan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "quote": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 24000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quote"
+          },
+          "composite_content_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Composite Content Fingerprint"
+          },
+          "source_scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "scope_relation": {
+            "type": "string",
+            "enum": [
+              "root",
+              "pinned_dependency"
+            ],
+            "title": "Scope Relation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_id",
+          "document_revision_id",
+          "content_sha256",
+          "source_scope",
+          "scope_relation"
+        ],
+        "title": "EvidenceRef"
       },
       "Exclusion": {
         "properties": {
@@ -8155,6 +8971,246 @@
         "title": "ExplanationInput",
         "description": "Generate a reading explanation without creating or rewriting links."
       },
+      "FacetValue": {
+        "properties": {
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "value",
+          "count"
+        ],
+        "title": "FacetValue"
+      },
+      "FilterPredicate": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "maxLength": 112,
+            "minLength": 1,
+            "title": "Field"
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "eq",
+              "ne",
+              "contains",
+              "contains_any",
+              "contains_all",
+              "range",
+              "exists",
+              "missing"
+            ],
+            "title": "Op"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "field",
+          "op"
+        ],
+        "title": "FilterPredicate"
+      },
+      "FilteredWorkspaceDocuments": {
+        "properties": {
+          "analysis_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 96,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Set Id"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 96,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 160,
+            "title": "Query",
+            "default": ""
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 30
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 96
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
+          "view_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 96,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "View Id"
+          },
+          "view_row_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "View Row Version"
+          },
+          "property_filter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FilterPredicate"
+              },
+              {
+                "$ref": "#/components/schemas/AllConditions"
+              },
+              {
+                "$ref": "#/components/schemas/AnyConditions"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Property Filter"
+          },
+          "offset": {
+            "type": "integer",
+            "maximum": 100000.0,
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "FilteredWorkspaceDocuments"
+      },
+      "FrozenScope": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "const": "frozen",
+            "title": "Mode"
+          },
+          "release_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Release Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "mode",
+          "release_id"
+        ],
+        "title": "FrozenScope"
+      },
       "FunctionTokenUsage": {
         "properties": {
           "input_tokens": {
@@ -8253,6 +9309,60 @@
         "additionalProperties": false,
         "type": "object",
         "title": "GraphAssessmentScope"
+      },
+      "GraphAssessmentState": {
+        "properties": {
+          "assessment_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assessment Id"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "service_model",
+              "external_agent",
+              "manual",
+              "legacy"
+            ],
+            "title": "Origin"
+          },
+          "answerability": {
+            "type": "string",
+            "enum": [
+              "answerable",
+              "insufficient",
+              "conflicting",
+              "unknown"
+            ],
+            "title": "Answerability"
+          },
+          "validity": {
+            "type": "string",
+            "enum": [
+              "current",
+              "stale",
+              "unavailable",
+              "unknown"
+            ],
+            "title": "Validity"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "origin",
+          "answerability",
+          "validity"
+        ],
+        "title": "GraphAssessmentState"
       },
       "GraphAuthoringContext": {
         "properties": {
@@ -8911,6 +10021,16 @@
             },
             "type": "array",
             "title": "Evidence"
+          },
+          "assessment_state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphAssessmentState"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -11557,6 +12677,28 @@
       },
       "LegacyDocument": {
         "properties": {
+          "properties": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PropertyProjection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "embeds": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Embeds"
+          },
           "document_id": {
             "type": "string",
             "title": "Document Id"
@@ -12563,6 +13705,291 @@
         ],
         "title": "ProjectTokenUsage"
       },
+      "PropertyDefinition": {
+        "properties": {
+          "property_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$",
+            "title": "Property Id"
+          },
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,63}$",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "text",
+              "number",
+              "date",
+              "boolean",
+              "select",
+              "multi_select"
+            ],
+            "title": "Type"
+          },
+          "inherit_to_sections": {
+            "type": "boolean",
+            "title": "Inherit To Sections",
+            "default": true
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/PropertyOption"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Options"
+          },
+          "retired": {
+            "type": "boolean",
+            "title": "Retired",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "property_id",
+          "key",
+          "label",
+          "type"
+        ],
+        "title": "PropertyDefinition"
+      },
+      "PropertyOption": {
+        "properties": {
+          "option_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$",
+            "title": "Option Id"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "retired": {
+            "type": "boolean",
+            "title": "Retired",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "option_id",
+          "label"
+        ],
+        "title": "PropertyOption"
+      },
+      "PropertyPatch": {
+        "properties": {
+          "section_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Key"
+          },
+          "property_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$",
+            "title": "Property Id"
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "set",
+              "unset_override",
+              "block_inheritance"
+            ],
+            "title": "Op"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "property_id",
+          "op"
+        ],
+        "title": "PropertyPatch"
+      },
+      "PropertyProjection": {
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "document_id": {
+            "type": "string",
+            "title": "Document Id"
+          },
+          "document_revision_id": {
+            "type": "string",
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          },
+          "section_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Key"
+          },
+          "row_version": {
+            "type": "integer",
+            "title": "Row Version"
+          },
+          "content_sha256": {
+            "type": "string",
+            "title": "Content Sha256"
+          },
+          "schema": {
+            "$ref": "#/components/schemas/PropertySchema"
+          },
+          "values": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/EffectiveProperty"
+            },
+            "type": "object",
+            "title": "Values"
+          },
+          "fallback_values": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Fallback Values"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "scope",
+          "document_id",
+          "document_revision_id",
+          "section_revision_id",
+          "section_key",
+          "row_version",
+          "content_sha256",
+          "schema",
+          "values",
+          "fallback_values"
+        ],
+        "title": "PropertyProjection"
+      },
+      "PropertySchema": {
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "title": "Schema Version"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "properties": {
+            "items": {
+              "$ref": "#/components/schemas/PropertyDefinition"
+            },
+            "type": "array",
+            "title": "Properties"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "schema_version",
+          "sha256",
+          "properties",
+          "available"
+        ],
+        "title": "PropertySchema"
+      },
       "PrototypeAnchor": {
         "properties": {
           "anchorKey": {
@@ -12911,6 +14338,24 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[DraftDocumentLocation]"
+      },
+      "PrototypeEnvelope_EmbedProjection_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/EmbedProjection"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[EmbedProjection]"
       },
       "PrototypeEnvelope_ExplanationBatchState_": {
         "properties": {
@@ -13487,6 +14932,24 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[PrototypeSettingsResult]"
+      },
+      "PrototypeEnvelope_QueryPage_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/QueryPage"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[QueryPage]"
       },
       "PrototypeEnvelope_ReassociationOutput_": {
         "properties": {
@@ -14237,6 +15700,202 @@
         ],
         "title": "PurgeMaterials"
       },
+      "QueryItem": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "title": "Document Id"
+          },
+          "document_revision_id": {
+            "type": "string",
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          },
+          "section_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Key"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "document_title": {
+            "type": "string",
+            "title": "Document Title"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "row_version": {
+            "type": "integer",
+            "title": "Row Version"
+          },
+          "values": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Values"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_id",
+          "document_revision_id",
+          "section_revision_id",
+          "section_key",
+          "title",
+          "document_title",
+          "path",
+          "row_version",
+          "values"
+        ],
+        "title": "QueryItem"
+      },
+      "QueryPage": {
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/QueryItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "query_sha256": {
+            "type": "string",
+            "title": "Query Sha256"
+          },
+          "schema": {
+            "$ref": "#/components/schemas/PropertySchema"
+          },
+          "definition": {
+            "$ref": "#/components/schemas/ViewDefinition"
+          },
+          "facets": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/FacetValue"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Facets"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/FacetValue"
+            },
+            "type": "array",
+            "title": "Groups"
+          },
+          "view_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "View Id"
+          },
+          "view_row_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "View Row Version"
+          },
+          "definition_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Definition Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "scope",
+          "items",
+          "total",
+          "next_cursor",
+          "query_sha256",
+          "schema",
+          "definition",
+          "facets",
+          "groups"
+        ],
+        "title": "QueryPage"
+      },
       "RagSettings": {
         "properties": {
           "enabled": {
@@ -14797,6 +16456,211 @@
         ],
         "title": "RelatedOutput"
       },
+      "ResolvedEmbed": {
+        "properties": {
+          "embed_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+            "title": "Embed Id"
+          },
+          "reference_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,96}$",
+            "title": "Reference Id"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "follow_scope",
+              "pinned"
+            ],
+            "title": "Mode"
+          },
+          "resolution_status": {
+            "type": "string",
+            "enum": [
+              "resolved",
+              "missing_document",
+              "missing_section",
+              "ambiguous",
+              "out_of_scope",
+              "unavailable",
+              "unsupported"
+            ],
+            "title": "Resolution Status"
+          },
+          "source": {
+            "$ref": "#/components/schemas/EvidenceRef"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EvidenceRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "target_document_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Document Title"
+          },
+          "target_section_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Section Title"
+          },
+          "target_release_no": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Release No"
+          },
+          "target_line_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Line Offset"
+          },
+          "target_markdown_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Markdown Offset"
+          },
+          "source_range": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EmbedRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "raw_href": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw Href"
+          },
+          "render": {
+            "$ref": "#/components/schemas/EmbedRender"
+          },
+          "render_state": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "cycle",
+              "depth_limit",
+              "budget_limit"
+            ],
+            "title": "Render State",
+            "default": "ready"
+          },
+          "content_status": {
+            "type": "string",
+            "enum": [
+              "unchanged",
+              "changed",
+              "unknown"
+            ],
+            "title": "Content Status",
+            "default": "unknown"
+          },
+          "markdown": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Markdown"
+          },
+          "dependencies": {
+            "items": {
+              "$ref": "#/components/schemas/ResolvedEmbed"
+            },
+            "type": "array",
+            "title": "Dependencies"
+          },
+          "dependency_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dependency Fingerprint"
+          },
+          "composite_content_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Composite Content Fingerprint"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "embed_id",
+          "reference_id",
+          "mode",
+          "resolution_status",
+          "source",
+          "render"
+        ],
+        "title": "ResolvedEmbed"
+      },
       "RestoreMaterialVersion": {
         "properties": {
           "release_id": {
@@ -14912,6 +16776,21 @@
             "type": "array",
             "maxItems": 100,
             "title": "Expected Documents"
+          },
+          "saved_views": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SavedViewReference"
+                },
+                "type": "array",
+                "maxItems": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved Views"
           }
         },
         "additionalProperties": false,
@@ -14921,6 +16800,28 @@
           "name"
         ],
         "title": "SaveMaterialVersion"
+      },
+      "SavedViewReference": {
+        "properties": {
+          "view_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "View Id"
+          },
+          "row_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Row Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "view_id",
+          "row_version"
+        ],
+        "title": "SavedViewReference"
       },
       "ScanClient": {
         "properties": {
@@ -15123,6 +17024,99 @@
         ],
         "title": "ScanResume"
       },
+      "Scope": {
+        "oneOf": [
+          {
+            "required": [
+              "release_id"
+            ]
+          },
+          {
+            "required": [
+              "analysis_set_id"
+            ]
+          }
+        ],
+        "properties": {
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "analysis_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Set Id"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Project Id"
+          },
+          "selection_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selection Version"
+          },
+          "manifest_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Sha256"
+          },
+          "scope_fingerprint": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Scope Fingerprint"
+          },
+          "generation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "project_id",
+          "scope_fingerprint"
+        ],
+        "title": "Scope"
+      },
       "SectionIdentity": {
         "properties": {
           "new_heading_ordinal": {
@@ -15231,6 +17225,58 @@
         "additionalProperties": false,
         "type": "object",
         "title": "SettingsEdit"
+      },
+      "SortField": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "maxLength": 112,
+            "minLength": 1,
+            "title": "Field"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "title": "Direction",
+            "default": "asc"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "field"
+        ],
+        "title": "SortField"
+      },
+      "SourceSpan": {
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Start"
+          },
+          "end": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "End"
+          },
+          "unit": {
+            "type": "string",
+            "const": "unicode_codepoint",
+            "title": "Unit"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "start",
+          "end",
+          "unit"
+        ],
+        "title": "SourceSpan"
       },
       "StudioPreviewPage": {
         "properties": {
@@ -15499,6 +17545,110 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "ViewDefinition": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "const": 1,
+            "title": "Version",
+            "default": 1
+          },
+          "scope": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DynamicScope"
+              },
+              {
+                "$ref": "#/components/schemas/FrozenScope"
+              }
+            ],
+            "title": "Scope",
+            "default": {
+              "mode": "dynamic"
+            },
+            "discriminator": {
+              "propertyName": "mode",
+              "mapping": {
+                "dynamic": "#/components/schemas/DynamicScope",
+                "frozen": "#/components/schemas/FrozenScope"
+              }
+            }
+          },
+          "object_kind": {
+            "type": "string",
+            "enum": [
+              "document",
+              "section"
+            ],
+            "title": "Object Kind",
+            "default": "document"
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 160,
+            "title": "Query",
+            "default": ""
+          },
+          "filter": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FilterPredicate"
+              },
+              {
+                "$ref": "#/components/schemas/AllConditions"
+              },
+              {
+                "$ref": "#/components/schemas/AnyConditions"
+              }
+            ],
+            "title": "Filter"
+          },
+          "columns": {
+            "items": {
+              "type": "string",
+              "maxLength": 112,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Columns"
+          },
+          "sort": {
+            "items": {
+              "$ref": "#/components/schemas/SortField"
+            },
+            "type": "array",
+            "maxItems": 4,
+            "title": "Sort"
+          },
+          "group_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 112,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Group By"
+          },
+          "layout": {
+            "type": "string",
+            "enum": [
+              "table",
+              "list"
+            ],
+            "title": "Layout",
+            "default": "table"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ViewDefinition"
       },
       "Viewport": {
         "properties": {

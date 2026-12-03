@@ -1,0 +1,472 @@
+"""Maintain built-in knowledge rules, dispatch input events, and project run receipts."""
+
+from __future__ import annotations
+
+from itertools import islice
+from types import SimpleNamespace
+
+from sqlalchemy import select
+
+from .business_graph_overview import gap_overview
+from .business_graphs import BusinessGraphService
+from .inference_pipeline import READ_SESSION
+from .knowledge_assessments import latest_assessments
+from .knowledge_maintenance_contracts import MaintenanceRuleFields
+from .knowledge_maintenance_models import KnowledgeMaintenanceRule, KnowledgeMaintenanceRun
+from .models import Analysis, Job, KnowledgeOriginEvent, Revision, now, uid
+from .reading import ReadingService
+from .service import DomainError, canonical, sha
+
+JOB_KIND = "knowledge_maintenance_run"
+TRIGGER_EVENT = {
+    "referenced_content_changed": {"documents_changed", "source_imported"},
+    "source_imported": {"source_imported"},
+    "assessment_current": {"assessment_current"},
+    "manual": {"manual"},
+}
+
+
+def _missing():
+    return DomainError("VKS_TARGET_UNAVAILABLE", "找不到可访问的维护规则或执行记录", 404)
+
+
+def _rule_row(s, actor, pid, rule_id, *, lock=False):
+    rule = s.get(KnowledgeMaintenanceRule, rule_id, with_for_update=lock)
+    if not rule or rule.project_id != pid or rule.owner_id != actor.id:
+        raise _missing()
+    return rule
+
+
+def _rule_output(rule):
+    return dict(rule.definition_json, rule_id=rule.id, row_version=rule.row_version, updated_at=rule.updated_at)
+
+
+def list_rules(service, actor, pid, *, offset=0, limit=100):
+    with ReadingService(service).db() as s:
+        service.require(s, actor, pid, "knowledge:edit")
+        return [
+            _rule_output(rule)
+            for rule in s.scalars(
+                select(KnowledgeMaintenanceRule)
+                .where(
+                    KnowledgeMaintenanceRule.project_id == pid,
+                    KnowledgeMaintenanceRule.owner_id == actor.id,
+                )
+                .order_by(KnowledgeMaintenanceRule.updated_at.desc(), KnowledgeMaintenanceRule.id)
+                .offset(offset).limit(limit)
+            )
+        ]
+
+
+def save_rule(service, actor, pid, form, key):
+    from .knowledge_views import _view
+
+    values = form.model_dump(mode="json", exclude_none=True)
+    definition = form.model_dump(mode="json", exclude={"rule_id", "row_version"})
+    with service.db() as s:
+        service.require(s, actor, pid, "knowledge:edit")
+
+        def write():
+            if form.scope.view_id:
+                view = _view(s, actor, pid, str(form.scope.view_id))
+                service._version(view.row_version, form.scope.view_row_version)
+                if view.definition_json["scope"]["mode"] != "dynamic":
+                    raise DomainError("VKS_INVALID_INPUT", "维护规则需要跟随工作草稿的视图")
+            if "save_snapshot" in form.actions:
+                service.require(s, actor, pid, "knowledge:edit")
+            ceiling = sorted(scope for scope in actor.scopes if service._can(s, actor, pid, scope))
+            if form.rule_id:
+                rule = _rule_row(s, actor, pid, str(form.rule_id), lock=True)
+                service._version(rule.row_version, form.row_version)
+            else:
+                rule = KnowledgeMaintenanceRule(project_id=pid, owner_id=actor.id)
+                s.add(rule)
+            rule.enabled = form.enabled
+            rule.trigger = form.trigger
+            rule.definition_json = definition
+            rule.scope_ceiling = ceiling
+            rule.updated_at = now()
+            s.flush()
+            service.audit(s, actor, pid, "knowledge.maintenance_rule.save", rule.id)
+            return _rule_output(rule)
+
+        result = service.idem(s, actor, pid, "knowledge.maintenance_rule.save", key, values, write)
+        _rule_row(s, actor, pid, result["rule_id"])
+        return result
+
+
+def disable_rule(service, actor, pid, rule_id, row_version, key):
+    with service.db() as s:
+        service.require(s, actor, pid, "knowledge:edit")
+
+        def write():
+            rule = _rule_row(s, actor, pid, rule_id, lock=True)
+            service._version(rule.row_version, row_version)
+            rule.enabled = False
+            rule.definition_json = dict(rule.definition_json, enabled=False)
+            rule.updated_at = now()
+            s.flush()
+            service.audit(s, actor, pid, "knowledge.maintenance_rule.disable", rule.id)
+            return _rule_output(rule)
+
+        result = service.idem(
+            s,
+            actor,
+            pid,
+            "knowledge.maintenance_rule.disable",
+            key,
+            {"rule_id": rule_id, "row_version": row_version},
+            write,
+        )
+        _rule_row(s, actor, pid, rule_id)
+        return result
+
+
+def run_origin(run):
+    return {
+        "root_event_id": run.root_event_id,
+        "rule_id": run.rule_id,
+        "rule_version": run.rule_version,
+        "input_fingerprint": run.input_sha256,
+        "origin_run_id": run.id,
+        "parent_run_id": run.parent_run_id,
+    }
+
+
+def _run_state(job, checkpoint):
+    if job.state in {"queued", "retry_wait"}:
+        return "queued"
+    if job.state in {"running", "cancelling"}:
+        return "running"
+    if job.state == "cancelled":
+        return "cancelled"
+    if job.state == "failed":
+        if getattr(job, "error_json", None) and job.error_json["code"] in {
+            "VKS_CHANGESET_STALE",
+            "VKS_VERSION_CONFLICT",
+        }:
+            return "conflict"
+        return "failed"
+    return checkpoint.get("state", "completed")
+
+
+def run_projection(service, s, actor, run):
+    job = s.get(Job, run.job_id)
+    event = s.get(KnowledgeOriginEvent, run.event_id)
+    checkpoint = run.checkpoint_json
+    if job is None or event is None or not _event_access(service, s, actor, run.project_id, event):
+        raise _missing()
+    ids = [
+        rid
+        for rid in checkpoint.get("new_revision_ids", [])
+        if service._visible_revision(s, actor, run.project_id, s.get(Revision, rid))
+    ]
+    assessment_ids = []
+    if checkpoint.get("assessment_ids"):
+        from .knowledge_assessments import require_current_assessment
+
+        for aid in checkpoint["assessment_ids"]:
+            try:
+                require_current_assessment(service, s, actor, run.project_id, aid, current=False)
+            except DomainError:
+                continue
+            assessment_ids.append(aid)
+    steps = [
+        dict(step, assessment_id=None, pack_id=None)
+        if step.get("assessment_id") and step["assessment_id"] not in assessment_ids
+        else step
+        for step in checkpoint.get("steps", [])
+    ]
+    return {
+        "run_id": run.id,
+        "job_id": job.id,
+        "rule_id": run.rule_id,
+        "rule_version": run.rule_version,
+        "event_kind": event.kind,
+        "state": _run_state(job, checkpoint),
+        "origin": run_origin(run),
+        "steps": steps,
+        "assessment_ids": assessment_ids,
+        "new_revision_ids": ids,
+        "change_set_id": checkpoint.get("change_set_id"),
+        "release_id": checkpoint.get("release_id"),
+        "created_at": run.created_at,
+    }
+
+
+def _event_access(service, s, actor, pid, event):
+    if event.kind == "assessment_current":
+        from .knowledge_assessments import require_current_assessment
+
+        try:
+            require_current_assessment(service, s, actor, pid, event.inputs_json["assessment_id"], current=False)
+        except DomainError as error:
+            if error.code not in {"VKS_TARGET_UNAVAILABLE", "VKS_NOT_FOUND", "VKS_FORBIDDEN"}:
+                raise
+            return False
+        return True
+    revisions = event.inputs_json.get("revision_ids") or ()
+    return not revisions or any(service._visible_revision(s, actor, pid, s.get(Revision, rid)) for rid in revisions)
+
+
+def event_matches_subject(config, event):
+    if event.kind != "assessment_current":
+        return True
+    subject = config.scope.model_dump(
+        mode="json", include={"graph_release_id", "graph_key", "gap_key"}, exclude_none=True,
+    )
+    return all(event.inputs_json.get(key) == value for key, value in subject.items())
+
+
+def _enqueue(service, s, actor, rule, analysis, event, *, manual=False):
+    config = MaintenanceRuleFields.model_validate(rule.definition_json)
+    if not manual and (not rule.enabled or event.kind not in TRIGGER_EVENT[rule.trigger]):
+        return None
+    if not event_matches_subject(config, event):
+        return None
+    if analysis.state == "frozen" or not _event_access(service, s, actor, rule.project_id, event):
+        return None
+    origin = event.inputs_json.get("origin") or {}
+    if origin.get("rule_id") == rule.id:
+        return None
+    parent_id = origin.get("origin_run_id")
+    parent = s.get(KnowledgeMaintenanceRun, parent_id) if parent_id else None
+    round_number = parent.round + 1 if parent else 1
+    if round_number > config.limits.max_rounds:
+        return None
+    # Event IDs are transport identity. Equivalent material snapshots and the
+    # same assessment input converge on the same run across deliveries.
+    fingerprint = sha(
+        canonical(
+            [
+                analysis.id,
+                event.kind,
+                event.input_sha256,
+                config.scope.model_dump(mode="json"),
+            ]
+        )
+    )
+    existing = s.scalar(
+        select(KnowledgeMaintenanceRun).where(
+            KnowledgeMaintenanceRun.rule_id == rule.id,
+            KnowledgeMaintenanceRun.rule_version == rule.row_version,
+            KnowledgeMaintenanceRun.input_sha256 == fingerprint,
+        )
+    )
+    if existing:
+        return existing
+    run_id = uid()
+    job = service._new_job(
+        s,
+        actor,
+        rule.project_id,
+        JOB_KIND,
+        {
+            "run_id": run_id,
+            "analysis_set_id": analysis.id,
+            "expected_selection_version": analysis.selection_version,
+        },
+    )
+    run = KnowledgeMaintenanceRun(
+        id=run_id,
+        project_id=rule.project_id,
+        owner_id=actor.id,
+        analysis_set_id=analysis.id,
+        rule_id=rule.id,
+        rule_version=rule.row_version,
+        root_event_id=parent.root_event_id if parent else event.id,
+        event_id=event.id,
+        parent_run_id=parent.id if parent else None,
+        job_id=job.id,
+        input_sha256=fingerprint,
+        round=round_number,
+        checkpoint_json={},
+    )
+    s.add(run)
+    s.flush()
+    return run
+
+
+def request_run(service, actor, pid, form, key):
+    values = form.model_dump(mode="json", exclude_none=True)
+    aid = values["analysis_set_id"]
+    with service.db() as s:
+        service.require(s, actor, pid, "knowledge:edit")
+
+        def start():
+            rule = _rule_row(s, actor, pid, values["rule_id"], lock=True)
+            service._version(rule.row_version, form.expected_rule_version)
+            analysis = s.get(Analysis, aid)
+            if not analysis or analysis.project_id != pid or analysis.state == "frozen":
+                raise _missing()
+            service._version(analysis.selection_version, form.expected_selection_version)
+            manual = values.get("event_id") is None
+            if manual:
+                event = KnowledgeOriginEvent(
+                    id=uid(),
+                    project_id=pid,
+                    analysis_set_id=aid,
+                    actor_id=actor.id,
+                    kind="manual",
+                    processed=True,
+                    input_sha256=sha(canonical([aid, analysis.selection_version])),
+                    inputs_json={"selection_version": analysis.selection_version},
+                )
+                s.add(event)
+                s.flush()
+            else:
+                event = s.get(KnowledgeOriginEvent, values["event_id"])
+                if (
+                    not event
+                    or event.project_id != pid
+                    or event.analysis_set_id != aid
+                    or not _event_access(service, s, actor, pid, event)
+                ):
+                    raise _missing()
+            run = _enqueue(service, s, actor, rule, analysis, event, manual=manual)
+            if run is None:
+                raise DomainError("VKS_STATE_CONFLICT", "规则未启用、事件不匹配，或已达到因果范围限制", 409)
+            return {"run_id": run.id}
+
+        saved = service.idem(s, actor, pid, "knowledge.maintenance_run.start", key, values, start)
+        run = s.get(KnowledgeMaintenanceRun, saved["run_id"])
+        if not run or run.owner_id != actor.id or run.project_id != pid:
+            raise _missing()
+        return run_projection(service, s, actor, run)
+
+
+def dispatch_events(service, *, limit=8):
+    from .jobs import current_actor
+
+    with service.db() as s:
+        events = list(
+            s.scalars(
+                select(KnowledgeOriginEvent)
+                .where(KnowledgeOriginEvent.processed.is_(False))
+                .order_by(KnowledgeOriginEvent.created_at, KnowledgeOriginEvent.id)
+                .limit(limit)
+                .with_for_update(skip_locked=True)
+            )
+        )
+        for event in events:
+            analysis = s.get(Analysis, event.analysis_set_id)
+            if analysis and analysis.project_id == event.project_id and analysis.state != "frozen":
+                matches = {trigger for trigger, kinds in TRIGGER_EVENT.items() if event.kind in kinds}
+                rules = list(
+                    s.scalars(
+                        select(KnowledgeMaintenanceRule)
+                        .where(
+                            KnowledgeMaintenanceRule.project_id == event.project_id,
+                            KnowledgeMaintenanceRule.enabled,
+                            KnowledgeMaintenanceRule.trigger.in_(matches),
+                            KnowledgeMaintenanceRule.updated_at <= event.created_at,
+                        )
+                        .order_by(KnowledgeMaintenanceRule.created_at, KnowledgeMaintenanceRule.id)
+                        .with_for_update()
+                    )
+                )
+                for rule in rules:
+                    authorization = {
+                        "version": 1,
+                        "actor_id": rule.owner_id,
+                        "project_id": rule.project_id,
+                        "kind": JOB_KIND,
+                        "scopes": rule.scope_ceiling,
+                    }
+                    try:
+                        actor = current_actor(
+                            service,
+                            rule.owner_id,
+                            rule.project_id,
+                            s,
+                            job=SimpleNamespace(kind=JOB_KIND, input_json={"_authorization": authorization}),
+                        )
+                        service.require(s, actor, rule.project_id, "knowledge:edit")
+                    except DomainError:
+                        continue
+                    _enqueue(service, s, actor, rule, analysis, event)
+            event.processed = True
+
+
+def list_runs(service, actor, pid, *, before=None, limit=20):
+    with ReadingService(service).db() as s:
+        service.require(s, actor, pid, "knowledge:edit")
+        statement = select(KnowledgeMaintenanceRun).where(
+            KnowledgeMaintenanceRun.project_id == pid,
+            KnowledgeMaintenanceRun.owner_id == actor.id,
+        )
+        if before:
+            row = s.get(KnowledgeMaintenanceRun, before)
+            if not row or row.project_id != pid or row.owner_id != actor.id:
+                raise _missing()
+            statement = statement.where(
+                (KnowledgeMaintenanceRun.created_at < row.created_at)
+                | ((KnowledgeMaintenanceRun.created_at == row.created_at) & (KnowledgeMaintenanceRun.id < row.id))
+            )
+        items = []
+        rows = s.scalars(
+            statement.order_by(
+                KnowledgeMaintenanceRun.created_at.desc(),
+                KnowledgeMaintenanceRun.id.desc(),
+            )
+        ).yield_per(30)
+        for row in rows:
+            try:
+                item = run_projection(service, s, actor, row)
+            except DomainError as error:
+                if error.code != "VKS_TARGET_UNAVAILABLE":
+                    raise
+                continue
+            items.append(item)
+            if len(items) > limit:
+                break
+        return {
+            "items": items[:limit],
+            "next_before": items[limit - 1]["run_id"] if len(items) > limit else None,
+        }
+
+
+def list_issues(service, s, actor, pid, analysis_set_id, *, release_id=None, graph_key=None, gap_key=None, offset=0, limit=30):
+    token = READ_SESSION.set((service, s))
+    try:
+        overview = gap_overview(
+            BusinessGraphService(service),
+            actor,
+            pid,
+            release_id,
+            analysis_set_id,
+            include_supplement_status=False,
+        )
+    finally:
+        READ_SESSION.reset(token)
+    visible = (
+        (str(module.release_id), module.graph_key, gap)
+        for module in overview.modules
+        if module.release_id and (not graph_key or module.graph_key == graph_key)
+        for gap in module.gaps
+        if not gap_key or gap.key == gap_key
+    )
+    return list(islice(visible, offset, offset + limit))
+
+
+def issues(service, actor, pid, form, *, offset=0, limit=30):
+    from .knowledge_workbench_scope import resolve_scope
+
+    with ReadingService(service).db() as s:
+        _, _, scope = resolve_scope(service, s, actor, pid, form)
+        listed = list_issues(
+            service, s, actor, pid, scope.get("analysis_set_id"), release_id=scope.get("release_id"),
+            offset=offset, limit=limit,
+        )
+        assessments = latest_assessments(service, s, actor, pid, ((rid, key, gap.key) for rid, key, gap in listed))
+        return [
+            {
+                "graph_release_id": release,
+                "graph_key": key,
+                "gap_key": gap.key,
+                "question": gap.question,
+                "missing_evidence": gap.missing_evidence,
+                "assessment": assessments.get((release, key, gap.key)),
+            }
+            for release, key, gap in listed
+        ]

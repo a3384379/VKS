@@ -137,7 +137,7 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
         a: Actor = Depends(actor),
         idempotency_key: str = Header(...),
     ):
-        return envelope(request, service.save_snapshot(a, pid, payload.model_dump(), idempotency_key))
+        return envelope(request, service.save_snapshot(a, pid, payload.model_dump(mode="json", exclude_none=True), idempotency_key))
 
     @app.get("/live")
     @app.get(API + "/live")
@@ -468,11 +468,11 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
 
         from starlette.concurrency import run_in_threadpool
 
-        args = payload.model_dump(exclude_none=True, exclude_unset=True)
-        if payload.retrieval_mode == "legacy" and not payload.include_references:
-            return envelope(request, await run_in_threadpool(service.search, a, pid, args))
-        from .knowledge_search import run_search_request
+        from .knowledge_search import enhanced_request, run_search_request
 
+        args = payload.model_dump(mode="json", by_alias=True, exclude_none=True, exclude_unset=True)
+        if not enhanced_request(args):
+            return envelope(request, await run_in_threadpool(service.search, a, pid, args))
         metadata = {}
         # Project grant checks alone cannot detect a JWT expiring or its
         # signing key being removed during an embedding request.
@@ -608,6 +608,18 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
 
     install_interactive(app, service, actor, envelope)
     install_document_reference_routes(app, service, actor, envelope)
+
+    from .document_change_set_routes import install_document_change_set_routes
+    from .document_embed_routes import install_document_embed_routes
+    from .knowledge_evidence import install_knowledge_evidence_routes
+    from .knowledge_maintenance_routes import install_knowledge_maintenance_routes
+    from .knowledge_views import install_knowledge_property_routes
+
+    install_document_change_set_routes(app, service, actor, envelope)
+    install_document_embed_routes(app, service, actor, envelope)
+    install_knowledge_evidence_routes(app, service, actor, envelope)
+    install_knowledge_property_routes(app, service, actor, envelope)
+    install_knowledge_maintenance_routes(app, service, actor, envelope)
 
     from .prototype_previews import install_prototype_previews
 

@@ -1,0 +1,21 @@
+.vks-workbench-active { min-width: 0; overflow: auto; }
+.vks-workbench { display: grid; grid-template-columns: 174px minmax(0, 1fr); min-height: 100%; background: #f6f8f6; }
+.vks-workbench > nav { align-content: start; border-right: 1px solid #dce6df; display: grid; gap: 6px; padding: 16px 12px; background: #fff; }
+.vks-workbench > nav > button { align-items: center; background: transparent; border: 1px solid transparent; border-radius: 7px; color: #30483c; display: flex; font: inherit; gap: 8px; padding: 9px 10px; text-align: start; }
+.vks-workbench > nav > button { min-height: 40px; cursor: pointer; }
+.vks-workbench > nav > button > svg { flex: 0 0 auto; }
+.vks-workbench > nav > button:hover { background: #f2f6f3; }
+.vks-workbench > nav > button[aria-current="page"] { box-shadow: inset 3px 0 #247356; background: #eaf4ee; color: #145846; font-weight: 700; }
+.vks-workbench > nav > button:focus-visible { outline: 2px solid #176b57; outline-offset: 2px; }
+.vks-workbench-active > div:has(> .vks-workbench) { height: 100%; min-width: 0; }
+.vks-workbench-content { min-width: 0; }
+.vks-workbench-readonly { display: grid; justify-items: start; gap: .75rem; margin: clamp(.75rem, 2vw, 1.5rem); padding: clamp(1rem, 3vw, 2rem); background: #fff; border: 1px solid #dce6df; border-radius: 10px; color: #254235; }
+.vks-workbench-readonly h1, .vks-workbench-readonly p { margin: 0; }
+.vks-workbench-readonly h1 { font-size: 1.4rem; }
+.vks-workbench-readonly button { min-height: 40px; background: #17634d; color: white; border: 0; border-radius: 6px; padding: .5rem .95rem; cursor: pointer; }
+@media (max-width: 736px) {
+  .vks-workbench { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .vks-workbench > nav { border-right: 0; border-bottom: 1px solid #dce6df; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; padding: 6px; }
+  .vks-workbench > nav > button { flex-direction: column; justify-content: center; min-height: 48px; gap: 3px; padding: 4px 1px; font-size: .75rem; line-height: 1.3; }
+  .vks-workbench > nav > button[aria-current="page"] { box-shadow: inset 0 -2px #247356; }
+}

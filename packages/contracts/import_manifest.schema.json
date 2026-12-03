@@ -66,6 +66,9 @@
     "studioManifest": {
       "$ref": "#/$defs/manifestReference"
     },
+    "knowledgePropertiesManifest": {
+      "$ref": "#/$defs/manifestReference"
+    },
     "documentReferencesManifest": {
       "$ref": "#/$defs/manifestReference"
     },
@@ -88,6 +91,7 @@
       "type": "boolean",
       "default": false
     },
+    "documentEmbedsManifest": {"$ref": "#/$defs/manifestReference"},
     "selectionManifest": {
       "$ref": "#/$defs/manifestReference",
       "description": "Optional exact entity selection for a reimportable fixed-baseline export. This only narrows parsed knowledge; it never creates entities or expands the selected source scope."

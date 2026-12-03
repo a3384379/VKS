@@ -35,6 +35,10 @@ import { RenderBoundary } from "./RenderBoundary";
 import { openImagePreview } from "./imagePreview";
 import { attachmentUrl, MarkdownAttachment } from "./MarkdownAttachment";
 import { stripCitationRevisionIds } from "./citationRevisionIds";
+import { sourceOccurrencePlugin, type EmbedCardPlacement } from "./sourceOccurrences";
+export type { EmbedCardPlacement } from "./sourceOccurrences";
+
+const noEmbedCards: readonly EmbedCardPlacement[] = [];
 
 const CodeHighlight = lazy(() => import("./CodeHighlight"));
 
@@ -94,7 +98,9 @@ export type MarkdownReferenceLink = {
   legacyFallback?: (signal: AbortSignal) => boolean;
 };
 
-const canonicalReference = /^vks:document\/(?:[a-zA-Z0-9._~-]|%[a-fA-F0-9]{2})+(?:#(?:[a-zA-Z0-9._~-]|%[a-fA-F0-9]{2})+)?$/;
+const canonicalReference = /^vks:(?:embed\/)?document\/(?:[a-zA-Z0-9._~-]|%[a-fA-F0-9]{2})+(?:#(?:[a-zA-Z0-9._~-]|%[a-fA-F0-9]{2})+)?$/;
+
+const wikiReference = /^vks:(?:embed\/)?wiki\/(?:[a-zA-Z0-9._~-]|%[a-fA-F0-9]{2})+$/;
 
 export type ReadingContext = {
   projectId?: string;
@@ -220,7 +226,9 @@ export const RichMarkdown = memo(function RichMarkdown({
   selectedSection,
   sectionActions,
   sectionHeadingActions,
+  embedCards = noEmbedCards,
   streaming = false,
+  preview = false,
 }: {
   children: string;
   documentId?: string;
@@ -233,6 +241,8 @@ export const RichMarkdown = memo(function RichMarkdown({
   sections?: MarkdownSection[];
   selectedSection?: string;
   streaming?: boolean;
+  preview?: boolean;
+  embedCards?: readonly EmbedCardPlacement[];
   sectionActions?: (
     section: MarkdownSection,
     position: "before" | "after",
@@ -240,6 +250,8 @@ export const RichMarkdown = memo(function RichMarkdown({
   sectionHeadingActions?: (section: MarkdownSection) => ReactNode;
 }) {
   const reading = useContext(MarkdownReadingContext);
+  const cardsById = useMemo(() => new Map(embedCards.map((card) => [card.id, card.content])), [embedCards]);
+  const occurrences = useMemo(() => sourceOccurrencePlugin(children, embedCards), [children, embedCards]);
   const root = useRef<HTMLDivElement>(null);
   const [renderMath, setRenderMath] = useState<typeof import("./katexPlugin").default>();
   const requestedMath = useRef(false);
@@ -309,7 +321,9 @@ export const RichMarkdown = memo(function RichMarkdown({
     sectionHeadingActions,
     omitInitialTitle,
     referenceDocuments,
+    cardsById,
     streaming,
+    preview,
   });
   latest.current = {
     reading,
@@ -324,7 +338,9 @@ export const RichMarkdown = memo(function RichMarkdown({
     sectionHeadingActions,
     omitInitialTitle,
     referenceDocuments,
+    cardsById,
     streaming,
+    preview,
   };
   const sourceImages = useRef(new Map<string, Set<string>>());
   const referencePlugin = useMemo(
@@ -618,7 +634,10 @@ export const RichMarkdown = memo(function RichMarkdown({
           className || "",
         )?.[1];
         const value = String(children ?? "");
-        if (!language || diagramKind(language) || latest.current.streaming)
+        if (
+          !language || diagramKind(language) ||
+          latest.current.streaming || latest.current.preview
+        )
           return <code className={className}>{children}</code>;
         return (
           <RenderBoundary fallback={<code>{value}</code>}>
@@ -629,7 +648,7 @@ export const RichMarkdown = memo(function RichMarkdown({
         );
       },
       img: ({ src, alt, title }) => {
-        const { reading, documentId, revisionId } = latest.current;
+        const { reading, documentId, revisionId, preview } = latest.current;
         const source = typeof src === "string" ? src : "";
         const inline = inlineRaster(source),
           remote = remoteImage(source);
@@ -682,7 +701,7 @@ export const RichMarkdown = memo(function RichMarkdown({
           reading,
         );
         return target ? (
-          <MarkdownAttachment source={target} alt={alt || "文档图片"} />
+          <MarkdownAttachment source={target} alt={alt || "文档图片"} deferLoad={preview} />
         ) : (
           <span className="attachment-note" role="status">
             {alt || "图片"}：
@@ -690,14 +709,19 @@ export const RichMarkdown = memo(function RichMarkdown({
           </span>
         );
       },
+      aside: ({ node, children }) => {
+        const card = node?.data?.embedCard;
+        if (typeof card === "string") return latest.current.cardsById.get(card) ?? null;
+        return <aside>{children}</aside>;
+      },
       a: ({ href, id, node, children }) => {
-        const { reading, references, onReferenceLink } = latest.current;
+        const { reading, references, onReferenceLink, preview } = latest.current;
         const source = href || "";
         const name = node?.properties.name;
         const anchor = id || (typeof name === "string" ? name : undefined);
         if (anchor && !source) return <span id={anchor}>{children}</span>;
-        const doc = sourceDocument();
-        const canonical = canonicalReference.test(source);
+        const doc = preview ? undefined : sourceDocument();
+        const canonical = canonicalReference.test(source) || wikiReference.test(source);
         const ordinaryRelative = !!source && !/^(?:[a-z][a-z\d+.-]*:|\/)/i.test(source);
         const legacyTarget = () => {
           if (!doc || !ordinaryRelative) return;
@@ -924,6 +948,7 @@ export const RichMarkdown = memo(function RichMarkdown({
         rehypePlugins={[
           rehypeRaw,
           [rehypeSanitize, schema],
+          occurrences,
           citationPlugin,
           rehypeMathQuota,
           ...mathPlugins,
