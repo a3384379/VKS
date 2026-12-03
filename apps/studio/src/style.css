@@ -2208,6 +2208,14 @@
 .assistant-error button {
   margin-right: 8px;
 }
+.assistant-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.assistant-error-actions button {
+  margin-right: 0;
+}
 .assistant-answer h2 {
   font-size: 19px;
   line-height: 1.5;

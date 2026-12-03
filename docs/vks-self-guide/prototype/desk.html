@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>星桥园区服务台 · 模拟业务</title>
+<style>
+:root{font:15px system-ui,sans-serif;color:#233c37;background:#f4f8f6;color-scheme:light}
+*{box-sizing:border-box}body{margin:0}header,.main{padding:24px clamp(18px,5vw,60px);max-width:1250px;margin:auto}header{display:flex;justify-content:space-between;align-items:start;gap:12px}h1,h2,p{margin:0}p{line-height:1.6;color:#516861}.badge{background:#e4f1ec;border-radius:5px;padding:4px 9px;white-space:nowrap;color:#235e4d}h1{font-size:28px}h2{font-size:19px}.main{padding-top:0}.actions{display:flex;gap:8px;flex-wrap:wrap;margin:22px 0}button,select,input{font:inherit;border:1px solid #b7cdc5;background:white;color:inherit;border-radius:7px;padding:8px 12px}button{cursor:pointer}button:hover{background:#e3f3ee}button:focus-visible,a:focus-visible{outline:3px solid #178e70;outline-offset:3px}.primary{background:#176b55;color:white;border-color:#176b55}.primary:hover{background:#145842}.table-host{background:white;border:1px solid #dae6e0;border-radius:12px;overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}th,td{padding:13px 15px;text-align:left;border-bottom:1px solid #e9efeb}th{background:#edf5f1;font-weight:660}caption{text-align:left;padding:15px;font-weight:700}.tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:14px 0}.tools label,form label{display:grid;gap:5px}dialog{max-width:min(460px,calc(100vw - 26px));width:100%;border:1px solid #bad1c8;border-radius:13px;box-shadow:0 20px 80px #17382d40;padding:22px}dialog::backdrop{background:#112d2580}form{display:grid;gap:10px}menu{display:flex;justify-content:end;gap:8px;padding:0;margin:10px 0 0}.muted{color:#536a61}.empty{text-align:center}#notice{display:block;padding:12px 0;color:#175944}#notice:empty{display:none}nav a{color:#176b55}nav{margin-top:12px}
+</style>
+</head>
+<body>
+<header><div><h1>星桥园区 · 服务台</h1><p>查询工单，登记收据更正、访客预约或付款核对。</p></div><span class="badge">模拟数据</span></header>
+<main class="main">
+  <nav aria-label="演示导航"><a href="index.html">返回 Studio 原型导览</a></nav>
+  <div class="actions" aria-label="业务操作">
+    <button id="amend" class="primary" data-kind="收据更正">收据更正</button>
+    <button id="visit" data-kind="访客预约">访客预约</button>
+    <button id="check" data-kind="付款核对">付款核对</button>
+  </div>
+  <div class="tools"><label>搜索工单<input id="search" type="search" placeholder="编号、事项或名称"></label><label>状态筛选<select id="filter"><option>全部</option><option>待核对</option><option>已确认</option><option>已完成</option><option>待补资料</option></select></label><button id="reset" hidden>恢复演示数据</button></div>
+  <output id="notice" role="status"></output>
+  <div class="table-host">
+    <table><caption>近期工单</caption><thead><tr><th scope="col">编号</th><th scope="col">事项</th><th scope="col">参考单号或时间</th><th scope="col">状态</th><th scope="col">经办角色</th></tr></thead><tbody id="rows"></tbody></table>
+  </div>
+</main>
+<dialog id="editor" aria-labelledby="dialog-title">
+  <form id="ticket-form">
+    <h2 id="dialog-title"></h2><p id="dialog-help"></p>
+    <label id="subject-label"><span></span><input name="subject" maxlength="48" required></label>
+    <label id="detail-label"><span></span><input name="detail" maxlength="64" required></label>
+    <label>经办角色<select name="owner"><option>前台</option><option>接待组</option><option>财务核对</option></select></label>
+    <menu><button id="cancel" type="button">取消</button><button type="button" id="save-ticket" class="primary">保存模拟工单</button></menu>
+  </form>
+</dialog>
+<script>
+const seed = [
+  ["XB-1042", "收据更正", "RC-0208 · 128.00 元", "待核对", "前台"],
+  ["XB-1031", "访客预约", "12 月 10 日 14:00 · 北楼", "已确认", "接待组"],
+  ["XB-1027", "付款核对", "PAY-2028 · RC-0208", "已完成", "财务核对"],
+  ["XB-1018", "付款核对", "RC-0176 · 流水未补齐", "待补资料", "财务核对"],
+  ["XB-1009", "访客预约", "12 月 9 日 10:30 · 南楼", "已完成", "接待组"],
+  ["XB-1005", "收据更正", "RC-0152 · 抬头更正", "已完成", "前台"],
+];
+const workflows = {
+  "收据更正": {subject:"原收据号",detail:"申请类型",preset:["RC-0208","抬头更正"],status:"待核对",owner:"前台",help:"先登记原收据与更正原因，再按付款流水核对。"},
+  "访客预约": {subject:"访客代号",detail:"到访时间和区域",preset:["访客 B","12 月 12 日 10:00 · 北楼"],status:"已确认",owner:"接待组",help:"使用虚构代号与时间演练预约。"},
+  "付款核对": {subject:"付款流水号",detail:"对应的原收据号",preset:["PAY-2028","RC-0208"],status:"待核对",owner:"财务核对",help:"登记本次需要核对的付款流水与收据。"},
+};
+const byId = (id) => document.getElementById(id);
+const search = byId("search"), filter = byId("filter"), editor = byId("editor"), form = byId("ticket-form");
+let records = [...seed], nextNumber = 1043, currentKind = "";
+function draw(){
+  const matching = records.filter(row => row.join(" ").toLowerCase().includes(search.value.trim().toLowerCase()) &&
+    (filter.value === "全部" || row[3] === filter.value));
+  const rows = matching.map(row => {
+    const tr = document.createElement("tr");
+    for (const value of row) tr.insertCell().textContent = value;
+    return tr;
+  });
+  if (!rows.length) {
+    const tr = document.createElement("tr"), td = tr.insertCell();
+    td.colSpan = 5;
+    td.className = "empty";
+    td.textContent = "无匹配工单";
+    rows.push(tr);
+  }
+  byId("rows").replaceChildren(...rows);
+}
+for (const button of document.querySelectorAll("[data-kind]")) button.addEventListener("click", () => {
+  currentKind = button.dataset.kind;
+  const rule = workflows[currentKind];
+  byId("dialog-title").textContent = currentKind;
+  byId("dialog-help").textContent = rule.help;
+  byId("subject-label").querySelector("span").textContent = rule.subject;
+  byId("detail-label").querySelector("span").textContent = rule.detail;
+  form.elements.subject.value = rule.preset[0];
+  form.elements.detail.value = rule.preset[1];
+  form.elements.owner.value = rule.owner;
+  editor.showModal();
+});
+function saveTicket(){
+  if (!form.reportValidity()) return;
+  const subject = form.elements.subject, detail = form.elements.detail;
+  if (!subject.value.trim() || !detail.value.trim()) {
+    byId("dialog-help").textContent = "请填写两项有效内容。";
+    return;
+  }
+  const ticket = "XB-" + nextNumber++;
+  records.unshift([ticket,currentKind,subject.value.trim()+" · "+detail.value.trim(),workflows[currentKind].status,form.elements.owner.value]);
+  search.value = "";
+  filter.value = "全部";
+  byId("notice").textContent = "已添加模拟工单 " + ticket + "。";
+  byId("reset").hidden = false;
+  editor.close();
+  draw();
+}
+byId("save-ticket").addEventListener("click", saveTicket);
+form.addEventListener("submit", event => event.preventDefault());
+form.addEventListener("keydown", event => {
+  if (event.key === "Enter" && event.target.matches("input")) {
+    event.preventDefault();
+    saveTicket();
+  }
+});
+byId("cancel").addEventListener("click", () => editor.close());
+byId("reset").addEventListener("click", () => {
+  records = [...seed];
+  nextNumber = 1043;
+  search.value = "";
+  filter.value = "全部";
+  byId("notice").textContent = "已恢复 6 条初始演示工单。";
+  byId("reset").hidden = true;
+  draw();
+});
+search.addEventListener("input", draw);
+filter.addEventListener("change", draw);
+draw();
+</script>
+</body>
+</html>

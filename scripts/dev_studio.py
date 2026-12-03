@@ -91,21 +91,22 @@ class OwnedProcesses:
     def __init__(self):
         self.processes = []
 
-    def start(self, name, args, env, cwd):
+    def start(self, name, args, env, cwd, *, required=True):
         process = subprocess.Popen([str(arg) for arg in args], cwd=cwd, env=env, stdin=subprocess.DEVNULL)
-        self.processes.append((name, process))
+        self.processes.append((name, process, required))
         print(f"{name} PID {process.pid}", flush=True)
+        return process
 
     def verify(self):
-        for name, process in self.processes:
-            if process.poll() is not None:
+        for name, process, required in self.processes:
+            if required and process.poll() is not None:
                 raise ValueError(f"{name} 子进程错误退出，退出码 {process.returncode}")
 
     def close(self):
-        for _, process in reversed(self.processes):
+        for _, process, _ in reversed(self.processes):
             if process.poll() is None:
                 process.terminate()
-        for _, process in reversed(self.processes):
+        for _, process, _ in reversed(self.processes):
             try:
                 process.wait(timeout=4)
             except subprocess.TimeoutExpired:
@@ -144,6 +145,7 @@ def main(argv=None):
     parser.add_argument("--node", type=Path)
     parser.add_argument("--env-file", type=Path)
     parser.add_argument("--preview", action="store_true", default=os.getenv("VKS_STUDIO_PREVIEW") == "1")
+    parser.add_argument("--self-guide-build", default=os.getenv("VKS_SELF_GUIDE_BUILD"), help="启动后同步 VKS 手册的构建标识")
     args = parser.parse_args(argv)
     stopped = False
 
@@ -228,8 +230,23 @@ def main(argv=None):
             if stopped:
                 return 0
             print(f"VKS Studio {studio_url}", flush=True)
+            guide = None
+            if args.self_guide_build:
+                guide = group.start(
+                    "VKS 手册同步",
+                    [
+                        sys.executable, ROOT / "docs/vks-self-guide/sync.py", "--data-dir", args.data_dir.resolve(),
+                        "--studio-url", studio_url, "--build-id", args.self_guide_build,
+                        "--report", args.data_dir.resolve() / "self-guide/sync.json",
+                    ],
+                    child_env, ROOT, required=False,
+                )
             while not stopped:
                 group.verify()
+                if guide is not None and (code := guide.poll()) is not None:
+                    if code:
+                        print(f"VKS 手册同步失败，退出码 {code}，可在 Studio 运行期间重试。", file=sys.stderr, flush=True)
+                    guide = None
                 time.sleep(0.2)
     except (OSError, ValueError) as exc:
         print(f"VKS 启动失败：{exc}", file=sys.stderr)

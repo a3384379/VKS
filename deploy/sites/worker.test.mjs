@@ -72,6 +72,36 @@ test("proxies only the registered v4 routes with Site identity and same-origin w
   assert.equal(forwarded.length, routes.length);
 });
 
+test("preserves Studio API failures and reports infrastructure outages separately", async (context) => {
+  const env = { VKS_MAC_GATEWAY: "https://gateway.example", VKS_SITES_GATEWAY_TOKEN: "fixture-token" };
+  const requestId = "be467084-d280-43ed-8f3d-d942a14fd40c";
+  const modelError = {
+    error: { code: "VKS_MODEL_NOT_CONFIGURED", message: "请在 AI 设置中保存并启用模型", retryable: false },
+    meta: { request_id: requestId },
+  };
+  let upstream = () => Response.json(modelError, {
+    status: 503, headers: { "X-Request-ID": requestId },
+  });
+  context.mock.method(globalThis, "fetch", async () => upstream());
+  const explain = () => worker.fetch(new Request(site + "/api/v3/projects/vks/interactive/explain", {
+    method: "POST", headers: { ...user, Origin: site }, body: "{}",
+  }), env);
+  const model = await explain();
+  assert.equal(model.status, 503);
+  assert.equal(model.headers.get("x-request-id"), requestId);
+  assert.equal(model.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await model.json(), modelError);
+
+  for (const status of [502, 503, 504, 530]) {
+    upstream = () => new Response("tunnel failure", { status });
+    const network = await explain();
+    assert.equal(network.status, 503);
+    assert.equal((await network.json()).error.code, "VKS_MAC_OFFLINE");
+  }
+  upstream = () => Response.json({ error: { message: "gateway failure" } }, { status: 502 });
+  assert.equal((await (await explain()).json()).error.code, "VKS_MAC_OFFLINE");
+});
+
 test("keeps Site MCP identity, authorization and browser cookies on separate paths", async (context) => {
   const env = { VKS_MAC_GATEWAY: "https://gateway.example", VKS_SITES_GATEWAY_TOKEN: "fixture-token" };
   const headers = { Cookie: "vks_session=browser", "Content-Type": "application/json", "X-VKS-Site-Mcp-Email": "spoof@example.test" };

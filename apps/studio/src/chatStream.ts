@@ -1,3 +1,5 @@
+import { ApiError } from "../../web/src/api";
+
 export async function conversationAnswer<T>(
   response: Response,
   onDelta: (text: string) => void,
@@ -30,7 +32,11 @@ export async function conversationAnswer<T>(
       throw new Error("流式回答格式错误，回答未完成");
     }
     if (kind === "error")
-      throw new Error(value.message || "本次回答未完成，请重试");
+      throw new ApiError(
+        typeof value.message === "string" && value.message ? value.message : "本次回答未完成，请重试",
+        response.status,
+        typeof value.code === "string" ? value.code : "VKS_REQUEST_FAILED",
+      );
     if (kind === "delta" && typeof value.text === "string") onDelta(value.text);
     if (kind === "complete") {
       if (

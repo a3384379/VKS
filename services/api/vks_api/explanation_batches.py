@@ -85,6 +85,37 @@ def readable_capabilities(service, s, actor, pid):
     }
 
 
+def store_bound_explanation(service, s, actor, pid, item, data):
+    """Persist validated text for this exact control and its original sources."""
+    service.require(s, actor, pid, "knowledge:edit")
+    caps = readable_capabilities(service, s, actor, pid)
+    if saved_explanations(service, s, pid, [item], caps):
+        return False
+    ids = [item["point_revision_id"], *item["section_ids"]]
+    by_id = {row.id: row for row in ReadingService(service).revision_rows(s, ids)}
+    rows = [by_id.get(rid) for rid in ids]
+    if not all(service._visible_revision(s, actor, pid, row) for row in rows):
+        raise DomainError("VKS_VERSION_CONFLICT", "讲解依据的读取权限已变化", 412)
+    pack = s.get(Artifact, item["package_id"])
+    _artifact(
+        s, service, pid, pack.snapshot_id, "prototype-explanations", canonical(data),
+        "generated", "application/json",
+        {
+            "anchor_digest": anchor_digest(item),
+            "point_revision_id": item["point_revision_id"],
+            "section_ids": item["section_ids"],
+            "input_revision_provenance": [{
+                "revision_id": row.id,
+                "entity_id": row.entity_id,
+                "sha256": row.content_sha256,
+                "artifact_id": row.artifact_id,
+                **revision_policy(s, row),
+            } for row in rows],
+        },
+    )
+    return True
+
+
 def read_explanation(engine, s, actor, pid, form):
     binding = engine._binding(actor, pid, form, session=s)
     if not binding or binding["excluded"] or binding["validity_status"] != "valid":
@@ -422,42 +453,8 @@ def run_explanation_batch(service, jid):
     def persist(item, status, data):
         with service.db() as s:
             actor, job = locked_job(s)
-            if data:
-                caps = readable_capabilities(service, s, actor, pid)
-                if saved_explanations(service, s, pid, [item], caps):
-                    status = "reused"
-                else:
-                    ids = [item["point_revision_id"], *item["section_ids"]]
-                    by_id = {row.id: row for row in reading.revision_rows(s, ids)}
-                    rows = [by_id.get(rid) for rid in ids]
-                    if not all(service._visible_revision(s, actor, pid, row) for row in rows):
-                        raise DomainError("VKS_VERSION_CONFLICT", "讲解依据的读取权限已变化", 412)
-                    pack = s.get(Artifact, item["package_id"])
-                    _artifact(
-                        s,
-                        service,
-                        pid,
-                        pack.snapshot_id,
-                        "prototype-explanations",
-                        canonical(data),
-                        "generated",
-                        "application/json",
-                        {
-                            "anchor_digest": anchor_digest(item),
-                            "point_revision_id": item["point_revision_id"],
-                            "section_ids": item["section_ids"],
-                            "input_revision_provenance": [
-                                {
-                                    "revision_id": row.id,
-                                    "entity_id": row.entity_id,
-                                    "sha256": row.content_sha256,
-                                    "artifact_id": row.artifact_id,
-                                    **revision_policy(s, row),
-                                }
-                                for row in rows
-                            ],
-                        },
-                    )
+            if data and not store_bound_explanation(service, s, actor, pid, item, data):
+                status = "reused"
             record(job, {item["id"]: status})
 
     def result():

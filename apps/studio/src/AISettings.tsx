@@ -89,10 +89,12 @@ export function AISettings({
   project,
   analysis,
   release,
+  initialSource = "api-key",
 }: {
   project: string;
   analysis: string;
   release: string;
+  initialSource?: ModelSource;
 }) {
   return (
     <ProjectAISettings
@@ -100,6 +102,7 @@ export function AISettings({
       project={project}
       analysis={analysis}
       release={release}
+      initialSource={initialSource}
     />
   );
 }
@@ -108,14 +111,16 @@ function ProjectAISettings({
   project,
   analysis,
   release,
+  initialSource,
 }: {
   project: string;
   analysis: string;
   release: string;
+  initialSource: ModelSource;
 }) {
   const display = useDisplaySpeed();
   const plan = useChatGPTPlan(project);
-  const [tab, setTab] = useState<ModelSource | "retrieval">("api-key");
+  const [tab, setTab] = useState<ModelSource | "retrieval">(initialSource);
   const [catalog, setCatalog] = useState<Catalog | null>(null),
     [form, setForm] = useState<Form | null>(null),
     [configured, setConfigured] = useState(false),

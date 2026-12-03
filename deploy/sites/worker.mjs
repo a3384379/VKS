@@ -15,6 +15,7 @@ const UPLOAD_SESSION = /^\/api\/v1\/projects\/([a-z0-9_-]+)\/upload-sessions$/i;
 export const siteMcpPath = "/mcp";
 export const internalMcpPath = "/api/v3/site-mcp";
 const directMcpPath = "/vks-mcp";
+const STUDIO_REQUEST_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export const isPrototypeContent = (path) => PROTOTYPE_CONTENT.test(path);
 
@@ -134,7 +135,13 @@ async function upstream(request, env, url, api, mcp) {
       redirect: "manual",
       signal: request.signal,
     });
-    if (response.status === 502 || response.status === 503 || response.status === 504 || response.status === 530) {
+    const unavailable = [502, 503, 504, 530].includes(response.status);
+    // FastAPI attaches a request ID to its JSON errors. Keep their original
+    // details so a project configuration error cannot appear as a Mac outage.
+    const studioError = api && response.status !== 530 &&
+      STUDIO_REQUEST_ID.test(response.headers.get("x-request-id") || "") &&
+      /^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") || "");
+    if (unavailable && !studioError) {
       await response.body?.cancel();
       return problem(503, "VKS_MAC_OFFLINE", "Mac 上的 Studio 暂时不可用，请确认 Mac 和隧道正在运行");
     }

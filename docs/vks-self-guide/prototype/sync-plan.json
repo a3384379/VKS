@@ -1,0 +1,621 @@
+{
+  "modules": [
+    {
+      "page": "index.html",
+      "document": "快速开始.md",
+      "section": "项目中心"
+    },
+    {
+      "page": "new-project.html",
+      "document": "快速开始.md",
+      "section": "第一次搭建知识项目"
+    },
+    {
+      "page": "prototype.html",
+      "document": "原型与关联.md",
+      "section": "从控件打开原文"
+    },
+    {
+      "page": "desk.html",
+      "document": "演示业务.md",
+      "section": "收据更正"
+    },
+    {
+      "page": "documents.html",
+      "document": "文档阅读与引用.md",
+      "section": "查找文档和准确章节"
+    },
+    {
+      "page": "materials.html",
+      "document": "资料与版本.md",
+      "section": "导入和启用资料"
+    },
+    {
+      "page": "links.html",
+      "document": "原型与关联.md",
+      "section": "建立或编辑关联"
+    },
+    {
+      "page": "graphs.html",
+      "document": "原型与关联.md",
+      "section": "关联图谱"
+    },
+    {
+      "page": "receipt-graph.html",
+      "document": "演示业务.md",
+      "section": "收据更正"
+    },
+    {
+      "page": "receipt-manual.html",
+      "document": "演示业务.md",
+      "section": "付款核对"
+    },
+    {
+      "page": "library.html",
+      "document": "知识工作台.md",
+      "section": "资料库与保存视图"
+    },
+    {
+      "page": "evidence.html",
+      "document": "知识工作台.md",
+      "section": "证据检索"
+    },
+    {
+      "page": "changes.html",
+      "document": "知识工作台.md",
+      "section": "批量编辑"
+    },
+    {
+      "page": "maintenance.html",
+      "document": "知识工作台.md",
+      "section": "自动维护"
+    },
+    {
+      "page": "directory.html",
+      "document": "知识工作台.md",
+      "section": "目录同步"
+    },
+    {
+      "page": "ai.html",
+      "document": "AI与MCP.md",
+      "section": "AI 讲解提示模型未配置"
+    }
+  ],
+  "graphs": [
+    {
+      "key": "manual-maintenance",
+      "menu": "materials.html",
+      "title": "VKS 手册更新与回归",
+      "steps": [
+        [
+          "inspect",
+          "确定要改变哪份资料",
+          "核对构建与当前草稿，区分来源更新、单篇正文修改和完整版本发布。",
+          "资料包变更与完整版本.md",
+          "先确定要改变哪项事实"
+        ],
+        [
+          "stage",
+          "解析并启用选定组合",
+          "校验入口和预览，核对启用后的原型包及旧检查点。",
+          "资料包变更与完整版本.md",
+          "从上传到可读原文"
+        ],
+        [
+          "verify",
+          "查迁移结果和原文",
+          "按页面状态、唯一控件与准确章节复查关联，辨认应续接和待处理项。",
+          "原型关联与图谱决策.md",
+          "关联状态发生变化时怎样处理"
+        ],
+        [
+          "publish",
+          "保存完整版本",
+          "固定核验后的原型、资料、关联和视图，为阅读者提供准确保存版。",
+          "资料包变更与完整版本.md",
+          "保存版、恢复和导出应各查什么"
+        ],
+        [
+          "recheck",
+          "回读新旧版本",
+          "从当前版和上一版读取准确原文，并核对工作台、图谱和回执。",
+          "故障处置与回归矩阵.md",
+          "阅读和证据复核矩阵"
+        ]
+      ],
+      "branch_steps": [
+        [
+          "stale_selection",
+          "重新读取草稿选择",
+          "保留本轮候选包及原操作回执，读取当前已选组合和受影响文档。",
+          "资料变更与目录恢复案例.md",
+          "最新资料已准备但草稿已经改变"
+        ],
+        [
+          "rebase_selection",
+          "以当前组合重新启用",
+          "区分需要继续更新的包和刚发生的修改，核对后按最新基准重新启用。",
+          "资料变更与目录恢复案例.md",
+          "最新资料已准备但草稿已经改变"
+        ],
+        [
+          "pending_links",
+          "逐条复核待处理关联",
+          "对照迁移回执，进入新版原型实际状态并检查控件与精确原文。",
+          "资料变更与目录恢复案例.md",
+          "迁移完成但关联仍待处理"
+        ],
+        [
+          "record_pending",
+          "登记无法确认的定位或依据",
+          "标明未确认的目标和章节，保留历史原文以供回查。",
+          "资料变更与目录恢复案例.md",
+          "迁移完成但关联仍待处理"
+        ]
+      ],
+      "cases": [
+        {
+          "key": "selection-changed",
+          "label": "草稿已被其他修改推进",
+          "applicability": "发起启用前后发现当前选择与本轮基准不一致",
+          "path": [
+            "inspect",
+            "stage",
+            "stale_selection",
+            "rebase_selection",
+            "verify",
+            "publish",
+            "recheck"
+          ]
+        },
+        {
+          "key": "migration-pending",
+          "label": "迁移结果仍有待处理关联",
+          "applicability": "新组合已启用，控件定位或来源存在待核对项",
+          "path": [
+            "inspect",
+            "stage",
+            "verify",
+            "pending_links",
+            "record_pending"
+          ]
+        }
+      ],
+      "decisions": [
+        {
+          "from": "stage",
+          "to": "verify",
+          "condition": "选中的资料组合已确认启用",
+          "outcome": "核对新组合中的控件和原文"
+        },
+        {
+          "from": "stage",
+          "to": "stale_selection",
+          "condition": "提交返回版本冲突，或重读发现选择已经改变",
+          "outcome": "读取当前草稿和原启用回执"
+        },
+        {
+          "from": "stale_selection",
+          "to": "rebase_selection",
+          "condition": "已经识别新选择和本轮仍需应用的更新",
+          "outcome": "按新基准核对后重新启用"
+        },
+        {
+          "from": "rebase_selection",
+          "to": "verify",
+          "condition": "新启用回执已确认且新组合可读",
+          "outcome": "核对实际页面、关联和章节"
+        },
+        {
+          "from": "verify",
+          "to": "publish",
+          "condition": "本轮须发布的原文和控件均已核对",
+          "outcome": "保存本轮资料组合"
+        },
+        {
+          "from": "verify",
+          "to": "pending_links",
+          "condition": "迁移结果标记仍需处理，或复查时找不到唯一控件",
+          "outcome": "先核对新版原型状态及原文章节"
+        },
+        {
+          "from": "pending_links",
+          "to": "record_pending",
+          "condition": "复查仍无法唯一定位或缺少实际证据",
+          "outcome": "登记待处理项与历史原文位置"
+        }
+      ]
+    },
+    {
+      "key": "evidence-workbench",
+      "menu": "library.html",
+      "title": "VKS 知识工作台的证据查询与复查",
+      "steps": [
+        [
+          "scope",
+          "选择资料与视图范围",
+          "明确草稿或保存版，检查保存视图定义及当前身份可读范围。",
+          "知识属性与批量变更.md",
+          "动态、固定和访问范围"
+        ],
+        [
+          "search",
+          "查直接原文和引用路径",
+          "从仅原文开始，对依赖按实际需要展开，检查每跳来源和截断。",
+          "阅读引用与证据复核.md",
+          "用工作台把问题缩小到可判断的证据"
+        ],
+        [
+          "review",
+          "打开准确原文章节",
+          "对照文档、章节和目标版本，先预览再读准确正文。",
+          "阅读引用与证据复核.md",
+          "同一个章名可能指向哪些内容"
+        ],
+        [
+          "record",
+          "收集并复读证据包",
+          "记录同一次检索的范围、指纹、路径和精确原句。",
+          "阅读引用与证据复核.md",
+          "证据包收集、回读和交接"
+        ],
+        [
+          "follow_up",
+          "按证据决定下一步",
+          "保留待补条件，用对应规则准备文档变更或安排复验。",
+          "自动维护与目录同步.md",
+          "读懂维护回执及常见分支"
+        ]
+      ],
+      "branch_steps": [
+        [
+          "expand_scope",
+          "对照同一保存版及视图外依据",
+          "核对是否需要允许本版视图外的引用依赖，并查看实际路径。",
+          "证据与原型助手故障案例.md",
+          "同一个词在当前视图找不到，但实际存在相关原文"
+        ],
+        [
+          "missing_evidence",
+          "确认关键证据或路径是否仍可读",
+          "核对现有证据包的来源、路径与权限，记录还需的具体资料。",
+          "证据与原型助手故障案例.md",
+          "已收集的证据包回读时依据减少"
+        ]
+      ],
+      "cases": [
+        {
+          "key": "outside-view",
+          "label": "依赖落在保存视图之外",
+          "applicability": "入口在视图内，目标证据在同版视图外且有权访问",
+          "path": [
+            "scope",
+            "search",
+            "expand_scope",
+            "review",
+            "record"
+          ]
+        },
+        {
+          "key": "evidence-unavailable",
+          "label": "证据回读减少或条件不足",
+          "applicability": "原文或依赖变化，当前范围不足以支持结论",
+          "path": [
+            "scope",
+            "search",
+            "review",
+            "missing_evidence",
+            "follow_up"
+          ]
+        }
+      ],
+      "decisions": [
+        {
+          "from": "search",
+          "to": "review",
+          "condition": "已经命中当前视图内可读原文或引用",
+          "outcome": "打开原文并核对正文"
+        },
+        {
+          "from": "search",
+          "to": "expand_scope",
+          "condition": "当前视图排除了实际依赖，且任务允许查同版视图外资料",
+          "outcome": "按准确保存版比较显式引用路径"
+        },
+        {
+          "from": "expand_scope",
+          "to": "review",
+          "condition": "视图外依赖已定位并可由当前身份读取",
+          "outcome": "打开对应章节核对事实"
+        },
+        {
+          "from": "review",
+          "to": "record",
+          "condition": "可读的原句能够支持当前判断",
+          "outcome": "收集证据包及准确来源"
+        },
+        {
+          "from": "review",
+          "to": "missing_evidence",
+          "condition": "来源已不可读取，或原文缺少决定性条件",
+          "outcome": "复核可用材料和缺口"
+        },
+        {
+          "from": "missing_evidence",
+          "to": "follow_up",
+          "condition": "已说明缺少的资料和需要核对的范围",
+          "outcome": "安排补充依据或下一轮复查"
+        }
+      ]
+    },
+    {
+      "key": "prototype-knowledge",
+      "menu": "prototype.html",
+      "title": "VKS 原型关联与讲解",
+      "steps": [
+        [
+          "target",
+          "确定页面或控件范围",
+          "打开真实页面状态，核对包、路线、容器和唯一可见目标。",
+          "原型关联与图谱决策.md",
+          "从眼前的原型反查业务点"
+        ],
+        [
+          "bind",
+          "核对关联章节",
+          "将页面状态和操作条件与准确原文对照，按需要保留或编辑关系。",
+          "原型关联与图谱决策.md",
+          "关联状态发生变化时怎样处理"
+        ],
+        [
+          "explain",
+          "按当前模型生成讲解",
+          "复核当前项目使用的模型来源与资料范围，根据实际引文判断结果。",
+          "模型与连接器操作.md",
+          "设置 API Key、Codex 和知识检索时看哪三处"
+        ],
+        [
+          "cite",
+          "回读原文并反向定位",
+          "先预览，再读准确章节，检查同一保存版及反向页面入口。",
+          "故障处置与回归矩阵.md",
+          "阅读和证据复核矩阵"
+        ]
+      ],
+      "branch_steps": [
+        [
+          "locate_context",
+          "恢复控件所在页面状态",
+          "核对当前包、路线和 frame，重新进入实际弹窗或操作状态。",
+          "证据与原型助手故障案例.md",
+          "同名控件出现两处，或定位后按钮不可见"
+        ],
+        [
+          "read_manual",
+          "切换到文档并保留模型错误",
+          "打开同一控件已关联的原文，单独记录模型来源和实际错误。",
+          "证据与原型助手故障案例.md",
+          "原文能打开，讲解却提示连接或授权失败"
+        ]
+      ],
+      "cases": [
+        {
+          "key": "control-ambiguous",
+          "label": "控件重名或暂时不可见",
+          "applicability": "目前原型状态无法唯一识别被讲解的控件",
+          "path": [
+            "target",
+            "locate_context",
+            "bind",
+            "explain",
+            "cite"
+          ]
+        },
+        {
+          "key": "model-unavailable",
+          "label": "模型失败时回读原文",
+          "applicability": "控件和文档可打开，模型未配置、未授权或连接中断",
+          "path": [
+            "target",
+            "bind",
+            "explain",
+            "read_manual",
+            "cite"
+          ]
+        }
+      ],
+      "decisions": [
+        {
+          "from": "target",
+          "to": "bind",
+          "condition": "页面及控件可以唯一识别",
+          "outcome": "使用当前控件打开准确章节"
+        },
+        {
+          "from": "target",
+          "to": "locate_context",
+          "condition": "当前显示两个同名控件，或目标状态不在眼前",
+          "outcome": "恢复准确页面和容器状态"
+        },
+        {
+          "from": "locate_context",
+          "to": "bind",
+          "condition": "重新进入页面后控件能被唯一识别",
+          "outcome": "在实际控件状态核对已关联章节"
+        },
+        {
+          "from": "explain",
+          "to": "cite",
+          "condition": "模型返回有原文引用的讲解",
+          "outcome": "从引用预览打开准确原文"
+        },
+        {
+          "from": "explain",
+          "to": "read_manual",
+          "condition": "模型连接或来源配置异常，文档入口仍可用",
+          "outcome": "保留模型回执并继续读原文"
+        },
+        {
+          "from": "read_manual",
+          "to": "cite",
+          "condition": "同一保存版的文档和章节可读",
+          "outcome": "定位章节并记录可复查的依据"
+        }
+      ]
+    },
+    {
+      "key": "directory-synchronization",
+      "menu": "directory.html",
+      "title": "VKS 本机目录同步与版本复核",
+      "steps": [
+        [
+          "configure",
+          "绑定本机目录和工作草稿",
+          "在资料所在电脑启动采集器，绑定准确项目、草稿及授权目录。",
+          "自动维护与目录同步.md",
+          "目录只读采集在何处发生"
+        ],
+        [
+          "inspect",
+          "核对上次同步和实际回执",
+          "区分最近检查与资料应用，核对本轮是否有新同步任务。",
+          "自动维护与目录同步.md",
+          "目录只读采集在何处发生"
+        ],
+        [
+          "review",
+          "复查来源变化或正文冲突",
+          "对照本机与 Studio 的实际修订和原文，按场景选择保留内容。",
+          "自动维护与目录同步.md",
+          "来源和草稿冲突时保留什么"
+        ],
+        [
+          "freeze",
+          "固定并复查核验后的版本",
+          "抽查真实原文、引用和历史保存版，保留来源和任务身份。",
+          "资料包变更与完整版本.md",
+          "保存版、恢复和导出应各查什么"
+        ]
+      ],
+      "branch_steps": [
+        [
+          "source_unavailable",
+          "确认原目录是否暂时失联",
+          "区分掉线、权限改变、目录替换和确实删除。",
+          "资料变更与目录恢复案例.md",
+          "目录一时找不到，但监听任务还在"
+        ],
+        [
+          "hold_source",
+          "保留上次有效资料和回执",
+          "保留已选资料、上次成功回执和历史版本，确认原目录身份恢复。",
+          "资料变更与目录恢复案例.md",
+          "目录一时找不到，但监听任务还在"
+        ],
+        [
+          "text_conflict",
+          "比较本机来源和 Studio 草稿",
+          "从同一条冲突任务比较实际正文和最近成功记录。",
+          "资料变更与目录恢复案例.md",
+          "本机来源与 Studio 同时改了同一份正文"
+        ],
+        [
+          "resolve_conflict",
+          "确认一侧或合并后重试原任务",
+          "核对选择或已保存的合并稿，从原任务重试并保留回执。",
+          "资料变更与目录恢复案例.md",
+          "本机来源与 Studio 同时改了同一份正文"
+        ]
+      ],
+      "cases": [
+        {
+          "key": "directory-unavailable",
+          "label": "目录暂不可用时保留旧资料",
+          "applicability": "采集器无法可靠读取或确认同一个来源目录",
+          "path": [
+            "configure",
+            "inspect",
+            "source_unavailable",
+            "hold_source"
+          ]
+        },
+        {
+          "key": "content-conflict",
+          "label": "来源和 Studio 正文发生冲突",
+          "applicability": "来源与草稿均发生编辑，需要决定采用哪一份正文",
+          "path": [
+            "configure",
+            "inspect",
+            "text_conflict",
+            "resolve_conflict",
+            "review",
+            "freeze"
+          ]
+        }
+      ],
+      "decisions": [
+        {
+          "from": "inspect",
+          "to": "review",
+          "condition": "来源可读且本轮同步有可复核的成功结果",
+          "outcome": "打开新草稿和相关原文"
+        },
+        {
+          "from": "inspect",
+          "to": "source_unavailable",
+          "condition": "目录暂时失联、被替换或失去读取权限",
+          "outcome": "核对原目录身份和最近成功回执"
+        },
+        {
+          "from": "source_unavailable",
+          "to": "hold_source",
+          "condition": "资料来源暂不可确认",
+          "outcome": "保留当前资料组合并等原目录恢复"
+        },
+        {
+          "from": "inspect",
+          "to": "text_conflict",
+          "condition": "回执报告来源和草稿正文冲突",
+          "outcome": "对照同一任务的两侧正文"
+        },
+        {
+          "from": "text_conflict",
+          "to": "resolve_conflict",
+          "condition": "已确定采用本机、保留 Studio 或以合并稿为准",
+          "outcome": "确认处理方式并从原任务重试"
+        },
+        {
+          "from": "resolve_conflict",
+          "to": "review",
+          "condition": "回执可以确认处置已生效",
+          "outcome": "核对实际正文、修订及引用"
+        }
+      ]
+    }
+  ],
+  "views": [
+    {
+      "name": "VKS 操作手册",
+      "field": "props.document_type",
+      "value": "操作手册"
+    },
+    {
+      "name": "VKS 系统资料",
+      "field": "props.module",
+      "value": "VKS"
+    },
+    {
+      "name": "VKS 回归与演示",
+      "field": "props.document_type",
+      "values": [
+        "回归",
+        "演示规则"
+      ]
+    },
+    {
+      "name": "VKS 部署与运维",
+      "field": "props.document_type",
+      "value": "运维手册"
+    }
+  ]
+}

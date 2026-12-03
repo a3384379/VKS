@@ -258,3 +258,91 @@ def test_pending_explanation_is_not_restarted_by_tabs_or_same_target(assistant, 
         panel.get_by_role("tab", name="文档", exact=True).click()
         panel.get_by_role("tab", name="AI 讲解", exact=True).click()
         assert len(held) == 1
+
+
+def test_explanation_model_setup_returns_to_the_same_control_and_retry_clears_error(assistant, tmp_path, monkeypatch):
+    with control_studio(assistant, tmp_path, monkeypatch) as (page, panel, _source, field, requests):
+        page.route(
+            "**/interactive/explain",
+            lambda route: route.fulfill(
+                status=503,
+                json={"error": {
+                    "code": "VKS_MODEL_NOT_CONFIGURED",
+                    "message": "请在 AI 设置中保存并启用模型",
+                }},
+            ),
+            times=1,
+        )
+        panel.get_by_role("tab", name="AI 讲解", exact=True).click()
+        problem = panel.get_by_role("alert").filter(has_text="项目模型未就绪")
+        expect(problem).to_be_visible()
+        problem.get_by_role("button", name="配置项目模型").click()
+        expect(page.get_by_role("heading", name="AI 设置", exact=True)).to_be_visible()
+        page.get_by_role("button", name="返回知识助手", exact=True).click()
+        expect(panel.get_by_role("tab", name="AI 讲解", exact=True)).to_have_attribute("aria-selected", "true")
+        problem.get_by_role("button", name="重试", exact=True).click()
+        expect(panel.get_by_role("region", name="AI 功能讲解")).to_contain_text("Synthetic explanation for Code")
+        expect(problem).to_have_count(0)
+        expect(field).to_have_value("Retain this entered value")
+        assert [payload["target"]["label"] for endpoint, payload in requests if endpoint == "explain"] == ["Code"]
+
+
+def test_answer_stream_reconnect_preserves_the_question_and_returns_from_codex_settings(assistant, tmp_path, monkeypatch):
+    with control_studio(assistant, tmp_path, monkeypatch) as (page, panel, _source, field, requests):
+        page.route(
+            "**/interactive/conversation",
+            lambda route: route.fulfill(
+                content_type="text/event-stream",
+                body='event: error\ndata: {"code":"VKS_CHATGPT_RECONNECT","message":"请重新连接"}\n\n',
+            ),
+            times=1,
+        )
+        panel.get_by_role("tab", name="回答", exact=True).click()
+        question = panel.get_by_role("textbox", name="向知识助手提问")
+        question.fill("How does this field work?")
+        panel.get_by_role("button", name="发送问题", exact=True).click()
+        problem = panel.get_by_role("alert").filter(has_text="Codex 授权未就绪")
+        expect(problem).to_be_visible()
+        problem.get_by_role("button", name="检查 Codex 授权").click()
+        expect(page.get_by_role("tab", name="Codex 授权配置")).to_have_attribute("aria-selected", "true")
+        page.get_by_role("button", name="返回知识助手", exact=True).click()
+        expect(panel.get_by_role("tab", name="回答", exact=True)).to_have_attribute("aria-selected", "true")
+        expect(question).to_have_value("How does this field work?")
+        problem.get_by_role("button", name="重试提问").click()
+        expect(panel.locator(".chat-answer")).to_contain_text("Synthetic explanation for Code")
+        expect(problem).to_have_count(0)
+        expect(field).to_have_value("Retain this entered value")
+        assert [payload["question"] for endpoint, payload in requests if endpoint == "conversation"] == [
+            "How does this field work?"
+        ]
+
+
+def test_explicit_explanation_takes_priority_over_automatic_association(assistant, tmp_path, monkeypatch):
+    with control_studio(assistant, tmp_path, monkeypatch) as (page, panel, source, _field, _requests):
+        held = []
+        page.route("**/interactive/assist", lambda route: held.append(route))
+        page.route("**/interactive/related", lambda route: route.fulfill(json={"data": {
+            "title": "Related material",
+            "sections": [{
+                "revision_id": "test-section",
+                "document_revision_id": "test-doc",
+                "name": "A section",
+                "document_name": "Test guide",
+                "content": "A useful source.",
+            }],
+            "excluded": False,
+            "origin": "retrieval",
+            "model_available": True,
+            "selection_version": 0,
+            "elapsed_ms": 0,
+        }}))
+        panel.get_by_role("button", name="助手选项").click()
+        panel.get_by_role("checkbox", name="自动关联模块与控件").check()
+        panel.get_by_role("button", name="返回知识内容").click()
+        with page.expect_request(lambda request: request.url.endswith("/assist")):
+            source.get_by_role("button", name="Close", exact=True).click()
+        with page.expect_request(lambda request: request.url.endswith("/explain")) as explanation:
+            panel.get_by_role("tab", name="AI 讲解", exact=True).click()
+        assert explanation.value.post_data_json["target"]["label"] == "Close"
+        expect(panel.get_by_role("region", name="AI 功能讲解")).to_contain_text("Synthetic explanation for Close")
+        assert len(held) == 1

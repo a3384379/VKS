@@ -79,6 +79,7 @@ import {
   useKnowledgeChat,
 } from "./KnowledgeChat";
 import { DocumentAssistant } from "./DocumentAssistant";
+import { AssistantFailure, assistantProblem, type AssistantProblem } from "./AssistantFailure";
 import { chatSourceFingerprint } from "./chatSourceFingerprint";
 import { PrototypePreviewAction } from "./PrototypePreviewAction";
 import { useBusinessGraphEntry, type GraphEvidence, type GraphMenu, type GraphPrototype, type GraphReadPosition, type GraphScope, type SavedGraph } from "./businessGraph";
@@ -722,7 +723,7 @@ export default function Workspace({
     [assistantMode, setAssistantMode] = useState<
       "documents" | "explain" | "chat"
     >("documents"),
-    [assistantError, setAssistantError] = useState(""),
+    [assistantError, setAssistantError] = useState<AssistantProblem | null>(null),
     [associationReviewTarget, setAssociationReviewTarget] = useState<{
       items?: ReviewTarget[];
       mode?: "missing" | "all";
@@ -1044,7 +1045,7 @@ export default function Workspace({
     setRelated(null);
     setRetrieving(false);
     setAssisting(false);
-    setAssistantError("");
+    setAssistantError(null);
     setAssociationReviewTarget(null);
     setMenu(null);
     setKnowledge(false);
@@ -1538,7 +1539,7 @@ export default function Workspace({
     }
     setRelated(null);
     setRetrieving(false);
-    setAssistantError("");
+    setAssistantError(null);
     setAssociationReviewTarget(null);
     setAssisting(false);
   }
@@ -1559,7 +1560,7 @@ export default function Workspace({
     }
     if (!control.current) return;
     if (mode === "documents" && related) return;
-    if (mode === "explain" && (assistant || assisting)) return;
+    if (mode === "explain" && assistant) return;
     void assist(
       control.current,
       mode,
@@ -1600,12 +1601,11 @@ export default function Workspace({
       return;
     }
     const identity = explanationIdentity(c);
-    if (
-      mode === "explain" &&
-      !refresh &&
+    const explainingThisTarget =
       explanationRequest.current?.key === identity &&
-      !explanationRequest.current.controller.signal.aborted
-    ) {
+      !explanationRequest.current.controller.signal.aborted;
+    if (mode === "documents" && !revealPanel && explainingThisTarget) return;
+    if (mode === "explain" && !refresh && explainingThisTarget) {
       setAssistantMode("explain");
       if (revealPanel) setKnowledge(true);
       return;
@@ -1626,9 +1626,7 @@ export default function Workspace({
     }
     const existing = bindingForTarget(bindings, p.id, c.target);
     if (existing?.excluded) {
-      setAssistantError(
-        "此关联已被移除，自动关联不会恢复它；可在关联管理中恢复。",
-      );
+      setAssistantError({ message: "此关联已被移除，自动关联不会恢复它；可在关联管理中恢复。" });
       return;
     }
     const previousExplanation = explanations.current.get(identity);
@@ -1639,6 +1637,7 @@ export default function Workspace({
       );
       return;
     }
+    setAssistantError(null);
     assistAbort.current?.abort();
     cancelAutomatic();
     const epoch = ++assistEpoch.current,
@@ -1702,7 +1701,7 @@ export default function Workspace({
         if (explanationRequest.current?.controller === controller)
           explanationRequest.current = null;
         if (epoch === assistEpoch.current && !controller.signal.aborted) {
-          setAssistantError(text(e));
+          setAssistantError(assistantProblem(e));
           setAssisting(false);
         }
         return;
@@ -1713,7 +1712,7 @@ export default function Workspace({
     if (matches.excluded) {
       if (explanationRequest.current?.controller === controller)
         explanationRequest.current = null;
-      setAssistantError("此关联已被移除，自动关联不会恢复它。");
+      setAssistantError({ message: "此关联已被移除，自动关联不会恢复它。" });
       setAssisting(false);
       return;
     }
@@ -1787,7 +1786,7 @@ export default function Workspace({
         setActive(savedBinding || existing || null);
       } catch (e) {
         if (epoch === assistEpoch.current && !controller.signal.aborted)
-          setAssistantError(text(e));
+          setAssistantError(assistantProblem(e));
       } finally {
         if (explanationRequest.current?.controller === controller)
           explanationRequest.current = null;
@@ -1809,7 +1808,7 @@ export default function Workspace({
     if (current?.excluded) return;
     setAssistantMode("documents");
     setAssistantOptions(false);
-    setAssistantError("");
+    setAssistantError(null);
     setAssociationReviewTarget({
       prototype: true,
       items: [
@@ -2018,7 +2017,7 @@ export default function Workspace({
         setAssistant(null);
         setRelated(null);
         setRetrieving(false);
-        setAssistantError("");
+        setAssistantError(null);
         setAssociationReviewTarget(null);
         control.current = null;
         setActive(null);
@@ -2279,7 +2278,7 @@ export default function Workspace({
     setAssistant(null);
     setRelated(null);
     setRetrieving(false);
-    setAssistantError("");
+    setAssistantError(null);
     setAssociationReviewTarget(null);
     setAssisting(false);
     control.current = controlForTarget(target, packageId === p?.id);
@@ -2961,6 +2960,17 @@ export default function Workspace({
       .catch((e) => setError(text(e)));
   }
   const currentView = route.view || "prototype";
+  const returningFromAssistantSettings = currentView === "ai" && !!previousRoute &&
+    history.state?.vksAssistantSettings === true;
+  function openAssistantSettings(setup?: AssistantProblem["setup"]) {
+    setAssistantOptions(false);
+    jump({ view: "ai" }, {}, {
+      vksAssistantSettings: true,
+      vksAssistantSettingsTab: setup === "codex" ? "codex" : "api-key",
+    });
+    window.focus();
+  }
+
   const inKnowledgeWorkbench = currentView === "knowledge-workbench";
   const [retainedWorkbench, setRetainedWorkbench] = useState<{
     key: string;
@@ -3431,6 +3441,11 @@ export default function Workspace({
             <button type="button" className="document-overview-action" disabled={editing} onClick={returnToPrevious}>
               <ArrowLeft size={14} /> {previousRoute.view === "business-graphs" ? "返回图谱目录"
                 : previousRoute.view === "business-graph" ? "返回关联图谱" : "返回上一步"}
+            </button>
+          )}
+          {returningFromAssistantSettings && (
+            <button type="button" className="document-overview-action" onClick={returnToPrevious}>
+              <ArrowLeft size={14} /> 返回知识助手
             </button>
           )}
           {canReturnToReading && (
@@ -4007,6 +4022,7 @@ export default function Workspace({
               project={route.project}
               analysis={route.analysis}
               release={route.release}
+              initialSource={returningFromAssistantSettings && history.state?.vksAssistantSettingsTab === "codex" ? "codex" : undefined}
             />
           )}
         </Panel>
@@ -4337,7 +4353,7 @@ export default function Workspace({
             switchKnowledge("chat");
             if (detached.open) detached.controller.open();
           }}
-          onSettings={() => navigate({ view: "ai" })}
+          onSettings={openAssistantSettings}
           onIndex={() => navigate({ view: "ai" })}
           onCitation={openDoc}
           onUpdated={async (operations) => {
@@ -4493,8 +4509,7 @@ export default function Workspace({
                 <div className="assistant-option-tools">
                   <button
                     onClick={() => {
-                      navigate({ view: "ai" });
-                      collapseAssistant();
+                      openAssistantSettings();
                     }}
                   >
                     <Settings2 size={16} />
@@ -4607,7 +4622,7 @@ export default function Workspace({
                           });
                           openDoc(reference);
                         }}
-                        onSettings={() => navigate({ view: "ai" })}
+                        onSettings={openAssistantSettings}
                       />
                     )}
                   <div
@@ -4636,43 +4651,21 @@ export default function Workspace({
                           : "AI 正在生成讲解，可先切换查看相关文档…"}
                       </div>
                     )}
-                    {!editing && assistantError && (
-                      <div
-                        className={
-                          related?.sections.length
-                            ? "assistant-error assistant-note"
-                            : "assistant-error"
-                        }
-                        role="alert"
-                      >
-                        <b>
-                          {lastAssist.current?.mode === "explain"
-                            ? "暂未完成讲解"
-                            : "暂未完成关联"}
-                        </b>
-                        <p>{assistantError}</p>
-                        <button
-                          disabled={!!associationBlocked}
-                          onClick={() => {
+                    {!editing && assistantError && !assisting &&
+                      lastAssist.current?.mode === assistantMode && (
+                        <AssistantFailure
+                          problem={assistantError}
+                          title={assistantMode === "explain" ? "暂未完成讲解" : "暂未完成关联"}
+                          hasSources={!!related?.sections.length}
+                          retryLabel="重试"
+                          onRetry={() => {
                             const previous = lastAssist.current;
-                            if (previous)
-                              void assist(
-                                previous.control,
-                                previous.mode,
-                                true,
-                                true,
-                              );
-                            else if (control.current)
-                              void assist(control.current, "explain", true);
+                            if (previous && !associationBlocked)
+                              void assist(previous.control, previous.mode, true, true);
                           }}
-                        >
-                          重试
-                        </button>
-                        <button onClick={() => navigate({ view: "ai" })}>
-                          AI 设置
-                        </button>
-                      </div>
-                    )}
+                          onSettings={openAssistantSettings}
+                        />
+                      )}
                     {!editing &&
                       related &&
                       (assistantMode === "documents" || !assistant) && (
