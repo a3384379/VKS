@@ -102,7 +102,7 @@ def test_studio_categories_source_order_lazy_heading_tree_and_global_search(mate
                             )
                         ).to_have_count(0)
                         expect(categories.locator(".document-category-tabs > button")).to_have_text(
-                            ["02业务3", "01基础1"]
+                            ["所有文档 5", "02业务3", "01基础1"]
                         )
                         expect(sidebar.locator(".document-open")).to_have_text(
                             ["业务概览 Z", "业务补充 A", "业务总手册"]
