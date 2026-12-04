@@ -76,10 +76,7 @@ class TaskCheckpoints:
             key = point.result_json.get("object_key") if point else None
         if isinstance(key, str) and len(key) == 64 and all(c in "0123456789abcdef" for c in key):
             try:
-                path = self.service.data_dir / "objects" / key
-                if path.stat().st_size > MAX_STAGE_BYTES:
-                    raise ValueError("Stage over quota")
-                raw = path.read_bytes()
+                raw = self.service.objects.read(key, limit=MAX_STAGE_BYTES)
                 if sha(raw) != key:
                     raise ValueError("Stage digest mismatch")
                 packet = json.loads(raw)

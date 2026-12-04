@@ -281,6 +281,8 @@ export function DocumentLibrary({
   selectionVersion,
   query,
   onQuery,
+  allDocuments,
+  onShowAll,
   onOpen,
   loadDocument,
   linkedDocuments = [],
@@ -296,7 +298,9 @@ export function DocumentLibrary({
   selectionVersion?: number;
   query: string;
   onQuery: (value: string) => void;
-  onOpen: (document: string, section?: string) => void;
+  allDocuments: boolean;
+  onShowAll: () => void;
+  onOpen: (document: string, section?: string, fromCategory?: boolean) => void;
   loadDocument: (
     revision: string,
     signal: AbortSignal,
@@ -310,7 +314,7 @@ export function DocumentLibrary({
     isCompactDirectory,
   );
   const [desktopDirectoryOpen, setDesktopDirectoryOpen] = useState(true);
-  const [mobileDirectoryOpen, setMobileDirectoryOpen] = useState(false);
+  const [mobileDirectoryOpen, setMobileDirectoryOpen] = useState(allDocuments);
   const directoryOpen = compact ? mobileDirectoryOpen : desktopDirectoryOpen;
   const setDirectoryOpen = compact
     ? setMobileDirectoryOpen
@@ -477,16 +481,17 @@ export function DocumentLibrary({
   }, [entries]);
   const showDirectory = directoryOpen && !hidden;
   const term = query.trim().toLowerCase();
+  const flatDirectory = allDocuments || !!term;
   const rows = useMemo(
     () =>
-      showDirectory && !term && category
+      showDirectory && !flatDirectory && category
         ? expandedDirectory(category.children, folders)
         : [],
-    [showDirectory, term, category, folders],
+    [showDirectory, flatDirectory, category, folders],
   );
   const matches = useMemo(() => {
     const unique = new Map<string, Entry>();
-    if (showDirectory && term) {
+    if (showDirectory && flatDirectory) {
       for (const entry of entries) {
         const fields = [
           entry.document.name,
@@ -499,8 +504,8 @@ export function DocumentLibrary({
       }
     }
     return [...unique.values()];
-  }, [entries, term, showDirectory]);
-  const length = term ? matches.length : rows.length;
+  }, [entries, term, flatDirectory, showDirectory]);
+  const length = flatDirectory ? matches.length : rows.length;
   const pages = Math.ceil(length / directoryPageSize);
   const pageKey = JSON.stringify([
     scopeKey,
@@ -509,15 +514,13 @@ export function DocumentLibrary({
     selectedDocument,
     selectedSection,
     term,
+    allDocuments,
   ]);
   const [pageChoice, setPageChoice] = useState({ key: "", page: 0 });
   const pendingPageFocus = useRef(false);
-  const selectedIndex = term
-    ? 0
-    : Math.max(
-        0,
-        rows.findIndex(({ node }) => node.id === selectedDocument),
-      );
+  const selectedIndex = term ? 0 : Math.max(0, flatDirectory
+    ? matches.findIndex((entry) => entry.document.id === selectedDocument)
+    : rows.findIndex(({ node }) => node.id === selectedDocument));
   const page = Math.max(
     0,
     Math.min(
@@ -577,7 +580,7 @@ export function DocumentLibrary({
     categoryTabs.current
       ?.querySelector("button.active")
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [category?.id, hidden, directoryOpen]);
+  }, [category?.id, allDocuments, hidden, directoryOpen]);
   const toggle = (
     update: (
       value: Set<string> | ((previous: Set<string>) => Set<string>),
@@ -601,7 +604,7 @@ export function DocumentLibrary({
       (entry) =>
         entry.package.id === pack.id && entry.category.id === category.id,
     );
-    if (first) onOpen(first.document.id);
+    if (first) onOpen(first.document.id, "", true);
   };
   const headingNodes = (nodes: Heading[], documentId: string): ReactNode => (
     <ul className="document-heading-tree">
@@ -773,12 +776,19 @@ export function DocumentLibrary({
             </label>
           )}
           <div className="document-category-tabs" ref={categoryTabs}>
+            {showDirectory && (
+              <button type="button" className={allDocuments ? "active" : ""}
+                aria-current={allDocuments ? "page" : undefined}
+                onClick={() => { onQuery(""); onShowAll(); }}>
+                所有文档 <span>{documents.length}</span>
+              </button>
+            )}
             {showDirectory &&
               pack?.categories.map((item) => (
                 <button
                   key={item.id}
-                  className={item.id === category?.id ? "active" : ""}
-                  aria-current={item.id === category?.id ? "page" : undefined}
+                  className={!allDocuments && item.id === category?.id ? "active" : ""}
+                  aria-current={!allDocuments && item.id === category?.id ? "page" : undefined}
                   onClick={() => openCategory(pack, item)}
                 >
                   {item.name}
@@ -804,9 +814,9 @@ export function DocumentLibrary({
             <>
               <div className="sidebar-title">
                 <FileText size={17} />
-                <b>{term ? "全部搜索结果" : category?.name || "项目知识库"}</b>
+                <b>{term ? "全部搜索结果" : allDocuments ? "所有文档" : category?.name || "项目知识库"}</b>
                 <span>
-                  {term
+                  {flatDirectory
                     ? matches.length
                     : (category && categoryCounts.get(category)?.size) || 0}
                 </span>
@@ -846,7 +856,7 @@ export function DocumentLibrary({
                 </nav>
               )}
               <div className="doc-list" ref={sidebar} onKeyDown={pageKeys}>
-                {term ? (
+                {flatDirectory ? (
                   <div className="document-search-results">
                     {matches.length ? (
                       matches
@@ -854,6 +864,7 @@ export function DocumentLibrary({
                         .map((entry) => (
                           <button
                             key={entry.document.id}
+                            aria-current={entry.document.id === selectedDocument ? "page" : undefined}
                             onClick={() => {
                               onQuery("");
                               openFromDirectory(entry.document.id);
@@ -873,7 +884,7 @@ export function DocumentLibrary({
                           </button>
                         ))
                     ) : (
-                      <p className="document-tree-empty">没有匹配的文档</p>
+                      <p className="document-tree-empty">{term ? "没有匹配的文档" : "当前版本没有可阅读的文档"}</p>
                     )}
                   </div>
                 ) : category ? (

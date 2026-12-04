@@ -559,12 +559,12 @@ def _checked_object(service, artifact, limit):
     # Object keys are content hashes. Bound the read independently of recorded size.
     if artifact.object_key != artifact.sha256 or not 0 < artifact.size_bytes <= limit:
         raise DomainError("VKS_INTEGRITY_ERROR", "预览来源制品校验失败", 409)
-    path = service.data_dir / "objects" / artifact.object_key
     try:
-        with path.open("rb") as stream:
-            raw = stream.read(artifact.size_bytes + 1)
-    except OSError:
+        raw = service.objects.read(artifact.object_key, limit=artifact.size_bytes)
+    except FileNotFoundError:
         raise missing() from None
+    except (OSError, ValueError) as exc:
+        raise DomainError("VKS_INTEGRITY_ERROR", "预览来源制品校验失败", 409) from exc
     if len(raw) != artifact.size_bytes or sha(raw) != artifact.sha256:
         raise DomainError("VKS_INTEGRITY_ERROR", "预览来源制品校验失败", 409)
     return raw

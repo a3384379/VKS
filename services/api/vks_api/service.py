@@ -3,7 +3,9 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from sqlite3 import SQLITE_FULL
 from threading import RLock, Event, Thread
+import errno
 import hashlib
 import io
 import json
@@ -13,7 +15,7 @@ import zipfile
 from sqlalchemy import create_engine, select, event, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.pool import StaticPool
 from .models import *
 from . import identity as team_identity
@@ -81,6 +83,10 @@ JOB_SCOPES = {
     "capture": "capture:run",
     "prototype_preview": "capture:run",
     "export": "knowledge:export",
+    "instance_backup": "project:manage",
+    "historical_vector_index": "project:manage",
+    "version_restore": "knowledge:edit",
+    "version_compare": "knowledge:read",
 }
 RELATION_TYPES = {
     "contains",
@@ -131,9 +137,22 @@ class Actor:
     csrf_token: str = ""
 
 
+def storage_full_error(exc):
+    source = exc.orig if isinstance(exc, OperationalError) else exc
+    if (
+        getattr(source, "errno", None) in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
+        or getattr(source, "sqlite_errorcode", None) == SQLITE_FULL
+        or getattr(source, "sqlstate", None) == "53100"
+    ):
+        return DomainError("VKS_STORAGE_FULL", "实例存储空间不足，请释放空间后重试。", 507, retryable=True)
+    return None
+
+
 class Service:
     def __init__(self, data_dir=None, database_url=None):
         from .knowledge_locator import studio_base_url
+        from .object_store import ObjectStore
+        from .versioning import models as versioning_models  # noqa: F401 - register tables
 
         self.studio_base_url = studio_base_url(os.getenv("VKS_STUDIO_BASE_URL", ""))
         # Register all mapped tables before migrations or first-boot create_all.
@@ -159,9 +178,13 @@ class Service:
 
         self.data_dir = Path(data_dir or os.getenv("VKS_DATA_DIR", ".vks")).resolve()
         self.personal_mode = os.getenv("VKS_PERSONAL_MODE", "0") == "1"
+        self.expected_instance_id = os.getenv("VKS_EXPECTED_INSTANCE_ID")
+        self._check_data_volume()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.data_dir.chmod(0o700)
-        (self.data_dir / "objects").mkdir(exist_ok=True)
+        self.objects = ObjectStore(self.data_dir)
+        self.checkpoints = None
+        self.objects.directory.mkdir(exist_ok=True)
         from .connection import database_url as configured_database_url
 
         url = database_url or configured_database_url(f"sqlite:///{self.data_dir}/vks.db")
@@ -204,6 +227,9 @@ class Service:
                 if url not in ("sqlite://", "sqlite:///:memory:"):
                     connection.exec_driver_sql("PRAGMA journal_mode=WAL")
                 migrate_sqlite(connection)
+                from .versioning.migration import migrate_sqlite_releases
+
+                migrate_sqlite_releases(connection)
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
                 from .query_indexes import ensure_sqlite_query_indexes
 
@@ -211,6 +237,13 @@ class Service:
                 # (which only creates indexes for newly created tables).
                 ensure_sqlite_query_indexes(connection)
                 Base.metadata.create_all(connection)
+                from .versioning.migration import add_external_text_columns
+
+                add_external_text_columns(connection)
+                if "quarantined_at" not in {
+                    row[1] for row in connection.exec_driver_sql("PRAGMA table_info(v5_object_catalog)")
+                }:
+                    connection.exec_driver_sql("ALTER TABLE v5_object_catalog ADD COLUMN quarantined_at VARCHAR(40)")
                 from .input_versions import install_sqlite
 
                 install_sqlite(connection)
@@ -227,7 +260,12 @@ class Service:
                 connection.commit()
         elif os.getenv("VKS_AUTO_MIGRATE") == "1":
             Base.metadata.create_all(self.engine)
-        self.Session = sessionmaker(self.engine, expire_on_commit=False)
+        self.Session = sessionmaker(self.engine, expire_on_commit=False, info={"vks_objects": self.objects})
+        self.objects.sessions = self.Session
+        storage_marker = self.data_dir / "object-storage-format"
+        self.catalogue_writes = os.getenv("VKS_OBJECT_STORAGE_FORMAT") == "vks-catalogue-1" or (
+            storage_marker.is_file() and storage_marker.read_text().strip() == "vks-catalogue-1"
+        )
         self.lock = RLock()
         self.stop = Event()
         self.thread = None
@@ -239,6 +277,17 @@ class Service:
             "bootstrap-token", lambda: os.getenv("VKS_BOOTSTRAP_TOKEN") or secrets.token_urlsafe(32)
         )
         self.owner_id = self._private_setting("owner-id", uid)
+
+    def _check_data_volume(self):
+        if not self.expected_instance_id:
+            return
+        identity = self.data_dir / "owner-id"
+        try:
+            if not identity.is_symlink() and identity.read_text(encoding="utf-8").strip() == self.expected_instance_id:
+                return
+        except (OSError, UnicodeError):
+            pass
+        raise DomainError("VKS_STORAGE_UNAVAILABLE", "实例数据卷不可用或实例标识不一致", 503, retryable=True)
 
     def _private_setting(self, name, generate):
         target = self.data_dir / name
@@ -267,15 +316,29 @@ class Service:
             yield shared[1]
             return
         with self.lock:
+            self._check_data_volume()
             try:
                 with self.Session.begin() as s:
                     if self.engine.dialect.name == "sqlite":
-                        s.connection().exec_driver_sql("BEGIN IMMEDIATE")
-                    yield s
+                        connection = s.connection()
+                        if self.checkpoints is not None:
+                            self.checkpoints.prepare_writer(connection)
+                        connection.exec_driver_sql("BEGIN IMMEDIATE")
+                    from .versioning import tracking
+
+                    tracking.start(s)
+                    with self.objects.bound(s):
+                        yield s
+                        self._check_data_volume()
+                        tracking.finish(self, s)
             except StaleDataError as e:
                 raise DomainError("VKS_VERSION_CONFLICT", "当前内容已更新，请重新加载", 412) from e
             except IntegrityError as e:
                 raise DomainError("VKS_STATE_CONFLICT", "对象唯一性或引用约束冲突，请重新加载", 409) from e
+            except (OperationalError, OSError) as e:
+                if failure := storage_full_error(e):
+                    raise failure from e
+                raise
 
     def start_worker(self):
         from .jobs import dispatch_mode, run_local_pipeline, run_pending
@@ -322,6 +385,8 @@ class Service:
             self.pipeline_futures.clear()
 
     def audit(self, s, actor, pid, action, rid, outcome="succeeded", metadata=None):
+        if pid and actor and outcome == "succeeded":
+            s.info.setdefault("v5_audit_actors", {})[pid] = (actor.id if isinstance(actor, Actor) else actor, action)
         s.add(
             Audit(
                 project_id=pid,
@@ -631,7 +696,8 @@ class Service:
             )
         return d
 
-    def relation_dto(self, r):
+    @staticmethod
+    def relation_dto(r):
         return {
             "id": r.id,
             "analysis_set_id": r.analysis_set_id,
@@ -717,6 +783,8 @@ class Service:
             r = s.get(Release, release_id)
             if not r or r.project_id != pid:
                 raise DomainError("VKS_NOT_FOUND", "未找到发布版", 404)
+            if r.storage_format != "legacy_manifest":
+                raise DomainError("VKS_VERSION_FORMAT_UNSUPPORTED", "请使用 5.0 阅读入口", 409)
             return s.get(Analysis, r.analysis_set_id), r
         if analysis_set_id:
             a = s.get(Analysis, analysis_set_id)
@@ -733,6 +801,8 @@ class Service:
             return a, s.scalar(select(Release).where(Release.analysis_set_id == a.id)) if a else None
         if p.current_release_id:
             r = s.get(Release, p.current_release_id)
+            if r.storage_format != "legacy_manifest":
+                raise DomainError("VKS_VERSION_FORMAT_UNSUPPORTED", "请使用 5.0 阅读入口", 409)
             return s.get(Analysis, r.analysis_set_id), r
         return None, None
 
@@ -1022,14 +1092,17 @@ class Service:
             }
 
     def _put_object(self, data):
-        h = sha(data)
-        p = self.data_dir / "objects" / h
-        if not p.exists() or p.is_symlink() or p.stat().st_size != len(data) or sha(p.read_bytes()) != h:
-            tmp = p.with_name(h + "." + secrets.token_hex(8))
-            tmp.write_bytes(data)
-            tmp.chmod(0o600)
-            os.replace(tmp, p)
-        return h
+        self._check_data_volume()
+        if not self.catalogue_writes:
+            return self.objects.put_legacy(data)
+        from .versioning.storage import write_fence
+
+        if (session := self.objects.current.get()) is not None:
+            write_fence(session)
+            return self.objects.put(session, data).hash
+        with self.db() as session:
+            write_fence(session)
+            return self.objects.put(session, data).hash
 
     def put_upload(self, actor, pid, upload_id, data):
         with self.db() as s:
@@ -1052,7 +1125,7 @@ class Service:
         )
         if not u or u.created_by != actor.id:
             raise DomainError("VKS_NOT_FOUND", "未找到已完成的上传", 404)
-        data = (self.data_dir / "objects" / u.sha256).read_bytes()
+        data = self.objects.read(u.sha256)
         if len(data) != u.size_bytes or sha(data) != u.sha256:
             raise DomainError("VKS_INVALID_INPUT", "上传对象完整性检查失败")
         return data, u
@@ -1273,7 +1346,7 @@ class Service:
                 j.state = "cancelling"
                 j.cancel_requested = True
             self.audit(s, actor, j.project_id, "job.cancel", jid, metadata={"reason": reason[:500]})
-            if j.kind in ("import_preview", "reassociation_preview", "explanation_batch") or j.input_json.get("_prototype_batch"):
+            if j.kind in ("import_preview", "reassociation_preview", "explanation_batch", "historical_vector_index", "version_restore", "version_compare") or j.input_json.get("_prototype_batch"):
                 from .reading import ReadingService
 
                 return ReadingService(self).job_dto(s, actor, j)
@@ -1307,7 +1380,7 @@ class Service:
             if j.kind == "associate_all":
                 j.result_json = {**j.result_json, "processing_epoch": j.attempt + 1}
             self.audit(s, actor, j.project_id, "job.retry", jid)
-            if j.kind in ("reassociation_preview", "explanation_batch"):
+            if j.kind in ("reassociation_preview", "explanation_batch", "historical_vector_index", "version_restore", "version_compare"):
                 from .reading import ReadingService
 
                 return ReadingService(self).job_dto(s, actor, j)
@@ -1990,6 +2063,8 @@ class Service:
             raise DomainError("VKS_FORBIDDEN", "需要读取当前版本全部材料的权限", 403)
 
     def _saved_snapshot(self, s, actor, release):
+        if release.storage_format != "legacy_manifest":
+            raise DomainError("VKS_VERSION_FORMAT_UNSUPPORTED", "请使用 5.0 阅读入口", 409)
         manifest = release.manifest_json
         if (
             not isinstance(manifest, dict)
@@ -2075,6 +2150,8 @@ class Service:
             r = s.get(Release, payload["release_id"])
             if not r or r.project_id != pid:
                 raise DomainError("VKS_NOT_FOUND", "未找到发布版", 404)
+            if r.storage_format != "legacy_manifest":
+                raise DomainError("VKS_VERSION_FORMAT_UNSUPPORTED", "请使用 5.0 导出入口", 409)
             if payload["format"] not in ("markdown_bundle", "pdf", "vksbundle", "readonly_html"):
                 raise DomainError("VKS_INVALID_INPUT", "不支持的导出格式")
             if payload.get("expand_embeds") and payload["format"] != "markdown_bundle":
@@ -2170,9 +2247,10 @@ class Service:
             elif not self._can(s, actor, pid, "source:read") or not self._can(s, actor, pid, "trace:read"):
                 raise DomainError("VKS_FORBIDDEN", "旧导出缺少准确输入范围，请重新导出", 403)
             self.audit(s, actor, pid, "export.download", jid)
-            raw = (self.data_dir / "objects" / j.result_json["object_key"]).read_bytes()
-            if sha(raw) != j.result_json["object_key"]:
-                raise DomainError("VKS_INTEGRITY_ERROR", "导出文件完整性校验失败", 409)
+            try:
+                raw = self.objects.read(j.result_json["object_key"])
+            except OSError as exc:
+                raise DomainError("VKS_INTEGRITY_ERROR", "导出文件完整性校验失败", 409) from exc
             return raw, j.result_json["filename"]
 
     def artifact_bytes(self, actor, pid, aid):
@@ -2195,7 +2273,7 @@ class Service:
             if not can_edit:
                 aids = {
                     s.get(Revision, x["entity_revision_id"]).artifact_id
-                    for r in s.scalars(select(Release).where(Release.project_id == pid))
+                    for r in s.scalars(select(Release).where(Release.project_id == pid, Release.storage_format == "legacy_manifest"))
                     for x in r.manifest_json["selections"]
                 }
                 if aid not in aids:
@@ -2206,7 +2284,7 @@ class Service:
                     s, actor, a, can_edit
                 ):
                     raise DomainError("VKS_NOT_FOUND", "未找到文件", 404)
-            raw = (self.data_dir / "objects" / a.object_key).read_bytes()
+            raw = self.objects.read(a.object_key)
             if a.relative_path == "offline/original.html" and (len(raw) != a.size_bytes or sha(raw) != a.sha256):
                 raise DomainError("VKS_INTEGRITY_ERROR", "离线包原始文件完整性校验失败", 409)
             self.audit(s, actor, pid, "artifact.download", aid)
@@ -2222,7 +2300,7 @@ class Service:
             if not self._can(s, actor, pid, "knowledge:edit"):
                 if not any(
                     any(x["entity_revision_id"] == rid for x in rel.manifest_json["selections"])
-                    for rel in s.scalars(select(Release).where(Release.project_id == pid))
+                    for rel in s.scalars(select(Release).where(Release.project_id == pid, Release.storage_format == "legacy_manifest"))
                 ):
                     raise DomainError("VKS_NOT_FOUND", "未找到场景修订", 404)
             return {

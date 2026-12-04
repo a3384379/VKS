@@ -565,7 +565,7 @@ class InteractiveKnowledgeService:
                 raise missing()
             artifact = s.get(Artifact, package_id)
             try:
-                raw = (self.service.data_dir / "objects" / artifact.object_key).read_bytes()
+                raw = self.service.objects.read(artifact.object_key)
             except OSError as exc:
                 raise DomainError("VKS_INTEGRITY_ERROR", "原始资料完整性校验失败", 409) from exc
             if len(raw) != artifact.size_bytes or sha(raw) != artifact.sha256:

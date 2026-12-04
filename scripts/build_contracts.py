@@ -53,7 +53,7 @@ def build() -> dict:
         tool["outputSchema"] = resolve_schema(tool["outputSchema"], catalog)
     extension = json.loads((CONTRACTS / "mcp_tools.v2.json").read_text())
     catalog["tools"].extend(extension["tools"])
-    for version in (3, 4):
+    for version in (3, 4, 5):
         extension = json.loads((CONTRACTS / f"mcp_tools.v{version}.json").read_text())
         for tool in extension["tools"]:
             for key in ("inputSchema", "outputSchema"):
@@ -61,9 +61,9 @@ def build() -> dict:
         catalog["tools"].extend(extension["tools"])
     if len({tool["name"] for tool in catalog["tools"]}) != len(catalog["tools"]):
         raise ValueError("Duplicate MCP tool name")
-    catalog["schema_version"] = "4.1-dev"
+    catalog["schema_version"] = "5.0-dev"
     search = next(item for item in catalog["tools"] if item["name"] == "search_knowledge")
-    additions = extension["search_properties"]
+    additions = json.loads((CONTRACTS / "mcp_tools.v4.json").read_text())["search_properties"]
     search["inputSchema"]["properties"].update(resolve_schema(additions["properties"], additions))
     search["inputSchema"]["if"]["anyOf"].extend(
         {"required": [key]} for key in additions["properties"]
@@ -81,7 +81,7 @@ def build() -> dict:
             if "generate_documents" in enum and "suggest_links" in enum:
                 enum.extend(kind for kind in (
                     "document_reference_rebuild", "knowledge_change_prepare", "knowledge_change_batch_prepare",
-                    "knowledge_maintenance_run",
+                    "knowledge_maintenance_run", "version_restore", "version_compare",
                 ) if kind not in enum)
             if all(state in enum for state in ("queued", "running", "succeeded", "failed")) and "paused" not in enum:
                 enum.append("paused")
@@ -92,7 +92,7 @@ def build() -> dict:
             if {"artifact", "analysis_set", "scenario", "relation", "release", "export"} <= set(enum):
                 enum[:] = [item for item in enum if item not in ("review_batch", "release_candidate")]
                 enum.extend(
-                    item for item in ("journey_revision", "task_report", "document_revision") if item not in enum
+                    item for item in ("journey_revision", "task_report", "document_revision", "version_commit") if item not in enum
                 )
             if "VKS_INTERNAL_ERROR" in enum:
                 enum.extend(
@@ -105,6 +105,10 @@ def build() -> dict:
                         "VKS_REFERENCE_CURSOR_STALE",
                         "VKS_REFERENCE_INDEX_UNSUPPORTED",
                         "VKS_REFERENCE_INDEX_INVALID",
+                        "VKS_OBJECT_CORRUPT",
+                        "VKS_RESTORE_PLAN_EXPIRED",
+                        "VKS_DEPENDENCY_CONFLICT",
+                        "VKS_CONTENT_PRUNED",
                     )
                     if item not in enum
                 )

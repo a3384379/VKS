@@ -7,7 +7,7 @@ from playwright.sync_api import expect, sync_playwright
 from packages.collector.agent import AgentClient, LocalCollectorAgent, authorize_profile
 from packages.collector.directory_watch import DirectoryWatch
 from tests.interactive import test_materials
-from tests.interactive.test_native_documents_browser import login, native_studio
+from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
@@ -33,7 +33,7 @@ def test_studio_directory_watch_controls_exact_project_profile(materials, tmp_pa
             ):
                 page = browser.new_page(viewport={"width": 1280, "height": 900})
                 login(page, url, pid, aid)
-                page.get_by_role("button", name="资料管理", exact=True).click()
+                studio_menu_action(page, "资料管理").click()
                 panel = page.get_by_role("region", name="本机目录同步")
                 panel.get_by_role("button", name="本机目录同步").click()
                 expect(panel).to_contain_text("authorized-source")

@@ -177,6 +177,7 @@ export function Materials({
   onChanged,
   onAI,
   onAssociations,
+  onVersions,
   onApplying,
   selectionVersion,
 }: {
@@ -185,6 +186,7 @@ export function Materials({
   onChanged: (r: Result) => Promise<void>;
   onAI: () => void;
   onAssociations: () => void;
+  onVersions: () => void;
   onApplying: (active: boolean) => void;
   selectionVersion?: number;
 }) {
@@ -1113,8 +1115,11 @@ export function Materials({
               <h2>完整版本与回退</h2>
             </div>
             <p className="management-description">
-              同时保存原型、文档和知识关联。恢复后创建新的可编辑工作区。
+              这里保存资料包组合。项目自动记录、命名版本与按对象查看的历史位于版本管理。
             </p>
+            <button type="button" id="studio-materials-history" className="workspace-history-action" onClick={onVersions}>
+              <History size={15} aria-hidden="true" /> 查看项目版本
+            </button>
             <form
               className="material-snapshot-form"
               onSubmit={(e) => {

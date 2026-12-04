@@ -14,7 +14,7 @@ from vks_api.prototype_scan import PrototypeScanService, ScanInput
 
 from tests.interactive import test_bulk_association, test_materials
 from tests.interactive.test_document_navigation import zip_docs
-from tests.interactive.test_native_documents_browser import login, native_studio
+from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
@@ -109,8 +109,8 @@ def start_legacy_pipeline(page, service, owner, pid, aid, *, mode="all", concurr
     scans.pause(owner, pid, run["id"], run["client_id"])
     # Refresh only the task panel; a browser reload would discard the native
     # form state and invalidate the isolation assertions in callers.
-    page.get_by_role("button", name="AI 设置", exact=True).click()
-    page.get_by_role("button", name="关联管理", exact=True).click()
+    studio_menu_action(page, "AI 设置").click()
+    studio_menu_action(page, "关联管理").click()
     page.get_by_role("button", name="继续扫描页面", exact=True).click()
 
 
@@ -145,7 +145,7 @@ def test_two_dynamic_routes_discovered_before_clicks_and_ai_enqueue(materials, t
             )
             expect(original.get_by_role("heading", name="账单 A", exact=True)).to_be_visible(timeout=15000)
             original.get_by_label("客户名称", exact=True).fill("UNSAVED_CURRENT_FORM")
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             start_legacy_pipeline(page, service, owner, pid, aid)
             expect(page.get_by_label("动态原型预扫描", exact=True)).to_be_visible()
             expect(page.get_by_role("button", name="停止任务", exact=True)).to_be_visible()
@@ -196,7 +196,7 @@ def test_cancel_prescan_stops_queued_ai_and_next_run_reuses_captured_pages(mater
         )
         try:
             login(page, url, pid, aid)
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             with page.expect_response(
                 lambda response: (
                     response.request.method == "PUT"
@@ -232,7 +232,7 @@ def test_navigation_keeps_scan_and_does_not_restart_completed_pages(materials, t
         page = browser.new_page(viewport={"width": 1440, "height": 900})
         try:
             login(page, url, pid, aid)
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             with page.expect_response(
                 lambda response: (
                     response.request.method == "PUT"
@@ -253,8 +253,8 @@ def test_navigation_keeps_scan_and_does_not_restart_completed_pages(materials, t
             run_id = current["id"]
             page.get_by_role("button", name="文档", exact=True).click()
             expect(page.locator(".document-reader").get_by_role("heading", name="收费管理", level=1, exact=True)).to_be_visible()
-            page.get_by_role("button", name="AI 设置", exact=True).click()
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "AI 设置").click()
+            studio_menu_action(page, "关联管理").click()
             expect(page.get_by_label("已保存的预扫描进度", exact=True)).to_contain_text(
                 "已采集 2 / 2 页", timeout=20000
             )
@@ -284,7 +284,7 @@ def test_refresh_keeps_persisted_progress_and_requires_explicit_resume(materials
         )
         try:
             login(page, url, pid, aid)
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             with page.expect_response(
                 lambda response: (
                     response.request.method == "PUT"
@@ -325,7 +325,7 @@ def test_failed_page_preserves_partial_progress_while_captured_page_ai_runs(mate
         page = browser.new_page(viewport={"width": 1440, "height": 1000})
         try:
             login(page, url, pid, aid)
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             start_legacy_pipeline(page, service, owner, pid, aid)
             progress = page.get_by_label("已保存的预扫描进度", exact=True)
             expect(progress).to_contain_text("1 页待重试", timeout=20000)
@@ -381,7 +381,7 @@ def test_legacy_inventory_progress_is_visible_without_inventing_a_scan_run(mater
         page = browser.new_page(viewport={"width": 1440, "height": 900})
         try:
             login(page, url, pid, aid)
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             progress = page.get_by_label("已保存的页面清单", exact=True)
             expect(progress).to_contain_text("已采集 1 / 2 页 · 1 控件")
             expect(page.get_by_role("button", name="补齐未关联", exact=True)).to_be_enabled()

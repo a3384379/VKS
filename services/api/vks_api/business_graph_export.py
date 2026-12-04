@@ -23,22 +23,27 @@ def _offline_page(label, page):
 
 
 def project_business_graphs(
-    service, s, actor, pid, release, choices, documents, prototypes, bindings, *, include_linked_graphs=False,
+    service, s, actor, pid, release, choices, documents, prototypes, bindings,
+    *, include_linked_graphs=False, frozen_graphs=None,
 ):
-    if not prototypes or not documents:
+    if not prototypes or not documents or frozen_graphs == {}:
         return []
     graphs = BusinessGraphService(service)
-    registry = graphs._registry(pid)
-    legacy = load_saved_graph(graphs.directory, pid, release)
-    active = load_active_graph_revisions(graphs.directory, release.id)
-    exact_keys = set(active.revisions) if active else set()
-    for storage in ("generated", "releases"):
-        exact_keys.update(
-            path.stem for path in (graphs.directory / storage / release.id).glob("*.json")
-            if re.fullmatch(r"[a-z][a-z0-9_-]{0,95}", path.stem)
-        )
-    if legacy:
-        exact_keys.add(legacy.graph_key)
+    registry = graphs._registry(pid) if frozen_graphs is None else []
+    if frozen_graphs is not None:
+        exact_keys = {key for (_origin, key) in frozen_graphs}
+    else:
+        legacy = load_saved_graph(graphs.directory, pid, release)
+        active = load_active_graph_revisions(graphs.directory, release.id, session=s)
+        exact_keys = set(active.revisions) if active else set()
+        for storage in ("generated", "releases"):
+            exact_keys.update(
+                path.stem for path in (graphs.directory / storage / release.id).glob("*.json")
+                if re.fullmatch(r"[a-z][a-z0-9_-]{0,95}", path.stem)
+            )
+        if legacy:
+            exact_keys.add(legacy.graph_key)
+
     if not exact_keys and not (include_linked_graphs and registry):
         return []
 
@@ -59,7 +64,7 @@ def project_business_graphs(
             MaterialTrash.project_id == pid, MaterialTrash.kind.in_(("version", "purged_version")),
         )))
         prior_releases = [rid for rid in release_ids[release_ids.index(release.id) + 1:] if rid not in withdrawn]
-        indexes = {rid: load_active_graph_revisions(graphs.directory, rid) for rid in prior_releases}
+        indexes = {rid: load_active_graph_revisions(graphs.directory, rid, session=s) for rid in prior_releases}
 
     @cache
     def source_scope(rid):
@@ -193,17 +198,20 @@ def project_business_graphs(
             return page
 
         loaded = graphs._project_graph(
-            load_generated_graph(graphs.directory, pid, saved, key),
-            lambda: load_saved_graph(graphs.directory, pid, saved, key),
+            frozen_graphs.get((rid, key)) if frozen_graphs is not None else
+            load_generated_graph(graphs.directory, pid, saved, key, session=s, objects=service.objects),
+            lambda: load_saved_graph(graphs.directory, pid, saved, key) if frozen_graphs is None else None,
             lambda refs: evidence(rid, refs),
             resolve_menu,
-            lambda: load_impact_sidecar(graphs.directory, pid, saved, key),
+            lambda: load_impact_sidecar(graphs.directory, pid, saved, key) if frozen_graphs is None else None,
         )
         return (saved, *loaded) if loaded else None
 
     for key in graph_keys:
         registration = registry_by_key.get(key)
-        candidates = [release.id]
+        candidates = [release.id] if frozen_graphs is None else [
+            rid for rid, graph_key in frozen_graphs if graph_key == key
+        ]
         if registration and prior_releases:
             candidates.extend(graphs._linked_release_ids(prior_releases, registration, indexes=indexes))
         for rid in candidates:
@@ -251,7 +259,7 @@ def project_business_graphs(
                 saved, graph.graph_key, graph.menu.page_ref, list(gaps.values()), projection.gap_evidence(original_evidence),
             ))
 
-    if gap_targets:
+    if gap_targets and frozen_graphs is None:
         GraphSupplements(graphs).apply_statuses(
             s, actor, pid, gap_targets, allowed_sections=document_sections, equivalent_sections=equivalent_sections,
         )

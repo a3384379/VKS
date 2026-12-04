@@ -16,6 +16,7 @@ export function attachmentUrl(
     analysisSetId?: string;
     releaseId?: string;
     selectionVersion?: number;
+    historicalVersion?: { projectId: string; commitId?: string; releaseId?: string };
   },
 ) {
   if (!documentId || !revisionId || !path) return null;
@@ -33,6 +34,15 @@ export function attachmentUrl(
     return null;
   const relative = decoded.split(/[?#]/, 1)[0];
   if (!relative) return null;
+  if (scope?.historicalVersion) {
+    const { projectId, commitId, releaseId } = scope.historicalVersion;
+    if (!commitId && !releaseId) return null;
+    const params = new URLSearchParams({ path: relative });
+    if (commitId) params.set("commit_id", commitId);
+    else if (releaseId) params.set("release_id", releaseId);
+    return "/api/v5/projects/" + encodeURIComponent(projectId) + "/documents/" +
+      encodeURIComponent(documentId) + "/attachments?" + params.toString();
+  }
   return (
     "/api/v1/documents/" +
     encodeURIComponent(documentId) +

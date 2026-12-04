@@ -14,6 +14,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from apps.runtime.server import RuntimeHandler
 from tests.interactive import test_knowledge
+from tests.interactive.test_native_documents_browser import studio_menu_action
 from tests.ui.test_frontend_browser import chromium_path, live_api
 
 workspace = test_knowledge.workspace
@@ -94,7 +95,9 @@ def test_original_interaction_links_refresh_and_runtime_isolation(interactive, w
                         expect(panel).not_to_be_visible()
                         expect(page.get_by_role("button", name="打开知识助手", exact=True)).to_be_visible()
                         assert page.locator(".assistant-toolbar").count() == 0
-                        assert page.locator('iframe[title="原 HTML 原型"]').bounding_box()["y"] == 114
+                        context = page.locator(".contextbar").bounding_box()
+                        runtime_top = page.locator('iframe[title="原 HTML 原型"]').bounding_box()["y"]
+                        assert abs(runtime_top - (context["y"] + context["height"])) <= 1
                         options()
                         page.get_by_label("自动关联模块与控件").uncheck()
                         page.get_by_role("button", name="侧边展开", exact=True).click()
@@ -183,7 +186,7 @@ def test_original_interaction_links_refresh_and_runtime_isolation(interactive, w
                             page.get_by_text("Persistent knowledge entered through Studio", exact=True)
                         ).to_be_visible()
                         # Only synthetic values enter this temporary API instance.
-                        page.get_by_role("button", name="AI 设置", exact=True).click()
+                        studio_menu_action(page, "AI 设置").click()
                         key_field = page.get_by_label("API Key", exact=True)
                         expect(key_field).to_be_visible()
                         page.get_by_label("回答模型", exact=True).select_option("gpt-6.1-terra")

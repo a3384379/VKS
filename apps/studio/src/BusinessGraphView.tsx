@@ -4,6 +4,7 @@ import {
   ArrowRight,
   BookOpen,
   CircleHelp,
+  Clock3,
   Ellipsis,
   Download,
   GitBranch,
@@ -760,6 +761,7 @@ export default function BusinessGraphView({
   onGaps,
   onImport,
   onBack,
+  onHistory,
   backLabel,
   onOpen,
   onPreview,
@@ -774,6 +776,7 @@ export default function BusinessGraphView({
   onGaps: (position: GraphReadPosition) => void;
   onImport: () => void;
   onBack: (menu?: GraphMenu) => void;
+  onHistory?: (title: string, position: GraphReadPosition) => void;
   backLabel?: string;
   onOpen: (target: GraphLocation, position: GraphReadPosition) => void;
   onPreview: (source: GraphSource, target: GraphLocation, position: GraphReadPosition) => void;
@@ -981,6 +984,12 @@ export default function BusinessGraphView({
           </div>
           {summary && (
             <div className="business-graph-top-actions">
+              {onHistory && (
+                <button type="button" id="studio-graph-history" className="workspace-history-action"
+                  onClick={() => onHistory(summary.title, readingPosition())}>
+                  <Clock3 size={15} aria-hidden="true" /> 图谱历史
+                </button>
+              )}
               {canGenerate && (
                 <button type="button" className="primary" onClick={() => setGenerationGraph(graphPath)}>
                   <Sparkles size={15} aria-hidden="true" />

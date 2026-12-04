@@ -1105,7 +1105,7 @@ class ImportService:
         for upload in uploads:
             checkpoint()
             try:
-                raw = (service.data_dir / "objects" / upload["sha256"]).read_bytes()
+                raw = service.objects.read(upload["sha256"])
             except OSError:
                 from .service import DomainError
 

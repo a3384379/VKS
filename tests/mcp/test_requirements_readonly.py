@@ -324,6 +324,8 @@ async def test_exact_saved_reads_and_write_fence(interactive, transport):
             await sdk.initialize()
             tools = {tool.name: tool for tool in (await sdk.list_tools()).tools}
             assert set(tools) == {
+                "get_project_version_context", "list_project_versions", "get_version_changes",
+                "compare_versions", "get_version_comparison", "get_object_history", "read_version_document", "search_version_documents",
                 "list_projects",
                 "get_project_context",
                 "search_knowledge",

@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 from tests.interactive import test_materials
-from tests.interactive.test_native_documents_browser import login, native_studio
+from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
@@ -56,7 +56,7 @@ def test_migration_grays_association_and_restores_it_after_stop(materials, tmp_p
             expect(explain).to_be_enabled(timeout=8000)
             expect(reassociate).to_be_enabled()
             status["migrating"] = True
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             regenerate = page.get_by_role("button", name="重新关联全部", exact=True)
             missing = page.get_by_role("button", name="补齐未关联", exact=True)
             expect(regenerate).to_be_disabled()
@@ -184,7 +184,7 @@ def test_batch_review_paged_markdown_regenerate_remove_and_atomic_save_retry(mat
         page.route(base + "/batch-confirm", confirm)
         try:
             login(page, url, pid, aid)
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             page.get_by_role("button", name="重新关联全部", exact=True).click()
             dialog = page.get_by_role("dialog", name="AI 关联预览", exact=True)
             expect(dialog).to_be_visible()
@@ -318,7 +318,7 @@ def test_manager_cross_page_selection_pending_exact_target_and_cancel(materials,
         page.route(base + "/previews/*", lambda route: route.fulfill(json={"data": {"title": "预览", "explanation": "保留原关联", "sections": [], "unknowns": [], "confidence": .9, "preview_id": route.request.url.rsplit("/", 1)[-1], "can_confirm": True, "saved": False, "selection_version": 10}}))
         try:
             login(page, url, pid, aid)
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             manager = page.get_by_role("region", name="关联管理", exact=True)
             expect(manager.locator(".binding-list-caption")).to_contain_text("26 条关联")
             report = page.get_by_role("complementary", name="项目 Token 用量", exact=True)
@@ -411,7 +411,7 @@ def test_batch_filters_find_later_failures_and_retries_can_overlap(materials, tm
         page.route(base, hold_retry)
         try:
             login(page, url, pid, aid)
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             page.get_by_role("button", name="重新关联全部", exact=True).click()
             dialog = page.get_by_role("dialog", name="AI 关联预览", exact=True)
             dialog.get_by_role("button", name="生成关联预览", exact=True).click()
@@ -572,7 +572,7 @@ def test_manager_filters_controls_and_submits_all_matching_pages(materials, tmp_
         )
         try:
             login(page, url, pid, aid)
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             manager = page.get_by_role("region", name="关联管理", exact=True)
             category = manager.get_by_label("控件类别", exact=True)
             keyword = manager.get_by_label("搜索关联", exact=True)

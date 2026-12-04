@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, ListChecks, Network, Search, Upload } from "lucide-react";
+import { ArrowRight, Clock3, ListChecks, Network, Search, Upload } from "lucide-react";
 import {
   graphDestination,
   graphOverviewPath,
@@ -60,6 +60,7 @@ export default function BusinessGraphDirectory({
   onVersion,
   onOpen,
   onOpenDefault,
+  onHistory,
 }: {
   accountId: string;
   project: string;
@@ -68,6 +69,7 @@ export default function BusinessGraphDirectory({
   refreshKey?: number;
   requestedGraph?: Pick<Route, "graph" | "scenario" | "panel">;
   onOpenDefault?: (destination: Partial<Route>) => void;
+  onHistory?: (graph: string, label: string, fromState: DirectoryPositionState) => void;
   onGaps: (fromState: DirectoryPositionState) => void;
   onImport: () => void;
   onOpenCurrent: () => void;
@@ -218,7 +220,8 @@ export default function BusinessGraphDirectory({
                           <p className={"graph-directory-gaps" + (openGaps ? " has-gaps" : "")}>
                             {module.has_graph ? <>{openGaps} <span className="graph-directory-mobile-caption">处待处理</span></> : "—"}
                           </p>
-                          <button
+                          <div className="graph-directory-row-actions">
+                            <button
                             type="button"
                             className="graph-directory-open"
                             aria-label={module.has_graph ? `查看${module.module_label}图谱` : `打开${module.module_label}图谱入口`}
@@ -226,7 +229,15 @@ export default function BusinessGraphDirectory({
                           >
                             {module.has_graph ? "查看图谱" : "打开入口"}
                             <ArrowRight size={14} aria-hidden="true" />
-                          </button>
+                            </button>
+                            {module.has_graph && onHistory && (
+                              <button type="button" id={"studio-directory-history-" + module.graph_key}
+                                className="workspace-history-action" aria-label={`查看${module.module_label}图谱历史`}
+                                onClick={() => onHistory(module.graph_key, module.module_label, capturePosition())}>
+                                <Clock3 size={14} aria-hidden="true" /> 历史
+                              </button>
+                            )}
+                          </div>
                         </li>
                       );
                     });

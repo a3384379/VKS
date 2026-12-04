@@ -45,7 +45,7 @@ def document(version=2):
             else:
                 newer = {
                     key: value for key, value in spec["paths"].items()
-                    if key.startswith(("/api/v3/", "/api/v4/"))
+                    if key.startswith(("/api/v3/", "/api/v4/", "/api/v5/"))
                 }
                 old = {key: value for key, value in spec["paths"].items() if key not in newer}
                 selected = set(schemas) - (_reachable(newer, schemas) - _reachable(old, schemas))

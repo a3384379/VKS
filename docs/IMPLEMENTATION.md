@@ -1,5 +1,7 @@
 # VKS 1.0 候选版实施记录
 
+2026-12-04 起，5.0 开发预览的实现、迁移方式与发行边界见 [5.0 实施记录](upgrades/v5/IMPLEMENTATION.md)及[迁移与灾备](upgrades/v5/MIGRATION.md)。
+
 2026-10-31 产品约定更新：审批与内容脱敏已移除，当前行为以[自用知识工作流](PERSONAL_WORKFLOW.md)为准；以下相关旧记录仅用于追溯。
 
 2026-10-26 起：2.0 开发预览的新增实现、兼容边界与未完成项独立记录在 [2.0 实施记录](upgrades/v2/IMPLEMENTATION.md)，实际检查见 [2.0 验证记录](upgrades/v2/VERIFICATION.md)。下文保留 1.0 与开发前文档复审记录。

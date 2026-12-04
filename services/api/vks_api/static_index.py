@@ -77,7 +77,7 @@ def prepare(service, job_id):
                         "media_type": a.media_type,
                         "sensitivity": a.sensitivity,
                         "detected_encoding": a.metadata_json.get("encoding", "utf-8"),
-                        "content": (service.data_dir / "objects" / a.object_key).read_bytes(),
+                        "content": service.objects.read(a.object_key),
                     }
                 )
         metadata = {

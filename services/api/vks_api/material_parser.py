@@ -281,7 +281,7 @@ def zip_files(raw, budget=None):
         fail("压缩包无法读取或路径不合法")
 
 
-def parse(kind, files, entry=""):
+def parse(kind, files, entry="", *, include_prototype_files=False):
     """Return renderable bytes, normalized documents and a non-executed locator inventory."""
     if sum(len(raw) for _, raw in files) > LIMIT:
         fail("资料总大小超过 80 MiB")
@@ -341,16 +341,21 @@ def parse(kind, files, entry=""):
             fmt = "static-site"
         else:
             fmt = "html"
+        embedded_prototype, unresolved_assets = [], 0
         try:
             scripts = _scripts(original, {PROTOTYPE: "application/octet-stream"})
             if PROTOTYPE in scripts:
                 packed = json.loads(_inflate(scripts[PROTOTYPE]))
                 offline_bundle(original, "validation", "validation")
+                from packages.analyzers.offline_prototype import prototype_members
+
                 fmt = "charge-prototype"
+                if include_prototype_files:
+                    embedded_prototype, unresolved_assets = prototype_members(packed)
                 for path, page in packed.get("pages", {}).items():
                     if isinstance(page, dict) and isinstance(page.get("html"), str):
                         collect(page["html"], "/" + path.lstrip("/"), ["actualPage"])
-        except (BundleError, ValueError, KeyError):
+        except (BundleError, ValueError, KeyError, UnicodeError):
             fail("离线原型结构或摘要校验失败")
         if not targets:
             collect(
@@ -369,6 +374,9 @@ def parse(kind, files, entry=""):
             "documents": [],
             "targets": targets[:10000],
             "files": expanded if fmt == "static-site" else [],
+            "prototype_files": expanded,
+            "embedded_prototype": embedded_prototype,
+            "unresolved_prototype_assets": unresolved_assets,
             "warnings": warnings,
             "inventory": inventory_stats,
         }

@@ -149,7 +149,7 @@ class GraphImport:
                     raise DomainError("VKS_VERSION_CONFLICT", "图谱或导入文件已变化，请重新预览", 412)
                 for entry in changes:
                     self.authoring._preserve_history(entry.next_context, entry.proposal)
-                self.generator._publish(pid, changes[0].target, [entry.proposal for entry in changes])
+                self.generator._publish(pid, changes[0].target, [entry.proposal for entry in changes], session=s)
             return GraphImportSaved(
                 release_id=preview.release_id, release_no=preview.release_no,
                 saved_count=len(changes), graph_keys=[row.graph_key for row in preview.graphs],

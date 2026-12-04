@@ -13,6 +13,7 @@ from pathlib import Path
 from threading import Event, Thread
 
 import httpx
+import pytest
 from playwright.sync_api import expect, sync_playwright
 from vks_api.interactive import InteractiveKnowledgeService
 
@@ -104,6 +105,13 @@ def login(page, url, pid, aid, extra=""):
     page.goto(url + f"/#project={pid}&analysis={aid}&view=documents" + extra)
     page.get_by_label("密码", exact=True).fill("owner")
     page.get_by_role("button", name="打开交互工作台", exact=True).click()
+
+
+def studio_menu_action(page, destination):
+    menu = "设置" if destination in ("AI 设置", "存储与备份") else "项目管理"
+    navigation = page.get_by_role("navigation", name="项目工作区", exact=True)
+    navigation.get_by_label(menu, exact=True).click()
+    return navigation.get_by_role("button", name=destination, exact=True)
 
 
 def source_frame(page):
@@ -536,3 +544,180 @@ def test_document_advanced_menu_aligns_actions_and_native_package_picker(materia
         expect(source_frame(page).get_by_role("heading", name="Second handbook", exact=True)).to_be_visible()
         assert f"book={second}" in page.url
         expect(group).to_be_hidden()
+
+
+@pytest.mark.parametrize("complete_access", [False, True])
+def test_version_five_default_opens_for_an_authorized_reader(materials, tmp_path, monkeypatch, complete_access):
+    from vks_api import identity
+    from vks_api.versioning.service import VersionService
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    old = "固定版中核对的收费条款。"
+    package = test_materials.stage(service, owner, manager, pid, aid, "documents", "# 默认收费规则\n\n" + old)
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    doc = test_materials.selected(service, owner, pid, aid)["documents"][0]
+    versions = VersionService(service)
+    release = versions.save_named(owner, pid, {"name": "固定规则"}, 0, "default-fixture")
+    versions.set_default(owner, pid, release["release_id"], "set-default")
+    versions.save_document(
+        owner, pid, doc["id"],
+        {"analysis_set_id": aid, "base_revision_id": doc["revision_id"], "markdown": "# 默认收费规则\n\n草稿里的修订。"},
+        "1", versions.context(owner, pid)["workspace_generation"], "newer-workspace",
+    )
+
+    reader = identity.create_user(
+        service, owner, {"username": "version-reader", "display_name": "历史阅读者", "password": "Synthetic-reader-14"},
+    )
+    service.set_member(
+        owner, pid, {"user_id": reader["id"], "role": "viewer", "status": "active"},
+        service.get_project(owner, pid)["row_version"],
+    )
+    if complete_access:
+        identity.set_member_permissions(
+            service, owner, pid, {"user_id": reader["id"], "permissions": ["source:read", "trace:read"]},
+            service.get_project(owner, pid)["row_version"],
+        )
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as p:
+        with p.chromium.launch(executable_path=chromium_path(p), headless=True) as browser:
+            page = browser.new_page()
+            opening = url + f"/#project={pid}&view=documents"
+            page.goto(opening)
+            page.get_by_label("登录名", exact=True).fill(reader["username"])
+            page.get_by_label("密码", exact=True).fill("Synthetic-reader-14")
+            page.get_by_role("button", name="打开交互工作台", exact=True).click()
+            expect(page.get_by_text("历史只读 · 固定规则", exact=True)).to_be_visible(timeout=12000)
+            expect(page.get_by_text(old, exact=True)).to_be_visible()
+            expect(page.get_by_text("草稿里的修订。", exact=True)).to_have_count(0)
+            expect(page.get_by_role("button", name="返回当前工作区", exact=True)).to_have_count(0)
+            expect(page.get_by_text("需要 knowledge:edit 权限", exact=True)).to_have_count(0)
+            expect(page.get_by_text("需要 source:read 权限", exact=True)).to_have_count(0)
+
+            old_link = opening + f"&release={release['release_id']}&doc={doc['revision_id']}"
+            page.goto(old_link)
+            expect(page.get_by_text(old, exact=True)).to_be_visible(timeout=12000)
+            expect(page).to_have_url(re.compile("selected_release=" + release["release_id"]))
+
+
+def test_recent_changes_uses_named_version_outside_the_first_history_page(materials, tmp_path, monkeypatch):
+    from vks_api.versioning.service import VersionService
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    service.catalogue_writes = True
+    package = test_materials.stage(service, owner, manager, pid, aid, "documents", "# 收费规则\n\n命名版规则。")
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    document = test_materials.selected(service, owner, pid, aid)["documents"][0]
+    versions = VersionService(service)
+    generation = versions.context(owner, pid)["workspace_generation"]
+    named = versions.save_named(owner, pid, {"name": "基准规则"}, generation, "named-baseline")
+    current_revision = document["revision_id"]
+    for index in range(51):
+        result = versions.save_document(
+            owner, pid, document["id"],
+            {"analysis_set_id": aid, "base_revision_id": current_revision, "markdown": f"# 收费规则\n\n修改 {index + 1}。"},
+            str(index + 1), generation, f"recent-change-{index}",
+        )
+        current_revision = result["revision_id"]
+        generation = result["commit"]["workspace_generation"]
+    history = versions.history(owner, pid)["items"]
+    assert len(history) == 50 and all(item["item_kind"] == "commit" for item in history)
+
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as p:
+        with p.chromium.launch(executable_path=chromium_path(p), headless=True) as browser:
+            page = browser.new_page()
+            page.goto(url + f"/#project={pid}&analysis={aid}&view=versions&version_tab=changes")
+            page.get_by_label("密码", exact=True).fill("owner")
+            with page.expect_request(lambda request: request.url.endswith("/comparisons") and request.method == "POST") as events:
+                page.get_by_role("button", name="打开交互工作台", exact=True).click()
+            request = events.value.post_data_json
+            assert request["from_release"] == named["release_id"]
+            assert request["to_commit"] == result["commit"]["commit_id"]
+            expect(page.get_by_text("自「基准规则」以来", exact=True)).to_be_visible()
+
+
+def test_version_restore_progress_survives_studio_reload(materials, tmp_path, monkeypatch):
+    from sqlalchemy import select
+    from vks_api.models import Job
+    from vks_api.versioning import restore as restore_module
+    from vks_api.versioning.service import VersionService
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    package = test_materials.stage(service, owner, manager, pid, aid, "documents", "# 收费规则\n\n原始条款。")
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    doc = test_materials.selected(service, owner, pid, aid)["documents"][0]
+    versions = VersionService(service)
+    original = versions.save_named(owner, pid, {"name": "原始规则"}, 0, "before-restore")
+    versions.save_document(
+        owner, pid, doc["id"],
+        {"analysis_set_id": aid, "base_revision_id": doc["revision_id"], "markdown": "# 收费规则\n\n当前条款。"},
+        "1", versions.context(owner, pid)["workspace_generation"], "edited",
+    )
+    monkeypatch.setattr(restore_module, "BACKGROUND_RECORDS", 1)
+
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as p:
+        with p.chromium.launch(executable_path=chromium_path(p), headless=True) as browser:
+            page = browser.new_page()
+            page.goto(url + f"/#project={pid}&analysis={aid}&view=versions&selected_release={original['release_id']}")
+            page.get_by_label("密码", exact=True).fill("owner")
+            page.get_by_role("button", name="打开交互工作台", exact=True).click()
+            page.get_by_role("button", name="恢复到工作区", exact=True).click()
+            page.get_by_role("button", name="确认恢复", exact=True).click()
+            progress = page.get_by_role("progressbar", name="恢复进度")
+            expect(progress).to_be_visible(timeout=12000)
+            page.reload()
+            expect(progress).to_be_visible(timeout=12000)
+
+            with service.db() as session:
+                job = session.scalar(select(Job).where(Job.project_id == pid, Job.kind == "version_restore"))
+                assert job.state == "queued"
+                job_id = job.id
+            service.process_job(job_id)
+            expect(page.get_by_role("heading", name="恢复项目", exact=True)).to_be_visible(timeout=12000)
+            expect(progress).to_have_count(0)
+            expect(page.get_by_text("工作区已恢复，历史记录已保留。", exact=True)).to_be_visible()
+            page.reload()
+            expect(page.get_by_role("heading", name="恢复项目", exact=True)).to_be_visible(timeout=12000)
+            expect(progress).to_have_count(0)
+
+
+def test_studio_large_comparison_resumes_and_displays_exact_difference(materials, tmp_path, monkeypatch):
+    from sqlalchemy import select
+    from vks_api.models import Job
+    from vks_api.versioning import comparison_jobs
+    from vks_api.versioning.service import VersionService
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    package = test_materials.stage(service, owner, manager, pid, aid, "documents", "# 收费规则\n\n原始条款。")
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    doc = test_materials.selected(service, owner, pid, aid)["documents"][0]
+    versions = VersionService(service)
+    left = versions.save_named(owner, pid, {"name": "原始规则"}, 0, "before-comparison")
+    right = versions.save_document(
+        owner, pid, doc["id"],
+        {"analysis_set_id": aid, "base_revision_id": doc["revision_id"], "markdown": "# 收费规则\n\n当前条款。"},
+        "1", versions.context(owner, pid)["workspace_generation"], "edited-for-comparison",
+    )["commit"]
+    monkeypatch.setattr(comparison_jobs, "FOREGROUND_SECONDS", -1)
+
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as p:
+        with p.chromium.launch(executable_path=chromium_path(p), headless=True) as browser:
+            page = browser.new_page()
+            page.goto(
+                url + f"/#project={pid}&analysis={aid}&view=versions&version_tab=compare"
+                f"&from_release={left['release_id']}&to_commit={right['commit_id']}"
+            )
+            page.get_by_label("密码", exact=True).fill("owner")
+            page.get_by_role("button", name="打开交互工作台", exact=True).click()
+            waiting = page.get_by_text("正在后台计算版本差异…", exact=True)
+            expect(waiting).to_be_visible(timeout=12000)
+            page.reload()
+            expect(waiting).to_be_visible(timeout=12000)
+            with service.db() as session:
+                [job] = session.scalars(select(Job).where(Job.project_id == pid, Job.kind == "version_compare"))
+            service.process_job(job.id)
+            expect(page.locator(".version-diff-row code[data-change='removed']", has_text="原始条款。")).to_be_visible()
+            expect(page.locator(".version-diff-row code[data-change='added']", has_text="当前条款。")).to_be_visible()
+            expect(waiting).to_have_count(0)

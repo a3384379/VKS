@@ -15,7 +15,7 @@ from vks_api.prototype_previews import PrototypePreviews
 
 from packages.private_files import write_private_file
 from tests.interactive import test_materials
-from tests.interactive.test_native_documents_browser import native_studio
+from tests.interactive.test_native_documents_browser import native_studio, studio_menu_action
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
@@ -209,7 +209,7 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             expect(entry).to_be_visible()
             assert f"analysis={aid}" in page.url
             newer = manager.checkpoint(owner, pid, aid, "更新图谱参考资料", uid())
-            page.get_by_role("button", name="关联图谱目录", exact=True).click()
+            studio_menu_action(page, "关联图谱目录").click()
             expect(graph.get_by_role("heading", name="填写名称及类别", exact=True)).to_be_visible()
             assert len(calls) == 1
             graph.get_by_role("button", name="AI 生成图谱", exact=True).click()

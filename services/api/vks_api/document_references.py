@@ -613,15 +613,17 @@ def prepare_source_declarations(source, previous, *, unchanged):
 
 def prepare_edit(service, s, actor, analysis, source, previous, patches, *, unchanged,
                  before=None, after=None, acknowledge=None, prepared=None):
+    if prepared is None:
+        prepared = prepare_source_declarations(source, previous, unchanged=unchanged)
+    old_rows, projected_rows, anchor_meta = prepared
+    if not projected_rows and not patches:
+        return dict(_source_metadata(source, [], reparsed=not unchanged), **anchor_meta)
     if before is None or after is None:
         documents, _ = _load_documents(service, s, analysis)
         key = source.entity.stable_key
         other_documents = [document for document in documents if document.entity.stable_key != key]
         before = Resolver([*other_documents, previous])
         after = Resolver([*other_documents, source])
-    if prepared is None:
-        prepared = prepare_source_declarations(source, previous, unchanged=unchanged)
-    old_rows, projected_rows, anchor_meta = prepared
     rows = [dict(row) for row in projected_rows]
     old_by_id = {row["id"]: row for row in old_rows}
     by_id = {row["id"]: row for row in rows}
@@ -881,11 +883,11 @@ def _preload_source_bodies(s, documents, affected=None):
     pending = {
         doc.revision.id: doc.revision
         for doc in documents
-        if (affected is None or doc.revision.id in affected) and "content" in inspect(doc.revision).unloaded
+        if (affected is None or doc.revision.id in affected) and "inline_content" in inspect(doc.revision).unloaded
     }
     for batch in chunks(pending):
-        for rid, content in s.execute(select(Revision.id, Revision.content).where(Revision.id.in_(batch))):
-            set_committed_value(pending[rid], "content", content)
+        for rid, content in s.execute(select(Revision.id, Revision.inline_content).where(Revision.id.in_(batch))):
+            set_committed_value(pending[rid], "inline_content", content)
 
 
 def _source_lookups(s, facts, revision_ids, loaded):
@@ -1095,10 +1097,26 @@ def _sync_relations(s, analysis, references, sources=None):
         s.delete(row)
     s.flush()
     if relation_values:
+        from .versioning.tracking import record_reference_insertions
+
         s.execute(insert(Relation), relation_values)
+        record_reference_insertions(s, analysis.id, relation_values)
 
 
-def refresh_index(service, s, analysis, *, force=False, sync_relations=True, prepared=None, infer_bindings=True):
+def _matches_empty_edit(facts, previous, edit):
+    old_choices, new_choices = map(set, edit)
+    old_rows = {tuple(row) for row in previous}
+    new_rows = {tuple(row) for row in facts}
+    old_changes = old_rows - new_rows
+    new_changes = new_rows - old_rows
+    return all((row[0], row[3]) in old_choices for row in old_changes) and all(
+        (row[0], row[3]) in new_choices for row in new_changes
+    )
+
+
+def refresh_index(
+    service, s, analysis, *, force=False, sync_relations=True, prepared=None, infer_bindings=True, empty_edit=None
+):
     """Replace the visible occurrence generation within the caller's transaction."""
     s.flush()
     facts = _selection_facts(s, analysis)
@@ -1122,7 +1140,20 @@ def refresh_index(service, s, analysis, *, force=False, sync_relations=True, pre
         and "declarations" in previous
         and previous_count == count
     )
-    if prepared is None:
+    if (
+        prepared is None
+        and empty_edit is not None
+        and incremental
+        and previous_count == 0
+        and not previous["declarations"]
+        and header.scope_fingerprint == _input_fingerprint(analysis, previous["selections"])
+        and _matches_empty_edit(facts, previous["selections"], empty_edit)
+    ):
+        # This save already parsed the only affected source and proved it has
+        # no declarations. No other selected document needs a resolver.
+        references, details, warnings, existing = [], {}, [], {}
+        affected = {empty_edit[0][0][1], empty_edit[1][0][1]}
+    elif prepared is None:
         references, details, warnings, sidecars, existing, affected = _build(
             service,
             s,
@@ -1163,20 +1194,12 @@ def refresh_index(service, s, analysis, *, force=False, sync_relations=True, pre
     entries = [
         {
             "analysis_set_id": analysis.id,
-            "reference_id": row["id"],
-            "project_id": analysis.project_id,
-            "source_document_id": s.get(Revision, row["source"]["document_revision_id"]).entity_id,
-            "source_document_revision_id": row["source"]["document_revision_id"],
-            "source_section_revision_id": row["source"]["section_revision_id"],
-            "target_document_revision_id": row["target"]["document_revision_id"],
-            "target_section_revision_id": row["target"]["section_revision_id"],
-            "occurrence_key": row["occurrence_key"],
-            "selector_sha256": details[row["id"]]["selector_sha256"],
-            "resolution_status": row["resolution_status"],
-            "content_status": row["content_status"],
-            "excluded": row["excluded"],
-            "declaration_sha256": row["declaration_sha256"],
-            "payload": {"reference": row, "detail": details[row["id"]]},
+            **reference_index_value(
+                analysis.project_id,
+                s.get(Revision, row["source"]["document_revision_id"]).entity_id,
+                row,
+                details[row["id"]],
+            ),
         }
         for row in references
         if existing.get(row["id"]) != {"reference": row, "detail": details[row["id"]]}
@@ -1194,6 +1217,8 @@ def refresh_index(service, s, analysis, *, force=False, sync_relations=True, pre
     for batch in chunks(entries):
         checkpoint()
         s.execute(insert(DocumentReferenceIndex), batch)
+    if removed or entries:
+        s.info.setdefault("v5_changed_scopes", set()).add((None, analysis.id))
     if sync_relations:
         starts = (
             None
@@ -1264,6 +1289,25 @@ def initialize_imported_documents(service, s, analysis, revisions, previous=None
             if choice and choice.entity_revision_id == original.id:
                 choice.entity_revision_id = revision.id
     return result
+
+
+def reference_index_value(project_id, source_document_id, reference, detail):
+    return {
+        "reference_id": reference["id"],
+        "project_id": project_id,
+        "source_document_id": source_document_id,
+        "source_document_revision_id": reference["source"]["document_revision_id"],
+        "source_section_revision_id": reference["source"]["section_revision_id"],
+        "target_document_revision_id": reference["target"]["document_revision_id"],
+        "target_section_revision_id": reference["target"]["section_revision_id"],
+        "occurrence_key": reference["occurrence_key"],
+        "selector_sha256": detail["selector_sha256"],
+        "resolution_status": reference["resolution_status"],
+        "content_status": reference["content_status"],
+        "excluded": reference["excluded"],
+        "declaration_sha256": reference["declaration_sha256"],
+        "payload": {"reference": reference, "detail": detail},
+    }
 
 
 def freeze_snapshot(service, s, analysis, release_id):

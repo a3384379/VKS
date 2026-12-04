@@ -149,8 +149,11 @@ class GraphAuthoring:
             self._validate_links(s, actor, pid, target, graph)
             result = self._context(pid, key, target, graph)
             proposal = self._proposal(actor, target, graph)
-            self._preserve_history(result, proposal)
-            self.generator._publish(pid, target, [proposal])
+            from .versioning.models import ProjectHead
+
+            if s.get(ProjectHead, pid) is None:
+                self._preserve_history(result, proposal)
+            self.generator._publish(pid, target, [proposal], session=s)
             return result
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from threading import Event, Thread
 
@@ -189,6 +189,9 @@ def run_pending(service, *, run_pipeline=True):
     reconcile_pipeline(service)
     if dispatch_mode() == "external":
         return
+    from .versioning.schedule import enqueue_due
+
+    enqueue_due(service)
     if dispatch_mode() == "celery":
         dispatch_pending(service)
         return
@@ -414,7 +417,7 @@ def load_parse_checkpoint(service, job_id, input_hash):
             return None
         key = point.result_json["object_key"]
     try:
-        raw = (service.data_dir / "objects" / key).read_bytes()
+        raw = service.objects.read(key)
         if hashlib.sha256(raw).hexdigest() != key:
             return None
         payload = json.loads(raw)
@@ -422,7 +425,7 @@ def load_parse_checkpoint(service, job_id, input_hash):
         for item in payload["artifacts"]:
             artifact = dict(item)
             content_key = artifact.pop("content_ref")
-            content = (service.data_dir / "objects" / content_key).read_bytes()
+            content = service.objects.read(content_key)
             if hashlib.sha256(content).hexdigest() != content_key:
                 return None
             artifact["content"] = content
@@ -605,6 +608,9 @@ def _execute_job(service, jid):
             service.require(session, principal, pid, JOB_SCOPES[kind])
             if kind in ("index", "suggest_links"):
                 service.require(session, principal, pid, "source:read")
+            if kind in {"historical_vector_index", "version_restore", "version_compare"}:
+                service.require(session, principal, pid, "source:read")
+                service.require(session, principal, pid, "trace:read")
         return False
 
     last_export_progress = 0
@@ -619,7 +625,7 @@ def _execute_job(service, jid):
                 not active or active.attempt != attempt or active.state != "running" or active.cancel_requested
                 or (active.lease_until and active.lease_until <= now())
             ):
-                raise DomainError("VKS_CANCELLED", "导出任务已取消或失效", 409)
+                raise DomainError("VKS_CANCELLED", "任务已取消或失效", 409)
             active.stage = stage
             active.progress = progress
             active.updated_at = now()
@@ -631,7 +637,7 @@ def _execute_job(service, jid):
     from .source_cache import SourceUnitCache
 
     try:
-        with heartbeat(service, jid, attempt):
+        with heartbeat(service, jid, attempt), ExitStack() as staging:
             with cancellation_scope(processing_cancelled), cache_scope(SourceUnitCache(service, jid, attempt)):
                 if kind == "capture":
                     capture_output = ScenarioService(service).execute_capture(jid)
@@ -671,6 +677,36 @@ def _execute_job(service, jid):
                     from .explanation_batches import run_explanation_batch
 
                     explanation_output = run_explanation_batch(service, jid)
+                if kind == "version_compare":
+                    from .versioning.comparison_jobs import build_comparison
+
+                    export_progress("COMPARING", 25)
+                    comparison = staging.enter_context(
+                        build_comparison(service, principal, pid, payload["pair"], processing_cancelled)
+                    )
+                if kind == "version_restore":
+                    from .versioning.restore import RestoreService
+                    from .versioning.service import VersionService
+
+                    restorer = RestoreService(VersionService(service))
+                    processing_cancelled()
+                    export_progress("RESTORE_VERIFY", 25)
+                    staging.enter_context(restorer.verify_for_job(
+                        principal, pid, payload["plan_id"], payload["fingerprint"], processing_cancelled
+                    ))
+                    export_progress("RESTORE_APPLY", 75)
+                if kind == "instance_backup":
+                    from .versioning.backup import run_backup
+
+                    backup_output = run_backup(service, principal, jid, processing_cancelled)
+                if kind == "historical_vector_index":
+                    from .versioning.reader import SnapshotReader
+                    from .versioning.service import VersionService
+                    from .versioning.vectors import HistoricalVectors
+
+                    history_index = HistoricalVectors(SnapshotReader(VersionService(service))).build(
+                        principal, pid, payload, processing_cancelled, export_progress,
+                    )
                 if kind == "export" and payload["format"] == "readonly_html":
                     from .readonly_export import prepare_job
 
@@ -694,7 +730,7 @@ def _execute_job(service, jid):
                             if not object_key:
                                 raise DomainError("VKS_INVALID_INPUT", "上传对象不可用")
                             try:
-                                data = (service.data_dir / "objects" / object_key).read_bytes()
+                                data = service.objects.read(object_key)
                             except OSError as e:
                                 raise DomainError(
                                     "VKS_DEPENDENCY_UNAVAILABLE", "上传对象存储暂不可用", 503, retryable=True
@@ -769,6 +805,10 @@ def _execute_job(service, jid):
 
                         actor = current_actor(service, owner, pid, s, job=job)
                         result = SourceSyncService(service).finalize(s, job, actor, result)
+                    if service.catalogue_writes:
+                        from .versioning.tracking import attach_initial_import
+
+                        attach_initial_import(s, pid, result["analysis_set_id"])
                 elif kind == "capture":
                     result = ScenarioService(service).finalize_capture(s, job, capture_output)
                 elif kind == "prototype_preview":
@@ -801,6 +841,23 @@ def _execute_job(service, jid):
                     result = reassociation_output
                 elif kind == "explanation_batch":
                     result = explanation_output
+                elif kind == "instance_backup":
+                    from .versioning.models import BackupRecord
+
+                    result = backup_output
+                    s.add(BackupRecord(**result))
+                elif kind == "historical_vector_index":
+                    result = history_index
+                elif kind == "version_compare":
+                    from .versioning.comparison_jobs import complete_comparison
+
+                    result = complete_comparison(service, s, principal, job, comparison)
+                elif kind == "version_restore":
+                    result = restorer.apply(
+                        principal, pid, payload["plan_id"], payload["fingerprint"], jid,
+                        session=s, dependencies_verified=True,
+                    )
+                    result["result_refs"] = [{"kind": "version_commit", "id": result["commit_id"]}]
                 elif kind == "export":
                     result = (
                         service._perform_export(s, job, readonly_output)

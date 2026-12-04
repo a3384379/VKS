@@ -1,0 +1,420 @@
+"""Plan, quarantine, and reclaim unreachable catalogue representations."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections import defaultdict
+from contextlib import contextmanager
+from datetime import timedelta
+from itertools import batched
+
+from sqlalchemy import delete, func, select, text
+
+from ..jobs import Checkpoint
+from ..models import Artifact, Evidence, Job, KnowledgeEvidencePack, Release, Revision, Upload, now, uid
+from ..object_store import HASH, ObjectCatalog, ObjectLimitExceeded
+from ..reading import ReadingService, chunks
+from ..service import DomainError, future
+from ..storage_audit import summarize
+from .models import (
+    GraphSelection,
+    ObjectEdge,
+    ObjectLinkSet,
+    ProjectCommit,
+    ProjectHead,
+    RetentionRoot,
+    StorageLease,
+    StoragePlan,
+)
+from .object_links import children_of, dependency_edges
+from .prototype_files import MANIFEST_FIELD
+from .state_tree import encode
+
+AGE = timedelta(hours=24)
+QUARANTINE = timedelta(hours=24)
+PLAN_LIFETIME = 15 * 60
+MAX_PLAN_OBJECTS = 2000
+
+
+def write_fence(session):
+    # SQLite's Service.db already uses BEGIN IMMEDIATE. PostgreSQL transactions
+    # that publish or remove roots share this instance-bound storage lock.
+    if session.bind.dialect.name == "postgresql" and not session.info.get("v5_storage_locked"):
+        session.execute(text("SELECT pg_advisory_xact_lock(21475, 5090)"))
+        session.info["v5_storage_locked"] = True
+
+
+@contextmanager
+def protected_read(service, *, kind="read", duration=900, authorize=None):
+    with service.db() as s:
+        if authorize is not None:
+            authorize(s)
+        write_fence(s)
+        if kind == "backup" and s.scalar(
+            select(StorageLease.id).where(StorageLease.kind == "backup", StorageLease.expires_at >= now()).limit(1)
+        ):
+            raise DomainError("VKS_BACKUP_BUSY", "已有备份正在运行", 409, retryable=True)
+        lease_id = uid()
+        s.add(StorageLease(id=lease_id, kind=kind, expires_at=future(duration)))
+    try:
+        yield
+    finally:
+        with service.db() as s:
+            write_fence(s)
+            s.execute(delete(StorageLease).where(StorageLease.id == lease_id))
+
+
+def _hash(value):
+    return hashlib.sha256(encode(value)).hexdigest()
+
+
+def reachable(s, roots):
+    reached = set()
+    queued = set(roots)
+    while queued:
+        batch = sorted(queued - reached)[:400]
+        if not batch:
+            break
+        queued.difference_update(batch)
+        reached.update(batch)
+        queued.update(children_of(s, batch))
+    return reached
+
+
+def _protected(service, s):
+    roots = set(
+        s.scalars(
+            select(RetentionRoot.root_hash).where(
+                (RetentionRoot.expires_at.is_(None)) | (RetentionRoot.expires_at >= now()),
+            )
+        )
+    )
+    roots.update(
+        s.scalars(select(ProjectCommit.root_hash).join(ProjectHead, ProjectHead.head_commit_id == ProjectCommit.id))
+    )
+    roots.update(s.scalars(select(Release.root_hash).where(Release.storage_format == "state_root")))
+    roots.update(s.scalars(select(GraphSelection.payload_hash)))
+    roots.update(s.scalars(select(Artifact.object_key)))
+    for column in (Revision.external_content_hash, Evidence.external_excerpt_hash, Evidence.external_claim_hash):
+        roots.update(s.scalars(select(column).where(column.is_not(None))))
+    manifest = Artifact.metadata_json[MANIFEST_FIELD].as_string()
+    roots.update(
+        value
+        for value in s.scalars(select(manifest).where(manifest.is_not(None)))
+        if isinstance(value, str) and HASH.fullmatch(value)
+    )
+    roots.update(s.scalars(select(KnowledgeEvidencePack.object_key)))
+    roots.update(s.scalars(select(Upload.sha256).where(Upload.complete.is_(True))))
+    for result in s.scalars(select(Job.result_json)):
+        if key := result.get("object_key"):
+            roots.add(key)
+    for checkpoint in s.scalars(select(Checkpoint.result_json)):
+        if not (key := checkpoint.get("object_key")):
+            continue
+        roots.add(key)
+        try:
+            packet = json.loads(service.objects.read(key, session=s, limit=64 * 1024 * 1024))
+        except (UnicodeError, json.JSONDecodeError):
+            continue
+        except ObjectLimitExceeded as exc:
+            raise DomainError("VKS_STORAGE_GC_BLOCKED", "存在超出检查预算的任务检查点", 409) from exc
+        if isinstance(packet, dict) and isinstance(packet.get("artifacts"), list):
+            roots.update(
+                value
+                for item in packet["artifacts"]
+                if isinstance(item, dict)
+                and isinstance(value := item.get("content_ref"), str)
+                and HASH.fullmatch(value)
+            )
+    return reachable(s, roots)
+
+
+def _leased(s):
+    return s.scalar(select(StorageLease.id).where(StorageLease.expires_at >= now()).limit(1)) is not None
+
+
+def _owner(service, actor):
+    if not actor.human or actor.id != service.owner_id:
+        raise DomainError("VKS_FORBIDDEN", "存储维护需要实例所有者权限", 403)
+
+
+def _expired():
+    return DomainError("VKS_STORAGE_PLAN_EXPIRED", "存储计划已失效，请重新扫描", 409)
+
+
+class StorageService:
+    def __init__(self, service):
+        self.service = service
+
+    def summary(self, actor):
+        _owner(self.service, actor)
+        import os
+
+        from sqlalchemy.engine import make_url
+
+        url = make_url(self.service.engine.url)
+        database = (
+            url.database if url.get_backend_name() == "sqlite" and url.database not in {None, ":memory:"} else None
+        )
+        report = summarize(self.service.data_dir, database=database, graph_dir=os.getenv("VKS_BUSINESS_GRAPH_DIR"))
+        with ReadingService(self.service).db() as s:
+            report["catalog_state"] = {
+                state: {"objects": count, "encoded_bytes": encoded}
+                for state, count, encoded in s.execute(
+                    select(ObjectCatalog.state, func.count(), func.sum(ObjectCatalog.stored_size)).group_by(
+                        ObjectCatalog.state
+                    )
+                )
+            }
+            if url.get_backend_name() == "postgresql":
+                report["database"] = {
+                    "status": "exact",
+                    "kind": "postgresql",
+                    "file_bytes": s.scalar(text("SELECT pg_database_size(current_database())")),
+                }
+        return report
+
+    def version_summary(self, actor, pid, *, commit_id=None, release_id=None):
+        from .service import VersionService
+
+        versions = VersionService(self.service)
+        if commit_id and release_id:
+            raise DomainError("VKS_INVALID_SCOPE", "只能查询一个准确版本")
+        with ReadingService(self.service).db() as s:
+            versions._authorize(s, actor, pid)
+            if release_id:
+                release = versions._named(s, pid, release_id)
+                if release.storage_format != "state_root":
+                    raise DomainError("VKS_INVALID_SCOPE", "旧保存版没有独立的 5.0 对象统计", 409)
+                commit_id = release.commit_id
+            if commit_id:
+                roots = {versions._commit(s, pid, commit_id).root_hash}
+            else:
+                roots = set(
+                    s.scalars(
+                        select(RetentionRoot.root_hash)
+                        .join(ProjectCommit, ProjectCommit.id == RetentionRoot.owner_id)
+                        .where(RetentionRoot.kind == "commit", ProjectCommit.project_id == pid)
+                    )
+                )
+            hashes = reachable(s, roots)
+            totals = {"objects": 0, "raw_bytes": 0, "inline_encoded_bytes": 0, "file_encoded_bytes": 0}
+            for group in chunks(hashes):
+                statement = (
+                    select(
+                        ObjectCatalog.location,
+                        func.count(),
+                        func.sum(ObjectCatalog.raw_size),
+                        func.sum(ObjectCatalog.stored_size),
+                    )
+                    .where(ObjectCatalog.hash.in_(group), ObjectCatalog.state == "available")
+                    .group_by(ObjectCatalog.location)
+                )
+                for location, num, raw, encoded in s.execute(statement):
+                    totals["objects"] += num
+                    totals["raw_bytes"] += raw
+                    bucket = "inline_encoded_bytes" if location == "inline" else "file_encoded_bytes"
+                    totals[bucket] += encoded
+            if totals["objects"] != len(hashes):
+                raise DomainError("VKS_OBJECT_CORRUPT", "版本统计发现对象缺失", 409)
+            return {**totals, "root_count": len(roots), "commit_id": commit_id, "release_id": release_id}
+
+    def _plan(self, s, actor, kind, payload, *, pid=None):
+        expires_at = future(PLAN_LIFETIME)
+        plan = StoragePlan(
+            id=uid(),
+            project_id=pid,
+            actor_id=actor.id,
+            kind=kind,
+            state="planned",
+            expires_at=expires_at,
+            fingerprint=_hash(payload),
+            payload=payload,
+        )
+        s.add(plan)
+        return plan
+
+    def _load_plan(self, s, actor, plan_id, fingerprint, kind, pid=None):
+        plan = s.get(StoragePlan, plan_id)
+        if not plan or plan.actor_id != actor.id or plan.project_id != pid or plan.kind != kind:
+            raise DomainError("VKS_NOT_FOUND", "未找到存储计划", 404)
+        if plan.fingerprint != fingerprint or _hash(plan.payload) != fingerprint or plan.expires_at < now():
+            raise _expired()
+        return plan
+
+    def _candidates(self, s):
+        if _leased(s):
+            return []
+        before = future(-AGE.total_seconds())
+        protected = _protected(self.service, s)
+        result = []
+        for row in s.scalars(
+            select(ObjectCatalog)
+            .where(
+                ObjectCatalog.state == "available",
+                ObjectCatalog.location != "legacy",
+                ObjectCatalog.created_at < before,
+            )
+            .order_by(ObjectCatalog.created_at, ObjectCatalog.hash)
+        ):
+            if row.hash not in protected:
+                result.append([row.hash, row.storage_generation, row.stored_size])
+                if len(result) == MAX_PLAN_OBJECTS:
+                    break
+        return result
+
+    def prepare_gc(self, actor):
+        _owner(self.service, actor)
+        with self.service.db() as s:
+            write_fence(s)
+            items = self._candidates(s)
+            plan = self._plan(s, actor, "gc", {"objects": items})
+            return {
+                "plan_id": plan.id,
+                "fingerprint": plan.fingerprint,
+                "expires_at": plan.expires_at,
+                "objects": len(items),
+                "encoded_bytes": sum(item[2] for item in items),
+                "active_lease": _leased(s),
+                "quarantine_seconds": int(QUARANTINE.total_seconds()),
+            }
+
+    def quarantine(self, actor, plan_id, fingerprint):
+        _owner(self.service, actor)
+        with self.service.db() as s:
+            write_fence(s)
+            plan = self._load_plan(s, actor, plan_id, fingerprint, "gc")
+            items = plan.payload["objects"]
+            if plan.state == "quarantined":
+                return {"objects": len(items), "state": plan.state}
+            current = {tuple(item) for item in self._candidates(s)}
+            if any(tuple(item) not in current for item in items):
+                raise _expired()
+            stamp = now()
+            for key, _generation, _size in items:
+                row = s.get(ObjectCatalog, key)
+                row.state = "quarantined"
+                row.quarantined_at = stamp
+            plan.state = "quarantined"
+            return {"objects": len(items), "state": plan.state}
+
+    def _claim_deletions(self):
+        with self.service.db() as s:
+            write_fence(s)
+            if _leased(s):
+                return []
+            s.execute(delete(RetentionRoot).where(RetentionRoot.expires_at < now()))
+            protected = _protected(self.service, s)
+            before = future(-QUARANTINE.total_seconds())
+            rows = {
+                row.hash: row
+                for row in s.scalars(
+                    select(ObjectCatalog).where(
+                        (ObjectCatalog.state == "deleting")
+                        | ((ObjectCatalog.state == "quarantined") & (ObjectCatalog.quarantined_at < before)),
+                        ObjectCatalog.location != "legacy",
+                    )
+                ).all()
+                if row.hash not in protected
+            }
+            if not rows:
+                return []
+            # An unreachable parent may still be in its quarantine window. Keep
+            # its dependents until the complete unprotected subgraph is eligible.
+            blocked = set()
+            outgoing = defaultdict(set)
+            for parent, child in dependency_edges(s):
+                if child in rows:
+                    if parent in rows:
+                        outgoing[parent].add(child)
+                    else:
+                        blocked.add(child)
+            pending = list(blocked)
+            while pending:
+                descendants = outgoing.pop(pending.pop(), set()) - blocked
+                blocked.update(descendants)
+                pending.extend(descendants)
+            claimed = {key: row for key, row in rows.items() if key not in blocked}
+            for batch in batched(claimed, 400):
+                s.execute(delete(ObjectEdge).where(ObjectEdge.parent_hash.in_(batch)))
+                s.execute(delete(ObjectLinkSet).where(ObjectLinkSet.parent_hash.in_(batch)))
+            items = []
+            for row in claimed.values():
+                row.state = "deleting"
+                row.delete_token = row.delete_token or uid()
+                items.append((row.hash, row.storage_generation, row.delete_token))
+            return items
+
+    def sweep(self, actor):
+        _owner(self.service, actor)
+        deleted, released, retryable = 0, 0, 0
+        for key, generation, token in self._claim_deletions():
+            with self.service.db() as s:
+                write_fence(s)
+                row = s.get(ObjectCatalog, key)
+                if row is None or (row.state, row.storage_generation, row.delete_token) != (
+                    "deleting",
+                    generation,
+                    token,
+                ):
+                    continue
+                try:
+                    if row.location == "file":
+                        self.service.objects.file_path(key, row.codec, generation).unlink(missing_ok=True)
+                except OSError:
+                    retryable += 1
+                    continue
+                s.delete(row)
+                deleted += 1
+                released += row.stored_size
+        return {"objects": deleted, "encoded_bytes_removed": released, "retries_pending": retryable}
+
+    def _prunable(self, s, pid, keys):
+        head = s.get(ProjectHead, pid)
+        if head is None:
+            return []
+        named = set(s.scalars(select(Release.commit_id).where(Release.project_id == pid, Release.commit_id.in_(keys))))
+        return [
+            commit.id
+            for commit in s.scalars(
+                select(ProjectCommit).where(ProjectCommit.project_id == pid, ProjectCommit.id.in_(keys))
+            )
+            if commit.id not in named
+            and commit.id != head.head_commit_id
+            and s.get(RetentionRoot, ("commit", commit.id))
+        ]
+
+    def prepare_retention(self, actor, pid, keys):
+        from .service import VersionService
+
+        with self.service.db() as s:
+            VersionService(self.service)._authorize(s, actor, pid, "knowledge:edit")
+            write_fence(s)
+            allowed = sorted(self._prunable(s, pid, keys))
+            plan = self._plan(s, actor, "retention", {"commits": allowed}, pid=pid)
+            return {
+                "plan_id": plan.id,
+                "fingerprint": plan.fingerprint,
+                "expires_at": plan.expires_at,
+                "commit_ids": allowed,
+                "protected_count": len(set(keys)) - len(allowed),
+            }
+
+    def apply_retention(self, actor, pid, plan_id, fingerprint):
+        from .service import VersionService
+
+        with self.service.db() as s:
+            VersionService(self.service)._authorize(s, actor, pid, "knowledge:edit")
+            write_fence(s)
+            plan = self._load_plan(s, actor, plan_id, fingerprint, "retention", pid)
+            keys = plan.payload["commits"]
+            if plan.state == "applied":
+                return {"pruned_commits": len(keys)}
+            if sorted(self._prunable(s, pid, keys)) != keys:
+                raise _expired()
+            for key in keys:
+                s.delete(s.get(RetentionRoot, ("commit", key)))
+            plan.state = "applied"
+            self.service.audit(s, actor, pid, "version.retention", plan_id)
+            return {"pruned_commits": len(keys)}

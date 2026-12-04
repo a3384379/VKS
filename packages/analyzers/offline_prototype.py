@@ -8,10 +8,20 @@ from hashlib import sha256
 from html.parser import HTMLParser
 from io import BytesIO
 from pathlib import PurePosixPath
+from urllib.parse import unquote_to_bytes
 from zipfile import ZipFile
 
 from .cancellation import checkpoint
-from .vks_ingest import MAX_BUNDLE_BYTES, MAX_FILE_BYTES, _fail, _json, canonical_json, safe_path, source_digest
+from .vks_ingest import (
+    MAX_BUNDLE_BYTES,
+    MAX_FILE_BYTES,
+    BundleError,
+    _fail,
+    _json,
+    canonical_json,
+    safe_path,
+    source_digest,
+)
 
 HANDBOOK = "fh-pack-data"
 PROTOTYPE = "prototypePackPayload"
@@ -158,6 +168,36 @@ def _prototype(data):
             ],
             "actions": [],
         }
+
+
+def prototype_members(data):
+    """Extract files from validated routed pages and explicit data URL resources."""
+    members = {path: data["pages"][path]["html"].encode("utf-8") for path in sorted(set(data["routeMap"].values()))}
+    unresolved = 0
+    for path, index in sorted(data["repoAssets"].items()):
+        checkpoint()
+        resource = data["resources"][index]
+        if isinstance(resource, dict):
+            resource = resource.get("dataURL") or resource.get("dataUrl")
+        if not isinstance(resource, str) or resource[:5].lower() != "data:" or path in members:
+            unresolved += 1
+            continue
+        header, delimiter, payload = resource.partition(",")
+        if not delimiter:
+            unresolved += 1
+            continue
+        try:
+            raw = unquote_to_bytes(payload)
+            if header.lower().endswith(";base64"):
+                raw = _base64(raw.decode("ascii"), MAX_FILE_BYTES)
+        except (BundleError, UnicodeError):
+            unresolved += 1
+            continue
+        if len(raw) > MAX_FILE_BYTES:
+            unresolved += 1
+            continue
+        members[path] = raw
+    return list(members.items()), unresolved
 
 
 def offline_bundle(raw, project_key, baseline_key):

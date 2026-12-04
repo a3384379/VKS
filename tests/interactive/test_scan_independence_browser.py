@@ -8,7 +8,7 @@ from vks_api.models import Job
 from vks_api.prototype_scan import PrototypeScanRun
 
 from tests.interactive import test_materials
-from tests.interactive.test_native_documents_browser import login, native_studio
+from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
 from tests.interactive.test_scan_independence import partial_with_batch
 from tests.ui.test_frontend_browser import chromium_path
 
@@ -35,7 +35,7 @@ def test_partial_scan_can_analyse_then_associate_new_targets_while_old_ai_runs(m
         page.on("pageerror", lambda error: errors.append(str(error)))
         try:
             login(page, url, pid, aid)
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             panel = page.get_by_role("region", name="AI 预关联", exact=True)
             expect(panel.get_by_role("button", name="重试未完成页面", exact=True)).to_be_enabled()
             expect(panel.get_by_role("button", name="继续扫描页面", exact=True)).to_be_enabled()
@@ -90,7 +90,7 @@ def test_legacy_association_can_stop_while_scan_acknowledgement_is_pending(mater
         page.route("**/associations/inventory", hold_inventory)
         try:
             login(page, url, pid, aid)
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             panel = page.get_by_role("region", name="AI 预关联", exact=True)
             panel.get_by_role("button", name="继续扫描页面", exact=True).click()
             expect(panel.get_by_role("button", name="暂停扫描", exact=True)).to_be_visible()
@@ -122,7 +122,7 @@ def test_cancelled_scan_starts_new_scan_and_buttons_explain_their_scope(material
         page.on("request", lambda r: posted.append((r.url, r.post_data_json)) if r.method == "POST" and "/associations/scans" in r.url else None)
         try:
             login(page, url, pid, aid)
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             panel = page.get_by_role("region", name="AI 预关联", exact=True)
             scan = panel.get_by_role("group", name="页面扫描", exact=True)
             ai = panel.get_by_role("group", name="AI 关联文档", exact=True)

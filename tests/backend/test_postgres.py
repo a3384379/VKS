@@ -373,3 +373,71 @@ def test_postgres_workbench_concurrent_schema_cas_and_change_set_replay(postgres
         first, replay = [job.result() for job in results]
     assert first == replay
     assert first["state"] == "applied" and len(first["receipts"][0]["new_revision_ids"]) == 2
+
+
+def test_postgres_migration_binds_client_before_importing_and_reuses_source_digest(tmp_path, monkeypatch):
+    import hashlib
+    import shutil
+
+    from sqlalchemy import create_engine, inspect, text
+    from sqlalchemy.engine import make_url
+    from vks_api.versioning import migrate, postgres_restore
+
+    if not (url := os.getenv("VKS_TEST_POSTGRES_URL")) or not shutil.which("psql"):
+        pytest.skip("requires an isolated PostgreSQL server and psql")
+    base = make_url(url)
+    database = "migration_" + uuid4().hex[:12]
+    expected, redirected = f"{database}_target", f"{database}_other"
+    admin = create_engine(base.set(database="postgres"), isolation_level="AUTOCOMMIT")
+    expected_url, redirected_url = (base.set(database=name) for name in (expected, redirected))
+    target = create_engine(expected_url)
+    other = create_engine(redirected_url)
+    script = (
+        "SET search_path = '';\n"
+        "CREATE TABLE public.import_probe (value text NOT NULL);\n"
+        "COPY public.import_probe (value) FROM stdin;\n迁移内容\n\\.\n"
+    ).encode()
+    snapshot = tmp_path / "legacy.sql"
+    snapshot.write_bytes(script)
+    digest = hashlib.sha256(script).hexdigest()
+    upgrades = []
+    # This fixture exercises the PostgreSQL import phase with a minimal dump.
+    # Production Alembic upgrades require the full 4.1 application schema.
+    monkeypatch.setattr(migrate.alembic, "upgrade", lambda config, head: upgrades.append((config.attributes, head)))
+    try:
+        with admin.connect() as connection:
+            connection.exec_driver_sql(f"CREATE DATABASE {expected}")
+            connection.exec_driver_sql(f"CREATE DATABASE {redirected}")
+
+        command = postgres_restore._pg_command
+
+        def redirect(action, database_url, *, container=None):
+            assert container == "synthetic-tool-container"
+            return command(action, redirected_url)
+
+        with monkeypatch.context() as misplaced:
+            misplaced.setattr(postgres_restore, "_pg_command", redirect)
+            with pytest.raises(DomainError, match="客户端未连接到通过预检的 PostgreSQL 数据库"):
+                migrate._prepare_postgres(snapshot, expected_url, digest, "synthetic-tool-container", lambda: None)
+        for engine in (target, other):
+            with engine.connect() as connection:
+                assert not inspect(connection).get_table_names(schema="public")
+                assert not inspect(connection).has_table("source_snapshot", schema="vks_migration")
+        assert not upgrades
+
+        migrate._prepare_postgres(snapshot, expected_url, digest, None, lambda: None)
+        migrate._prepare_postgres(snapshot, expected_url, digest, None, lambda: None)
+        assert snapshot.read_bytes() == script
+        assert [head for _, head in upgrades] == ["head", "head"]
+        with target.connect() as connection:
+            assert connection.scalar(text("SELECT value FROM public.import_probe")) == "迁移内容"
+            assert connection.scalar(text("SELECT digest FROM vks_migration.source_snapshot")) == digest
+        with pytest.raises(DomainError, match="另一个迁移快照"):
+            migrate._prepare_postgres(snapshot, expected_url, "0" * 64, None, lambda: None)
+    finally:
+        target.dispose()
+        other.dispose()
+        with admin.connect() as connection:
+            connection.exec_driver_sql(f"DROP DATABASE IF EXISTS {expected}")
+            connection.exec_driver_sql(f"DROP DATABASE IF EXISTS {redirected}")
+        admin.dispose()

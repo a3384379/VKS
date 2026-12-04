@@ -11,7 +11,7 @@ from vks_api.vector_rag import RagSettings, VectorStore
 
 from tests.interactive import test_assistant, test_materials
 from tests.interactive.test_knowledge import root
-from tests.interactive.test_native_documents_browser import login, native_studio
+from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
 from tests.prototype.test_v3_workflow import _headers
 from tests.ui.test_frontend_browser import chromium_path
 
@@ -171,7 +171,7 @@ def test_report_layout_and_day_month_switch_use_the_real_endpoint(materials, tmp
         page.add_init_script("localStorage.setItem('vks.studio.auto-associate','off')")
         try:
             login(page, url, pid, aid)
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             report = page.get_by_role("complementary", name="项目 Token 用量", exact=True)
             expect(report.get_by_role("button", name="按月", exact=True)).to_have_attribute("aria-pressed", "true")
             report.get_by_label("统计月份").fill("2026-11")

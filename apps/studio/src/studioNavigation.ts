@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { VERSION_DOMAINS, type VersionDomain } from "./versionDomains";
 
 const fields = [
   "project",
@@ -6,6 +7,7 @@ const fields = [
   "release",
   "view",
   "doc",
+  "doc_directory",
   "section",
   "binding",
   "package",
@@ -24,10 +26,24 @@ const fields = [
   "effect",
   "impact",
   "knowledge_tab",
+  "version_tab",
+  "selected_commit",
+  "selected_release",
+  "from_commit",
+  "to_commit",
+  "from_release",
+  "to_release",
+  "compare_offset",
+  "version_read",
+  "history_object",
+  "history_domain",
 ] as const;
-const views = ["prototype", "documents", "projects", "materials", "links", "ai", "business-graph", "business-graphs", "knowledge-workbench"];
+const views = ["prototype", "documents", "projects", "materials", "links", "ai", "business-graph", "business-graphs", "knowledge-workbench", "versions", "storage"];
 export const knowledgeTabs = ["library", "evidence", "changes", "maintenance", "directory"] as const;
 export type KnowledgeTab = (typeof knowledgeTabs)[number];
+const versionFields = ["version_tab", "selected_commit", "selected_release", "from_commit", "to_commit", "from_release", "to_release", "compare_offset", "version_read", "history_object", "history_domain"] as const;
+const versionTabs = ["history", "changes", "compare"];
+export type HistoryDomain = VersionDomain;
 const referenceTabs = ["prototype", "documents", "check"];
 const readers = ["auto", "standard", "source", "original", "handbook"];
 export const graphPanels = ["flow", "impact", "data"] as const;
@@ -38,6 +54,7 @@ const referenceFields = ["reference_tab", "reference_document", "reference_probl
 const graphDirectoryExcludedFields = ["doc", "section", "binding", "package", "book", "reader", "review", "page_ref", ...referenceFields] as const;
 const reference = /^[a-zA-Z0-9_-]{1,128}$/;
 const graphKey = /^[a-z][a-z0-9_-]{0,95}$/;
+const graphHistoryReference = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}_[a-z][a-z0-9_-]{0,95}$/;
 
 export type Route = Record<(typeof fields)[number], string>;
 export type NavigationStatus = {
@@ -45,10 +62,18 @@ export type NavigationStatus = {
   message: string;
 };
 
+function storageRoute(route: Route) {
+  for (const field of fields) {
+    if (field !== "project" && field !== "analysis" && field !== "release") route[field] = "";
+  }
+  route.view = "storage";
+}
+
 export function parseStudioRoute(hash: string): { route: Route; invalid: boolean } {
   const encoded = hash.replace(/^#/, "");
   const params = new URLSearchParams(encoded.length <= 4096 ? encoded : "");
   const route = Object.fromEntries(fields.map((key) => [key, params.get(key) || ""])) as Route;
+  const legacyStorage = route.view === "versions" && route.version_tab === "storage";
   const hasTarget = !!(route.doc || route.binding || route.package || route.book || route.review || route.reference_document || route.reference_problem);
   const graphView = route.view === "business-graph";
   const graphDirectoryView = route.view === "business-graphs";
@@ -58,10 +83,24 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
     [...params].some(([key, value]) =>
       !fields.includes(key as keyof Route) ||
       params.getAll(key).length !== 1 ||
-      (value !== "" && !reference.test(value)),
+      (value !== "" && !reference.test(value) && !(key === "history_object" && graphHistoryReference.test(value))),
     ) ||
     (!!route.view && !views.includes(route.view)) ||
+    (route.view !== "versions" && versionFields.some((key) => !!route[key])) ||
+    (!!route.version_tab && !legacyStorage && !versionTabs.includes(route.version_tab)) ||
+    (!!route.history_domain && !VERSION_DOMAINS.some((domain) => domain === route.history_domain)) ||
+    (!!route.selected_commit && !!route.selected_release) ||
+    (!!route.from_commit && !!route.from_release) ||
+    (!!route.to_commit && !!route.to_release) ||
+    (!!(route.from_commit || route.from_release) !== !!(route.to_commit || route.to_release)) ||
+    (!!(route.from_commit || route.from_release) && route.version_tab !== "compare") ||
+    (!!route.compare_offset && (
+      route.version_tab !== "compare" || !(route.from_commit || route.from_release) ||
+      !/^(?:0|[1-9][0-9]{0,5})$/.test(route.compare_offset) || Number(route.compare_offset) > 500_000
+    )) ||
+    (!!route.version_read && (route.version_read !== "yes" || !(route.selected_commit || route.selected_release))) ||
     (!!route.reader && !readers.includes(route.reader)) ||
+    (!!route.doc_directory && (route.view !== "documents" || route.doc_directory !== "all")) ||
     (!!route.knowledge_tab && (route.view !== "knowledge-workbench" ||
       !knowledgeTabs.some((tab) => tab === route.knowledge_tab))) ||
     (route.view === "knowledge-workbench" && graphDirectoryExcludedFields.some((field) => !!route[field])) ||
@@ -81,6 +120,7 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
     !!(route.page_ref && (!route.package || !/^[a-f0-9]{64}$/.test(route.page_ref))) ||
     (!route.project && !!(route.analysis || route.release || hasTarget)) ||
     (hasTarget && !(route.analysis || route.release));
+  if (!invalid && (legacyStorage || route.view === "storage")) storageRoute(route);
   return { route, invalid };
 }
 
@@ -120,6 +160,18 @@ function routeHash(route: Partial<Route>) {
   return "#" + new URLSearchParams(
     fields.flatMap((key) => route[key] ? [[key, route[key]]] : []),
   ).toString();
+}
+
+function readVersionHistoryOrigin(target: Route) {
+  const saved = history.state?.vksVersionHistoryOrigin;
+  if (target.view !== "versions" || typeof saved?.hash !== "string") return undefined;
+  const { route, invalid } = parseStudioRoute(saved.hash);
+  if (invalid || route.project !== target.project || route.view === "versions") return undefined;
+  return {
+    route,
+    label: typeof saved.label === "string" ? saved.label : undefined,
+    state: saved.state && typeof saved.state === "object" ? saved.state as Record<string, unknown> : {},
+  };
 }
 
 export function exactLocationUrl(route: Route, target: Partial<Route>) {
@@ -178,9 +230,18 @@ export function useStudioNavigation() {
       window.removeEventListener("hashchange", update);
     };
   }, [select]);
+  useEffect(() => {
+    if (attempt.invalid || attempt.route.view !== "storage" || location.hash !== attempt.hash) return;
+    const canonical = routeHash(attempt.route);
+    if (attempt.hash !== canonical) {
+      history.replaceState(history.state, "", canonical);
+      select();
+    }
+  }, [attempt, select]);
   const navigate = useCallback((patch: Partial<Route>, replace = false, state: object = {}) => {
     const previous = getRoute();
     const next = { ...previous, ...patch };
+    if (next.view === "storage") storageRoute(next);
     if (next.view === "business-graph" &&
         (previous.graph !== next.graph || previous.scenario !== next.scenario ||
          graphSelection.some((field) => field in patch))) {
@@ -193,12 +254,58 @@ export function useStudioNavigation() {
     if (next.view === "business-graphs" || next.view === "knowledge-workbench")
       for (const field of graphDirectoryExcludedFields) next[field] = "";
     if (next.view !== "knowledge-workbench") next.knowledge_tab = "";
+    if (next.view !== "documents") next.doc_directory = "";
+    if (next.view === "versions")
+      for (const field of graphDirectoryExcludedFields) next[field] = "";
+    if (next.view !== "versions" || previous.project !== next.project)
+      for (const field of versionFields) next[field] = patch[field] || "";
+    if (next.view !== "versions" || next.version_tab !== "compare") next.compare_offset = "";
+    const sameScope = sameWorkspace(previous, next);
+    // A graph may borrow a saved version to display its original evidence.
+    // Remember the draft entry across refreshes and related source links.
+    const graphFromDraft = next.view === "business-graph" && !!previous.analysis;
+    const continueGraphReading = history.state?.vksDraftLinkedSnapshot === next.project &&
+      (sameScope || next.view === "business-graph");
+    const linkedSnapshot = next.release && previous.project === next.project &&
+      (graphFromDraft || continueGraphReading) ? next.project : undefined;
     history[replace ? "replaceState" : "pushState"](
-      { ...(sameWorkspace(previous, next) && { vksReturnKey: history.state?.vksReturnKey }),
+      { ...(sameScope && { vksReturnKey: history.state?.vksReturnKey }),
+        ...(previous.project === next.project && next.view === "versions" && previous.view === "versions" && {
+          vksVersionHistoryOrigin: history.state?.vksVersionHistoryOrigin,
+        }),
+        vksDraftLinkedSnapshot: linkedSnapshot,
         ...state, vksInternal: true }, "", routeHash(next),
     );
     select();
   }, [select]);
+  const openVersionHistory = useCallback((options: {
+    domain?: HistoryDomain;
+    object?: string;
+    label?: string;
+    originState?: object;
+  } = {}) => {
+    const from = getRoute();
+    const target = {
+      view: "versions", version_tab: "history",
+      history_domain: options.domain || "", history_object: options.object || "",
+      selected_commit: "", selected_release: "", version_read: "",
+      from_commit: "", to_commit: "", from_release: "", to_release: "",
+    };
+    if (from.view === "versions") {
+      navigate(target);
+      return;
+    }
+    const state = { ...history.state, ...options.originState };
+    history.replaceState(state, "");
+    navigate(target, false, {
+      vksVersionHistoryOrigin: { hash: routeHash(from), label: options.label, state },
+      vksReturnKey: undefined,
+    });
+  }, [navigate]);
+  const returnFromVersionHistory = useCallback(() => {
+    const origin = readVersionHistoryOrigin(getRoute());
+    if (origin) navigate(origin.route, true, origin.state);
+  }, [navigate]);
   const jump = useCallback((target: Partial<Route>, fromState: object = {}, toState: object = {},
     graphMenu?: Pick<Route, "analysis" | "package" | "page_ref">, replace = false) => {
     const origin: ReturnLocation = { route: getRoute(), state: { ...history.state, ...fromState } };
@@ -272,6 +379,9 @@ export function useStudioNavigation() {
     switchDirectoryGraph,
     previousRoute,
     returnToPrevious,
+    openVersionHistory,
+    versionHistoryOrigin: readVersionHistoryOrigin(attempt.route),
+    returnFromVersionHistory,
     isCurrent,
     report,
     status: result?.generation === attempt.generation ? result : undefined,

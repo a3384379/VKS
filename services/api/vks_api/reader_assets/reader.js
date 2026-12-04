@@ -6360,7 +6360,12 @@
       }
       data = JSON.parse(new TextDecoder().decode(raw));
       if (
-        data.schema_version !== 1 ||
+        ![1, 2].includes(data.schema_version) ||
+        (data.schema_version === 2 && (
+          data.snapshot?.storage_format !== "state_root" ||
+          !referenceDigest(data.snapshot?.root_hash) ||
+          !referenceDigest(data.snapshot?.sha256)
+        )) ||
         !Array.isArray(data.documents) ||
         !Array.isArray(data.prototypes)
       )

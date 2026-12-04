@@ -55,7 +55,7 @@ def test_mcp_contracts_are_self_contained_and_do_not_approve():
     assert len(original["tools"]) == 18
     assert {t["name"] for t in original["tools"]} <= {t["name"] for t in catalog["tools"]}
     tools = {t["name"]: t for t in catalog["tools"]}
-    assert len(catalog["tools"]) == len(tools) == 49
+    assert len(catalog["tools"]) == len(tools) == 60
     assert {
         "open_workspace", "list_workspace_documents", "save_workspace_snapshot",
         "list_business_graphs", "get_business_graph_authoring", "save_business_graph",
@@ -131,3 +131,13 @@ def test_v4_http_and_mcp_contracts_match_runtime():
     assert frozen == document(4)
     validate(frozen)
     assert json.loads((root / "mcp_tools.v4.json").read_text()) == mcp_document()
+
+
+def test_v5_http_and_mcp_contracts_match_runtime():
+    from scripts.freeze_v5_contracts import document, mcp_document
+
+    root = ROOT / "packages/contracts"
+    frozen = json.loads((root / "openapi_5.0.json").read_text())
+    assert frozen == document(5)
+    validate(frozen)
+    assert json.loads((root / "mcp_tools.v5.json").read_text()) == mcp_document()

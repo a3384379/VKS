@@ -102,7 +102,7 @@ class Document:
 
 class Library:
     def __init__(self, path, digest, payload):
-        if payload["schema_version"] != 1:
+        if payload["schema_version"] not in (1, 2):
             raise ValueError("schema_version")
         self.path = path
         self.ref = digest
@@ -112,6 +112,12 @@ class Library:
         self.snapshot_id = identity(snapshot)
         self.version = string(snapshot, "name", 160)
         self.manifest = string(snapshot, "sha256", 64)
+        self.state_root = None
+        if payload["schema_version"] == 2:
+            root_hash = string(snapshot, "root_hash", 64)
+            if snapshot.get("storage_format") != "state_root" or not SHA256.fullmatch(root_hash):
+                raise ValueError("state root")
+            self.state_root = root_hash
         if not self.project_name or not self.version or not SHA256.fullmatch(self.manifest):
             raise ValueError("snapshot")
         self.sections, self.documents = {}, {}
@@ -194,6 +200,7 @@ class Library:
             "snapshot_id": self.snapshot_id,
             "version": self.version,
             "manifest_sha256": self.manifest,
+            **({"storage_format": "state_root", "root_hash": self.state_root} if self.state_root else {}),
             "file_name": self.path.name,
             "file_url": self.url(),
             "section_count": len(self.sections),

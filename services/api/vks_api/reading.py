@@ -19,7 +19,7 @@ from threading import RLock
 from sqlalchemy import Text, case, cast, func, literal, or_, select
 from sqlalchemy.orm import load_only
 
-from .models import Analysis, Artifact, Entity, Evidence, Relation, Release, Revision, Selection
+from .models import Analysis, Artifact, Entity, Evidence, Relation, Release, Revision, Selection, external_text
 
 UNKNOWN = [
     "尚未接入真实业务环境；运行与源码版本未核对",
@@ -634,7 +634,8 @@ class ReadingService:
                     session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
                 elif self.service.engine.dialect.name == "sqlite":
                     session.connection().exec_driver_sql("BEGIN")
-                yield session
+                with self.service.objects.bound(session):
+                    yield session
             finally:
                 # Permission cache -> transaction -> session is a cycle. Do not
                 # retain the entire prefetched corpus until a later GC pass.
@@ -653,6 +654,7 @@ class ReadingService:
                 Release.analysis_set_id,
                 Release.release_no,
                 Release.manifest_sha256,
+                Release.storage_format,
                 Release.published_by,
                 Release.created_at,
             )
@@ -661,6 +663,8 @@ class ReadingService:
             release = s.scalar(release_query.where(Release.id == release_id, Release.project_id == pid))
             if not release:
                 raise DomainError("VKS_NOT_FOUND", "未找到发布版", 404)
+            if release.storage_format == "state_root":
+                raise DomainError("VKS_VERSION_FORMAT_UNSUPPORTED", "请使用支持 5.0 状态根的读取入口", 409)
             return s.get(Analysis, release.analysis_set_id), release
         if analysis_set_id:
             analysis = s.get(Analysis, analysis_set_id)
@@ -684,10 +688,18 @@ class ReadingService:
         if project.current_release_id:
             release = s.scalar(release_query.where(Release.id == project.current_release_id, Release.project_id == pid))
             if release:
+                if release.storage_format == "state_root":
+                    raise DomainError("VKS_VERSION_FORMAT_UNSUPPORTED", "请使用支持 5.0 状态根的读取入口", 409)
                 return s.get(Analysis, release.analysis_set_id), release
         return None, None
 
     def index(self, s, release):
+        if scoped := s.info.get("vks_export_snapshot_indexes", {}).get(release.id):
+            return scoped
+        if release.storage_format == "state_root":
+            from .service import DomainError
+
+            raise DomainError("VKS_VERSION_FORMAT_UNSUPPORTED", "请使用支持 5.0 状态根的读取入口", 409)
         lock = self.service.__dict__.setdefault("_read_release_lock", RLock())
         with lock:
             cache = self.service.__dict__.setdefault("_read_release_cache", OrderedDict())
@@ -1458,7 +1470,9 @@ class ReadingService:
         from .knowledge import SourceSnapshot
 
         content_column = (
-            Revision.content if query is not None else case((Entity.type == "document", ""), else_=Revision.content)
+            Revision.inline_content
+            if query is not None
+            else case((Entity.type == "document", ""), else_=Revision.inline_content)
         )
         kinds = set(payload.get("kinds") or ())
         source_keys = (
@@ -1491,6 +1505,7 @@ class ReadingService:
                     Revision.project_id,
                     Entity.project_id,
                     Artifact.project_id,
+                    Revision.external_content_hash,
                 )
                 .join(Entity, Revision.entity_id == Entity.id)
                 .outerjoin(Artifact, Revision.artifact_id == Artifact.id)
@@ -1505,7 +1520,7 @@ class ReadingService:
                 if kinds:
                     statement = statement.where(Entity.type.in_(kinds))
             if query is not None and s.bind.dialect.name == "sqlite":
-                text_fields = (Revision.name, Entity.stable_key, Revision.content, Artifact.relative_path)
+                text_fields = (Revision.name, Entity.stable_key, Revision.inline_content, Artifact.relative_path)
                 json_fields = (cast(Revision.metadata_json, Text), cast(Revision.locator, Text))
                 candidate = or_(
                     *(func.vks_casefold(column).contains(query, autoescape=True) for column in text_fields),
@@ -1525,7 +1540,7 @@ class ReadingService:
                         (needs_casefold, candidate),
                         else_=or_(*(func.lower(column).contains(query, autoescape=True) for column in fields)),
                     )
-                statement = statement.where(candidate)
+                statement = statement.where(or_(Revision.external_content_hash.is_not(None), candidate))
             elif (
                 query is not None
                 and self.service.engine.dialect.name == "postgresql"
@@ -1536,13 +1551,14 @@ class ReadingService:
                 columns = (
                     Revision.name,
                     Entity.stable_key,
-                    Revision.content,
+                    Revision.inline_content,
                     Artifact.relative_path,
                     cast(Revision.metadata_json, Text),
                     cast(Revision.locator, Text),
                 )
                 statement = statement.where(
                     or_(
+                        Revision.external_content_hash.is_not(None),
                         *(
                             clause
                             for column in columns
@@ -1571,6 +1587,7 @@ class ReadingService:
                 revision_project,
                 entity_project,
                 artifact_project,
+                external_hash,
             ) in s.execute(statement):
                 # The exact revision IDs anchor the modern corpus query. A
                 # project/kind SQL predicate can invite SQLite to scan every
@@ -1586,6 +1603,8 @@ class ReadingService:
                 service_key = metadata.get("service_key") or source_keys.get(snapshot_id)
                 if payload.get("service_key") and payload["service_key"] != service_key:
                     continue
+                if external_hash and (query is not None or kind != "document"):
+                    content = external_text(s, external_hash)
                 yield (rid, eid, name, content, content_hash, semantic_hash, schema, metadata, locator, stable_key, kind, path)
 
     @staticmethod
@@ -1732,6 +1751,25 @@ class ReadingService:
 
     def job_dto(self, s, actor, job):
         dto = self.service.job_dto(job)
+        version_job_scope = {
+            "historical_vector_index": "project:manage",
+            "version_restore": "knowledge:edit",
+            "version_compare": "knowledge:read",
+        }.get(job.kind)
+        if version_job_scope and not all(
+            self.service._can(s, actor, job.project_id, scope)
+            for scope in (version_job_scope, "knowledge:read", "source:read", "trace:read")
+        ):
+            dto.pop("result", None)
+            dto.pop("issue_count", None)
+            dto["result_refs"] = []
+            dto["progress"] = 0
+            dto["diagnostics_restricted"] = True
+            if "error" in dto:
+                dto["error"] = {
+                    "code": "VKS_NOT_FOUND", "message": "当前身份无法查看任务结果", "retryable": False,
+                }
+            return dto
         if job.kind in {"knowledge_change_prepare", "knowledge_change_batch_prepare"}:
             from .document_change_sets import ChangeSetService
             from .service import DomainError

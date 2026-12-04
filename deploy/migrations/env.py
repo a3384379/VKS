@@ -8,13 +8,15 @@ from vks_api import materials  # noqa: F401
 from vks_api import document_change_set_models, document_presentation, knowledge_maintenance_models  # noqa: F401
 from vks_api import bulk_association  # noqa: F401
 from vks_api import prototype_scan  # noqa: F401
-from vks_api import scan_pipeline  # noqa: F401
+from vks_api import scan_pipeline, object_store  # noqa: F401
 from vks_api.connection import database_url
+from vks_api.versioning import models as versioning_models  # noqa: F401
 
 config = context.config
 
-if database_url():
-    config.set_main_option("sqlalchemy.url", database_url().replace("%", "%%"))
+configured_url = config.attributes.get("vks_database_url") or database_url()
+if configured_url:
+    config.set_main_option("sqlalchemy.url", configured_url.replace("%", "%%"))
 if config.config_file_name and config.get_section("loggers"):
     fileConfig(config.config_file_name)
 

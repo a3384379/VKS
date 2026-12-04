@@ -22,19 +22,20 @@ class ExactVectorSearch:
         self.cache = OrderedDict()
         self.bytes = 0
 
-    def snapshot(self, store, pid, space, revisions, dimensions, *, expected=None, check=None):
+    def snapshot(self, store, pid, space, revisions, dimensions, *, expected=None, content_hashes=None, check=None):
         # Revisions come from THIS request's authorized corpus, never a cached
         # permission decision. The DB epoch detects rebuilds in other processes.
         scope = tuple(sorted(revisions))
         snapshots = store.batch_reads()
         chunk_scope = None if expected is None else tuple(sorted(expected))
-        snapshot_key = ("matrix", pid, space, scope, dimensions, chunk_scope)
+        shared = content_hashes is not None
+        snapshot_key = ("matrix", pid, space, scope, dimensions, chunk_scope, shared)
         if snapshot_key in snapshots:
             return snapshots[snapshot_key]
         with self.lock, store.db() as db:
             db.execute("BEGIN")
             epoch = db.execute("SELECT value FROM chunk_epoch WHERE id=1").fetchone()[0]
-            key = (pid, space, scope, dimensions, chunk_scope, epoch)
+            key = (pid, space, scope, dimensions, chunk_scope, shared, epoch)
             cached = self.cache.get(key)
             if cached is not None:
                 self.cache.move_to_end(key)
@@ -47,7 +48,7 @@ class ExactVectorSearch:
             ).fetchall()
             rejected = False
             if expected is not None:
-                verified = []
+                verified = {}
                 for row in rows:
                     if check:
                         check()
@@ -58,10 +59,27 @@ class ExactVectorSearch:
                         and len(blob) == dimensions * 4
                         and 0.999 <= math.hypot(*decode(blob)) <= 1.001
                     ):
-                        verified.append(row)
+                        verified[cid] = row
                     else:
                         rejected = True
-                rows = sorted(verified, key=lambda row: row[0])
+                if shared:
+                    missing = expected.keys() - verified.keys()
+                    blobs = store.content_vectors(db, pid, space, {content_hashes[cid] for cid in missing})
+                    for cid in missing:
+                        if check:
+                            check()
+                        blob = blobs.get(content_hashes[cid])
+                        if blob is None:
+                            continue
+                        if (
+                            not isinstance(blob, bytes)
+                            or len(blob) != dimensions * 4
+                            or not 0.999 <= math.hypot(*decode(blob)) <= 1.001
+                        ):
+                            rejected = True
+                            continue
+                        verified[cid] = (cid, *expected[cid], blob)
+                rows = [verified[cid] for cid in sorted(verified)]
             matrix = np.zeros((len(rows), dimensions), dtype=np.float64)
             valid = np.zeros(len(rows), dtype=bool)
             for i, row in enumerate(rows):

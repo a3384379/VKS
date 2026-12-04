@@ -11,7 +11,7 @@ from vks_api.models import Job
 from vks_api.scan_pipeline import reconcile
 
 from tests.interactive import test_assistant, test_materials
-from tests.interactive.test_native_documents_browser import login, native_studio
+from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
 from tests.interactive.test_runtime_inventory_browser import setup, start_legacy_pipeline
 from tests.ui.test_frontend_browser import chromium_path
 
@@ -58,7 +58,7 @@ def test_pipeline_catalog_refresh_retains_draft_history_citation_and_inflight_an
         page = browser.new_page(viewport={"width": 1600, "height": 1000})
         try:
             login(page, url, pid, aid)
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             start_legacy_pipeline(page, service, owner, pid, aid)
             expect(page.get_by_label("已保存的预扫描进度", exact=True)).to_contain_text(
                 "已采集 3 / 3 页", timeout=20000

@@ -196,7 +196,7 @@ def project_references(extension, documents, rows):
 
 def projection(
     service, s, actor, pid, release_id, caps, document_mode="project", document_ids=None, *,
-    explanation_cutoff=None, include_linked_graphs=False,
+    explanation_cutoff=None, include_linked_graphs=False, snapshot_override=None, frozen_graphs=None,
 ):
     """Read an immutable release using the same closure as Studio, before names."""
     from .explanation_batches import saved_explanations
@@ -204,7 +204,10 @@ def projection(
     from .reading import artifact_policy
 
     links = InteractiveKnowledgeService(service)
-    _, release, choices, _ = links.reader.scope(s, actor, pid, None, release_id)
+    if snapshot_override is None:
+        _, release, choices, _ = links.reader.scope(s, actor, pid, None, release_id)
+    else:
+        release, choices = snapshot_override
     choices = document_export_choices(s, choices, document_ids)
     if document_mode not in {"project", "original"}:
         raise DomainError("VKS_INVALID_INPUT", "文档导出方式无效", 422)
@@ -460,7 +463,7 @@ def projection(
 
     if graphs := project_business_graphs(
         service, s, actor, pid, release, choices, documents, payload["prototypes"], bindings,
-        include_linked_graphs=include_linked_graphs,
+        include_linked_graphs=include_linked_graphs, frozen_graphs=frozen_graphs,
     ):
         payload["business_graphs"] = graphs
     deps = {
@@ -577,14 +580,8 @@ def reuse_local_export(service, candidates, payload, deps, caps):
         if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", key) or key in seen:
             continue
         seen.add(key)
-        path = service.data_dir / "objects" / key
         try:
-            if path.is_symlink() or not path.is_file():
-                continue
-            with path.open("rb") as stream:
-                raw = stream.read(MAX_FILE_BYTES + 1)
-            if len(raw) > MAX_FILE_BYTES or digest(raw) != key:
-                continue
+            raw = service.objects.read(key, limit=MAX_FILE_BYTES)
             (start, end), saved = decode_envelope(raw)
             index = saved.pop("local_rag")
             if (index.get("profile"), index.get("model"), index.get("dimensions"), index.get("encoding")) != (

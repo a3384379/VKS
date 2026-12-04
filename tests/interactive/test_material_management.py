@@ -159,8 +159,8 @@ def test_concurrent_new_imports_cannot_create_duplicate_packages(materials, monk
     expected = str(version(service, owner, pid, aid))
     parse, barrier = material_parser.parse, Barrier(2)
 
-    def together(*args):
-        parsed = parse(*args)
+    def together(*args, **kwargs):
+        parsed = parse(*args, **kwargs)
         barrier.wait(timeout=4)
         return parsed
 

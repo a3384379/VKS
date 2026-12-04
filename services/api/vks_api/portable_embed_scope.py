@@ -22,7 +22,7 @@ def normal_analysis():
 
 
 def normal_release():
-    return ~Release.release_no.startswith(RELEASE_PREFIX)
+    return (Release.storage_format == "legacy_manifest") & ~Release.release_no.startswith(RELEASE_PREFIX)
 
 
 def original_source(release):
