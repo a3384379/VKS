@@ -31,6 +31,8 @@ def test_configured_instance_volume_does_not_create_a_fallback_store(tmp_path, m
     (directory / "owner-id").write_text(expected, encoding="utf-8")
     service = Service(directory)
     try:
+        # Windows prevents renaming a directory while pooled SQLite handles are open.
+        service.engine.dispose()
         directory.rename(tmp_path / "disconnected-data")
         with pytest.raises(DomainError) as unavailable, service.db():
             pytest.fail("write transaction unexpectedly opened")
