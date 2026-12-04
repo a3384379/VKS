@@ -253,6 +253,7 @@ type Catalog = {
   navigation?: DocumentNavigation;
   analysis_set_id: string;
   release_id: string | null;
+  storage_format?: "legacy_manifest" | "state_root" | null;
   selection_version: number;
   editable: boolean;
   packages: {
@@ -945,38 +946,6 @@ export default function Workspace({
     setAssociationChapter(null);
     setPrototypeChapter(null);
   }, [route.project, scope, route.doc, route.view]);
-  const reload = useCallback(async (destinationGeneration?: number, prepared?: PreparedCatalog) => {
-    if (currentScope.current !== prefix + scope) return;
-    const epoch = ++loadEpoch.current;
-    if (destinationGeneration !== undefined)
-      authorizingGeneration.current = destinationGeneration;
-    setBindingsReady(false);
-    const readCatalog = () => api<Catalog>(`${prefix}/catalog?${scope}`);
-    const catalogRequest = prepared?.scope === prefix + scope
-      ? prepared.result.then((catalog) =>
-          catalog?.selection_version === prepared.selection ? catalog : readCatalog(),
-        )
-      : readCatalog();
-    const [c, b] = await Promise.all([
-      catalogRequest.then((catalog) => {
-        if (epoch === loadEpoch.current) {
-          // The catalog can paint before links on initial load. During a
-          // refresh retain the current links until their replacement arrives,
-          // so a binding-only bookmark keeps the same mounted package.
-          loadedScope.current = prefix + scope;
-          setCatalog(catalog);
-        }
-        return catalog;
-      }),
-      api<Binding[]>(`${prefix}/bindings?${scope}`),
-    ]);
-    if (epoch !== loadEpoch.current) return;
-    if (destinationGeneration !== undefined)
-      authorizedGeneration.current = destinationGeneration;
-    setBindings(b);
-    setBindingsReady(true);
-    return { c, b };
-  }, [prefix, scope]);
   const inFixedVersion = route.view === "versions" && route.version_read === "yes";
   const openFixedVersion = useCallback((releaseId: string, documentId = "") => {
     setFailedScope("");
@@ -993,6 +962,47 @@ export default function Workspace({
       history_domain: documentId ? "documents" : "",
     }, true);
   }, [navigate]);
+  const reload = useCallback(async (destinationGeneration?: number, prepared?: PreparedCatalog) => {
+    if (currentScope.current !== prefix + scope) return;
+    const epoch = ++loadEpoch.current;
+    if (destinationGeneration !== undefined)
+      authorizingGeneration.current = destinationGeneration;
+    setBindingsReady(false);
+    const readCatalog = () => api<Catalog>(`${prefix}/catalog?${scope}`);
+    const catalogRequest = prepared?.scope === prefix + scope
+      ? prepared.result.then((catalog) =>
+          catalog?.selection_version === prepared.selection ? catalog : readCatalog(),
+        )
+      : readCatalog();
+    const [c, b] = await Promise.all([
+      catalogRequest.then((catalog) => {
+        if (epoch === loadEpoch.current) {
+          const current = getRoute();
+          if (
+            catalog.storage_format === "state_root" && catalog.release_id && catalog.release_id === current.release &&
+            (current.view === "documents" || !current.view)
+          ) {
+            loadEpoch.current++;
+            openFixedVersion(current.release, current.doc);
+            return catalog;
+          }
+          // The catalog can paint before links on initial load. During a
+          // refresh retain the current links until their replacement arrives,
+          // so a binding-only bookmark keeps the same mounted package.
+          loadedScope.current = prefix + scope;
+          setCatalog(catalog);
+        }
+        return catalog;
+      }),
+      api<Binding[]>(`${prefix}/bindings?${scope}`),
+    ]);
+    if (epoch !== loadEpoch.current) return;
+    if (destinationGeneration !== undefined)
+      authorizedGeneration.current = destinationGeneration;
+    setBindings(b);
+    setBindingsReady(true);
+    return { c, b };
+  }, [prefix, scope, openFixedVersion]);
   useEffect(() => {
     if (invalid) return;
     if (savedMaterials) {

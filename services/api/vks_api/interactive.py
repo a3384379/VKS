@@ -7,7 +7,7 @@ and citation records as the raster editor. No private material is served statica
 
 import re
 from contextlib import nullcontext
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import quote
 from uuid import UUID
 
@@ -114,6 +114,7 @@ class InteractiveDocumentInfo(Input):
 class InteractiveCatalog(Input):
     analysis_set_id: str
     release_id: str | None
+    storage_format: Literal["legacy_manifest", "state_root"] | None = None
     selection_version: int
     source_fingerprint: str = ""
     editable: bool
@@ -514,6 +515,9 @@ class InteractiveKnowledgeService:
                     if package_id == package["id"]
                 )
 
+            storage_format = (
+                "state_root" if getattr(release, "state_root_hash", None) else getattr(release, "storage_format", None)
+            )
             return {
                 "analysis_set_id": analysis.id,
                 "presentation": presentation_for_release(s, release)
@@ -521,9 +525,10 @@ class InteractiveKnowledgeService:
                 else presentation_for_analysis(s, analysis),
                 "primary_package_id": primary_id,
                 "release_id": release.id if release else None,
+                "storage_format": storage_format,
                 "selection_version": (
                     release.manifest_json["selection_version"]
-                    if getattr(release, "state_tree", None) else analysis.selection_version
+                    if storage_format == "state_root" else analysis.selection_version
                 ),
                 "source_fingerprint": self._source_fingerprint(s, actor, pid, choices, rows, packages),
                 "editable": not release

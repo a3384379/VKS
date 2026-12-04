@@ -71,7 +71,7 @@ def test_material_named_versions_list_and_read_their_saved_catalog(materials):
     interactive = f"/api/v3/projects/{pid}/interactive"
     fixed = {"release_id": rid}
     catalog = data(web.get(interactive + "/catalog", params=fixed))
-    assert catalog["documents"] == draft["documents"]
+    assert catalog["storage_format"] == "state_root" and catalog["documents"] == draft["documents"]
     assert data(web.get(interactive + "/bindings", params=fixed)) == bindings
     pages = data(web.get(interactive + "/previews/pages", params=fixed))
     assert pages["total"] == 1 and pages["items"][0]["locator"]["release_id"] == rid

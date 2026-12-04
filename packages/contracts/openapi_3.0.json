@@ -12015,6 +12015,21 @@
             ],
             "title": "Release Id"
           },
+          "storage_format": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "legacy_manifest",
+                  "state_root"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Format"
+          },
           "selection_version": {
             "type": "integer",
             "title": "Selection Version"
