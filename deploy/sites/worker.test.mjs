@@ -293,11 +293,14 @@ test("routes VKS 5 version operations through the authenticated Site", async (co
   const project = "/api/v5/projects/fixture";
   for (const [path, method] of [
     [project + "/history", "GET"], [project + "/versions", "POST"],
+    [project + "/versions/workspace", "POST"],
     [project + "/comparisons/queue", "GET"], [project + "/restore-plans/plan/apply", "POST"],
     [project + "/prototypes/p/content", "GET"], [project + "/exports/readonly", "GET"],
     ["/api/v5/backups/schedule", "PUT"], ["/api/v5/storage/gc-plans", "POST"],
   ]) assert.equal(isStudioApi(path, method), true, path);
   assert.equal(isStudioApi(project + "/versions", "DELETE"), false);
+  assert.equal(isStudioApi(project + "/versions/workspace", "GET"), false);
+  assert.equal(isStudioApi(project + "/versions/other", "POST"), false);
   assert.equal(isStudioApi(project + "/unknown", "GET"), false);
   assert.equal(isStudioApi("/api/v5/auth/session", "POST"), false);
   context.mock.method(globalThis, "fetch", async (_url, request) => {
