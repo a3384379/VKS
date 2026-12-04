@@ -1118,10 +1118,18 @@ class Service:
                 raise DomainError("VKS_STATE_CONFLICT", "上传会话已过期", 409)
             if len(data) != u.size_bytes or sha(data) != u.sha256:
                 raise DomainError("VKS_INVALID_INPUT", "上传内容的大小或 SHA-256 不匹配")
-            self._put_object(data)
-            u.complete = True
-            self.audit(s, actor, pid, "upload.complete", u.artifact_id)
-            return {"artifact_id": u.artifact_id, "complete": True}
+            def complete():
+                was_complete = u.complete
+                self._put_object(data)
+                u.complete = True
+                self.audit(s, actor, pid, "upload.complete", u.artifact_id)
+                return {
+                    "artifact_id": u.artifact_id, "complete": True,
+                    **({"new_stored_bytes": s.info.get("vks_catalogue_added_bytes", 0)}
+                       if self.catalogue_writes and not was_complete else {}),
+                }
+
+            return self.idem(s, actor, pid, "upload.complete", u.id, {"sha256": u.sha256}, complete)
 
     def _upload_data(self, s, actor, pid, artifact_id):
         u = s.scalar(

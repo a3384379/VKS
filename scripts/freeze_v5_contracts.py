@@ -59,7 +59,8 @@ def mcp_document():
         document_id: str = Field(min_length=1, max_length=36, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
         commit_id: str | None = Field(default=None, min_length=1, max_length=36)
         release_id: str | None = Field(default=None, min_length=1, max_length=36)
-        offset: int = Field(default=0, ge=0, le=1000000)
+        section_revision_id: str | None = Field(default=None, min_length=1, max_length=96)
+        offset: int = Field(default=0, ge=0)
         max_chars: int = Field(default=12000, ge=100, le=30000)
 
     class Name(VersionName):
@@ -126,7 +127,7 @@ def mcp_document():
             tool("get_object_history", "读取稳定对象涉及的版本记录。", Object, ObjectHistory),
             tool(
                 "read_version_document",
-                "分段回读指定命名版本中有权访问的原文。按自动提交读取另需来源与追踪读取权限。",
+                "分段回读指定版本的原文，可指定命中的章节修订。按自动提交读取另需来源与追踪读取权限。",
                 ReadDocument,
                 DocumentSnippet,
                 scope_choice=("commit_id", "release_id"),

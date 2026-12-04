@@ -48,12 +48,12 @@ def _compile(s, tree, pid, root, choices, scope, service, *, include_graphs=True
                     "created_at": record["created_at"],
                 }
             )
-    if actor is not None and scope.get("release_id"):
+    if actor is not None:
         views = [
             row.definition
             for row in s.scalars(select(FrozenVersionView).where(FrozenVersionView.release_id == identity))
             if row.definition["visibility"] == "project" or row.definition["owner_id"] == actor.id
-        ]
+        ] if scope.get("release_id") else []
     relation_rows = dict(records("relations"))
     manifest = {
         "schema_version": "vks5.offline-projection.v1",
@@ -153,7 +153,7 @@ def export_readonly(reader, actor, pid, commit_id, release_id, *, include_source
         if root is None:
             payload, _, _ = projection(service, s, actor, pid, release_id, caps)
         else:
-            compiled, graphs = _compile(s, tree, pid, root, choices, scope, service)
+            compiled, graphs = _compile(s, tree, pid, root, choices, scope, service, actor=actor)
             payload, _, _ = projection(
                 service,
                 s,

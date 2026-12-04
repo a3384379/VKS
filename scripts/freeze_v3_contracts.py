@@ -164,7 +164,7 @@ def mcp_document():
         tool(
             "save_workspace_snapshot",
             "保存当前资料版本",
-            "复制当前资料为不可变保存版本，保留日常编辑。返回用于图谱写入的保存版本 ID 和清单摘要。",
+            "将当前资料固定为不可变保存版本，保留日常编辑。返回保存版本 ID 和用于图谱写入的定位摘要，5.0 使用此版本的状态根摘要。",
             SaveMaterialVersion,
             write=True,
             key_limit=80,

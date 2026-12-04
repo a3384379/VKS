@@ -219,7 +219,10 @@
     <button id="chapter-back" type="button" hidden>返回上一处</button>
     <div id="chapter-reference-results" aria-live="polite"></div>
   </div>
-  <div id="chapter-footer" hidden><a id="chapter-source" target="_blank" rel="noopener noreferrer"></a></div>
+  <div id="chapter-footer" hidden>
+    <button id="chapter-full-document" type="button" hidden>读取整篇文档</button>
+    <a id="chapter-source" target="_blank" rel="noopener noreferrer"></a>
+  </div>
 </dialog>
 <!-- markdown-js -->
 <script>
@@ -697,15 +700,24 @@
     if (locator.versioned) {
       const parts = [];
       let offset = 0;
-      let revision;
-      while (offset <= 1000000 && ticket === request) {
-        const page = await callTool("read_version_document", {project_id, release_id, document_id, offset, max_chars: 24000});
+      let revision = locator.document_revision_id;
+      let total;
+      const section = locator.section_revision_id;
+      while (ticket === request) {
+        const page = await callTool("read_version_document", {
+          project_id, release_id, document_id, offset, max_chars: 24000,
+          ...(section ? {section_revision_id: section} : {}),
+        });
         if (page.scope?.release_id !== release_id || page.document_id !== document_id || page.offset !== offset ||
+            (section && page.section_revision_id !== section) ||
             typeof page.markdown !== "string" || (revision && revision !== page.document_revision_id)) throw new Error();
+        const end = offset + Array.from(page.markdown).length;
+        total ??= page.total_chars;
+        if (total !== undefined && (page.total_chars !== total || end > total)) throw new Error();
         revision = page.document_revision_id;
         parts.push(page.markdown);
-        if (page.next_offset == null) return parts.join("");
-        if (!Number.isInteger(page.next_offset) || page.next_offset <= offset) throw new Error();
+        if (page.next_offset === null && (total === undefined || end === total)) return parts.join("");
+        if (page.next_offset !== end || end <= offset || (total !== undefined && end >= total)) throw new Error();
         offset = page.next_offset;
       }
       throw new Error();
@@ -741,10 +753,11 @@
     for (const path of paths.slice(0, 12)) {
       if (ticket !== request) break;
       try {
-        const {release_id, document_id, document_revision_id} = locator;
+        const {release_id, document_id, document_revision_id, project_id} = locator;
+        const fixedProject = locator.versioned ? {project_id} : {};
         const reply = await rpc("tools/call", libraryMode
           ? {name: "read_vks_library_image", arguments: {...locator, path}}
-          : {name: "read_vks_document_image", arguments: {release_id, document_id, document_revision_id, path}}, 35000);
+          : {name: "read_vks_document_image", arguments: {...fixedProject, release_id, document_id, document_revision_id, path}}, 35000);
         const image = reply.content?.find((part) => part.type === "image");
         if (!reply.isError && rasterTypes.has(image?.mimeType) && typeof image.data === "string" &&
             image.data.length <= 2796204 && /^[A-Za-z0-9+/]+={0,2}$/.test(image.data)) {
@@ -768,7 +781,7 @@
     }
     const markdown = displayMarkdown(await readChapter(row.locator, ticket));
     if (ticket !== request) throw new Error();
-    return {markdown, images: row.locator.versioned ? new Map() : await chapterImages(markdown, row.locator, ticket)};
+    return {markdown, images: await chapterImages(markdown, row.locator, ticket)};
   }
 
   function chapterMarkup({markdown, images}, title) {
@@ -799,12 +812,21 @@
     documentTitle.textContent = row.documentTitle || "";
     documentTitle.hidden = !row.documentTitle || row.documentTitle === row.entity.name;
     const source = byId("chapter-source");
+    const fullDocument = byId("chapter-full-document");
+    fullDocument.hidden = !row.locator.versioned || !row.locator.section_revision_id;
+    fullDocument.onclick = fullDocument.hidden ? null : () => {
+      const {section_revision_id, ...locator} = row.locator;
+      const whole = {...row, locator, entity: {name: row.documentTitle || "整篇文档"}};
+      priorChapter = row;
+      void showChapterPreview(whole, ticket, () => loadChapter(whole, ticket));
+    };
     const wholeDocument = libraryMode && row.locator.document_revision_id;
     source.textContent = row.locator.reference_id ? "在成品库打开固定来源"
       : wholeDocument ? "在成品库打开文档" : libraryMode ? "在成品库打开原文章节"
         : row.locator.versioned ? "在 Studio 打开固定版文档" : "在 Studio 打开原文章节";
-    byId("chapter-footer").hidden = !navigationLink(source, libraryMode ? row.url : row.studio_url, row.locator,
+    source.hidden = !navigationLink(source, libraryMode ? row.url : row.studio_url, row.locator,
       () => chapterPreview.close());
+    byId("chapter-footer").hidden = source.hidden && fullDocument.hidden;
     const loading = document.createElement("p");
     loading.setAttribute("role", "status");
     loading.textContent = "正在读取原文章节…";
@@ -1104,11 +1126,14 @@
   }
 
   function versionRow(row, scope) {
+    const section = row.kind === "section" && row.document_revision_id ? row.revision_id : undefined;
     return {
       entity: {name: row.title},
+      documentTitle: row.document_title,
       excerpt: row.excerpt,
       studio_url: fixedDocumentLink(scope, row.document_id),
-      locator: {...scope, document_id: row.document_id},
+      locator: {...scope, document_id: row.document_id,
+        document_revision_id: row.document_revision_id, section_revision_id: section},
     };
   }
 

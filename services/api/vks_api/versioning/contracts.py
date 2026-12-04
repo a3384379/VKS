@@ -66,6 +66,8 @@ class VersionSearchHit(BaseModel):
     stable_id: str
     document_id: str
     revision_id: str
+    document_revision_id: str | None = None
+    document_title: str | None = None
     title: str
     kind: Literal["document", "section"]
     excerpt: str
@@ -196,6 +198,7 @@ class RestorePlanOutput(BaseModel):
 class DocumentSnippet(BaseModel):
     document_id: str
     document_revision_id: str
+    section_revision_id: str | None = None
     markdown: str
     scope: VersionInfo
     offset: int

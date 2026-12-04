@@ -7,7 +7,7 @@ from ..reading import chunks
 from ..service import sha
 from .commits import commit_dto
 from .comparison_details import ComparisonDetails
-from .domains import ChangePage, change_domain, change_kind, prototype_action
+from .domains import ChangePage, change_domain, change_kind, prototype_action, same_property_definitions
 from .models import GraphSelection, LegacyReleaseRoot
 from .projection import columns
 from .service import _release_dto
@@ -202,7 +202,7 @@ def compare_scopes(versions, actor, pid, payload, *, checkpoint=None, collect=No
                         if checkpoint is not None:
                             checkpoint()
                         prior, current = before.get(key), after.get(key)
-                        if prior == current:
+                        if prior == current or same_property_definitions(collection, key, prior, current):
                             continue
                         displayed = current or prior
                         category = change_domain(

@@ -29,6 +29,20 @@ GENERATIONS = re.compile(r"[0-9a-f-]{36}")
 INLINE_LIMIT = 4096
 CHUNK = 128 * 1024
 COPY_CACHE_ENTRIES = 4096
+PREPARATION_FILES = {"raw", "zstd"}
+PREPARATION_LEASE = "writer.lock"
+
+
+def _lock_preparation(stream):
+    if os.name == "nt":
+        import msvcrt
+
+        stream.seek(0)
+        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 class CorruptObject(OSError):
@@ -310,7 +324,13 @@ class ObjectStore:
         if staging.is_symlink():
             raise CorruptObject("Object staging directory cannot be a symlink")
         staging.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix="object-", dir=staging) as temporary:
+        with (
+            tempfile.TemporaryDirectory(prefix="object-", dir=staging) as temporary,
+            (Path(temporary) / PREPARATION_LEASE).open("x+b") as writer,
+        ):
+            writer.write(b"\x00")
+            writer.flush()
+            _lock_preparation(writer)
             raw_path = Path(temporary) / "raw"
             encoded_path = Path(temporary) / "zstd"
             raw_digest, size = hashlib.sha256(), 0
@@ -337,6 +357,55 @@ class ObjectStore:
                 with encoded_path.open("rb") as encoded:
                     encoded_digest = hashlib.file_digest(encoded, "sha256").hexdigest()
                 yield PreparedObject(key, size, stored, encoded_digest, "zstd", path=encoded_path)
+
+    def stale_preparations(self, cutoff, limit, *, remove=False):
+        """Count or sweep expired spool files only while holding the writer's lock."""
+        staging = self.directory / ".staging"
+        if staging.is_symlink() or not staging.is_dir():
+            return 0, 0, 0
+        directories = byte_count = retries = 0
+        for directory in staging.iterdir():
+            if directories + retries >= limit:
+                break
+            if not directory.name.startswith("object-") or directory.is_symlink() or not directory.is_dir():
+                continue
+            lease = directory / PREPARATION_LEASE
+            try:
+                if lease.is_symlink() or not lease.is_file() or directory.stat().st_mtime >= cutoff:
+                    continue
+                # A live writer can be idle or still streaming after the grace
+                # period. Operating-system locks are released on process death.
+                with lease.open("r+b") as writer:
+                    _lock_preparation(writer)
+                    paths = [(path, path.lstat()) for path in directory.iterdir() if path != lease]
+                    if any(
+                        path.name not in PREPARATION_FILES or not stat.S_ISREG(info.st_mode) or info.st_mtime >= cutoff
+                        for path, info in paths
+                    ):
+                        continue
+                    if not remove:
+                        directories += 1
+                        byte_count += sum(info.st_size for _, info in paths)
+                        continue
+                    unfinished = False
+                    for path, info in paths:
+                        try:
+                            path.unlink()
+                        except OSError:
+                            unfinished = True
+                        else:
+                            byte_count += info.st_size
+                if unfinished:
+                    retries += 1
+                else:
+                    lease.unlink()
+                    directory.rmdir()
+                    directories += 1
+            except OSError:
+                # Another writer or sweeper owns the path, or cleanup will
+                # retry on the next scan after the filesystem becomes writable.
+                continue
+        return directories, byte_count, retries
 
     def install(self, session, prepared):
         """Register one available representation in the transaction publishing its references."""

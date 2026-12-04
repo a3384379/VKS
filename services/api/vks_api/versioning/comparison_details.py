@@ -84,6 +84,8 @@ class ComparisonDetails:
                 "description": short(row.get("excerpt")),
                 "source": self._source(row.get("artifact_id")),
             }
+        if collection == "properties":
+            return {"title": "属性定义", "count": len(row["properties"])}
         if collection == "entities":
             entity_type = row.get("entity_type")
             metadata = row.get("metadata_json", {})
@@ -123,6 +125,14 @@ class ComparisonDetails:
             label = "业务点内容资源"
         elif collection == "evidence":
             label = "原文证据"
+        elif collection == "properties":
+            label = "属性定义"
+            previous = {item["key"]: item for item in (before or {}).get("properties", ())}
+            current = {item["key"]: item for item in (after or {}).get("properties", ())}
+            fields = [
+                (current.get(key) or previous[key])["label"]
+                for key in sorted(previous.keys() | current.keys()) if previous.get(key) != current.get(key)
+            ]
         elif collection == "entities":
             entity_type = row["entity_type"]
             if entity_type in {"document", "section"}:

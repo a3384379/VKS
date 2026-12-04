@@ -63,6 +63,7 @@ def sidebar_actions():
                 **{
                     name: {"type": "string", "pattern": f"^{ID_PATTERN}$"}
                     for name in (
+                        "project_id",
                         "release_id",
                         "document_id",
                         "document_revision_id",

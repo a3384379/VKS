@@ -265,10 +265,14 @@ def install_versioning(app, service, actor, envelope):
         a: ActorDep,
         commit_id: str | None = None,
         release_id: str | None = None,
-        offset: Annotated[int, Query(ge=0, le=1000000)] = 0,
+        offset: Annotated[int, Query(ge=0)] = 0,
         max_chars: Annotated[int, Query(ge=100, le=30000)] = 12000,
+        section_revision_id: Annotated[str | None, Query(min_length=1, max_length=96)] = None,
     ):
-        document = versions.document(a, pid, stable_id, commit_id=commit_id, release_id=release_id)
+        document = versions.document(
+            a, pid, stable_id, commit_id=commit_id, release_id=release_id,
+            snippet=True, section_revision_id=section_revision_id,
+        )
         markdown = document["markdown"]
         end = min(len(markdown), offset + max_chars)
         return envelope(
@@ -276,6 +280,7 @@ def install_versioning(app, service, actor, envelope):
             {
                 "document_id": stable_id,
                 "document_revision_id": document["entity_revision_id"],
+                **({"section_revision_id": section_revision_id} if section_revision_id else {}),
                 "markdown": markdown[offset:end],
                 "scope": document["scope"],
                 "offset": offset,
@@ -396,8 +401,11 @@ def install_versioning(app, service, actor, envelope):
         path: Annotated[str, Query(min_length=1, max_length=8192)],
         commit_id: str | None = None,
         release_id: str | None = None,
+        document_revision_id: Annotated[str | None, Query(min_length=1, max_length=96)] = None,
     ):
-        raw, media = reader.attachment(a, pid, commit_id, release_id, stable_id, path)
+        raw, media = reader.attachment(
+            a, pid, commit_id, release_id, stable_id, path, document_revision_id=document_revision_id,
+        )
         if media not in {"image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp"}:
             media = "application/octet-stream"
         return Response(raw, media_type=media, headers={"Content-Security-Policy": "default-src 'none'; sandbox"})

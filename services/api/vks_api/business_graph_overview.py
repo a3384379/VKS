@@ -109,7 +109,7 @@ def project_gaps(projection, resolve_impact=None):
 
 def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_status=True):
     with graphs.reading.db() as s:
-        analysis, release = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=release_id)
+        analysis, release = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=release_id, graph=True)
         if aid:
             workspace = s.get(StudioWorkspace, pid)
             if release or not workspace or workspace.analysis_set_id != aid or analysis.state == "frozen":
@@ -124,7 +124,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         def saved_scope(rid):
             if rid == release_id:
                 return release, choices
-            selected, saved = graphs.reading.baseline(s, actor, pid, release_id=rid)
+            selected, saved = graphs.reading.baseline(s, actor, pid, release_id=rid, graph=True)
             saved_choices, _ = graphs.reading.selections(s, selected, saved)
             return saved, saved_choices
 

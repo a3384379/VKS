@@ -37,12 +37,18 @@ def columns(row, *, skip=()):
     }
 
 
-def evidence_record(row):
+def evidence_record(row, decode=None):
     record = columns(
         row,
         skip={"analysis_set_id", "inline_excerpt", "inline_claim", "external_excerpt_hash", "external_claim_hash"},
     )
-    return {**record, "excerpt": row.excerpt, "claim": row.claim}
+    if decode is None:
+        return {**record, "excerpt": row.excerpt, "claim": row.claim}
+    return {
+        **record,
+        "excerpt": decode(row.external_excerpt_hash) if row.external_excerpt_hash else row.inline_excerpt,
+        "claim": decode(row.external_claim_hash) if row.external_claim_hash else row.inline_claim,
+    }
 
 
 def revision_artifacts(artifact_id, meta):
@@ -264,10 +270,19 @@ class WorkspaceProjection:
         previous = self._previous("evidence")
         queries = (statement.where(Evidence.id.in_(group)) for group in chunks(additions)) if carried else (statement,)
         for query in queries:
-            for row in self.session.scalars(query):
-                self.state["evidence"][row.id] = self.tree.put_evidence(
-                    evidence_record(row), self._artifact(row.artifact_id), previous.get(row.id)
-                )
+            for batch in self.session.scalars(query.execution_options(yield_per=200)).partitions():
+                refs = {key for row in batch for key in (row.external_excerpt_hash, row.external_claim_hash) if key}
+                texts = {
+                    row.hash: row for row in self.session.scalars(select(ObjectCatalog).where(ObjectCatalog.hash.in_(refs)))
+                } if refs else {}
+
+                def decode(key):
+                    return self.service.objects.read(key, session=self.session, row=texts.get(key)).decode("utf-8")
+
+                for row in batch:
+                    self.state["evidence"][row.id] = self.tree.put_evidence(
+                        evidence_record(row, decode), self._artifact(row.artifact_id), previous.get(row.id)
+                    )
         return self.state["evidence"], additions is not None and not carried
 
     def _relations(self, evidence_refs, changed):

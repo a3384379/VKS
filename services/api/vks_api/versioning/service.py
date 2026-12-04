@@ -16,7 +16,7 @@ from .commits import commit_dto, locked_head, publish, working_analysis
 from .comparison_details import ComparisonDetails
 from .domains import (
     ChangePage, change_domain, change_domain_expression, change_kind, empty_breakdown, empty_counts,
-    prototype_action, with_change_entity, working_inventory,
+    prototype_action, same_property_definitions, with_change_entity, working_inventory,
 )
 from .models import CommitChange, FrozenVersionView, ProjectCommit, ProjectHead, RetentionRoot
 from .projection import WorkspaceProjection
@@ -66,7 +66,7 @@ def _change_summary(tree, change, *, include_previous=True, display=None):
     data = tree.record(digest) if digest else {}
     record = data if isinstance(data, dict) else {}
     details = {}
-    if display and (change.collection in {"relations", "evidence"} or
+    if display and (change.collection in {"relations", "evidence", "properties"} or
                     _record_domain(change.collection, record) == "prototype_points"):
         before = tree.record(change.before) if change.before and include_previous else None
         after = record if change.after else None
@@ -535,6 +535,13 @@ class VersionService:
             tree = StateTree(self.service.objects, s)
             page = ChangePage(offset, limit, domain=domain, statistics=statistics, collect=collect)
             for change in tree.compare(pid, left.root_hash if left else None, right.root_hash, checkpoint=checkpoint):
+                if (
+                    change.collection == "properties" and change.before and change.after
+                    and same_property_definitions(
+                        change.collection, change.stable_id, tree.record(change.before), tree.record(change.after),
+                    )
+                ):
+                    continue
                 category = _tree_change_domain(tree, change) if page.counts is not None else None
                 page.add(category, change_kind(change.before, change.after),
                          lambda: _change_summary(tree, change, display=display))
@@ -652,7 +659,7 @@ class VersionService:
                 key=lambda row: (row["title"], row["stable_id"]),
             )
 
-    def document(self, actor, pid, stable_id, *, commit_id=None, release_id=None):
+    def document(self, actor, pid, stable_id, *, commit_id=None, release_id=None, snippet=False, section_revision_id=None):
         with (
             protected_read(self.service, authorize=lambda s: self.authorize_read_scope(s, actor, pid, release_id)),
             self.reading.db() as s,
@@ -664,7 +671,8 @@ class VersionService:
             if release:
                 commit_id = release.commit_id
                 if release.storage_format == "legacy_manifest":
-                    revision_id = self.reading.index(s, release).selections.get(stable_id)
+                    choices = self.reading.index(s, release).selections
+                    revision_id = choices.get(stable_id)
                     revision = s.get(Revision, revision_id) if revision_id else None
                     document = s.get(Entity, stable_id)
                     if (
@@ -675,8 +683,15 @@ class VersionService:
                         raise _missing()
                     service = DocumentService(self.service)
                     sections = service._sections(s, document, revision, release.analysis_set_id)
+                    if section_revision_id:
+                        sections = self._snippet_section(sections, section_revision_id)
                     if not all(self.service._visible_revision(s, actor, pid, part) for part in sections):
                         raise _missing()
+                    if snippet:
+                        selected = sections[0] if section_revision_id else revision
+                        if choices.get(selected.entity_id) != selected.id:
+                            raise _missing()
+                        return self._snippet_document(revision, selected.content, _release_dto(release))
                     return {
                         **service._dto(s, document, revision, release.analysis_set_id, sections=sections),
                         "scope": _release_dto(release),
@@ -695,24 +710,41 @@ class VersionService:
                 raise _missing()
             doc = s.get(Entity, stable_id)
             sections = DocumentService(self.service)._sections(s, doc, revision, commit.analysis_set_id)
+            if section_revision_id:
+                sections = self._snippet_section(sections, section_revision_id)
             if not all(self.service._visible_revision(s, actor, pid, part) for part in sections):
                 raise _missing()
             for section in sections:
                 section_key = tree.find(pid, commit.root_hash, "entities", section.entity_id)
                 if section_key is None or tree.record(section_key)["id"] != section.id:
                     raise DomainError("VKS_OBJECT_CORRUPT", "历史章节成员与文档不一致", 409)
+            if section_revision_id:
+                document = tree.record(section_key)
             markdown = self.service.objects.read(document["payload_hash"], session=s).decode("utf-8")
             scope = commit_dto(commit)
             if release:
                 if not (self.service._can(s, actor, pid, "source:read") and self.service._can(s, actor, pid, "trace:read")):
                     scope = {}
                 scope.update(_release_dto(release))
+            if snippet:
+                return self._snippet_document(revision, markdown, scope)
             return {
                 **DocumentService(self.service)._dto(s, doc, revision, sections=sections),
                 "markdown": markdown,
                 "scope": scope,
                 "read_only": True,
             }
+
+    @staticmethod
+    def _snippet_section(sections, revision_id):
+        for section in sections:
+            if section.id == revision_id:
+                return [section]
+        raise _missing()
+
+    @staticmethod
+    def _snippet_document(revision, markdown, scope):
+        return {"entity_revision_id": revision.id, "markdown": markdown, "scope": scope}
 
     def save_document(self, actor, pid, stable_id, payload, row_version, expected, key):
         from .tracking import DocumentChanges

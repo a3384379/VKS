@@ -2951,7 +2951,7 @@
     },
     {
       "name": "read_version_document",
-      "description": "分段回读指定命名版本中有权访问的原文。按自动提交读取另需来源与追踪读取权限。",
+      "description": "分段回读指定版本的原文，可指定命中的章节修订。按自动提交读取另需来源与追踪读取权限。",
       "required_scopes": [
         "knowledge:read"
       ],
@@ -2993,9 +2993,22 @@
             "default": null,
             "title": "Release Id"
           },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "maxLength": 96,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Section Revision Id"
+          },
           "offset": {
             "default": 0,
-            "maximum": 1000000,
             "minimum": 0,
             "title": "Offset",
             "type": "integer"
@@ -3042,6 +3055,18 @@
               "document_revision_id": {
                 "title": "Document Revision Id",
                 "type": "string"
+              },
+              "section_revision_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Section Revision Id"
               },
               "markdown": {
                 "title": "Markdown",
@@ -3873,6 +3898,30 @@
               "revision_id": {
                 "title": "Revision Id",
                 "type": "string"
+              },
+              "document_revision_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Document Revision Id"
+              },
+              "document_title": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Document Title"
               },
               "title": {
                 "title": "Title",

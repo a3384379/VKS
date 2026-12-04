@@ -645,7 +645,7 @@ class ReadingService:
                 # retain the entire prefetched corpus until a later GC pass.
                 session.info.clear()
 
-    def baseline(self, s, actor, pid, analysis_set_id=None, release_id=None):
+    def baseline(self, s, actor, pid, analysis_set_id=None, release_id=None, *, versioned=False, graph=False):
         from .service import DomainError
 
         project = self.service.require(s, actor, pid)
@@ -668,6 +668,13 @@ class ReadingService:
             if not release:
                 raise DomainError("VKS_NOT_FOUND", "未找到发布版", 404)
             if release.storage_format == "state_root":
+                if versioned or graph:
+                    from .versioning.export import release_projection
+
+                    compiled, _, _ = release_projection(self.service, s, actor, pid, release, include_graphs=False)
+                    if graph:
+                        compiled.manifest_sha256 = compiled.state_root_hash
+                    return s.get(Analysis, compiled.analysis_set_id), compiled
                 raise DomainError("VKS_VERSION_FORMAT_UNSUPPORTED", "请使用支持 5.0 状态根的读取入口", 409)
             return s.get(Analysis, release.analysis_set_id), release
         if analysis_set_id:

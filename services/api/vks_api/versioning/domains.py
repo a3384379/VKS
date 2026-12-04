@@ -26,6 +26,15 @@ def empty_counts():
     return dict.fromkeys(DOMAINS, 0)
 
 
+def same_property_definitions(collection, key, before, after):
+    """Compare the versioned definitions while retaining their write guards."""
+    return (
+        collection == "properties" and key == "definitions"
+        and before is not None and after is not None
+        and before["properties"] == after["properties"]
+    )
+
+
 def _package_kind():
     return Revision.metadata_json["material_package"]["kind"].as_string()
 

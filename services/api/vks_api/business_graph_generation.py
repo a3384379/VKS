@@ -257,7 +257,7 @@ def load_active_graph_revisions(directory, release_id, *, session=None):
     release = session.get(Release, str(release_id))
     collected = {**(legacy.revisions if legacy else {}), **{row.graph_key: row.revision_id for row in rows}}
     return ActiveGraphRevisions(
-        project_id=release.project_id, release_id=release.id, manifest_sha256=release.manifest_sha256,
+        project_id=release.project_id, release_id=release.id, manifest_sha256=release.root_hash or release.manifest_sha256,
         revisions=collected,
     )
 
@@ -278,7 +278,7 @@ def read_graph_object(objects, session, release, graph_key, revision_id, payload
         record = GRAPH_ARCHIVE.validate_json(raw)
     except ValidationError as exc:
         raise DomainError("VKS_OBJECT_CORRUPT", "业务图谱对象内容无效", 409) from exc
-    expected = (release.project_id, release.id, release.manifest_sha256, graph_key)
+    expected = (release.project_id, release.id, getattr(release, "root_hash", None) or release.manifest_sha256, graph_key)
     graphs = (record.graph, getattr(record, "fallback_graph", None))
     if str(record.preview_id) != revision_id or any(
         (str(graph.project_id), str(graph.release_id), graph.manifest_sha256, graph.graph_key) != expected
@@ -527,7 +527,7 @@ class GraphGenerator:
         else:
             release_ids = [str(scope.release_id)]
         for rid in release_ids:
-            analysis, release = self.graphs.reading.baseline(s, actor, pid, release_id=rid)
+            analysis, release = self.graphs.reading.baseline(s, actor, pid, release_id=rid, graph=True)
             choices, _ = self.graphs.reading.selections(s, analysis, release)
             manual = load_saved_graph(self.graphs.directory, pid, release, key)
             automatic = load_generated_graph(self.graphs.directory, pid, release, key, session=s, objects=self.service.objects)
@@ -594,7 +594,7 @@ class GraphGenerator:
             ),
             context=ControlContext(scope="module", page_title=label),
         )
-        config, chapters, corpus, fingerprint, _, _ = self.assistant.prepare(actor, pid, form, session=s)
+        config, chapters, corpus, fingerprint, _, _ = self.assistant.prepare(actor, pid, form, session=s, versioned=True)
         supplements = GraphSupplements(self.graphs).generation_sections(s, actor, pid, key, target, chapters)
         # Previews already verified against verbatim quotes remain usable. The
         # passage selector changed output formatting, not the eligible corpus.
@@ -611,6 +611,7 @@ class GraphGenerator:
                 s, actor, pid,
                 release_id=str(scope.release_id) if scope.release_id else None,
                 analysis_set_id=str(scope.analysis_set_id) if scope.analysis_set_id else None,
+                graph=True,
             )
             if not self.service._can(s, actor, pid, "knowledge:edit"):
                 return GraphGenerationState(can_generate=False, reason="仅项目编辑者可生成图谱")

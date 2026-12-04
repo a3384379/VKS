@@ -463,7 +463,7 @@ class InteractiveAssistant:
 
         self.rag = VectorRag(service, self)
 
-    def prepare(self, actor, pid, form, *, session=None, for_model=True):
+    def prepare(self, actor, pid, form, *, session=None, for_model=True, versioned=False):
         from .chatgpt_plan import current_selection
 
         selected_plan = current_selection(actor, pid) if for_model else None
@@ -488,7 +488,7 @@ class InteractiveAssistant:
                 return policies[artifact.id]
 
             analysis, release, choices, _ = self.links.reader.scope(
-                s, actor, pid, form.analysis_set_id, form.release_id
+                s, actor, pid, form.analysis_set_id, form.release_id, versioned=versioned,
             )
             document_question = isinstance(form, InteractiveQuestionInput) and not form.package_id
             if document_question and form.document_scope == "current" and not form.document_revision_id:
