@@ -573,7 +573,7 @@ def test_online_sidebar_search_preview_and_studio_share_the_resolved_version():
         ))
         page.goto(STUDIO + "/")
         page.evaluate(
-            """({html, project, latest, legacy, locator, link, studio}) => {
+            r"""({html, project, latest, legacy, locator, link, studio, png}) => {
               const frame = document.querySelector("iframe");
               window.calls = [];
               const send = packet => frame.contentWindow.postMessage({jsonrpc:"2.0",...packet},"*");
@@ -604,12 +604,24 @@ def test_online_sidebar_search_preview_and_studio_share_the_resolved_version():
                     result = {scope:{project_id:project,release_id:legacy,release_label:"旧版"}};
                     break;
                   case "search_version_documents":
-                    result = {scope:{release_id:latest},items:[{title:"新版检索结果",excerpt:"新版摘录",document_id:locator.document_id}]};
+                    result = {scope:{release_id:latest},items:[{
+                      title:"新版检索结果",excerpt:"新版摘录",kind:"section",
+                      document_title:"新版手册",document_id:locator.document_id,
+                      document_revision_id:locator.document_revision_id,revision_id:locator.section_revision_id,
+                    }]};
                     break;
-                  case "read_version_document":
+                  case "read_version_document": {
+                    const markdown = args.section_revision_id
+                      ? "**新版固定正文**\n\n![同版图片](images/证据.png)"
+                      : "**第一章全文**";
                     result = {scope:{release_id:latest},document_id:locator.document_id,document_revision_id:locator.document_revision_id,
-                      markdown:"**新版固定正文**",offset:args.offset,next_offset:null};
+                      section_revision_id:args.section_revision_id,markdown,offset:args.offset,next_offset:null,
+                      total_chars:Array.from(markdown).length};
                     break;
+                  }
+                  case "read_vks_document_image":
+                    send({id,result:{content:[{type:"image",mimeType:"image/png",data:png}]}});
+                    return;
                   case "search_knowledge":
                     result = [{entity:{name:"旧版检索结果"},locator,studio_url:link}];
                     break;
@@ -627,7 +639,7 @@ def test_online_sidebar_search_preview_and_studio_share_the_resolved_version():
               frame.srcdoc = html;
             }""",
             {"html": sidebar_page(), "project": PROJECT, "latest": latest, "legacy": RELEASE,
-             "locator": LOCATOR, "link": LINK, "studio": STUDIO},
+             "locator": LOCATOR, "link": LINK, "studio": STUDIO, "png": PNG},
         )
         app = page.frame_locator('iframe[title="VKS"]')
         expect(app.get_by_text("保存版本 新版", exact=True)).to_be_visible()
@@ -637,6 +649,12 @@ def test_online_sidebar_search_preview_and_studio_share_the_resolved_version():
         app.get_by_role("button", name="新版检索结果", exact=True).click()
         expect(app.get_by_text("新版固定正文", exact=True)).to_be_visible()
         dialog = app.get_by_role("dialog", name="新版检索结果")
+        expect(dialog.get_by_role("img", name="同版图片")).to_be_visible()
+        expect(dialog.get_by_text("第一章全文")).to_have_count(0)
+        dialog.get_by_role("button", name="读取整篇文档").click()
+        expect(app.get_by_text("第一章全文", exact=True)).to_be_visible()
+        app.get_by_role("button", name="返回上一处").click()
+        expect(dialog.get_by_text("新版固定正文", exact=True)).to_be_visible()
         dialog.get_by_role("link", name="在 Studio 打开固定版文档").click()
         expect(app.get_by_label("Studio 地址")).to_have_value(
             STUDIO + f"/#project={PROJECT}&view=versions&version_tab=history&version_read=yes&selected_release={latest}"
@@ -653,5 +671,9 @@ def test_online_sidebar_search_preview_and_studio_share_the_resolved_version():
         by_name = {call["name"]: call["arguments"] for call in calls}
         for name in ("search_version_documents", "read_version_document"):
             assert by_name[name]["project_id"] == PROJECT and by_name[name]["release_id"] == latest
+        excerpt_calls = [call["arguments"] for call in calls if call["name"] == "read_version_document"]
+        assert [args.get("section_revision_id") for args in excerpt_calls] == [SECTION, None, SECTION]
+        image = by_name["read_vks_document_image"]
+        assert image["project_id"] == PROJECT and image["release_id"] == latest and image["document_revision_id"] == REVISION
         for name in ("get_project_context", "search_knowledge", "get_workspace_document"):
             assert by_name[name]["project_id"] == PROJECT and by_name[name]["release_id"] == RELEASE

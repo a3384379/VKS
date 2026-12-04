@@ -33,6 +33,7 @@ from ..reading import ReadingService, chunks
 from ..relationships import RelationshipFeedback
 from ..service import DomainError, future
 from .commits import locked_head, publish, working_analysis
+from .domains import same_property_definitions
 from .models import GraphSelection, RestorePlan, RetentionRoot
 from .projection import WorkspaceProjection
 from .state_tree import StateTree, encode
@@ -168,7 +169,9 @@ def _current_endpoints(s, tree, pid, root, revision_ids, replaced_entities):
 def _project_changes(tree, pid, current, target):
     for change in tree.compare(pid, current, target):
         if change.collection == "properties" and change.stable_id == "definitions" and change.before and change.after:
-            if tree.record(change.before)["properties"] == tree.record(change.after)["properties"]:
+            if same_property_definitions(
+                change.collection, change.stable_id, tree.record(change.before), tree.record(change.after),
+            ):
                 continue
         yield change
 

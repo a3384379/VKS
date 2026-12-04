@@ -331,6 +331,10 @@ class StorageService:
             write_fence(s)
             items = self._candidates(s)
             orphans = self._orphan_files(s)
+            leased = _leased(s)
+            staging, staging_bytes, _ = (0, 0, 0) if leased else self.service.objects.stale_preparations(
+                time() - AGE.total_seconds(), MAX_PLAN_OBJECTS,
+            )
             plan = self._plan(s, actor, "gc", {"objects": items})
             return {
                 "plan_id": plan.id,
@@ -338,10 +342,12 @@ class StorageService:
                 "expires_at": plan.expires_at,
                 "objects": len(items),
                 "encoded_bytes": sum(item[2] for item in items),
-                "active_lease": _leased(s),
+                "active_lease": leased,
                 "quarantine_seconds": int(QUARANTINE.total_seconds()),
                 "orphan_objects": len(orphans),
                 "orphan_encoded_bytes": sum(item[3] for item in orphans),
+                "staging_directories": staging,
+                "staging_bytes": staging_bytes,
             }
 
     def quarantine(self, actor, plan_id, fingerprint):
@@ -444,6 +450,13 @@ class StorageService:
                     continue
                 deleted += 1
                 released += size
+            if not _leased(s):
+                staging, staging_bytes, staging_retries = self.service.objects.stale_preparations(
+                    time() - AGE.total_seconds(), MAX_PLAN_OBJECTS, remove=True,
+                )
+                deleted += staging
+                released += staging_bytes
+                retryable += staging_retries
         return {"objects": deleted, "encoded_bytes_removed": released, "retries_pending": retryable}
 
     def _prunable(self, s, pid, keys):

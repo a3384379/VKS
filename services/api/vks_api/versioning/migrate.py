@@ -38,6 +38,8 @@ from .state_tree import StateTree, encode
 
 FORMAT = "vks.legacy-migration.v2"
 MARKER = "vks-migration.json"
+STORAGE_MARKER = "object-storage-format"
+STORAGE_FORMAT = "vks-catalogue-1"
 GRAPH_FOLDERS = ("projects", "generated", "releases", "authored", "impacts")
 BATCH = 100
 LARGE_TEXT_BYTES = 64 * 1024
@@ -54,10 +56,14 @@ def _error(message, *, status=409, details=None):
 
 
 def _write_json(path, report):
+    _write_marker(path, encode(report))
+
+
+def _write_marker(path, content):
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".migration-", delete=False) as output:
         temporary = Path(output.name)
         try:
-            output.write(encode(report))
+            output.write(content)
             output.flush()
             os.fsync(output.fileno())
         except BaseException:
@@ -251,12 +257,27 @@ def _directory_database(root, database_url):
 
 def verify_directory(destination, database_url=None):
     root = Path(destination).resolve(strict=True)
-    rows, catalog = _directory_database(root, database_url)
-    result = _verify_directory(root, rows, catalog)
     marker = root / MARKER
     source = json.loads(marker.read_bytes())["source"] if marker.is_file() else {}
+    _verify_storage_marker(root, source)
+    rows, catalog = _directory_database(root, database_url)
+    result = _verify_directory(root, rows, catalog)
     result.update(_verify_migration_records(root, database_url, source if source.get("format") == FORMAT else {}))
     return result
+
+
+def _verify_storage_marker(root, source, *, repair_missing=False):
+    owner = root / "owner-id"
+    if (
+        owner.is_symlink() or not owner.is_file()
+        or (source.get("instance_id") and owner.read_text(encoding="utf-8").strip() != source["instance_id"])
+    ):
+        raise _error("暂存实例身份与源实例不一致")
+    storage = root / STORAGE_MARKER
+    if repair_missing and not storage.exists() and not storage.is_symlink():
+        _write_marker(storage, (STORAGE_FORMAT + "\n").encode())
+    if storage.is_symlink() or not storage.is_file() or storage.read_bytes().strip() != STORAGE_FORMAT.encode():
+        raise _error("5.0 存储格式标记缺失或无效")
 
 
 def _verify_directory(root, rows, catalog):
@@ -544,6 +565,7 @@ def migrate(
             raise _error("目标卷空间不足，迁移尚需更多可用空间", status=507, details=storage_budget)
         target.parent.mkdir(parents=True, exist_ok=True)
         if verified:
+            _verify_storage_marker(staging, info, repair_missing=True)
             result = verify_directory(staging, target_database_url)
             if result != state.get("verification"):
                 raise _error("暂存内容与已验证的检查点不一致")
@@ -611,7 +633,7 @@ def migrate(
                     database.execute("VACUUM")
                 state["sqlite_repacked"] = True
                 _write_json(marker, state)
-            (staging / "object-storage-format").write_text("vks-catalogue-1\n", encoding="utf-8")
+            _write_marker(staging / STORAGE_MARKER, (STORAGE_FORMAT + "\n").encode())
             result = verify_directory(staging, target_database_url)
             state = {**state, "state": "verified", "verification": result}
             _write_json(marker, state)

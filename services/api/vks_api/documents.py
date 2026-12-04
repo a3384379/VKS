@@ -28,6 +28,7 @@ from .models import (
     Selection,
     uid,
 )
+from .object_store import INLINE_LIMIT
 
 
 def digest(value):
@@ -462,7 +463,7 @@ class DocumentService:
         if known is not None:
             return known
         raw = content.encode("utf-8")
-        if self.service.catalogue_writes and len(raw) > 4096 and entity.type in {"document", "section"}:
+        if self.service.catalogue_writes and len(raw) > INLINE_LIMIT and entity.type in {"document", "section"}:
             storage = {"inline_content": "", "external_content_hash": self.service.objects.put(s, raw).hash}
         else:
             storage = {"inline_content": content}
@@ -816,6 +817,7 @@ class DocumentService:
             metadata["restores_revision_id"] = edit.restore_revision.id
         previous_by_id = {row.entity_id: row for row in edit.old_chapters}
         old_to_new, evidence_for_revision = {}, {}
+        inline_excerpts = {}
         if edit.section_entities:
             s.add_all(edit.section_entities.values())
             s.flush()
@@ -841,6 +843,19 @@ class DocumentService:
                 old_to_new[prior.id] = chapter.id
             if edit.restore_revision is not None:
                 continue
+            if self.service.catalogue_writes:
+                excerpt_hash = chapter.external_content_hash
+                if excerpt_hash is None:
+                    raw_excerpt = row.content.encode("utf-8")
+                    excerpt_hash = digest(raw_excerpt)
+                    if len(raw_excerpt) <= INLINE_LIMIT:
+                        inline_excerpts[excerpt_hash] = raw_excerpt
+                    else:
+                        # A reused legacy revision can still have an inline body.
+                        self.service.objects.put(s, raw_excerpt)
+                excerpt = {"inline_excerpt": "", "external_excerpt_hash": excerpt_hash}
+            else:
+                excerpt = {"inline_excerpt": row.content}
             evidence = Evidence(
                 id=uid(), project_id=document.project_id, analysis_set_id=analysis.id, artifact_id=artifact.id,
                 stable_key="document-edit." + chapter.id, evidence_kind="manual", content_sha256=artifact.sha256,
@@ -848,10 +863,14 @@ class DocumentService:
                     "relative_path": artifact.relative_path,
                     "line_start": row.locator["startLine"], "line_end": row.locator["endLine"],
                 },
-                excerpt=row.content, claim="人员或授权编辑者保存的独立 Markdown 草稿章节",
+                **excerpt, claim="人员或授权编辑者保存的独立 Markdown 草稿章节",
             )
             s.add(evidence)
             evidence_for_revision[chapter.id] = evidence.id
+        from .reading import chunks
+
+        for group in chunks(inline_excerpts, size=200):
+            self.service.objects.store_inline_batch(s, {key: inline_excerpts[key] for key in group})
         metadata = self.with_sections(s, document, artifact, chapters, metadata)
         if "reference_sidecar" in metadata and metadata["reference_sidecar"]["markdown_sha256"] != digest(markdown):
             metadata.pop("reference_sidecar")

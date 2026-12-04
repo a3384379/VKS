@@ -209,7 +209,7 @@ def projection(
     if state_release is not None and state_release.project_id == pid and state_release.storage_format == "state_root":
         from .versioning.export import release_projection
 
-        release, choices, frozen_graphs = release_projection(service, s, actor, pid, state_release)
+        release, choices, frozen_graphs = release_projection(service, s, actor, pid, state_release, saved_views=True)
     elif snapshot_override is None:
         _, release, choices, _ = links.reader.scope(s, actor, pid, None, release_id)
     else:

@@ -22,6 +22,8 @@ type GCPlan = {
   quarantine_seconds: number;
   orphan_objects?: number;
   orphan_encoded_bytes?: number;
+  staging_directories?: number;
+  staging_bytes?: number;
 };
 type Backup = {
   id: string;
@@ -239,7 +241,8 @@ export default function StorageSettings({ project }: { project: string }) {
           </button>
           <button
             type="button"
-            disabled={busy || !summary?.catalog_state.quarantined}
+            disabled={busy || plan?.active_lease ||
+              !(summary?.catalog_state.quarantined || plan?.orphan_objects || plan?.staging_directories)}
             onClick={() =>
               void run(async () => {
                 const result = await api<{
@@ -248,8 +251,9 @@ export default function StorageSettings({ project }: { project: string }) {
                   retries_pending: number;
                 }>("/api/v5/storage/gc/sweep", mutation("POST", {}));
                 setStatus(
-                  `已回收 ${result.objects} 项对象载荷，编码长度 ${bytes(result.encoded_bytes_removed)}。`,
+                  `已回收 ${result.objects} 项对象或暂存目录，释放 ${bytes(result.encoded_bytes_removed)}。`,
                 );
+                setPlan(undefined);
                 refresh((value) => value + 1);
               })
             }
@@ -266,6 +270,9 @@ export default function StorageSettings({ project }: { project: string }) {
             </p>
             {!!plan.orphan_objects && (
               <p>另有 {plan.orphan_objects} 个未登记对象已过保留期，可回收 {bytes(plan.orphan_encoded_bytes ?? 0)}。</p>
+            )}
+            {!!plan.staging_directories && (
+              <p>另有 {plan.staging_directories} 个已结束的写入暂存目录，可回收 {bytes(plan.staging_bytes ?? 0)}。</p>
             )}
             {plan.objects > 0 && (
               <p>

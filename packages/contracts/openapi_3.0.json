@@ -6422,6 +6422,16 @@
             "type": "boolean",
             "title": "Prepared",
             "default": false
+          },
+          "preparation_keys": {
+            "items": {
+              "type": "string",
+              "maxLength": 90,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Preparation Keys"
           }
         },
         "additionalProperties": false,
@@ -12004,6 +12014,21 @@
               }
             ],
             "title": "Release Id"
+          },
+          "storage_format": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "legacy_manifest",
+                  "state_root"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Format"
           },
           "selection_version": {
             "type": "integer",

@@ -251,10 +251,15 @@ class APIBridge:
             raise tool_error("VKS_REDIRECT_REJECTED", "VKS API 重定向被拒绝，请修正连接地址")
         return response, raw
 
-    async def document_image(self, release_id, document_id, document_revision_id, path):
+    async def document_image(self, release_id, document_id, document_revision_id, path, project_id=None):
+        if project_id:
+            route = f"/api/v5/projects/{project_id}/documents/{document_id}/attachments"
+            params = {"release_id": release_id, "path": path, "document_revision_id": document_revision_id}
+        else:
+            route = f"/documents/{document_id}/revisions/{document_revision_id}/attachments"
+            params = {"release_id": release_id, "path": path}
         response, raw = await self._request_response(
-            "GET", f"/documents/{document_id}/revisions/{document_revision_id}/attachments", None,
-            {"release_id": release_id, "path": path}, None, None, IMAGE_MAX_BYTES,
+            "GET", route, None, params, None, None, IMAGE_MAX_BYTES,
         )
         media = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         if response.status_code != 200 or media not in RASTER_TYPES or not raw:

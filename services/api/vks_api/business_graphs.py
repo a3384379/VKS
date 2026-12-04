@@ -310,7 +310,7 @@ class BusinessGraphService:
         return visible
 
     def _load(self, s, actor, pid, release_id, graph_key=None, *, entry_target=None, include_impacts=False):
-        analysis, release = self.reading.baseline(s, actor, pid, release_id=release_id)
+        analysis, release = self.reading.baseline(s, actor, pid, release_id=release_id, graph=True)
         choices, _ = self.reading.selections(s, analysis, release)
         loaded = self._project_in_release(
             s, actor, pid, release, choices, graph_key, entry_target=entry_target, include_impacts=include_impacts,
@@ -453,8 +453,13 @@ class BusinessGraphService:
 
     @staticmethod
     def _workspace_releases(s, pid):
+        from .versioning.service import _active_release
+
         return list(s.scalars(
-            select(Release.id).where(Release.project_id == pid, Release.storage_format == "legacy_manifest").order_by(Release.created_at.desc(), Release.id.desc())
+            select(Release.id).where(
+                Release.project_id == pid, (Release.storage_format == "legacy_manifest") | _active_release(),
+            )
+            .order_by(Release.created_at.desc(), Release.id.desc())
         ))
 
     @staticmethod
@@ -465,13 +470,13 @@ class BusinessGraphService:
             saved.package["package_key"], saved.page["route"], saved.page["frame_path"]
         )
 
-    def _linked_release_ids(self, releases, row, *, indexes=None):
+    def _linked_release_ids(self, releases, row, *, indexes=None, session=None):
         from .business_graph_generation import generated_graph_exists, load_active_graph_revisions
 
         pinned = str(row.source_release_id) if row.source_release_id else None
         applicable = releases[:releases.index(pinned) + 1] if pinned in releases else releases
         if indexes is None:
-            indexes = {rid: load_active_graph_revisions(self.directory, rid) for rid in applicable}
+            indexes = {rid: load_active_graph_revisions(self.directory, rid, session=session) for rid in applicable}
         generated = [rid for rid in applicable if generated_graph_exists(self.directory, rid, row.graph_key, indexes[rid])]
         candidates = [*generated, *([pinned] if pinned in releases else []), *(
             rid for rid in releases if (self.directory / "releases" / rid / f"{row.graph_key}.json").is_file()
@@ -495,7 +500,7 @@ class BusinessGraphService:
                 if not candidates and not has_legacy:
                     continue
 
-                analysis, release = self.reading.baseline(s, actor, pid, release_id=rid)
+                analysis, release = self.reading.baseline(s, actor, pid, release_id=rid, graph=True)
                 try:
                     choices, _ = self.reading.selections(s, analysis, release)
                 except DomainError as error:
@@ -520,7 +525,7 @@ class BusinessGraphService:
     def _linked_graph(self, s, actor, pid, row):
         current = self._active_menu_pages(s, actor, pid, str(row.menu.package_key)).get(row.menu.page_ref)
         releases = self._workspace_releases(s, pid)
-        for rid in self._linked_release_ids(releases, row):
+        for rid in self._linked_release_ids(releases, row, session=s):
             loaded = self._load(s, actor, pid, rid, row.graph_key)
             if loaded and self._same_menu_slot(current, loaded[3]):
                 return loaded
@@ -529,7 +534,7 @@ class BusinessGraphService:
     def entry(self, actor, pid, release_id, package_key, page_ref, route, frames, state, *, aid=None):
         with self.reading.db() as s:
             if state:
-                self.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=release_id)
+                self.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=release_id, graph=True)
                 return GraphEntryResult(eligible=False)
             if aid:
                 row = self._workspace_menu(s, actor, pid, aid, target=(package_key, page_ref, route, frames))
@@ -542,7 +547,7 @@ class BusinessGraphService:
                     menu=GraphMenu.model_validate(row.menu.model_dump(exclude={"kind"})),
                 )
             target = (package_key, page_ref, route, frames)
-            analysis, release = self.reading.baseline(s, actor, pid, release_id=release_id)
+            analysis, release = self.reading.baseline(s, actor, pid, release_id=release_id, graph=True)
             choices, _ = self.reading.selections(s, analysis, release)
             row = self._registered_menu(s, actor, pid, choices, target=target, release=release)
             if row:
@@ -576,7 +581,7 @@ class BusinessGraphService:
                 )
             loaded = self._load(s, actor, pid, release_id, graph_key)
             if not loaded:
-                analysis, release = self.reading.baseline(s, actor, pid, release_id=release_id)
+                analysis, release = self.reading.baseline(s, actor, pid, release_id=release_id, graph=True)
                 choices, _ = self.reading.selections(s, analysis, release)
                 row = self._registered_menu(s, actor, pid, choices, graph_key=graph_key, release=release)
                 if not row:

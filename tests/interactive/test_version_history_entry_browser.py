@@ -1,11 +1,16 @@
 """Exercise the project and object history entrances in the real Studio."""
 
+from os import utime
+from random import Random
 from urllib.parse import parse_qs, urlencode, urlsplit
+
+import pytest
 
 from playwright.sync_api import expect, sync_playwright
 from vks_api.interactive import InteractiveKnowledgeService
 from vks_api.knowledge import KnowledgeService
 from vks_api.materials import StudioWorkspace
+from vks_api.object_store import ObjectCatalog
 from vks_api.versioning.service import VersionService
 
 from tests.interactive import test_business_graphs, test_materials
@@ -104,6 +109,12 @@ def test_storage_keeps_its_own_location_and_controls_at_all_widths(materials, tm
     versions = VersionService(service)
     saved = versions.save_named(owner, pid, {"name": "默认阅读版"}, 0, "storage-default")
     versions.set_default(owner, pid, saved["release_id"], "storage-set-default")
+    with pytest.raises(RuntimeError, match="lost publish"), service.db() as session:
+        receipt = service.objects.put(session, Random(992).randbytes(16 * 1024))
+        row = session.get(ObjectCatalog, receipt.hash)
+        leftover = service.objects.file_path(row.hash, row.codec, row.storage_generation)
+        utime(leftover, (946684800, 946684800))
+        raise RuntimeError("lost publish")
 
     with (
         native_studio(web.app, tmp_path, monkeypatch) as url,
@@ -131,6 +142,15 @@ def test_storage_keeps_its_own_location_and_controls_at_all_widths(materials, tm
 
         storage = page.get_by_role("region", name="存储与备份", exact=True)
         expect(storage.get_by_role("heading", name="本地空间", exact=True)).to_be_visible()
+        sweep = storage.get_by_role("button", name="回收到期对象", exact=True)
+        expect(sweep).to_be_disabled()
+        storage.get_by_role("button", name="扫描可回收对象", exact=True).click()
+        expect(sweep).to_be_enabled()
+        with page.expect_response("**/api/v5/storage/gc/sweep") as collected:
+            sweep.click()
+        assert collected.value.ok and collected.value.json()["data"]["objects"] == 1
+        assert not leftover.exists()
+        expect(sweep).to_be_disabled()
         expect(page.get_by_role("tablist", name="版本管理分类")).to_have_count(0)
         assert parse_qs(urlsplit(page.url).fragment) == {"project": [pid], "view": ["storage"]}
 

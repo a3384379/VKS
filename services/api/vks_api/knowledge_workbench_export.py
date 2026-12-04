@@ -129,7 +129,10 @@ def project_workbench_extensions(service, s, actor, release, rows, documents, ca
             knowledge_schema={"version": 1, "scope": scope, "schema": schema},
             knowledge_properties={"version": 1, "scope": scope, "documents": docs, "sections": sections},
             knowledge_views={
-                "version": 1, "scope": scope, "items": _frozen_views(ReadingService(service), s, actor, release),
+                "version": 1, "scope": scope, "items": [
+                    view for view in _frozen_views(ReadingService(service), s, actor, release)
+                    if view["definition"]["scope"] == {"mode": "frozen", "release_id": release.id}
+                ],
             },
         )
 

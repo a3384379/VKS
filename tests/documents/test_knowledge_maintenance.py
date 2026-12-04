@@ -11,7 +11,8 @@ from vks_api.association_inference import response_for
 from vks_api.jobs import execute_job, reconcile
 from vks_api.knowledge_maintenance import dispatch_events
 from vks_api.knowledge_maintenance_models import KnowledgeMaintenanceRun
-from vks_api.models import Analysis, Artifact, Job, KnowledgeOriginEvent, Revision, Selection, uid
+from vks_api.models import Analysis, Artifact, Evidence, Job, KnowledgeOriginEvent, Relation, Release, Revision, Selection, uid
+from vks_api.object_store import ObjectCatalog
 
 from tests.documents.test_reference_core import documents, install, reference_query
 from tests.interactive import (
@@ -53,9 +54,12 @@ def _fixture(pilot):
     return owner, service, aid, pid, web, auth, prefix, mutate
 
 
-@pytest.mark.parametrize("lose_worker_after_snapshot", [False, True])
-def test_enabled_origin_event_runs_model_updates_draft_and_deduplicates(pilot, monkeypatch, lose_worker_after_snapshot):
+@pytest.mark.parametrize("catalogue,lose_worker_after_snapshot", [(False, False), (False, True), (True, True)])
+def test_enabled_origin_event_runs_model_updates_draft_and_deduplicates(
+    pilot, monkeypatch, catalogue, lose_worker_after_snapshot,
+):
     owner, service, aid, pid, web, auth, prefix, mutate = _fixture(pilot)
+    service.catalogue_writes = catalogue
     manager = test_materials.MaterialService(service)
     workspace = service, owner, pid, aid, manager
     graph, issue = test_business_graph_supplements.current_gap(pilot, "Visible question")
@@ -87,11 +91,12 @@ def test_enabled_origin_event_runs_model_updates_draft_and_deduplicates(pilot, m
         )
 
     monkeypatch.setattr(ai_gateway, "request_model", model)
+    rule_name = "长标题" * 53 + "终" if catalogue else "Collect and update"
     rule = _data(
         mutate(
             "/maintenance-rules",
             {
-                "name": "Collect and update",
+                "name": rule_name,
                 "enabled": True,
                 "trigger": "source_imported",
                 "scope": {
@@ -116,6 +121,21 @@ def test_enabled_origin_event_runs_model_updates_draft_and_deduplicates(pilot, m
     dispatch_events(service)
     [run] = _data(web.get(prefix + "/maintenance-runs", headers=auth))["items"]
     assert run["state"] == "queued" and run["event_kind"] == "source_imported"
+    if catalogue:
+        from sqlalchemy import func
+
+        original_save = test_materials.MaterialService.save_workspace_version
+
+        def measure_saved_version(self, actor, project, form, key, *, session=None):
+            models = (Analysis, Selection, Relation, Evidence, ObjectCatalog)
+            session.flush()
+            before = [session.scalar(select(func.count()).select_from(model)) for model in models]
+            receipt = original_save(self, actor, project, form, key, session=session)
+            session.flush()
+            assert [session.scalar(select(func.count()).select_from(model)) for model in models] == before
+            return receipt
+
+        monkeypatch.setattr(test_materials.MaterialService, "save_workspace_version", measure_saved_version)
     if lose_worker_after_snapshot:
         from vks_api.knowledge_maintenance_run import MaintenanceExecutor
 
@@ -146,6 +166,9 @@ def test_enabled_origin_event_runs_model_updates_draft_and_deduplicates(pilot, m
     assert receipt["origin"] == "service_model" and receipt["answerability"] == "answerable"
     assert receipt["validity"] == "current" and receipt["quotes"][0]["quote"] == QUOTE
     with service.db() as s:
+        snapshot = s.get(Release, completed["release_id"])
+        assert snapshot.storage_format == ("state_root" if catalogue else "legacy_manifest")
+        assert snapshot.change_note == "自动维护 · " + rule_name
         row = s.get(KnowledgeMaintenanceRun, run["run_id"])
         event = s.get(KnowledgeOriginEvent, row.event_id)
         s.add(

@@ -41,6 +41,42 @@ def inventory(service, *models):
         return tuple(session.scalar(select(func.count()).select_from(model)) for model in models)
 
 
+def test_material_named_versions_list_and_read_their_saved_catalog(materials):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    service.catalogue_writes = True
+    prototype, _ = test_materials.install(service, owner, manager, pid, aid)
+    test_materials.bind(service, owner, pid, aid, prototype)
+    links = InteractiveKnowledgeService(service)
+    draft = links.catalog(owner, pid, aid)
+    bindings = links.bindings(owner, pid, aid)
+
+    login = data(web.post("/api/v1/auth/login", json={"username": "owner", "password": "owner"}))
+    material = f"/api/v3/projects/{pid}/materials"
+    release = data(web.post(
+        material + "/versions",
+        json={"analysis_set_id": aid, "name": "材料固定版"},
+        headers={"X-CSRF-Token": login["csrf_token"], "Idempotency-Key": "material-history"},
+    ))
+    rid = release["release_id"]
+    assert release["storage_format"] == "state_root"
+    history = data(web.get(material + "/versions", params={"analysis_set_id": aid}))
+    assert [(item["id"], item["storage_format"]) for item in history["versions"]] == [(rid, "state_root")]
+    token = service.create_token(owner, pid, {"name": "restricted", "scopes": ["knowledge:read"]})
+    actor = service.authenticate(token["token"], "token")
+    assert manager.history(actor, pid, aid)["versions"] == []
+
+    different = test_materials.stage(service, owner, manager, pid, aid, "documents", "# Later", name="Later")
+    test_materials.activate(service, owner, manager, pid, aid, [different], entire=True)
+    interactive = f"/api/v3/projects/{pid}/interactive"
+    fixed = {"release_id": rid}
+    catalog = data(web.get(interactive + "/catalog", params=fixed))
+    assert catalog["storage_format"] == "state_root" and catalog["documents"] == draft["documents"]
+    assert data(web.get(interactive + "/bindings", params=fixed)) == bindings
+    pages = data(web.get(interactive + "/previews/pages", params=fixed))
+    assert pages["total"] == 1 and pages["items"][0]["locator"]["release_id"] == rid
+
+
 def test_workspace_checkpoint_pins_private_view_and_selected_export_without_a_clone(materials):
     web, service, owner, manager, projects = materials
     pid, aid = projects[0]
@@ -157,6 +193,30 @@ def test_body_storage_and_same_value_receipt_share_bytes(materials):
         assert len(large) >= 22 and all(row.inline_content == "" for row in large)
         assert any(row.content == original for row in large)
         assert any(row.content == modified for row in large)
+        prior = {row.id: row.excerpt for row in session.scalars(select(Evidence).where(
+            Evidence.analysis_set_id == aid, Evidence.stable_key.startswith("document-edit."),
+        ))}
+    with service.db() as session:
+        row_version = session.get(Revision, result["revision_id"]).metadata_json["row_version"]
+    latest = modified.replace("Changed", "Rechecked", 1)
+    latest_receipt = versioning.save_document(
+        owner, pid, doc["id"], {"analysis_set_id": aid, "base_revision_id": result["revision_id"], "markdown": latest},
+        str(row_version), result["commit"]["workspace_generation"], "change-same-chapter",
+    )
+    with service.db() as session:
+        proofs = list(session.scalars(select(Evidence).where(
+            Evidence.analysis_set_id == aid, Evidence.stable_key.startswith("document-edit."), Evidence.id.not_in(prior),
+        )))
+        assert proofs and all(not row.inline_excerpt and row.external_excerpt_hash for row in proofs)
+        repeated_bytes = sum(len(row.excerpt.encode()) for row in proofs if row.excerpt in prior.values())
+        assert repeated_bytes >= 19 * 8 * 1024
+        assert all(row.external_excerpt_hash == sha256(row.excerpt.encode()).hexdigest() for row in proofs)
+        tree = StateTree(service.objects, session)
+        historical = dict(tree.records(pid, result["commit"]["root_hash"], "evidence"))
+        assert all(historical[eid]["excerpt"] == excerpt for eid, excerpt in prior.items())
+    assert versioning.document(owner, pid, doc["id"], commit_id=result["commit"]["commit_id"])["markdown"] == modified
+    assert versioning.document(owner, pid, doc["id"], commit_id=latest_receipt["commit"]["commit_id"])["markdown"] == latest
+    result, modified = latest_receipt, latest
     counts = inventory(service, Revision, ProjectCommit, ObjectCatalog)
     with service.db() as session:
         row_version = session.get(Revision, result["revision_id"]).metadata_json["row_version"]
@@ -219,6 +279,15 @@ def test_restore_preserves_feedback_private_view_and_same_properties(materials):
         return restore.apply(owner, pid, plan["plan_id"], plan["fingerprint"], key)
 
     rollback = apply(original["commit_id"], "first-rollback")
+    no_difference = versions.compare(
+        owner, pid, original["commit_id"], rollback["commit_id"], domain="properties", statistics=True,
+    )
+    assert no_difference["total"] == no_difference["domain_counts"]["properties"] == 0
+    actual_change = versions.compare(
+        owner, pid, rollback["commit_id"], newer["commit_id"], domain="properties", statistics=True,
+    )
+    assert actual_change["total"] == 1
+    assert actual_change["items"][0]["details"]["changed_fields"] == ["验收属性"]
     from vks_api.models import KnowledgeSavedView
 
     with service.db() as session:

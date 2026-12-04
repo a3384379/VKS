@@ -35,6 +35,7 @@ type PackageVersion = {
   warnings: string[];
   changes?: Record<string, number>;
   unchanged?: boolean;
+  storage_write?: { preparation_key: string; upload_bytes: number; prepare_bytes: number };
 };
 type Material = {
   id: string;
@@ -49,7 +50,13 @@ type Library = {
   editable: boolean;
   primary_package_id: string | null;
   packages: Material[];
-  versions: { id: string; name: string; version: string; created_at: string }[];
+  versions: {
+    id: string;
+    name: string;
+    version: string;
+    created_at: string;
+    storage_format?: "state_root" | "legacy_manifest";
+  }[];
   trash: {
     id: string;
     name: string;
@@ -79,7 +86,14 @@ type Library = {
     };
   }[];
 };
-type HistoryData = Pick<Library, "versions" | "trash">;
+type MaterialUpdate = {
+  created_at: string;
+  commit_id: string;
+  upload_bytes?: number;
+  prepare_bytes?: number;
+  activation_bytes: number;
+};
+type HistoryData = Pick<Library, "versions" | "trash"> & { updates?: MaterialUpdate[] };
 type Result = {
   analysis_set_id: string;
   selection_version: number;
@@ -89,6 +103,8 @@ type Result = {
 };
 const migrating = (j: Library["jobs"][number]) =>
   ["queued", "running", "retry_wait", "cancelling"].includes(j.state);
+const encodedBytes = (value: number | undefined) =>
+  value === undefined ? "未记录" : `${value.toLocaleString("zh-CN")} B`;
 const exportStages: Record<string, string> = {
   EXPORT_PREPARE: "正在读取保存版本",
   EXPORT_CACHE: "正在检查已有成品库",
@@ -186,7 +202,7 @@ export function Materials({
   onChanged: (r: Result) => Promise<void>;
   onAI: () => void;
   onAssociations: () => void;
-  onVersions: () => void;
+  onVersions: (releaseId?: string) => void;
   onApplying: (active: boolean) => void;
   selectionVersion?: number;
 }) {
@@ -463,6 +479,9 @@ export function Materials({
             prepared:
               !!staged.length &&
               revisions.every((r) => staged.some((p) => p.revision_id === r)),
+            preparation_keys: staged.flatMap((p) =>
+              p.storage_write && revisions.includes(p.revision_id) ? [p.storage_write.preparation_key] : [],
+            ),
           },
           current.selection_version,
         ),
@@ -950,6 +969,11 @@ export function Materials({
                           {row.changes.removed}
                         </small>
                       )}
+                      {row.storage_write && (
+                        <small>
+                          上传原件 {encodedBytes(row.storage_write.upload_bytes)} · 准备 {encodedBytes(row.storage_write.prepare_bytes)}
+                        </small>
+                      )}
                       {row.warnings.map((w, i) => (
                         <small key={i}>{w}</small>
                       ))}
@@ -1109,6 +1133,26 @@ export function Materials({
           </section>
         </div>
         <div>
+          {!!history?.updates?.length && (
+            <section className="management-panel">
+              <div className="management-panel-title">
+                <History size={19} />
+                <h2>资料更新记录</h2>
+              </div>
+              <div className="material-history" role="region" aria-label="各阶段新增对象编码量">
+                {history.updates.map((update) => (
+                  <article key={`${update.commit_id}/${update.created_at}`}>
+                    <div>
+                      <b>{date(update.created_at)}</b>
+                      <small>
+                        上传原件 {encodedBytes(update.upload_bytes)} · 准备 {encodedBytes(update.prepare_bytes)} · 启用提交 {encodedBytes(update.activation_bytes)}
+                      </small>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
           <section className="management-panel">
             <div className="management-panel-title">
               <History size={19} />
@@ -1117,7 +1161,7 @@ export function Materials({
             <p className="management-description">
               这里保存资料包组合。项目自动记录、命名版本与按对象查看的历史位于版本管理。
             </p>
-            <button type="button" id="studio-materials-history" className="workspace-history-action" onClick={onVersions}>
+            <button type="button" id="studio-materials-history" className="workspace-history-action" onClick={() => onVersions()}>
               <History size={15} aria-hidden="true" /> 查看项目版本
             </button>
             <form
@@ -1154,31 +1198,43 @@ export function Materials({
                       {v.version} · {date(v.created_at)}
                     </small>
                   </div>
-                  <button
-                    disabled={
-                      !!busy ||
-                      (!!exportJob &&
-                        ["queued", "running", "retry_wait"].includes(
-                          exportJob.state,
-                        ))
-                    }
-                    onClick={() => void exportVersion(v.id)}
-                  >
-                    导出 HTML
-                  </button>
-                  <button
-                    disabled={!!busy || !data?.editable}
-                    onClick={() => void restore(v.id)}
-                  >
-                    恢复
-                  </button>
-                  <button
-                    disabled={!!busy || !data?.editable}
-                    onClick={() => void trash("version", v.id)}
-                    aria-label={`删除完整版本 ${v.name}`}
-                  >
-                    <Trash2 size={15} /> 删除
-                  </button>
+                  {v.storage_format === "state_root" ? (
+                    <button
+                      id={`material-version-${v.id}`}
+                      onClick={() => onVersions(v.id)}
+                      aria-label={`在版本管理中查看 ${v.name}`}
+                    >
+                      查看版本
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        disabled={
+                          !!busy ||
+                          (!!exportJob &&
+                            ["queued", "running", "retry_wait"].includes(
+                              exportJob.state,
+                            ))
+                        }
+                        onClick={() => void exportVersion(v.id)}
+                      >
+                        导出 HTML
+                      </button>
+                      <button
+                        disabled={!!busy || !data?.editable}
+                        onClick={() => void restore(v.id)}
+                      >
+                        恢复
+                      </button>
+                      <button
+                        disabled={!!busy || !data?.editable}
+                        onClick={() => void trash("version", v.id)}
+                        aria-label={`删除完整版本 ${v.name}`}
+                      >
+                        <Trash2 size={15} /> 删除
+                      </button>
+                    </>
+                  )}
                 </article>
               ))}
               {!history && !historyError && (

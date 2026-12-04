@@ -2852,7 +2852,7 @@ export default function VersionCenter({
               )}
               {focused.retained === false && <p className="version-callout">此记录的内容已清理，时间和操作记录仍可查看。</p>}
               {focused.new_stored_bytes !== undefined && (
-                <p className="version-muted">本次新增唯一对象编码量 {bytes(focused.new_stored_bytes)}</p>
+                <p className="version-muted">仅本次提交阶段新增对象编码量 {bytes(focused.new_stored_bytes)}</p>
               )}
               <div className="version-actions">
                 <button

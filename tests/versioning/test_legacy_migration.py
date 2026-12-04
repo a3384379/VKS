@@ -167,7 +167,8 @@ def test_migration_maps_only_graphs_anchored_to_each_release(pilot, tmp_path, mo
         target.engine.dispose()
 
 
-def test_verified_migration_can_publish_with_no_room_for_initial_copy(tmp_path, monkeypatch):
+@pytest.mark.parametrize("marker", [None, "missing", "wrong", "owner"])
+def test_verified_migration_can_publish_with_no_room_for_initial_copy(tmp_path, monkeypatch, marker):
     from collections import namedtuple
     from importlib import import_module
 
@@ -196,6 +197,23 @@ def test_verified_migration_can_publish_with_no_room_for_initial_copy(tmp_path, 
         with pytest.raises(RuntimeError, match="interrupted after verification"):
             migrate(source, target, dry_run=False, **options)
     assert not target.exists() and staging.is_dir()
+    format_file = staging / "object-storage-format"
+    if marker == "missing":
+        format_file.unlink()
+        with pytest.raises(DomainError, match="格式标记"):
+            verify_directory(staging)
+    elif marker == "wrong":
+        format_file.write_text("wrong-format", encoding="utf-8")
+        with pytest.raises(DomainError, match="格式标记"):
+            migrate(source, target, dry_run=False, **options)
+        assert not target.exists()
+        return
+    elif marker == "owner":
+        (staging / "owner-id").write_text("wrong-instance", encoding="utf-8")
+        with pytest.raises(DomainError, match="实例身份"):
+            migrate(source, target, dry_run=False, **options)
+        assert not target.exists()
+        return
 
     usage = migration.shutil.disk_usage
     usage_result = namedtuple("Usage", "total used free")
@@ -215,6 +233,7 @@ def test_verified_migration_can_publish_with_no_room_for_initial_copy(tmp_path, 
     assert result["verification"] == verify_directory(target)
     compact = Service(target)
     try:
+        assert compact.catalogue_writes
         from vks_api.versioning.storage import StorageService
 
         _, owner = compact.login(compact.bootstrap_token)
@@ -223,5 +242,9 @@ def test_verified_migration_can_publish_with_no_room_for_initial_copy(tmp_path, 
         per_release = storage.version_summary(owner, pid, release_id=saved["id"])
         assert project["objects"] == per_release["objects"] > 0
         assert project["raw_bytes"] == per_release["raw_bytes"] > 0
+        manager = MaterialService(compact)
+        activated = test_materials.stage(compact, owner, manager, pid, aid, "documents", "# 迁移后更新\n\n新内容", filename="after.md")
+        outcome = test_materials.activate(compact, owner, manager, pid, aid, [activated])
+        assert VersionService(compact).context(owner, pid)["commit_id"] == outcome["storage_write"]["commit_id"]
     finally:
         compact.engine.dispose()

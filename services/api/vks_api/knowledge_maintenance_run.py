@@ -588,18 +588,21 @@ class MaintenanceExecutor:
 
         self._change(record)
         if "save_snapshot" in config.actions and applied:
-            from .materials import MaterialService
+            from .materials import MaterialService, SaveMaterialVersion
 
             def snapshot(s, job, run, principal, policy, checkpoint):
                 if checkpoint.get("release_id"):
                     return
-                release = MaterialService(service).checkpoint(
+                release = MaterialService(service).save_workspace_version(
                     principal,
                     pid,
-                    aid,
-                    "自动维护 · " + config.name,
+                    # The rule name is already validated. The generated prefix
+                    # is outside the length limit for names entered in Studio.
+                    SaveMaterialVersion.model_construct(
+                        analysis_set_id=aid, name="自动维护 · " + config.name,
+                        expected_selection_version=result["current_selection_version"],
+                    ),
                     "maintenance." + run.id,
-                    expected_selection_version=result["current_selection_version"],
                     session=s,
                 )
                 checkpoint["release_id"] = release["id"]

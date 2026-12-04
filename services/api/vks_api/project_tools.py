@@ -215,7 +215,9 @@ class ProjectTools:
         from .prototype_read import missing, selected_id
 
         with self.links.reader.reading.db() as s:
-            analysis, release, choices, _ = self.links.reader.scope(s, actor, pid, form.analysis_set_id, form.release_id)
+            analysis, release, choices, _ = self.links.reader.scope(
+                s, actor, pid, form.analysis_set_id, form.release_id, versioned=True,
+            )
             entity, document = selected_id(s, self.service, actor, pid, choices, form.revision_id, "document")
             if entity.id != form.document_id:
                 raise missing()

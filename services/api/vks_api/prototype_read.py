@@ -88,10 +88,10 @@ class PrototypeReader:
         self.service = service
         self.reading = ReadingService(service)
 
-    def scope(self, s, actor, pid, analysis_set_id, release_id, *, keys=None):
+    def scope(self, s, actor, pid, analysis_set_id, release_id, *, keys=None, versioned=False):
         if bool(analysis_set_id) == bool(release_id):
             raise DomainError("VKS_INVALID_INPUT", "请选择准确的草稿或快照", 422)
-        analysis, release = self.reading.baseline(s, actor, pid, analysis_set_id, release_id)
+        analysis, release = self.reading.baseline(s, actor, pid, analysis_set_id, release_id, versioned=versioned)
         if keys and not release:
             choices = dict(
                 s.execute(

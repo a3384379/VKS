@@ -33,8 +33,9 @@ from .service import Actor, DomainError, canonical, sha
 
 _MARKDOWN = MarkdownIt("commonmark")
 _GRAPH = re.compile(r"模块键\s+`([a-z][a-z0-9_-]{0,95})`")
-_RELEASE = re.compile(r"缺口清单\s+(v[0-9]+)\s*[（(]([0-9a-fA-F-]{36})[）)]")
-_MENU = re.compile(r"v[0-9]+\s+原型定位标识\s+`([0-9a-f]{64})`")
+_VERSION_LABEL = r"(?:v[0-9]+|v5-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
+_RELEASE = re.compile(rf"缺口清单\s+({_VERSION_LABEL})\s*[（(]([0-9a-fA-F-]{{36}})[）)]")
+_MENU = re.compile(rf"({_VERSION_LABEL})\s+原型定位标识\s+`([0-9a-f]{{64}})`")
 _NUMBER = re.compile(r"缺口编号\s+`([0-9a-f]{64})`")
 _STATUS = re.compile(r"(项目闭环状态|处理结果)\s+\*\*(待验证|待补资料|已核实)\*\*")
 _BASIS = re.compile(r"资料依据\s*·\s*(.{1,160})")
@@ -206,10 +207,10 @@ def parse_manifest(content):
     graph = _exact(fields, _GRAPH)
     release = _exact(fields, _RELEASE)
     menu = _exact(fields, _MENU)
-    if not all((graph, release, menu)):
+    if not all((graph, release, menu)) or release[1] != menu[1]:
         return None
     try:
-        return graph[1], UUID(release[2]), release[1], menu[1]
+        return graph[1], UUID(release[2]), release[1], menu[2]
     except ValueError:
         return None
 
@@ -275,7 +276,7 @@ class GraphSupplements:
             # menu refer to the immutable source the submission claims to use.
             context = READ_SESSION.set((self.service, s))
             try:
-                _, release = self.graphs.reading.baseline(s, actor, pid, release_id=str(baseline))
+                _, release = self.graphs.reading.baseline(s, actor, pid, release_id=str(baseline), graph=True)
                 overview = gap_overview(self.graphs, actor, pid, str(baseline), None, include_supplement_status=False)
                 return release, {row.graph_key: row for row in overview.modules if row.has_graph}
             except DomainError as error:
@@ -653,7 +654,7 @@ class GraphSupplements:
                 continue
             document_key = (release.id, doc.id)
             if document_key not in documents:
-                analysis, _ = self.graphs.reading.baseline(s, actor, pid, release_id=release.id)
+                analysis, _ = self.graphs.reading.baseline(s, actor, pid, release_id=release.id, versioned=True)
                 choices, _ = self.graphs.reading.selections(s, analysis, release)
                 try:
                     documents[document_key] = self._sections(s, actor, pid, choices, s.get(Entity, doc.entity_id), doc)
@@ -804,7 +805,7 @@ class GraphSupplements:
             if menu.package_key != target.menu.package_key:
                 continue
             if menu.page_ref != target.menu.page_ref:
-                analysis, _ = self.graphs.reading.baseline(s, actor, pid, release_id=release.id)
+                analysis, _ = self.graphs.reading.baseline(s, actor, pid, release_id=release.id, graph=True)
                 choices, _ = self.graphs.reading.selections(s, analysis, release)
                 old_page = self.graphs._menu_page(s, actor, pid, choices, menu)
                 if old_page is None or not self.graphs._same_menu_slot(target.page, old_page):

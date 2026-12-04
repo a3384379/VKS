@@ -7,7 +7,7 @@ and citation records as the raster editor. No private material is served statica
 
 import re
 from contextlib import nullcontext
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import quote
 from uuid import UUID
 
@@ -114,6 +114,7 @@ class InteractiveDocumentInfo(Input):
 class InteractiveCatalog(Input):
     analysis_set_id: str
     release_id: str | None
+    storage_format: Literal["legacy_manifest", "state_root"] | None = None
     selection_version: int
     source_fingerprint: str = ""
     editable: bool
@@ -495,7 +496,7 @@ class InteractiveKnowledgeService:
 
     def catalog(self, actor, pid, aid=None, release_id=None):
         with self.reader.reading.db() as s:
-            analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id)
+            analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id, versioned=True)
             rows = self._rows(s, actor, pid, choices, types={"document"})
             from .document_navigation import build_navigation
             from .materials import primary
@@ -514,6 +515,9 @@ class InteractiveKnowledgeService:
                     if package_id == package["id"]
                 )
 
+            storage_format = (
+                "state_root" if getattr(release, "state_root_hash", None) else getattr(release, "storage_format", None)
+            )
             return {
                 "analysis_set_id": analysis.id,
                 "presentation": presentation_for_release(s, release)
@@ -521,7 +525,11 @@ class InteractiveKnowledgeService:
                 else presentation_for_analysis(s, analysis),
                 "primary_package_id": primary_id,
                 "release_id": release.id if release else None,
-                "selection_version": analysis.selection_version,
+                "storage_format": storage_format,
+                "selection_version": (
+                    release.manifest_json["selection_version"]
+                    if storage_format == "state_root" else analysis.selection_version
+                ),
                 "source_fingerprint": self._source_fingerprint(s, actor, pid, choices, rows, packages),
                 "editable": not release
                 and analysis.state != "frozen"
@@ -747,7 +755,7 @@ class InteractiveKnowledgeService:
 
     def bindings(self, actor, pid, aid=None, release_id=None, *, session=None):
         with nullcontext(session) if session is not None else self.reader.reading.db() as s:
-            analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id)
+            analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id, versioned=True)
             relations = self._binding_relations(s, analysis, release)
             return self._project_bindings(s, actor, pid, choices, relations)
 

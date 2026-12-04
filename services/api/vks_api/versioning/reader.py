@@ -113,11 +113,13 @@ class SnapshotReader:
                 raise _missing()
             return read_file(self.service.objects, s, item), item["sha256"]
 
-    def attachment(self, actor, pid, commit, release, document_id, path):
+    def attachment(self, actor, pid, commit, release, document_id, path, *, document_revision_id=None):
         from ..explanation_batches import readable_capabilities
 
         with self.scope(actor, pid, commit, release, filtered=True) as (s, tree, root, choices, _):
             rid = choices.get(document_id)
+            if document_revision_id is not None and document_revision_id != rid:
+                raise _missing()
             document = s.get(Revision, rid) if rid else None
             if not self.service._visible_revision(s, actor, pid, document):
                 raise _missing()
@@ -247,6 +249,8 @@ class SnapshotReader:
             items.append(
                 {
                     **{field: row[field] for field in ("stable_id", "document_id", "revision_id", "title", "kind")},
+                    "document_revision_id": row.get("document_revision_id", row["revision_id"]),
+                    "document_title": row.get("document_name", row["title"]),
                     "excerpt": excerpt,
                     "score": scores[rid],
                     "match_kind": "semantic" if rid in semantic else "keyword",

@@ -44,6 +44,68 @@ def import_demo(service, owner, project):
     return service.workspace(owner, project["id"], result["result"]["analysis_set_id"])
 
 
+def test_postgres_catalogued_material_receipts_and_external_evidence(postgres):
+    from hashlib import sha256
+
+    from vks_api.materials import ActivateMaterials, MaterialService, SaveMaterialVersion
+    from vks_api.models import Analysis, Evidence, Selection
+    from vks_api.versioning.service import VersionService
+
+    from tests.interactive import test_materials
+    from tests.versioning.test_post_merge_audit import inventory
+
+    service, other, owner, project = postgres
+    service.catalogue_writes = other.catalogue_writes = True
+    pid = project["id"]
+    materials = MaterialService(service)
+    aid = materials.open(owner, pid)["analysis_set_id"]
+    staged = test_materials.stage(service, owner, materials, pid, aid, "documents", "# Guide\n\n## Chapter\n\nOld proof")
+    expected = test_materials.selected(service, owner, pid, aid)["selection_version"]
+    activation = ActivateMaterials(
+        analysis_set_id=aid, revision_ids=[staged["revision_id"]], prepared=True,
+        preparation_keys=[staged["storage_write"]["preparation_key"]],
+    )
+    receipt = materials.activate(owner, pid, activation, str(expected), "postgres-activate")["storage_write"]
+    [history] = materials.history(owner, pid, aid)["updates"]
+    assert history["commit_id"] == receipt["commit_id"] and history["upload_bytes"] > 0
+    scope = test_materials.selected(service, owner, pid, aid)
+    [doc] = scope["documents"]
+    versions = VersionService(service)
+    generation = versions.context(owner, pid)["workspace_generation"]
+    result = versions.save_document(owner, pid, doc["id"], {
+        "analysis_set_id": aid, "base_revision_id": doc["revision_id"], "markdown": "# Guide\n\n## Chapter\n\nNew proof",
+    }, "1", generation, "postgres-edit")
+    assert result["commit"]["new_stored_bytes"] > 0
+    with service.db() as session:
+        evidence = list(session.scalars(select(Evidence).where(
+            Evidence.analysis_set_id == aid, Evidence.stable_key.startswith("document-edit."),
+        )))
+        assert evidence and all(row.external_excerpt_hash and not row.inline_excerpt for row in evidence)
+        assert any("New proof" in row.excerpt for row in evidence)
+    before = inventory(service, Analysis, Selection, Evidence)
+    form = SaveMaterialVersion(analysis_set_id=aid, name="Pinned")
+    named = materials.save_workspace_version(owner, pid, form, "postgres-pin")
+    assert named["storage_format"] == "state_root"
+    assert inventory(service, Analysis, Selection, Evidence) == before
+    assert versions.document(owner, pid, doc["id"], release_id=named["id"])["markdown"].endswith("New proof")
+
+    # Independent writers may upload the same bytes in different projects.
+    # Only the transaction which installs the object can attribute those bytes.
+    other_project = other.create_project(owner, {"key": "second-" + uuid4().hex, "name": "Second tenant"}, "new-project")
+    raw = b"Independent PostgreSQL concurrent upload"
+    payload = {"filename": "same.txt", "size_bytes": len(raw), "sha256": sha256(raw).hexdigest(), "media_type": "text/plain"}
+    gate = Barrier(2)
+
+    def upload(instance, project_id):
+        session = instance.create_upload(owner, project_id, payload)
+        gate.wait()
+        return instance.put_upload(owner, project_id, session["upload_session_id"], raw)["new_stored_bytes"]
+
+    with ThreadPoolExecutor(2) as pool:
+        jobs = [pool.submit(upload, svc, target) for svc, target in ((service, pid), (other, other_project["id"]))]
+        assert sorted(job.result(timeout=15) for job in jobs) == [0, len(raw)]
+
+
 def test_postgres_import_review_publish_and_immutable_read(postgres):
     service, second, owner, project = postgres
     workspace = import_demo(service, owner, project)

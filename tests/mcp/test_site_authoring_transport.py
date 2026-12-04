@@ -5,9 +5,12 @@ import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
+from vks_api.models import Analysis, Evidence, Relation, Release, Selection
+from vks_api.object_store import ObjectCatalog
 
 from tests.interactive import test_business_graph_supplements, test_business_graphs
 from tests.ui.test_frontend_browser import live_api
+from tests.versioning.test_post_merge_audit import inventory
 
 materials = test_business_graphs.materials
 pilot = test_business_graphs.pilot
@@ -21,9 +24,11 @@ SITE_TOOLS = {
 
 
 @pytest.mark.asyncio
-async def test_live_site_mcp_authoring_and_access_fence(pilot):
+@pytest.mark.parametrize("catalogue", [False, True])
+async def test_live_site_mcp_authoring_and_access_fence(pilot, catalogue):
     app = pilot["web"].app
     service, owner, analysis_id = pilot["service"], pilot["owner"], pilot["aid"]
+    service.catalogue_writes = catalogue
     project_id, previous_release = pilot["raw"]["project_id"], pilot["scope"]["release_id"]
     graph_key = pilot["raw"]["graph_key"]
     test_business_graphs.private_json(pilot["path"].parent / "projects" / f"{project_id}.json", {
@@ -89,11 +94,26 @@ async def test_live_site_mcp_authoring_and_access_fence(pilot):
             )
             saved_revision = updated["entity_revision_id"]
             latest = await call("list_workspace_documents", analysis_set_id=analysis_id, query="public.md")
-            snapshot = await call(
-                "save_workspace_snapshot", analysis_set_id=analysis_id, name="Site MCP publication",
-                expected_selection_version=latest["selection_version"], idempotency_key="site-snapshot",
-                expected_documents=[{"document_id": document_id, "revision_id": saved_revision}],
-            )
+            tables = (Analysis, Selection, Relation, Evidence, ObjectCatalog)
+            before = inventory(service, *tables)
+            save_args = {
+                "analysis_set_id": analysis_id, "name": "Site MCP publication",
+                "expected_selection_version": latest["selection_version"],
+                "expected_documents": [{"document_id": document_id, "revision_id": saved_revision}],
+            }
+            snapshot = await call("save_workspace_snapshot", **save_args, idempotency_key="site-snapshot")
+            assert await call("save_workspace_snapshot", **save_args, idempotency_key="site-snapshot") == snapshot
+            if catalogue:
+                pins = [snapshot]
+                for index in (2, 3):
+                    pins.append(await call("save_workspace_snapshot", **save_args, idempotency_key=f"site-snapshot-{index}"))
+                assert inventory(service, *tables) == before
+                with service.db() as session:
+                    rows = [session.get(Release, pin["id"]) for pin in pins]
+                    assert len({row.id for row in rows}) == 3
+                    assert len({row.commit_id for row in rows}) == 1
+                    assert all(row.storage_format == "state_root" for row in rows)
+                snapshot = pins[-1]
             saved = await call(
                 "get_workspace_document", release_id=snapshot["id"], document_id=document_id, revision_id=saved_revision,
             )
@@ -101,6 +121,7 @@ async def test_live_site_mcp_authoring_and_access_fence(pilot):
             section = next(item for item in saved["sections"] if item["name"] == "Site MCP rule")
             context = await call("get_business_graph_authoring", graph_key=graph_key, release_id=snapshot["id"])
             assert context["graph"] is None
+            assert context["manifest_sha256"] == snapshot["manifest_sha256"]
             old_graph = previous["graph"]
             new_graph = {
                 **old_graph, "release_id": snapshot["id"], "manifest_sha256": context["manifest_sha256"],
@@ -121,11 +142,12 @@ async def test_live_site_mcp_authoring_and_access_fence(pilot):
             assert next(row for row in current_graphs["modules"] if row["graph_key"] == graph_key)["release_id"] == snapshot["id"]
             assert await call("get_business_graph_authoring", graph_key=graph_key, release_id=previous_release) == previous
 
-            saved_catalog = await call("list_business_graphs", release_id=previous_release)
+            graph_release = snapshot["id"] if catalogue else previous_release
+            saved_catalog = await call("list_business_graphs", release_id=graph_release)
             graph_item = next(row for row in saved_catalog["modules"] if row["graph_key"] == graph_key)
             pending = next(row for row in graph_item["gaps"] if row["question"] == "Visible question")
             markdown = test_business_graph_supplements.manifest(
-                graph_key, previous_release, graph_item["release_no"], graph_item["menu"]["page_ref"],
+                graph_key, graph_release, graph_item["release_no"], graph_item["menu"]["page_ref"],
             ) + test_business_graph_supplements.gap(pending["key"], "已核实")
             markdown += "\n### 合成的测试正文\n\n" + "请核对合成记录。" * 5000 + "\n"
             current = await call("open_workspace")
@@ -140,7 +162,7 @@ async def test_live_site_mcp_authoring_and_access_fence(pilot):
             assert imported["linked_files"] == imported["linked_gaps"] == 1 and not imported["unmatched"]
             link, = imported["links"]
             assert (link["gap_key"], link["status"]) == (pending["key"], "待补资料")
-            refreshed = await call("list_business_graphs", release_id=previous_release)
+            refreshed = await call("list_business_graphs", release_id=graph_release)
             assert refreshed["closed_gap_count"] == saved_catalog["closed_gap_count"]
             assert refreshed["gap_count"] == saved_catalog["gap_count"]
             inline_document = await call(

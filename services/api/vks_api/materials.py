@@ -14,7 +14,7 @@ from typing import Annotated, ClassVar, Literal
 
 from fastapi import Depends, Header, Request
 from pydantic import Field, field_validator
-from sqlalchemy import ForeignKey, select
+from sqlalchemy import ForeignKey, or_, select
 from sqlalchemy.orm import Mapped, load_only, mapped_column
 
 from .documents import DocumentService, assert_section_locks, match_sections, parse_sections
@@ -31,6 +31,7 @@ from .models import (
     Release,
     Revision,
     Selection,
+    Upload,
     now,
     uid,
 )
@@ -108,6 +109,9 @@ class ActivateMaterials(Input):
     primary_package_id: Ref | None = None
     auto_migrate: bool = True
     prepared: bool = False
+    preparation_keys: list[Annotated[str, Field(min_length=1, max_length=90)]] = Field(
+        default_factory=list, max_length=100,
+    )
 
 
 class ExpectedDocumentRevision(Input):
@@ -529,9 +533,13 @@ class MaterialService:
                     Release.change_note,
                     Release.release_no,
                     Release.created_at,
+                    Release.storage_format,
                 )
             )
-            .where(Release.project_id == pid, normal_release())
+            .where(
+                Release.project_id == pid,
+                or_(normal_release(), Release.storage_format == "state_root") if complete else normal_release(),
+            )
             .order_by(Release.created_at.desc())
         )
         for release in s.scalars(query):
@@ -553,6 +561,7 @@ class MaterialService:
                 "version": release.release_no,
                 "created_at": release.created_at,
                 "analysis_set_id": release.analysis_set_id,
+                "storage_format": release.storage_format,
             }
             if ("version", release.id) in trash:
                 removed.append({**row, "kind": "version", "deleted_at": trash[("version", release.id)].deleted_at})
@@ -572,7 +581,19 @@ class MaterialService:
                 (r.kind, r.target_id): r
                 for r in s.scalars(select(MaterialTrash).where(MaterialTrash.project_id == pid))
             }
-            return self._versions(s, actor, pid, trash)
+            updates = []
+            if self.service._can(s, actor, pid, "source:import"):
+                receipts = s.scalars(select(Idempotency).where(
+                    Idempotency.project_id == pid, Idempotency.actor_id == actor.id,
+                    Idempotency.operation == "material.activate",
+                    Idempotency.response_json["analysis_set_id"].as_string() == aid,
+                    Idempotency.response_json["storage_write"].as_string().is_not(None),
+                ).order_by(Idempotency.created_at.desc()).limit(20))
+                updates = [
+                    {"created_at": record.created_at, **record.response_json["storage_write"]}
+                    for record in receipts
+                ]
+            return {**self._versions(s, actor, pid, trash), "updates": updates}
 
     def library(self, actor, pid, aid, include_versions=True):
         from .reading import ReadingService
@@ -807,6 +828,21 @@ class MaterialService:
             # Parsing is intentionally outside the transaction. Recheck every
             # grant and source closure before committing derived revisions.
             self._prepare_access(s, actor, pid, analysis, form)
+
+            def prepare_package():
+                before = s.info.get("vks_catalogue_added_bytes", 0)
+                row = self._prepare(
+                    s, actor, pid, analysis, form, parsed, files,
+                    prepared_files=prepared_files, runtime=runtime, prepared_runtime=prepared_runtime,
+                )
+                if self.service.catalogue_writes and not row.get("unchanged"):
+                    row["storage_write"] = {
+                        "preparation_key": key,
+                        "upload_bytes": self._claim_upload_bytes(s, actor, pid, form.artifact_ids, key),
+                        "prepare_bytes": s.info.get("vks_catalogue_added_bytes", 0) - before,
+                    }
+                return row
+
             return self.service.idem(
                 s,
                 actor,
@@ -814,11 +850,25 @@ class MaterialService:
                 "material.prepare",
                 key,
                 form.model_dump(),
-                lambda: self._prepare(
-                    s, actor, pid, analysis, form, parsed, files,
-                    prepared_files=prepared_files, runtime=runtime, prepared_runtime=prepared_runtime,
-                ),
+                prepare_package,
             )
+
+    def _claim_upload_bytes(self, s, actor, pid, artifact_ids, preparation_key):
+        receipts = s.execute(
+            select(Upload.id, Idempotency.response_json).join(Idempotency, Idempotency.key == Upload.id)
+            .where(
+                Upload.project_id == pid, Upload.created_by == actor.id, Upload.artifact_id.in_(artifact_ids),
+                Idempotency.project_id == pid, Idempotency.actor_id == actor.id, Idempotency.operation == "upload.complete",
+            ).order_by(Upload.id)
+        )
+        total = 0
+        for upload_id, receipt in receipts:
+            claim = self.service.idem(
+                s, actor, pid, "material.upload.cost", upload_id, {}, lambda: {"preparation_key": preparation_key},
+            )
+            if claim["preparation_key"] == preparation_key:
+                total += receipt.get("new_stored_bytes", 0)
+        return total
 
     @staticmethod
     def _runtime_bytes(parsed, prepared_files):
@@ -1222,6 +1272,36 @@ class MaterialService:
                 session=s,
             )
 
+    def save_workspace_version(self, actor, pid, form, key, *, session=None):
+        values = form.model_dump(mode="json", exclude_none=True)
+        aid = values["analysis_set_id"]
+        with nullcontext(session) if session is not None else self.service.db() as s:
+            if self.service.catalogue_writes:
+                from .versioning.service import VersionService
+
+                self.service.require(s, actor, pid, "knowledge:edit")
+                workspace = s.get(StudioWorkspace, pid)
+                # A request first completed before upgrade must still replay the same release.
+                receipts = set(s.scalars(select(Idempotency.operation).where(
+                    Idempotency.project_id == pid, Idempotency.actor_id == actor.id,
+                    or_(
+                        (Idempotency.operation == "snapshot.save") & (Idempotency.key == "material-snapshot." + key),
+                        (Idempotency.operation == "version.workspace.name") & (Idempotency.key == key),
+                    ),
+                )))
+                if "version.workspace.name" in receipts or (
+                    workspace and workspace.analysis_set_id == aid and "snapshot.save" not in receipts
+                ):
+                    saved = VersionService(self.service).save_workspace(actor, pid, values, key, session=s)
+                    # The legacy receipt uses this field as the exact graph scope digest.
+                    return {**saved, "id": saved["release_id"], "manifest_sha256": saved["root_hash"]}
+            return self.checkpoint(
+                actor, pid, aid, values["name"], key,
+                expected_selection_version=form.expected_selection_version,
+                expected_documents={row.document_id: row.revision_id for row in form.expected_documents},
+                saved_views=values.get("saved_views"), session=s,
+            )
+
     def activate(self, actor, pid, form, expected, key):
         # The checkpoint is independently idempotent; a stale apply leaves the old workspace intact.
         from .versioning.models import ProjectHead
@@ -1250,15 +1330,50 @@ class MaterialService:
             checkpoint = self.checkpoint(actor, pid, form.analysis_set_id, "替换前自动保存", "before." + key)["id"]
         with self.service.db() as s:
             analysis = self._draft(s, actor, pid, form.analysis_set_id)
+
+            def apply():
+                result = self._activate(s, actor, pid, analysis, form, expected, checkpoint)
+                if self.service.catalogue_writes or s.get(ProjectHead, pid) is not None:
+                    from .versioning.service import capture_workspace
+
+                    commit = capture_workspace(self.service, s, actor.id, pid, kind="material.activate")
+                    result["storage_write"] = {
+                        **self._claim_preparation_bytes(s, actor, pid, form, key),
+                        "activation_bytes": commit["new_stored_bytes"],
+                        "commit_id": commit["commit_id"],
+                    }
+                return result
+
             return self.service.idem(
                 s,
                 actor,
                 pid,
                 "material.activate",
                 key,
-                {**form.model_dump(), "expected": expected},
-                lambda: self._activate(s, actor, pid, analysis, form, expected, checkpoint),
+                {**form.model_dump(exclude={"preparation_keys"}),
+                 **({"preparation_keys": form.preparation_keys} if form.preparation_keys else {}), "expected": expected},
+                apply,
             )
+
+    def _claim_preparation_bytes(self, s, actor, pid, form, activation_key):
+        if not form.preparation_keys:
+            return {}
+        records = s.scalars(select(Idempotency).where(
+            Idempotency.project_id == pid, Idempotency.actor_id == actor.id, Idempotency.operation == "material.prepare",
+            Idempotency.key.in_(form.preparation_keys),
+        ).order_by(Idempotency.key))
+        totals = {"upload_bytes": 0, "prepare_bytes": 0}
+        for record in records:
+            data = record.response_json
+            if data["revision_id"] not in form.revision_ids or "storage_write" not in data:
+                continue
+            claim = self.service.idem(
+                s, actor, pid, "material.prepare.cost", record.key, {}, lambda: {"activation_key": activation_key},
+            )
+            if claim["activation_key"] == activation_key:
+                for phase in totals:
+                    totals[phase] += data["storage_write"][phase]
+        return totals
 
     def _activate(self, s, actor, pid, analysis, form, expected, checkpoint):
         version(analysis.selection_version, expected)
@@ -2097,12 +2212,7 @@ def install_materials(app, service, actor, envelope):
         request: Request,
         idempotency_key: str = Header(..., max_length=80),
     ):
-        return envelope(request, shared.checkpoint(
-            a, pid, payload.analysis_set_id, payload.name, idempotency_key,
-            expected_selection_version=payload.expected_selection_version,
-            expected_documents={item.document_id: item.revision_id for item in payload.expected_documents},
-            saved_views=[view.model_dump(mode="json") for view in payload.saved_views] if payload.saved_views else None,
-        ))
+        return envelope(request, shared.save_workspace_version(a, pid, payload, idempotency_key))
 
     @app.post(prefix + "/restore", response_model=PrototypeEnvelope[dict])
     def restore(

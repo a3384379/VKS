@@ -861,7 +861,6 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 1000000,
               "minimum": 0,
               "default": 0,
               "title": "Offset"
@@ -877,6 +876,24 @@
               "minimum": 100,
               "default": 12000,
               "title": "Max Chars"
+            }
+          },
+          {
+            "name": "section_revision_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 96
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Section Revision Id"
             }
           }
         ],
@@ -1633,6 +1650,24 @@
                 }
               ],
               "title": "Release Id"
+            }
+          },
+          {
+            "name": "document_revision_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 96
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Document Revision Id"
             }
           }
         ],
@@ -2810,6 +2845,17 @@
           "document_revision_id": {
             "type": "string",
             "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
           },
           "markdown": {
             "type": "string",
@@ -5386,6 +5432,28 @@
           "revision_id": {
             "type": "string",
             "title": "Revision Id"
+          },
+          "document_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Revision Id"
+          },
+          "document_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Title"
           },
           "title": {
             "type": "string",
