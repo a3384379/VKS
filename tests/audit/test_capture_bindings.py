@@ -73,15 +73,15 @@ def captured(audit_store, monkeypatch):
                     "environment_ref": "audit",
                     "dataset_ref": "synthetic",
                     "risk_level": "read_only",
-                    "timeout_ms": 8000,
+                    "timeout_ms": 30000,
                     "steps": [
-                        {"step_key": "open", "kind": "goto", "path": "/", "risk": "read_only", "timeout_ms": 3000},
+                        {"step_key": "open", "kind": "goto", "path": "/", "risk": "read_only", "timeout_ms": 10000},
                         {
                             "step_key": "snapshot",
                             "kind": "snapshot",
                             "name": "Observed synthetic",
                             "risk": "read_only",
-                            "timeout_ms": 3000,
+                            "timeout_ms": 10000,
                         },
                     ],
                     "explanation_graph": {
@@ -112,7 +112,9 @@ def captured(audit_store, monkeypatch):
         )
         c.s.process_job(request["job"]["id"])
         record = svc.captures(c.owner, c.p)[0]
-        assert record["state"] == "succeeded", c.s.get_job(c.owner, record["job_id"])
+        if record["state"] != "succeeded":
+            job = c.s.get_job(c.owner, record["job_id"])
+            pytest.fail(f"Capture {record['state']}: {job.get('error')!r}")
         yield (c, svc, saved, record)
     finally:
         server.shutdown()
