@@ -87,6 +87,8 @@ def reachable(s, roots):
 
 
 def _protected(service, s):
+    from .library_exports import FIXED, protected_export_roots
+
     roots = set(
         s.scalars(
             select(RetentionRoot.root_hash).where(
@@ -110,9 +112,12 @@ def _protected(service, s):
     )
     roots.update(s.scalars(select(KnowledgeEvidencePack.object_key)))
     roots.update(s.scalars(select(Upload.sha256).where(Upload.complete.is_(True))))
-    for result in s.scalars(select(Job.result_json)):
-        if key := result.get("object_key"):
-            roots.add(key)
+    roots.update(protected_export_roots(s))
+    roots.update(s.scalars(select(Job.result_json["object_key"].as_string()).where(
+        Job.result_json["object_key"].as_string().is_not(None),
+        (Job.input_json[FIXED]["exporter"].as_string().is_(None))
+        | (Job.result_json["download_until"].as_string() >= now()),
+    )))
     for checkpoint in s.scalars(select(Checkpoint.result_json)):
         if not (key := checkpoint.get("object_key")):
             continue
@@ -460,16 +465,20 @@ class StorageService:
         return {"objects": deleted, "encoded_bytes_removed": released, "retries_pending": retryable}
 
     def _prunable(self, s, pid, keys):
+        from .library_exports import protected_export_roots
+
         head = s.get(ProjectHead, pid)
         if head is None:
             return []
         named = set(s.scalars(select(Release.commit_id).where(Release.project_id == pid, Release.commit_id.in_(keys))))
+        exports = protected_export_roots(s, pid)
         return [
             commit.id
             for commit in s.scalars(
                 select(ProjectCommit).where(ProjectCommit.project_id == pid, ProjectCommit.id.in_(keys))
             )
             if commit.id not in named
+            and commit.root_hash not in exports
             and commit.id != head.head_commit_id
             and s.get(RetentionRoot, ("commit", commit.id))
         ]

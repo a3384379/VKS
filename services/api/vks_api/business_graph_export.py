@@ -24,7 +24,7 @@ def _offline_page(label, page):
 
 def project_business_graphs(
     service, s, actor, pid, release, choices, documents, prototypes, bindings,
-    *, include_linked_graphs=False, frozen_graphs=None,
+    *, include_linked_graphs=False, frozen_graphs=None, dependencies=None,
 ):
     if not prototypes or not documents or frozen_graphs == {}:
         return []
@@ -165,6 +165,8 @@ def project_business_graphs(
         for ref in refs:
             if found := evidence_record(rid, str(ref.document_revision_id), str(ref.section_revision_id), ref.content_sha256):
                 document_id, document_label, label, original_name = found
+                if dependencies is not None:
+                    dependencies.update((str(ref.document_revision_id), str(ref.section_revision_id)))
                 if not remap:
                     document_id, document_label = ref.document_revision_id, original_name
                 visible[ref.key] = GraphEvidence(

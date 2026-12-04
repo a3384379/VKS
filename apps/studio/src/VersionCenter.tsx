@@ -37,11 +37,14 @@ const versionTabs = [
   ["compare", "版本对比"],
 ] as const;
 import "./versionComparison.css";
+import { keepModalFocus } from "./dialogFocus";
+import { FixedLibraryExport } from "./FixedLibraryExport";
 
 type Commit = {
   commit_id: string;
   parent_id?: string;
   workspace_generation: number;
+  active_document_package?: boolean;
   kind: string;
   created_at: string;
 };
@@ -54,6 +57,7 @@ type Version = Partial<Commit> & {
   retained?: boolean;
   actor_id?: string;
   actor_name?: string;
+  after_ref?: string | null;
   domain_counts?: Partial<Record<VersionDomain, number>>;
   new_stored_bytes?: number;
 };
@@ -64,6 +68,8 @@ type History = {
   total?: number;
   domain_counts?: Partial<Record<VersionDomain, number>>;
   workspace_counts?: Partial<Record<VersionDomain, number>>;
+  package_name?: string | null;
+  partial_coverage?: boolean;
 };
 type RestoreResult = {
   commit_id?: string;
@@ -96,6 +102,7 @@ type ChangeSide = {
 };
 type ChangeKind = "added" | "modified" | "removed";
 type Breakdown = Partial<Record<VersionDomain, Record<ChangeKind, number>>>;
+type ComparisonSection = { document_id: string; section_revision_id: string };
 type Change = {
   collection: string;
   stable_id: string;
@@ -106,6 +113,8 @@ type Change = {
   before_ref?: string;
   after_ref?: string;
   change_kind: ChangeKind;
+  before_section?: ComparisonSection;
+  after_section?: ComparisonSection;
   details?: { label?: string; changed_fields?: string[]; before?: ChangeSide; after?: ChangeSide };
 };
 type Comparison = {
@@ -125,8 +134,9 @@ type Plan = {
   fingerprint: string;
   changes: Record<string, number>;
   affected_references?: { revalidate?: number };
+  affected_members?: Partial<Record<ChangeKind, number>>;
   expires_at: string;
-  scope_kind: "project" | "document" | "prototype";
+  scope_kind: "project" | NonNullable<RestoreTarget["kind"]>;
   dependency_objects: number;
   dependency_bytes: number;
   no_op: boolean;
@@ -135,7 +145,7 @@ type Plan = {
 };
 type RestoreTarget = {
   object?: string;
-  kind?: "document" | "prototype";
+  kind?: "document" | "prototype" | "document_package";
 };
 type RestoreJob = {
   id: string;
@@ -164,6 +174,7 @@ const messages: Record<string, string> = {
   "restore.project": "恢复项目",
   "restore.document": "恢复文档",
   "restore.prototype": "恢复原型包",
+  "restore.document_package": "恢复资料包",
 };
 const collectionNames: Record<string, string> = {
   entities: "资料与章节",
@@ -360,11 +371,14 @@ function Modal({
   title,
   onClose,
   children,
+  focusHeading = false,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
+  focusHeading?: boolean;
 }) {
+  const heading = useRef<HTMLHeadingElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const opener =
@@ -373,25 +387,78 @@ function Modal({
         : null;
     const current = dialog.current;
     current?.showModal();
+    if (focusHeading) heading.current?.focus();
     return () => {
       current?.close();
       opener?.focus();
     };
-  }, []);
+  }, [focusHeading]);
   return (
     <dialog
       className="version-dialog"
       ref={dialog}
+      onKeyDown={keepModalFocus}
       onCancel={(event) => {
         event.preventDefault();
         onClose();
       }}
       aria-label={title}
     >
-      <h2>{title}</h2>
+      <h2 ref={heading} tabIndex={focusHeading ? -1 : undefined}>{title}</h2>
       {children}
     </dialog>
   );
+}
+
+type TrashPage = { items: (Version & { deleted_at: string })[]; next_cursor?: string; can_restore: boolean };
+
+function VersionTrash({ base, onClose, onRestore }: { base: string; onClose: () => void; onRestore: () => void }) {
+  const [revision, reload] = useState(0);
+  const [more, setMore] = useState<TrashPage>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const listing = useRequest<TrashPage>(base + "/versions/trash?refresh=" + revision);
+  const page = more || listing?.value;
+  const rows = [...(listing?.value?.items || []), ...(more?.items || [])];
+  async function act(action: () => Promise<void>) {
+    setLoading(true);
+    setError("");
+    try {
+      await action();
+    } catch (error) {
+      setError(errorText(error));
+    } finally {
+      setLoading(false);
+    }
+  }
+  return <Modal title="版本回收站" onClose={onClose} focusHeading>
+    {!listing && <p role="status">正在读取版本回收站…</p>}
+    {listing?.value && !rows.length && <p>没有已移除的命名版本。</p>}
+    {(error || listing?.error) && <p role="alert">{error || listing?.error}</p>}
+    {notice && <p role="status">{notice}</p>}
+    {!!rows.length && <ul className="version-trash-list">
+      {rows.map((row) => <li key={row.release_id} className="version-actions">
+        <div><strong>{itemTitle({ ...row, item_kind: "release" })}</strong>
+          <p className="version-muted">移除于 {date(row.deleted_at)}</p></div>
+        {page?.can_restore && <button type="button" disabled={loading} onClick={() => void act(async () => {
+          await api(base + "/versions/" + encodeURIComponent(row.release_id!) + "/trash", mutation("POST", { deleted: false }));
+          setNotice("已将「" + itemTitle({ ...row, item_kind: "release" }) + "」还原到版本列表。");
+          setMore(undefined);
+          reload((value) => value + 1);
+          onRestore();
+        })}>还原版本</button>}
+      </li>)}
+    </ul>}
+    <div className="version-actions">
+      {page?.next_cursor && <button type="button" disabled={loading} onClick={() => void act(async () => {
+        const next = await api<TrashPage>(base + "/versions/trash?after=" + encodeURIComponent(page.next_cursor!));
+        setMore({ ...next, items: [...(more?.items || []), ...next.items] });
+      })}>加载更多</button>}
+      {listing?.error && <button type="button" onClick={() => reload((value) => value + 1)}>重新加载</button>}
+      <button type="button" onClick={onClose}>关闭</button>
+    </div>
+  </Modal>;
 }
 
 type ComparisonSide = {
@@ -915,6 +982,37 @@ function PrototypeComparison({
 const COMPARISON_PAGE_SIZE = 50;
 const comparisonPageOffset = (index: number) => Math.floor(index / COMPARISON_PAGE_SIZE) * COMPARISON_PAGE_SIZE;
 
+function PackageSectionComparison({ base, active, from, to, fromLabel, toLabel, project }: {
+  base: string;
+  active: Change;
+  from: string;
+  to: string;
+  fromLabel: string;
+  toLabel: string;
+  project: string;
+}) {
+  type Excerpt = { markdown: string; document_revision_id: string; next_offset?: number };
+  const excerpt = (section: ComparisonSection | undefined, version: string) => section
+    ? base + "/documents/" + encodeURIComponent(section.document_id) + "/excerpt?" + exactQuery(version)
+      + "&section_revision_id=" + encodeURIComponent(section.section_revision_id)
+    : "";
+  const before = useRequest<Excerpt>(excerpt(active.before_section, from));
+  const after = useRequest<Excerpt>(excerpt(active.after_section, to));
+  const error = before?.error || after?.error;
+  if (error) return <p role="alert">{error}</p>;
+  if (active.before_section && !before?.value || active.after_section && !after?.value) {
+    return <p role="status">正在读取两侧章节…</p>;
+  }
+  const document = (value?: Excerpt) => value
+    ? { markdown: value.markdown, entity_revision_id: value.document_revision_id } : undefined;
+  return <>
+    {(before?.value?.next_offset || after?.value?.next_offset) && <p className="version-muted">这里显示章节开头。可在历史阅读中查看完整原文。</p>}
+    <TextComparison stableId={active.after_section?.document_id || active.before_section!.document_id}
+      project={project} before={{ id: from, label: fromLabel, document: document(before?.value) }}
+      after={{ id: to, label: toLabel, document: document(after?.value) }} />
+  </>;
+}
+
 function VersionComparison({
   base,
   from,
@@ -923,6 +1021,7 @@ function VersionComparison({
   project,
   account,
   parent = false,
+  packageId,
   summary = false,
   onCompare,
   onPosition,
@@ -938,6 +1037,7 @@ function VersionComparison({
   project: string;
   account: string;
   parent?: boolean;
+  packageId?: string;
   summary?: boolean;
   onCompare?: (stableId?: string, domain?: VersionDomain, offset?: number) => void;
   onPosition?: (stableId: string | undefined, domain: VersionDomain | undefined, offset: number) => void;
@@ -970,6 +1070,7 @@ function VersionComparison({
           ...(byRelease(to) ? { to_release: byRelease(to) } : { to_commit: to }),
           offset, limit,
           ...(domain ? { domain } : {}),
+          ...(packageId ? { package_id: packageId } : {}),
         }),
   );
   const initial = response?.value;
@@ -1020,7 +1121,7 @@ function VersionComparison({
     ? items.find((item) => comparisonItemKey(item) === selected)
     : selectObject
       ? requested || (graphFamily.length === 1 ? graphFamily[0] : undefined)
-      : items.find((item) => ["documents", "prototypes", "graphs"].includes(comparisonDomain(item)))
+      : packageId ? undefined : items.find((item) => ["documents", "prototypes", "graphs"].includes(comparisonDomain(item)))
         || items.find((item) => item.entity_type === "business_point") || items[0];
   const summaryRows = summary ? items.map((item, index) => ({
     item,
@@ -1033,7 +1134,7 @@ function VersionComparison({
   const right = useRequest<Document>(url && active?.after_ref ? url + "?" + exactQuery(to) : "");
   const hasBodies = isDocument && previousAvailable && (!active.before_ref || left?.value) && (!active.after_ref || right?.value);
   const error = response?.error || polled?.error;
-  const pair = base + ":" + from + ":" + to;
+  const pair = base + ":" + from + ":" + to + ":" + (packageId || "");
   const [known, setKnown] = useState<{
     pair: string;
     counts?: Partial<Record<VersionDomain, number>>;
@@ -1220,9 +1321,11 @@ function VersionComparison({
               </div>
             ) : !items.length ? (
               <><h2>差异详情</h2><p className="version-empty">{emptyMessage}</p></>
-            ) : !active && selectObject ? (
-              <p role="status">未在本页找到指定对象的变化。可以翻页，或从列表选择要查看的对象。</p>
-            ) : active && (
+            ) : !active ? (
+              <p role="status">{selectObject ? "未在本页找到指定对象的变化。可以翻页，或从列表选择要查看的对象。"
+                : "选择篇目或章节，查看两侧差异。"}</p>
+            ) : (
+
               <>
                 <div className="version-compare-detail-heading">
                   <h2>{comparisonItemTitle(active)}</h2>
@@ -1245,6 +1348,8 @@ function VersionComparison({
                   !previousAvailable && right?.value
                     ? <pre className="version-compare-source">{right.value.markdown}</pre>
                     : (previousAvailable || active.after_ref) && <p role="status">正在读取两侧原文…</p>
+                ) : active.before_section || active.after_section ? (
+                  <PackageSectionComparison key={comparisonItemKey(active)} {...{ base, active, from, to, fromLabel, toLabel, project }} />
                 ) : active.object_kind === "prototype" ? (
                   <PrototypeComparison
                     key={comparisonItemKey(active)}
@@ -1444,10 +1549,12 @@ function VersionReading({
   onRestore?: (
     item: Version,
     object?: string,
-    kind?: "document" | "prototype",
+    kind?: RestoreTarget["kind"],
   ) => void;
 }) {
   const tab = domain === "prototypes" || domain === "graphs" ? domain : "documents";
+  const packageId = domain === "document_packages" ? object : "";
+  const [packageDocument, setPackageDocument] = useState("");
   const [sceneKey, setScene] = useState("");
   const [step, setStep] = useState("");
   const [edge, setEdge] = useState("");
@@ -1570,7 +1677,7 @@ function VersionReading({
       : "",
   );
   const catalog = useRequest<Entry[]>(
-    tab === "documents" ? base + "/documents?" + query : "",
+    tab === "documents" ? base + "/documents?" + query + (packageId ? "&package_id=" + encodeURIComponent(packageId) : "") : "",
   );
   const packages = useRequest<{ items: HistoricalPackage[] }>(
     tab === "prototypes" ? base + "/prototypes?" + query : "",
@@ -1584,10 +1691,13 @@ function VersionReading({
       scenarios?: GraphScenario[];
     }[];
   }>(tab === "graphs" ? base + "/graphs?" + query : "");
-  const active =
-    catalog?.value?.find(
-      (entry) => entry.stable_id === object || entry.revision_id === object,
-    ) ?? (!object ? catalog?.value?.[0] : undefined);
+  const selectedDocument = packageId ? packageDocument : object;
+  const active = catalog?.value?.find((entry) => entry.stable_id === selectedDocument || entry.revision_id === selectedDocument)
+    ?? (!selectedDocument ? catalog?.value?.[0] : undefined);
+  const chooseDocument = (id: string) => {
+    if (packageId && catalog?.value?.some((entry) => entry.stable_id === id)) setPackageDocument(id);
+    else navigate({ history_domain: "documents", history_object: id });
+  };
   const pack =
     packages?.value?.items.find((entry) => entry.id === object || entry.package_key === object) ??
     (!object ? packages?.value?.items[0] : undefined);
@@ -1751,7 +1861,7 @@ function VersionReading({
             base={base}
             item={item}
             retrievalMode={retrievalMode}
-            onDocument={(stableId) => navigate({ history_object: stableId })}
+            onDocument={chooseDocument}
           />
         </>
       )}
@@ -1797,7 +1907,7 @@ function VersionReading({
                 <button
                   type="button"
                   key={hit.stable_id}
-                  onClick={() => navigate({ history_object: hit.document_id })}
+                  onClick={() => chooseDocument(hit.document_id)}
                 >
                   <strong>{hit.title}</strong>
                   <span>{hit.excerpt}</span>
@@ -1812,7 +1922,7 @@ function VersionReading({
                 type="button"
                 key={entry.stable_id}
                 aria-pressed={active === entry}
-                onClick={() => navigate({ history_object: entry.stable_id })}
+                onClick={() => chooseDocument(entry.stable_id)}
               >
                 {entry.title}
               </button>
@@ -1854,9 +1964,9 @@ function VersionReading({
                 {item.commit_id && onRestore && (
                   <button
                     type="button"
-                    onClick={() => onRestore(item, active.stable_id)}
+                    onClick={() => onRestore(item, packageId || active.stable_id, packageId ? "document_package" : "document")}
                   >
-                    恢复此文档
+                    {packageId ? "恢复此资料包" : "恢复此文档"}
                   </button>
                 )}
               </div>
@@ -1875,7 +1985,7 @@ function VersionReading({
                       releaseId: item.release_id,
                     },
                     onDocument: (entry) =>
-                      navigate({ history_object: entry.id }),
+                      chooseDocument(entry.id),
                   }}
                 >
                   <RichMarkdown
@@ -1914,6 +2024,7 @@ function VersionReading({
                                 type="button"
                                 onClick={() =>
                                   navigate({
+                                    history_domain: "documents",
                                     history_object: link.target_document_id,
                                   })
                                 }
@@ -2033,7 +2144,7 @@ function VersionReading({
             </>
           )}
           {!loading && !error && !(active || pack || graph) && (
-            <p>{object ? "这个对象在所选版本中不可用。可从左侧选择此版本的其他资料。" : "此版本没有所选类型的资料。"}</p>
+            <p>{packageId ? "此版本没有此资料包的文档。" : object ? "这个对象在所选版本中不可用。可从左侧选择此版本的其他资料。" : "此版本没有所选类型的资料。"}</p>
           )}
         </article>
       </div>
@@ -2064,6 +2175,8 @@ export default function VersionCenter({
   const [revision, refresh] = useState(0);
   const [extra, setExtra] = useState<{ key: string; page: History }>();
   const [name, setName] = useState<string | null>(null);
+  const [versionTrashOpen, setVersionTrashOpen] = useState(false);
+  const [trashTarget, setTrashTarget] = useState<Version>();
   const [selectedKind, setSelectedKind] = useState<
     "all" | "release" | "commit"
   >("all");
@@ -2107,6 +2220,8 @@ export default function VersionCenter({
   const [applyKey, setApplyKey] = useState("");
   const [nameKey, setNameKey] = useState("");
   const [nameTarget, setNameTarget] = useState<Partial<Commit>>();
+  const [pinNamedCommit, setPinNamedCommit] = useState(false);
+  const [packageFeed, setPackageFeed] = useState<"auto" | "named">(() => route.selected_release ? "named" : "auto");
   const [compareDraft, setCompareDraft] = useState<{ from?: string; to?: string }>({});
   const mounted = useRef(false);
   useEffect(() => {
@@ -2115,6 +2230,7 @@ export default function VersionCenter({
   }, []);
   const tab = route.version_tab || "history";
   const domain = VERSION_DOMAINS.find((value) => value === route.history_domain);
+  const packageId = route.history_domain === "document_packages" ? route.history_object : "";
   const reading = route.version_read === "yes";
   useEffect(() => {
     setExpired(false);
@@ -2123,7 +2239,7 @@ export default function VersionCenter({
     return () => window.clearTimeout(timer);
   }, [plan]);
   const context = useRequest<Partial<Commit>>(
-    base + "/versioning/context?refresh=" + revision,
+    base + "/versioning/context?refresh=" + revision + (packageId ? "&package_id=" + encodeURIComponent(packageId) : ""),
   );
   const URLfor = (path: string, params: URLSearchParams) =>
     base + path + (params.size ? "?" + params : "");
@@ -2135,12 +2251,14 @@ export default function VersionCenter({
   }
   const projectHistoryKey = URLfor("/history", historyFilters);
   const objectHistoryKey =
-    route.history_object && !reading && tab === "history"
+    route.history_object && !reading && (tab === "history" || packageId && tab === "compare")
       ? URLfor(
         "/objects/" +
         encodeURIComponent(route.history_object) +
         "/history",
-        new URLSearchParams(domain === "graphs" ? { domain } : {}),
+        new URLSearchParams(packageId ? {
+          domain: "document_packages", ...(packageFeed === "named" && { named: "true" }),
+        } : domain === "graphs" ? { domain } : {}),
       )
       : "";
   const refreshed = (url: string) =>
@@ -2161,14 +2279,13 @@ export default function VersionCenter({
     ? [
         ...(objectHistory?.value?.items || []),
         ...(extra?.key === objectHistoryKey ? extra.page.items : []),
-      ].map((row) => ({ ...row, item_kind: "commit" as const }))
+      ].map((row) => ({ ...row, item_kind: row.item_kind || "commit" as const }))
     : rows;
   const lastPage =
     extra?.key === historyKey ? extra.page : visibleHistory?.value;
-  const nextPage = objectHistoryKey
-    ? lastPage?.next_before
-    : lastPage?.next_cursor;
-  const selectable = rows.filter(
+  const beforePage = !!objectHistoryKey && !(packageId && packageFeed === "named");
+  const nextPage = beforePage ? lastPage?.next_before : lastPage?.next_cursor;
+  const selectable = (packageId ? historyRows : rows).filter(
     (row) => (row.release_id || row.commit_id) && row.retained !== false,
   );
   const selected =
@@ -2216,7 +2333,8 @@ export default function VersionCenter({
   const access = useRequest<{ project_permissions?: Record<string, string[]> }>(
     tab === "history" && !reading && focused?.release_id ? "/auth/session" : "",
   );
-  const canSetDefault = access?.value?.project_permissions?.[route.project]?.includes("project:manage");
+  const permissions = access?.value?.project_permissions?.[route.project];
+  const canSetDefault = permissions?.includes("project:manage");
   const parent = focused?.parent_id || focusCommit?.value?.parent_id;
   const recentBaseline = useRequest<Version>(
     tab === "changes"
@@ -2224,13 +2342,14 @@ export default function VersionCenter({
       : "",
   );
   const latestSaved = useRequest<Version>(
-    tab === "compare" && !reading
+    tab === "compare" && !reading && !packageId
       ? base + "/versioning/context?selector=latest_saved&refresh=" + revision
       : "",
   );
   const since = recentBaseline?.value;
   const current = context?.value?.commit_id || "";
   const generation = context?.value?.workspace_generation;
+  const packageActive = context?.value?.active_document_package;
   const contextError =
     context?.errorStatus === 403 ? undefined : context?.error;
   const baselineError =
@@ -2262,15 +2381,16 @@ export default function VersionCenter({
       to_release: byRelease(to),
       compare_offset: options?.offset ? String(options.offset) : "",
       version_read: "",
-      history_object: options?.object?.replace("/", "_") || "",
-      history_domain: options?.domain || "",
+      history_object: packageId || options?.object?.replace("/", "_") || "",
+      history_domain: packageId ? "document_packages" : options?.domain || "",
     });
   const chooseTab = (target: string) => {
     setCompareDraft({});
     navigate({
       version_tab: target,
       version_read: "",
-      history_object: "",
+      history_object: target === "changes" ? "" : packageId,
+      history_domain: target === "changes" && packageId ? "" : route.history_domain,
       ...(target !== "compare" && {
         from_commit: "",
         to_commit: "",
@@ -2319,7 +2439,7 @@ export default function VersionCenter({
     if (nextPage == null || working) return;
     void act(async () => {
       const cursor = new URLSearchParams({
-        [objectHistoryKey ? "before" : "after"]: String(nextPage),
+        [beforePage ? "before" : "after"]: String(nextPage),
       });
       const page = await api<History>(historyKey + (historyKey.includes("?") ? "&" : "?") + cursor);
       if (!mounted.current) return;
@@ -2362,8 +2482,8 @@ export default function VersionCenter({
         selected_commit: result.commit_id,
         selected_release: "",
         version_read: "",
-        history_object: "",
-        history_domain: "",
+        history_object: target?.kind === "document_package" ? target.object || "" : "",
+        history_domain: target?.kind === "document_package" ? "document_packages" : "",
       });
     }
     reload();
@@ -2428,7 +2548,9 @@ export default function VersionCenter({
     if (!name?.trim() || nameTarget?.workspace_generation === undefined || working) return;
     const sourceLocation = location.hash;
     void act(async () => {
-      const request = mutation("POST", { name: name.trim() }, nameTarget.workspace_generation);
+      const request = mutation("POST", {
+        name: name.trim(), ...(pinNamedCommit && nameTarget.commit_id ? { commit_id: nameTarget.commit_id } : {}),
+      }, pinNamedCommit ? generation : nameTarget.workspace_generation);
       const headers = new Headers(request.headers);
       headers.set("Idempotency-Key", nameKey);
       const result = await api<Version>(
@@ -2460,7 +2582,7 @@ export default function VersionCenter({
   function prepare(
     item: Version,
     object?: string,
-    kind: "document" | "prototype" = "document",
+    kind: NonNullable<RestoreTarget["kind"]> = "document",
   ) {
     if (!item.commit_id || generation === undefined || working || restoreJob)
       return;
@@ -2559,6 +2681,7 @@ export default function VersionCenter({
     return record ? "记录 #" + record : match ? itemTitle(match) : "指定历史版本";
   };
   const workbenchChanged = !!(liveCommit && current && liveCommit !== current);
+  const packageName = historyObjectLabel || objectHistory?.value?.package_name;
   const historyStats = history?.value?.domain_counts;
   const workspaceStats = history?.value?.workspace_counts;
   const primaryDomains = [
@@ -2620,6 +2743,7 @@ export default function VersionCenter({
         {!reading && onReturnOrigin && (
           <button type="button" onClick={onReturnOrigin}><ArrowLeft size={15} /> 返回原页面</button>
         )}
+        {!reading && !packageId && <button type="button" onClick={() => setVersionTrashOpen(true)}>版本回收站</button>}
         {!route.version_read && generation !== undefined && (
             <button
               type="button"
@@ -2628,6 +2752,7 @@ export default function VersionCenter({
                 setError("");
                 setErrorStatus(undefined);
                 setNameTarget(context?.value);
+                setPinNamedCommit(false);
                 setNameKey(crypto.randomUUID());
                 setName("");
               }}
@@ -2670,7 +2795,10 @@ export default function VersionCenter({
             {visibleHistory?.error || contextError || exact?.error || baselineError}
           </p>
         )}
-      {error && name === null && !intent && <p role="alert">{error}</p>}
+      {error && name === null && !intent && !trashTarget && <p role="alert">{error}</p>}
+      {packageId && packageActive === false && (
+        <p className="version-callout">此资料包当前未启用。可读取和比较已保存内容，局部恢复仅适用于当前启用的资料包。</p>
+      )}
       <div id={reading ? undefined : "version-panel"} role={reading ? undefined : "tabpanel"}
         aria-labelledby={reading ? undefined : "version-tab-" + tab}>
       {route.version_read && focused ? (
@@ -2683,7 +2811,7 @@ export default function VersionCenter({
           navigate={navigate}
           onBack={generation === undefined ? undefined : onBack}
           onReturnOrigin={onReturnOrigin}
-          onRestore={generation === undefined ? undefined : prepare}
+          onRestore={generation === undefined || packageId && !packageActive ? undefined : prepare}
           project={route.project}
           account={account}
         />
@@ -2697,7 +2825,7 @@ export default function VersionCenter({
         <div className="version-split-layout version-history-grid">
           <section className="version-pane version-history-column" aria-label="版本记录列表">
             <header className="version-pane-heading version-history-title">
-              <h2>{objectHistoryKey ? historyObjectLabel || "对象历史" : domain ? VERSION_DOMAIN_LABELS[domain] + "历史" : "项目历史"}</h2>
+              <h2>{objectHistoryKey ? packageId ? packageName || "资料包历史" : historyObjectLabel || "对象历史" : domain ? VERSION_DOMAIN_LABELS[domain] + "历史" : "项目历史"}</h2>
               {visibleHistory?.value?.total !== undefined && <span>{visibleHistory.value.total} 条版本记录</span>}
             </header>
             {!objectHistoryKey && <section className="version-domain-panel" aria-label="按资料类型查看历史">
@@ -2733,9 +2861,21 @@ export default function VersionCenter({
               )}
             </section>}
             {objectHistoryKey ? (
-              <div className="version-actions">
-                <button type="button" onClick={() => resetSelection(domain, false)}>查看{domain ? VERSION_DOMAIN_LABELS[domain] + "历史" : "整个项目"}</button>
-              </div>
+              <>
+                <div className="version-actions">
+                  <button type="button" onClick={() => resetSelection(packageId ? "documents" : domain, false)}>
+                    查看{packageId ? "文档历史" : domain ? VERSION_DOMAIN_LABELS[domain] + "历史" : "整个项目"}
+                  </button>
+                </div>
+                {packageId && <div className="version-actions" role="group" aria-label="资料包版本类型">
+                  {([["auto", "自动记录"], ["named", "命名版本"]] as const).map(([value, label]) => (
+                    <button type="button" key={value} aria-pressed={packageFeed === value} onClick={() => {
+                      if (value !== packageFeed) { setPackageFeed(value); resetSelection(); }
+                    }}>{label}</button>
+                  ))}
+                </div>}
+                {objectHistory?.value?.partial_coverage && <p className="version-muted">部分较早记录缺少可核验的成员数据。</p>}
+              </>
             ) : (
               <form className="version-history-filters" onSubmit={(event) => {
                 event.preventDefault();
@@ -2846,7 +2986,8 @@ export default function VersionCenter({
                     selected_release: "",
                     version_read: "yes",
                     history_object: restored?.target?.object || "",
-                    history_domain: restored?.target?.kind === "prototype" ? "prototypes" : "documents",
+                    history_domain: restored?.target?.kind === "prototype" ? "prototypes"
+                      : restored?.target?.kind === "document_package" ? "document_packages" : "documents",
                   })}>打开恢复后的内容</button>
                 </div>
               )}
@@ -2873,6 +3014,11 @@ export default function VersionCenter({
                 {focused.retained !== false && focused.commit_id && generation !== undefined && (
                   !objectHistoryKey ? (
                     <button type="button" disabled={working || !!restoreJob} onClick={() => prepare(focused)}>恢复到工作区</button>
+                  ) : packageId ? (
+                    packageActive && focused.after_ref !== null && (
+                      <button type="button" disabled={working || !!restoreJob}
+                        onClick={() => prepare(focused, packageId, "document_package")}>恢复此资料包</button>
+                    )
                   ) : (domain === "documents" || domain === "prototypes") ? (
                     <button type="button" disabled={working || !!restoreJob} onClick={() =>
                       prepare(focused, route.history_object, domain === "prototypes" ? "prototype" : "document")
@@ -2896,7 +3042,7 @@ export default function VersionCenter({
                           version_read: "yes",
                           release: "",
                           history_object: route.history_object,
-                          history_domain: domain,
+                          history_domain: route.history_domain,
                           selected_release: focused.release_id,
                           selected_commit: focused.release_id
                             ? ""
@@ -2909,13 +3055,17 @@ export default function VersionCenter({
                   >
                     复制版本链接
                   </button>
-                  <a
-                    className="version-link"
-                    href={base + "/exports/readonly?" + scopeQuery(focused)}
-                    download
-                  >
-                    导出只读成品
-                  </a>
+                  {focused.commit_id && !focused.release_id && focused.workspace_generation !== undefined && generation !== undefined && (
+                    <button type="button" disabled={working} onClick={() => {
+                      setError(""); setErrorStatus(undefined); setNameTarget(focused);
+                      setPinNamedCommit(true); setNameKey(crypto.randomUUID()); setName("");
+                    }}>命名此版本</button>
+                  )}
+                  <FixedLibraryExport project={route.project} label="导出此版" {...(focused.release_id
+                    ? { releaseId: focused.release_id } : { commitId: focused.commit_id })} />
+                  {focused.release_id && permissions?.includes("knowledge:edit") && (
+                    <button type="button" onClick={() => { setError(""); setTrashTarget(focused); }}>移入版本回收站</button>
+                  )}
                 {focused.release_id && focused.release_id !== defaultReading?.value?.release_id && canSetDefault && (
                   <button
                     type="button"
@@ -3022,7 +3172,8 @@ export default function VersionCenter({
                     <h3>本次记录的变化</h3>
                     <VersionComparison
                       key={focused.commit_id + ":" + (domain || "")}
-                      parent
+                      parent={!packageId}
+                      packageId={packageId || undefined}
                       summary
                       base={base}
                       project={route.project}
@@ -3043,7 +3194,9 @@ export default function VersionCenter({
                     onOpen={(stableId) => choose(focused, true, stableId)} />
                 )}
               {focused.release_id && !focused.commit_id && (
-                <p className="version-muted">这个旧保存版可直接查看，也可以选作版本对比的一端。</p>
+                <p className="version-muted">{packageId
+                  ? "此旧版可查阅和比较包内资料。整项目恢复请从兼容入口选择此版本。"
+                  : "这个旧保存版可直接查看，也可以选作版本对比的一端。"}</p>
               )}
             </section>
           ) : (
@@ -3071,6 +3224,7 @@ export default function VersionCenter({
             </section>
           ) : (
             <section className="version-pane version-pair-controls" aria-label="选择对比版本">
+              {packageId && <p className="version-muted">比较范围 · {packageName || "此资料包"}</p>}
               <div className="version-pair-fields">
               {[
                 ["基准版本", selectedFrom, "from"],
@@ -3156,9 +3310,10 @@ export default function VersionCenter({
                 toLabel={nameFor(after, right?.value)}
                 initialDomain={domain}
                 initialOffset={compareOffset}
-                selectObject={route.history_object}
+                packageId={packageId || undefined}
+                selectObject={packageId ? undefined : route.history_object}
                 summary={tab === "changes"}
-                onPosition={tab === "compare" ? (object, selectedDomain, offset) =>
+                onPosition={tab === "compare" && !packageId ? (object, selectedDomain, offset) =>
                   compare(before, after, { object, domain: selectedDomain, offset }) : undefined}
                 onCompare={(object, selectedDomain, offset) => compare(before, after, { object, domain: selectedDomain, offset })}
               />
@@ -3167,15 +3322,30 @@ export default function VersionCenter({
         </>
       )}
       </div>
+      {versionTrashOpen && <VersionTrash base={base} onClose={() => setVersionTrashOpen(false)} onRestore={reload} />}
+      {trashTarget && <Modal title="移入版本回收站" focusHeading onClose={() => { if (!working) setTrashTarget(undefined); }}>
+        <p>「{itemTitle(trashTarget)}」将从命名版本列表移除。之后可在版本回收站还原。</p>
+        {error && <p role="alert">{error}</p>}
+        <div className="version-actions">
+          <button type="button" disabled={working} onClick={() => setTrashTarget(undefined)}>取消</button>
+          <button type="button" disabled={working} onClick={() => void act(async () => {
+            await api(base + "/versions/" + encodeURIComponent(trashTarget.release_id!) + "/trash", mutation("POST", { deleted: true }));
+            setTrashTarget(undefined);
+            setNotice("已移入版本回收站。");
+            resetSelection();
+            reload();
+          })}>确认移除版本</button>
+        </div>
+      </Modal>}
       {name !== null && (
         <Modal
-          title="命名当前版本"
+          title={pinNamedCommit ? "命名此版本" : "命名当前版本"}
           onClose={() => {
             if (!working) setName(null);
           }}
         >
           <form onSubmit={saveName}>
-            <p>命名对象 · {nameTarget?.workspace_generation ? "工作区记录 #" + nameTarget.workspace_generation : "当前工作区"}</p>
+            <p>命名对象 · {nameTarget?.workspace_generation ? "记录 #" + nameTarget.workspace_generation : "当前工作区"}</p>
             <p className="version-muted">命名用于标识此时的资料状态，之后可以回看、比较或从这里恢复。</p>
             <label>
               版本名称
@@ -3196,10 +3366,10 @@ export default function VersionCenter({
             {(errorStatus === 409 || errorStatus === 412) && (
               <button type="button" disabled={working} onClick={() => void act(async () => {
                 const next = await api<Partial<Commit>>(base + "/versioning/context");
-                setNameTarget(next);
+                if (!pinNamedCommit) setNameTarget(next);
                 setNameKey(crypto.randomUUID());
                 reload();
-              })}>改用最新工作区记录</button>
+              })}>{pinNamedCommit ? "刷新工作区代次" : "改用最新工作区记录"}</button>
             )}
             <div className="version-actions">
               <button
@@ -3222,8 +3392,11 @@ export default function VersionCenter({
       )}
       {intent && (
         <Modal
+          focusHeading
           title={
-            intent.kind === "prototype"
+            intent.kind === "document_package"
+              ? "恢复此资料包"
+              : intent.kind === "prototype"
               ? "恢复此原型包"
               : intent.object
                 ? "恢复此文档"
@@ -3237,7 +3410,8 @@ export default function VersionCenter({
             <dt>来源版本</dt><dd>{itemTitle(intent.item)}</dd>
             <dt>应用到</dt><dd>{plan?.workspace_generation
               ? "当前工作区 · 记录 #" + plan.workspace_generation : "当前工作区"}</dd>
-            <dt>恢复范围</dt><dd>{intent.kind === "prototype" ? "此原型包及其资源"
+            <dt>恢复范围</dt><dd>{intent.kind === "document_package" ? (packageName || "此资料包") + "及其文档和章节"
+              : intent.kind === "prototype" ? "此原型包及其资源"
               : intent.object ? "整篇文档及其相关资源" : "整个项目的资料状态"}</dd>
           </dl>
           {working && !plan && <p role="status">正在计算恢复影响…</p>}
@@ -3256,6 +3430,10 @@ export default function VersionCenter({
                     </li>
                   ))}
                 </ul>
+              )}
+              {!plan.no_op && plan.affected_members && (
+                <p>包内成员 · 新增 {plan.affected_members.added || 0} · 更新 {plan.affected_members.modified || 0}
+                  {" · 移出 " + (plan.affected_members.removed || 0)}。</p>
               )}
               {!plan.no_op && (
                 <p>

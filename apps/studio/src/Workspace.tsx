@@ -4266,12 +4266,25 @@ export default function Workspace({
           )}
           {currentView === "materials" && route.project && route.analysis && (
             <Materials
-              key={route.project + route.analysis}
+              key={accountId + route.project + route.analysis}
               project={route.project}
               analysis={route.analysis}
+              accountId={accountId}
               onChanged={materialsChanged}
               onAI={() => navigate({ view: "ai" })}
               onAssociations={() => navigate({ view: "links" })}
+              onStorage={() => navigate({ view: "storage" })}
+              onOpenCurrent={() => navigate({ ...materialsWorkspaceRoute(), analysis: "", view: "materials" })}
+              position={history.state?.vksMaterialsPosition}
+              selectionVersion={catalog?.selection_version}
+              onHistory={({ id, kind, name, focus, position }) => openObjectHistory(
+                kind === "prototype" ? "prototypes" : "document_packages", id, name, focus,
+                { vksMaterialsPosition: position },
+              )}
+              onCommit={(commitId, position) => openVersionHistory({
+                commitId,
+                originState: { vksMaterialsPosition: position },
+              })}
               onVersions={(releaseId) => openVersionHistory({
                 releaseId,
                 originState: { vksVersionHistoryFocus: releaseId ? `material-version-${releaseId}` : "studio-materials-history" },

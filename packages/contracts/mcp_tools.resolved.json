@@ -36047,6 +36047,18 @@
                 "default": null,
                 "title": "Workspace Generation"
               },
+              "active_document_package": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Active Document Package"
+              },
               "storage_format": {
                 "anyOf": [
                   {
@@ -36426,6 +36438,18 @@
                       ],
                       "default": null,
                       "title": "Workspace Generation"
+                    },
+                    "active_document_package": {
+                      "anyOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Active Document Package"
                     },
                     "storage_format": {
                       "anyOf": [
@@ -36837,6 +36861,18 @@
                         "default": null,
                         "title": "Workspace Generation"
                       },
+                      "active_document_package": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Active Document Package"
+                      },
                       "storage_format": {
                         "anyOf": [
                           {
@@ -37155,6 +37191,18 @@
                     ],
                     "default": null,
                     "title": "Workspace Generation"
+                  },
+                  "active_document_package": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Active Document Package"
                   },
                   "storage_format": {
                     "anyOf": [
@@ -37716,6 +37764,18 @@
                             "default": null,
                             "title": "Workspace Generation"
                           },
+                          "active_document_package": {
+                            "anyOf": [
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Active Document Package"
+                          },
                           "storage_format": {
                             "anyOf": [
                               {
@@ -38034,6 +38094,18 @@
                         ],
                         "default": null,
                         "title": "Workspace Generation"
+                      },
+                      "active_document_package": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Active Document Package"
                       },
                       "storage_format": {
                         "anyOf": [
@@ -38580,6 +38652,18 @@
                             "default": null,
                             "title": "Workspace Generation"
                           },
+                          "active_document_package": {
+                            "anyOf": [
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Active Document Package"
+                          },
                           "storage_format": {
                             "anyOf": [
                               {
@@ -38898,6 +38982,18 @@
                         ],
                         "default": null,
                         "title": "Workspace Generation"
+                      },
+                      "active_document_package": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Active Document Package"
                       },
                       "storage_format": {
                         "anyOf": [
@@ -39447,6 +39543,18 @@
                       "default": null,
                       "title": "Workspace Generation"
                     },
+                    "active_document_package": {
+                      "anyOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Active Document Package"
+                    },
                     "storage_format": {
                       "anyOf": [
                         {
@@ -39676,6 +39784,42 @@
                   }
                 ],
                 "title": "Next Before"
+              },
+              "package_name": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Package Name"
+              },
+              "next_cursor": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Next Cursor"
+              },
+              "partial_coverage": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Partial Coverage"
               }
             },
             "required": [
@@ -39924,6 +40068,18 @@
                     ],
                     "default": null,
                     "title": "Workspace Generation"
+                  },
+                  "active_document_package": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Active Document Package"
                   },
                   "storage_format": {
                     "anyOf": [
@@ -40376,6 +40532,18 @@
                     ],
                     "default": null,
                     "title": "Workspace Generation"
+                  },
+                  "active_document_package": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "title": "Active Document Package"
                   },
                   "storage_format": {
                     "anyOf": [
@@ -40887,6 +41055,18 @@
                 "default": null,
                 "title": "Workspace Generation"
               },
+              "active_document_package": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Active Document Package"
+              },
               "storage_format": {
                 "anyOf": [
                   {
@@ -41143,7 +41323,8 @@
             "enum": [
               "project",
               "document",
-              "prototype"
+              "prototype",
+              "document_package"
             ],
             "title": "Scope Kind",
             "type": "string"
@@ -41201,7 +41382,8 @@
                 "enum": [
                   "project",
                   "document",
-                  "prototype"
+                  "prototype",
+                  "document_package"
                 ],
                 "title": "Scope Kind",
                 "type": "string"
@@ -41238,6 +41420,28 @@
                 },
                 "title": "Affected References",
                 "type": "object"
+              },
+              "affected_members": {
+                "anyOf": [
+                  {
+                    "additionalProperties": {
+                      "type": "integer"
+                    },
+                    "propertyNames": {
+                      "enum": [
+                        "added",
+                        "modified",
+                        "removed"
+                      ]
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Affected Members"
               },
               "estimated_new_content_bytes": {
                 "title": "Estimated New Content Bytes",
@@ -41433,6 +41637,18 @@
                 ],
                 "default": null,
                 "title": "Workspace Generation"
+              },
+              "active_document_package": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Active Document Package"
               },
               "storage_format": {
                 "anyOf": [

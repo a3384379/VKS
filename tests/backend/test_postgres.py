@@ -503,3 +503,54 @@ def test_postgres_migration_binds_client_before_importing_and_reuses_source_dige
             connection.exec_driver_sql(f"DROP DATABASE IF EXISTS {expected}")
             connection.exec_driver_sql(f"DROP DATABASE IF EXISTS {redirected}")
         admin.dispose()
+
+
+def test_postgres_fixed_export_keeps_original_commit_during_concurrent_publish(postgres):
+    from vks_api.materials import MaterialService
+    from vks_api.readonly_export import decode_envelope
+    from vks_api.versioning import library_exports
+    from vks_api.versioning.service import VersionService
+    from vks_api.versioning.storage import StorageService
+
+    from tests.interactive import test_materials
+
+    service, other, owner, project = postgres
+    service.catalogue_writes = other.catalogue_writes = True
+    pid = project["id"]
+    manager = MaterialService(service)
+    aid = manager.open(owner, pid)["analysis_set_id"]
+    _, source = test_materials.install(service, owner, manager, pid, aid)
+    versions = VersionService(service)
+    choice = library_exports.context(versions, owner, pid)
+    later = test_materials.stage(
+        other, owner, MaterialService(other), pid, aid, "documents",
+        "# A different guide", package_id=source["package_id"],
+    )
+    barrier = Barrier(2)
+
+    def publish():
+        barrier.wait(timeout=5)
+        test_materials.activate(other, owner, MaterialService(other), pid, aid, [later])
+
+    def queue():
+        barrier.wait(timeout=5)
+        return library_exports.enqueue(
+            versions, owner, pid,
+            {"commit_id": choice["commit_id"], "local_vectors": False, "include_source": True, "document_mode": "project"},
+            "pg-fixed-export",
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        queued, saved = threads.submit(queue), threads.submit(publish)
+        job = queued.result(timeout=10)
+        saved.result(timeout=10)
+
+    assert library_exports.context(versions, owner, pid)["commit_id"] != choice["commit_id"]
+    assert StorageService(other).prepare_retention(owner, pid, [choice["commit_id"]])["protected_count"] == 1
+    other.process_job(job["id"])
+    result = other.get_job(owner, job["id"])
+    assert result["state"] == "succeeded", result
+    raw, _ = service.download_export(owner, pid, job["id"])
+    payload = decode_envelope(raw)[1]
+    assert payload["snapshot"]["commit_id"] == choice["commit_id"]
+    assert "删除前检查引用" in payload["documents"][0]["markdown"]

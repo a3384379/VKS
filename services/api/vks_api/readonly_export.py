@@ -12,6 +12,7 @@ import gzip
 import json
 import os
 import re
+import tempfile
 import zlib
 from collections import defaultdict
 from html import escape
@@ -19,7 +20,7 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
-from sqlalchemy import select
+from sqlalchemy import case, select
 
 from packages.analyzers.document_references import SOURCE_PARSER_VERSION, SourceOccurrences
 
@@ -30,12 +31,15 @@ from .exports import allow_artifact, canonical, digest, document_export_choices,
 from .interactive import InteractiveKnowledgeService
 from .models import Analysis, Artifact, Evidence, Job, Project, Release, Revision
 from .prototype_edit import ordered_citation_edges
-from .service import DomainError
+from .service import DomainError, future
 
 # isort: split
 from vks_connect.library import MAX_DATA_BYTES, MAX_FILE_BYTES, decode_envelope
 from vks_connect.library_vectors import LibraryVectors
 from vks_connect.local_embeddings import DIMENSIONS, MODEL, PROFILE, LocalModelError, build_local_index, encoder
+
+from .versioning.library_exports import DOWNLOAD_SECONDS, FIXED
+from .versioning.service import VersionService
 
 
 def document_images(service, s, actor, pid, revision, sections, caps, mounted_attachments=None, markdown=None):
@@ -467,11 +471,16 @@ def projection(
         if artifact_id := s.get(Revision, rid).artifact_id:
             artifacts.add(artifact_id)
 
+    graph_dependencies = set()
     if graphs := project_business_graphs(
         service, s, actor, pid, release, choices, documents, payload["prototypes"], bindings,
         include_linked_graphs=include_linked_graphs, frozen_graphs=frozen_graphs,
+        dependencies=graph_dependencies if frozen_graphs is not None else None,
     ):
         payload["business_graphs"] = graphs
+        revisions.update(graph_dependencies)
+        artifacts.update(row.artifact_id for rid in graph_dependencies
+                         if (row := s.get(Revision, rid)) and row.artifact_id)
     deps = {
         "_export_revision_ids": sorted(revisions),
         "_export_relation_ids": sorted(relation_ids),
@@ -487,6 +496,16 @@ def projection(
         )
         payload["capabilities"] = {**payload.get("capabilities", {}), "state_root": True}
     return payload, deps, sorted(section_ids)
+
+
+def projection_digest(payload, dependencies):
+    from hashlib import sha256
+
+    encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    result = sha256()
+    for part in encoder.iterencode([payload, dependencies]):
+        result.update(part.encode())
+    return result.hexdigest()
 
 
 def html_library(payload, *, encoded=None):
@@ -551,11 +570,22 @@ def html_library(payload, *, encoded=None):
 
 
 def recent_local_exports(s, job):
-    return local_export_objects(s, job.project_id, job.created_by, job.input_json["release_id"])
+    return local_export_objects(
+        s, job.project_id, job.created_by, job.input_json.get("release_id") or job.input_json["commit_id"],
+    )
 
 
 def local_export_objects(s, project_id, actor_id, release_id, *, exact=False):
-    release = Job.input_json["release_id"].as_string() == release_id
+    from .models import now
+
+    version = (
+        (Job.input_json["release_id"].as_string() == release_id)
+        | (Job.input_json["commit_id"].as_string() == release_id)
+    )
+    valid_product = (
+        Job.input_json[FIXED]["exporter"].as_string().is_(None)
+        | (Job.result_json["download_until"].as_string() >= now())
+    )
     # Use this actor's server-generated products as inputs to the newly authorized projection.
     return s.execute(
         select(Job.input_json, Job.result_json["object_key"].as_string())
@@ -566,9 +596,10 @@ def local_export_objects(s, project_id, actor_id, release_id, *, exact=False):
             Job.state == "succeeded",
             Job.input_json["format"].as_string() == "readonly_html",
             Job.input_json["local_vectors"].as_boolean().is_(True),
-            *([release] if exact else []),
+            valid_product,
+            *([version] if exact else []),
         )
-        .order_by(release.desc(), Job.created_at.desc(), Job.id.desc())
+        .order_by(case((version, 1), else_=0).desc(), Job.created_at.desc(), Job.id.desc())
         .limit(8)
     ).all()
 
@@ -587,7 +618,8 @@ def reuse_local_export(service, candidates, payload, deps, caps):
     inputs = section_inputs(payload)
     reusable, seen = {}, set()
     for arguments, key in candidates:
-        if len(reusable) == len(inputs) and arguments.get("release_id") != payload["snapshot"]["id"]:
+        identity = arguments.get("release_id") or arguments.get("commit_id")
+        if len(reusable) == len(inputs) and identity != payload["snapshot"]["id"]:
             break
         if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{64}", key) or key in seen:
             continue
@@ -623,7 +655,7 @@ def reuse_local_export(service, candidates, payload, deps, caps):
         for sid, text in inputs.items():
             if sid not in reusable and text in by_text:
                 reusable[sid] = matching[sid] if text == old_inputs.get(sid) else by_text[text]
-        if arguments.get("release_id") != payload["snapshot"]["id"]:
+        if identity != payload["snapshot"]["id"]:
             break
     return None, reusable
 
@@ -644,7 +676,96 @@ def studio_local_index(payload, validate_scope, reusable, report):
         raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", str(error), 503) from error
 
 
-def prepare_job(service, jid, validate_scope=None, report=lambda *_: None):
+def project_job(service, s, actor, job, caps):
+    from .versioning.export import commit_projection, graphs_at_root
+    from .versioning.library_exports import validate
+    from .versioning.state_tree import StateTree
+
+    pid = job.project_id
+    options = job.input_json
+    release_id = options.get("release_id")
+    source = validate(VersionService(service), s, actor, job) if FIXED in options else None
+    mode = options.get("document_mode", "project")
+    document_ids = options.get("document_ids")
+    if source is None:
+        return projection(
+            service, s, actor, pid, release_id, caps, mode, document_ids, explanation_cutoff=job.created_at,
+            include_linked_graphs=options.get("include_linked_graphs", False),
+        )
+    if source["storage_format"] == "state_root":
+        compiled, choices, graphs = commit_projection(service, s, actor, pid, source)
+        result = projection(
+            service, s, actor, pid, compiled.id, caps, mode, document_ids,
+            explanation_cutoff=source["created_at"], snapshot_override=(compiled, choices), frozen_graphs=graphs,
+        )
+        result[0]["schema_version"] = 2
+        result[0].setdefault("capabilities", {})["state_root"] = True
+        result[0]["snapshot"].update(storage_format="state_root", root_hash=source["root_hash"],
+                                     commit_id=source["commit_id"])
+    else:
+        root = source.get("root_hash")
+        graphs = graphs_at_root(service, s, StateTree(service.objects, s), pid, root) if root else {}
+        result = projection(
+            service, s, actor, pid, release_id, caps, mode, document_ids,
+            explanation_cutoff=source["created_at"], frozen_graphs=graphs,
+        )
+    payload = result[0]
+    payload["warnings"].extend(source["warnings"])
+    payload["provenance"] = {
+        "source": source,
+        "options": {key: options[key] for key in ("document_mode", "include_source", "local_vectors")},
+        "included": sorted(key for key in ("prototypes", "documents", "native_documents", "bindings",
+                                          "business_graphs", "knowledge_views", "document_references")
+                           if payload.get(key)),
+    }
+    return result
+
+
+def _write_library(target, payload, *, verify=None):
+    marker = b"VKS_STREAM_PAYLOAD"
+    head, separator, tail = html_library(payload, encoded=marker.decode()).partition(marker)
+    if not separator or marker in tail:
+        raise DomainError("VKS_INTERNAL_ERROR", "成品库模板缺少唯一的写入位置", 500)
+
+    def write(data):
+        if target.tell() + len(data) > MAX_FILE_BYTES:
+            raise DomainError("VKS_BUDGET_EXCEEDED", "成品库文件超出插件读取限制，请缩小导出范围", 422)
+        return target.write(data)
+
+    class Base64Writer:
+        remainder = b""
+
+        def write(self, data):
+            packet = self.remainder + data
+            end = len(packet) - len(packet) % 3
+            write(base64.b64encode(memoryview(packet)[:end]))
+            self.remainder = packet[end:]
+            return len(data)
+
+        def finish(self):
+            write(base64.b64encode(self.remainder))
+
+    write(head)
+    basis = Base64Writer()
+    size, checkpoint = 0, 0
+    encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    with gzip.GzipFile(fileobj=basis, mode="wb", compresslevel=9, mtime=0) as stream:
+        for token in encoder.iterencode(payload):
+            # UTF-8 and compressed output are bounded even for large string values.
+            for start in range(0, len(token), 262144):
+                raw = token[start:start + 262144].encode()
+                size += len(raw)
+                if size > MAX_DATA_BYTES:
+                    raise DomainError("VKS_BUDGET_EXCEEDED", "成品库数据超出读取限制，请缩小导出范围", 422)
+                if verify and size - checkpoint >= 8 * 1024 * 1024:
+                    verify()
+                    checkpoint = size
+                stream.write(raw)
+    basis.finish()
+    write(tail)
+
+
+def prepare_job(service, jid, validate_scope=None, report=lambda *_: None, staging=None):
     """Network and compression run outside the knowledge transaction/worker lock."""
     from .interactive_ai import InteractiveAssistant
     from .jobs import current_actor
@@ -655,19 +776,18 @@ def prepare_job(service, jid, validate_scope=None, report=lambda *_: None):
         job = s.get(Job, jid)
         actor = current_actor(service, job.created_by, job.project_id, session=s, job=job)
         caps = capabilities(service, s, actor, job)
-        pid, release_id = job.project_id, job.input_json["release_id"]
-        mode = job.input_json.get("document_mode", "project")
-        document_ids = job.input_json.get("document_ids")
+        pid, release_id = job.project_id, job.input_json.get("release_id")
+        fixed = FIXED in job.input_json
         local_vectors = job.input_json.get("local_vectors", False)
-        payload, deps, section_ids = projection(
-            service, s, actor, pid, release_id, caps, mode, document_ids, explanation_cutoff=job.created_at,
-            include_linked_graphs=job.input_json.get("include_linked_graphs", False),
-        )
-        before = digest(canonical([payload, deps]))
+        payload, deps, section_ids = project_job(service, s, actor, job, caps)
+        before = projection_digest(payload, deps) if not fixed else None
         candidates = recent_local_exports(s, job) if local_vectors else []
     prepared = {"caps": caps, "projection_hash": before}
+    if fixed:
+        prepared.update(deps=deps, snapshot=payload["snapshot"], warnings=payload["warnings"])
     if validate_scope:
         validate_scope()
+    index = None
     if local_vectors:
         report("EXPORT_CACHE", 12)
         object_key, reusable = reuse_local_export(service, candidates, payload, deps, caps)
@@ -676,34 +796,46 @@ def prepare_job(service, jid, validate_scope=None, report=lambda *_: None):
             return {**prepared, "object_key": object_key}
         report("EXPORT_VECTORS", 15)
         index = studio_local_index(payload, validate_scope, reusable, report)
-    else:
+    elif not fixed:
         index = InteractiveAssistant(service).rag.export_index(
             actor, pid, release_id=release_id, section_revision_ids=section_ids, ensure=True, validate_scope=validate_scope
         )
     report("EXPORT_PACK", 88)
-    with ReadingService(service).db() as s:
-        job = s.get(Job, jid)
-        actor = current_actor(service, job.created_by, pid, session=s, job=job)
-        caps_now = capabilities(service, s, actor, job)
-        latest, current_deps, _ = projection(
-            service, s, actor, pid, release_id, caps_now, mode, document_ids, explanation_cutoff=job.created_at,
-            include_linked_graphs=job.input_json.get("include_linked_graphs", False),
-        )
-        if caps != caps_now or before != digest(canonical([latest, current_deps])):
-            raise DomainError("VKS_VERSION_CONFLICT", "导出期间资料或权限发生变化，请重新导出", 409)
+    if not fixed:
+        with ReadingService(service).db() as s:
+            job = s.get(Job, jid)
+            actor = current_actor(service, job.created_by, pid, session=s, job=job)
+            caps_now = capabilities(service, s, actor, job)
+            latest, current_deps, _ = project_job(service, s, actor, job, caps_now)
+            if caps != caps_now or before != projection_digest(latest, current_deps):
+                raise DomainError("VKS_VERSION_CONFLICT", "导出期间资料或权限发生变化，请重新导出", 409)
     if validate_scope:
         validate_scope()
-    payload["local_rag" if local_vectors else "rag"] = index
+    if index is not None:
+        payload["local_rag" if local_vectors else "rag"] = index
+    if fixed and staging is not None:
+        from .service import storage_full_error
+
+        try:
+            with tempfile.TemporaryFile(dir=service.data_dir) as stream:
+                _write_library(stream, payload, verify=validate_scope)
+                stream.seek(0)
+                staged = staging.enter_context(service.objects.prepare(stream, limit=MAX_FILE_BYTES))
+        except OSError as exc:
+            if failure := storage_full_error(exc):
+                raise failure from exc
+            raise
+        if validate_scope:
+            validate_scope()
+        report("EXPORT_VERIFY", 95)
+        return {**prepared, "staged_object": staged}
     html = html_library(payload)
     if len(html) > MAX_FILE_BYTES:
         raise DomainError("VKS_BUDGET_EXCEEDED", "成品库文件超出插件读取限制，请缩小导出范围", 422)
     if validate_scope:
         validate_scope()
     report("EXPORT_VERIFY", 95)
-    return {
-        **prepared,
-        "object_key": service._put_object(html),
-    }
+    return {**prepared, "object_key": service._put_object(html)}
 
 
 def finalize(service, s, job, prepared):
@@ -713,26 +845,37 @@ def finalize(service, s, job, prepared):
         raise DomainError("VKS_STATE_CONFLICT", "成品库未完成预构建", 409)
     actor = current_actor(service, job.created_by, job.project_id, session=s, job=job)
     caps = capabilities(service, s, actor, job)
-    payload, deps, _ = projection(
-        service,
-        s,
-        actor,
-        job.project_id,
-        job.input_json["release_id"],
-        caps,
-        job.input_json.get("document_mode", "project"),
-        job.input_json.get("document_ids"),
-        explanation_cutoff=job.created_at,
-        include_linked_graphs=job.input_json.get("include_linked_graphs", False),
-    )
-    if caps != prepared["caps"] or digest(canonical([payload, deps])) != prepared["projection_hash"]:
-        raise DomainError("VKS_VERSION_CONFLICT", "导出期间资料或权限发生变化，请重新导出", 409)
-    release = s.get(Release, job.input_json["release_id"])
+    fixed = job.input_json.get(FIXED)
+    object_key = prepared.get("object_key")
+    if caps != prepared["caps"]:
+        raise DomainError("VKS_VERSION_CONFLICT", "导出期间权限发生变化，请重新导出", 409)
+    if fixed:
+        from .object_store import ObjectCatalog
+        from .versioning.library_exports import validate, validate_dependencies
+        from .versioning.storage import write_fence
+
+        write_fence(s)
+        validate(VersionService(service), s, actor, job)
+        deps = prepared["deps"]
+        validate_dependencies(service, s, actor, job.project_id, {**job.input_json, **caps}, deps, fixed)
+        release_no = prepared["snapshot"]["name"]
+        if staged := prepared.get("staged_object"):
+            object_key = service.objects.install(s, staged).hash
+        elif not (item := s.get(ObjectCatalog, object_key)) or item.state != "available":
+            raise DomainError("VKS_EXPORT_EXPIRED", "缓存成品库已失效，请重试导出", 409, retryable=True)
+    else:
+        payload, deps, _ = project_job(service, s, actor, job, caps)
+        if projection_digest(payload, deps) != prepared["projection_hash"]:
+            raise DomainError("VKS_VERSION_CONFLICT", "导出期间资料或权限发生变化，请重新导出", 409)
+        release_no = payload["snapshot"]["name"]
     job.input_json = dict(job.input_json, **caps, **deps)
-    return {
+    result = {
         "result_refs": [{"kind": "export", "id": job.id}],
         "download_url": f"/api/v1/projects/{job.project_id}/exports/{job.id}/download",
-        "object_key": prepared["object_key"],
-        "filename": f"vks-{release.release_no}-readonly.html",
+        "object_key": object_key,
+        "filename": f"vks-{release_no}-readonly.html",
         "format": "readonly_html",
     }
+    if fixed:
+        result.update(source=fixed, warnings=prepared["warnings"], download_until=future(DOWNLOAD_SECONDS))
+    return result

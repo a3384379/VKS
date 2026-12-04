@@ -12,8 +12,8 @@ const KNOWLEDGE_PREFIX = /^\/api\/v4\/projects\/[A-Za-z0-9_-]+\/knowledge\/(.+)$
 const V4_MAP = /^\/api\/v4\/projects\/[A-Za-z0-9_-]+\/map-(?:context|entities)$/;
 const V5_PROJECT = /^\/api\/v5\/projects\/[A-Za-z0-9_-]+\/(.+)$/;
 const V5_PROJECT_ROUTES = new Map([
-  ["GET", /^(?:versioning\/context|history|commits\/[A-Za-z0-9_-]+(?:\/changes)?|comparisons\/[A-Za-z0-9_-]+|objects\/[A-Za-z0-9_.-]+\/history|documents(?:\/[A-Za-z0-9_-]+(?:\/(?:excerpt|attachments|links))?)?|prototypes(?:\/[A-Za-z0-9_-]+\/(?:content|files|file))?|search|vector-index|graphs|exports\/readonly|storage\/summary)$/],
-  ["POST", /^(?:versions(?:\/workspace)?|comparisons|restore-plans(?:\/[A-Za-z0-9_-]+\/apply)?|answer|vector-index|retention-plans(?:\/[A-Za-z0-9_-]+\/apply)?)$/],
+  ["GET", /^(?:versioning\/context|history|versions\/trash|commits\/[A-Za-z0-9_-]+(?:\/changes)?|comparisons\/[A-Za-z0-9_-]+|objects\/[A-Za-z0-9_.-]+\/history|documents(?:\/[A-Za-z0-9_-]+(?:\/(?:excerpt|attachments|links))?)?|prototypes(?:\/[A-Za-z0-9_-]+\/(?:content|files|file))?|search|vector-index|graphs|exports\/(?:context|readonly)|storage\/summary)$/],
+  ["POST", /^(?:versions(?:\/workspace|\/[A-Za-z0-9_-]+\/trash)?|exports|comparisons|restore-plans(?:\/[A-Za-z0-9_-]+\/apply)?|answer|vector-index|retention-plans(?:\/[A-Za-z0-9_-]+\/apply)?)$/],
   ["PUT", /^(?:versioning\/default|documents\/[A-Za-z0-9_-]+\/draft)$/],
 ]);
 const V5_INSTANCE_ROUTES = new Map([

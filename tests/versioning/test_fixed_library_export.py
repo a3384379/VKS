@@ -1,0 +1,246 @@
+"""Exercise exact background export through the Studio HTTP and worker entry points."""
+
+from datetime import UTC, datetime
+
+import numpy as np
+from fastapi.testclient import TestClient
+from sqlalchemy import func, select
+from vks_api import readonly_export
+from vks_api.knowledge_views import ViewWrite, archive_view, save_view
+from vks_api.models import Analysis, Credential, Job, Release, Revision
+from vks_api.object_store import ObjectCatalog
+from vks_api.versioning.models import ProjectCommit
+from vks_api.versioning.service import VersionService
+from vks_api.versioning.storage import StorageService
+from vks_connect.library import decode_envelope, read_library
+from vks_connect.local_embeddings import DIMENSIONS
+
+from tests.interactive import test_business_graphs, test_materials
+from tests.versioning.test_version_api import data
+
+materials = test_materials.materials
+pilot = test_business_graphs.pilot
+
+
+def accepted(response):
+    assert response.status_code == 202, response.text
+    return response.json()["data"]
+
+
+def login(web):
+    return data(web.post("/api/v1/auth/login", json={"username": "owner", "password": "owner"}))["csrf_token"]
+
+
+def queue(web, endpoint, selector, key, csrf, **options):
+    return web.post(
+        endpoint,
+        json={**selector, "local_vectors": False, **options},
+        headers={"Idempotency-Key": key, "X-CSRF-Token": csrf},
+    )
+
+
+def business_count(service):
+    with service.Session() as s:
+        return tuple(s.scalar(select(func.count()).select_from(model)) for model in (Analysis, Release, ProjectCommit, Revision))
+
+
+def job_output(web, service, pid, job):
+    service.process_job(job["id"])
+    status = data(web.get(f"/api/v1/jobs/{job['id']}?project_id={pid}"))
+    assert status["state"] == "succeeded", status
+    download = web.get(status["result"]["download_url"])
+    assert download.status_code == 200, download.text
+    payload = decode_envelope(download.content)[1]
+    return payload, status["result"]
+
+
+def test_fixed_current_export_survives_head_advance_and_reclaims_only_expired_output(materials):
+    web, service, owner, manager, projects = materials
+    service.catalogue_writes = True
+    pid, aid = projects[0]
+    other, _ = projects[1]
+    p, d = test_materials.install(service, owner, manager, pid, aid)
+    test_materials.bind(service, owner, pid, aid, p)
+    csrf = login(web)
+    base = f"/api/v5/projects/{pid}/exports"
+    original = business_count(service)
+    choice = data(web.get(base + "/context"))
+    assert choice["current"] and choice["root_hash"] and choice["can_include_source"]
+    selector = {"commit_id": choice["commit_id"]}
+    job = accepted(queue(web, base, selector, "fixed-head", csrf, include_source=True))
+    assert accepted(queue(web, base, selector, "fixed-head", csrf, include_source=True)) == job
+    assert queue(web, base, selector, "fixed-head", csrf).status_code == 409
+    assert queue(web, base, {**selector, "release_id": "bad"}, "broken-scope", csrf).status_code == 422
+    assert queue(web, f"/api/v5/projects/{other}/exports", selector, "other-project", csrf).status_code == 404
+    assert business_count(service) == original
+
+    pending = test_materials.stage(service, owner, manager, pid, aid, "documents", "# NEW VERSION", package_id=d["package_id"])
+    test_materials.activate(service, owner, manager, pid, aid, [pending])
+    assert data(web.get(base + "/context"))["commit_id"] != choice["commit_id"]
+    storage = StorageService(service)
+    assert storage.prepare_retention(owner, pid, [choice["commit_id"]])["protected_count"] == 1
+
+    baseline = business_count(service)
+    payload, result = job_output(web, service, pid, job)
+    assert business_count(service) == baseline
+    assert payload["snapshot"]["commit_id"] == choice["commit_id"]
+    assert payload["snapshot"]["root_hash"] == choice["root_hash"]
+    assert "删除前检查引用" in payload["documents"][0]["markdown"]
+    assert "NEW VERSION" not in payload["documents"][0]["markdown"]
+    assert "新增收费项" in payload["prototypes"][0]["html"] and payload["bindings"]
+    assert payload["provenance"]["options"] == {
+        "include_source": True, "document_mode": "project", "local_vectors": False,
+    }
+    assert result["source"]["commit_id"] == choice["commit_id"]
+    assert storage.prepare_retention(owner, pid, [choice["commit_id"]])["protected_count"] == 1
+    past = datetime(2000, 1, 1, tzinfo=UTC).isoformat()
+    with service.db() as s:
+        s.get(ObjectCatalog, result["object_key"]).created_at = past
+    assert storage.prepare_gc(owner)["objects"] == 0
+    with service.db() as s:
+        row = s.get(Job, job["id"])
+        row.result_json = {**row.result_json, "download_until": past}
+    assert web.get(result["download_url"]).status_code == 410
+    queued = accepted(queue(web, base, selector, "cancel-fixed-head", csrf))
+    assert storage.prepare_retention(owner, pid, [choice["commit_id"]])["protected_count"] == 1
+    assert service.cancel_job(owner, queued["id"])["state"] == "cancelled"
+    assert choice["commit_id"] in storage.prepare_retention(owner, pid, [choice["commit_id"]])["commit_ids"]
+    plan = storage.prepare_gc(owner)
+    assert plan["objects"] == 1
+    storage.quarantine(owner, plan["plan_id"], plan["fingerprint"])
+    with service.db() as s:
+        s.get(ObjectCatalog, result["object_key"]).quarantined_at = past
+    assert storage.sweep(owner)["objects"] == 1
+    assert business_count(service) == baseline
+
+
+def test_fixed_named_and_legacy_use_exact_views_and_local_vectors(materials, monkeypatch, tmp_path):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    test_materials.install(service, owner, manager, pid, aid)
+    view = save_view(service, owner, pid, ViewWrite(
+        name="收费条目视图", visibility="project", definition={"query": "收费项"},
+    ), "view-export")
+    refs = [{"view_id": view["view_id"], "row_version": view["row_version"]}]
+    legacy = manager.checkpoint(owner, pid, aid, "旧固定成品", "legacy-export", saved_views=refs)
+    csrf = login(web)
+    base = f"/api/v5/projects/{pid}/exports"
+    compat = data(web.get(base + "/context"))
+    assert not compat["current"] and compat["release_id"] == legacy["id"] and compat["warnings"]
+    service.catalogue_writes = True
+    versions = VersionService(service)
+    named = versions.save_workspace(owner, pid, {"name": "固定成品", "analysis_set_id": aid, "saved_views": refs}, "saved")
+    archive_view(service, owner, pid, view["view_id"], view["row_version"], "archive-export")
+    progress = []
+
+    class Encoder:
+        @staticmethod
+        def passage_chunks(title, content):
+            progress.append((title, content))
+            return [[1]]
+
+        @staticmethod
+        def run(rows):
+            values = np.zeros((len(rows), DIMENSIONS), dtype=np.float32)
+            values[:, 0] = 1
+            return values
+
+    monkeypatch.setattr(readonly_export, "encoder", lambda _: Encoder())
+    before = business_count(service)
+    for i, rid in enumerate((legacy["id"], named["release_id"])):
+        job = accepted(queue(web, base, {"release_id": rid}, f"named-{i}", csrf, local_vectors=True))
+        payload, result = job_output(web, service, pid, job)
+        assert result["source"]["release_id"] == rid
+        assert payload["local_rag"]["chunks"]
+        assert payload["knowledge_views"]["items"][0]["name"] == "收费条目视图"
+        assert payload["snapshot"]["id"] == rid
+        path = tmp_path / f"fixed-{i}.html"
+        path.write_bytes(web.get(result["download_url"]).content)
+        assert read_library(path)[0].snapshot_id == rid
+    assert progress and business_count(service) == before
+
+
+def test_revoked_export_credential_cannot_publish_or_download(materials):
+    web, service, owner, manager, projects = materials
+    service.catalogue_writes = True
+    pid, aid = projects[0]
+    test_materials.install(service, owner, manager, pid, aid)
+    base = f"/api/v5/projects/{pid}/exports"
+    login(web)
+    choice = data(web.get(base + "/context"))
+    token = service.create_token(owner, pid, {"name": "fixed-export", "scopes": [
+        "knowledge:read", "knowledge:export", "source:read", "trace:read",
+    ]})
+    headers = {"Authorization": "Bearer " + token["token"]}
+
+    def start(client, key):
+        return accepted(client.post(
+            base, json={"commit_id": choice["commit_id"], "include_source": True, "local_vectors": False},
+            headers={**headers, "Idempotency-Key": key},
+        ))
+
+    # Do not let the owner cookie authorize the bearer-token client's calls.
+    with TestClient(web.app) as client:
+        finished = start(client, "before-revoke")
+        service.process_job(finished["id"])
+        outcome = data(client.get(f"/api/v1/jobs/{finished['id']}", headers=headers))
+        assert client.get(outcome["result"]["download_url"], headers=headers).status_code == 200
+        pending = start(client, "after-revoke")
+        actor = service.authenticate(token["token"], "token")
+        with service.db() as s:
+            s.scalar(select(Credential).where(Credential.actor_id == actor.id, Credential.kind == "token")).revoked = True
+        assert client.get(outcome["result"]["download_url"], headers=headers).status_code == 401
+    service.process_job(pending["id"])
+    with service.Session() as s:
+        row = s.get(Job, pending["id"])
+        assert row.state == "failed"
+        assert "download_url" not in row.result_json
+
+
+def test_running_export_rechecks_artifact_policy_before_installing_result(materials, monkeypatch):
+    from vks_api.models import Artifact
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    _, documents = test_materials.install(service, owner, manager, pid, aid)
+    fixed = manager.checkpoint(owner, pid, aid, "Policy audit", "export-policy-audit")
+    service.catalogue_writes = True
+    token = service.create_token(owner, pid, {"name": "ordinary export", "scopes": ["knowledge:read", "knowledge:export"]})
+    header = {"Authorization": "Bearer " + token["token"], "Idempotency-Key": "policy-during-run"}
+    write = readonly_export._write_library
+
+    def revise_policy(target, payload, *, verify=None):
+        write(target, payload, verify=verify)
+        with service.db() as s:
+            s.get(Artifact, documents["artifact_id"]).sensitivity = "confidential"
+
+    monkeypatch.setattr(readonly_export, "_write_library", revise_policy)
+    with TestClient(web.app) as client:
+        job = accepted(client.post(
+            f"/api/v5/projects/{pid}/exports", json={"release_id": fixed["id"], "local_vectors": False}, headers=header,
+        ))
+        service.process_job(job["id"])
+        failed = data(client.get(f"/api/v1/jobs/{job['id']}", headers=header))
+    assert failed["state"] == "failed"
+    assert failed["error"]["code"] == "VKS_FORBIDDEN"
+    assert not failed.get("result")
+    assert not list((service.objects.directory / ".staging").glob("object-*"))
+
+
+def test_fixed_export_uses_archived_graph_instead_of_mutable_side_file(pilot):
+    raw = pilot["raw"]
+    pid, aid = raw["project_id"], pilot["aid"]
+    service, owner, web = pilot["service"], pilot["owner"], pilot["web"]
+    service.catalogue_writes = True
+    named = VersionService(service).save_workspace(
+        owner, pid, {"name": "Pinned graph and evidence", "analysis_set_id": aid}, "pinned-graph-export",
+    )
+    csrf = login(web)
+    base = f"/api/v5/projects/{pid}/exports"
+    job = accepted(queue(web, base, {"release_id": named["release_id"]}, "graph-exact", csrf))
+    test_business_graphs.private_json(pilot["path"], {**raw, "title": "A newer side file"})
+    payload, _ = job_output(web, service, pid, job)
+    [graph] = payload["business_graphs"]
+    assert graph["title"] == raw["title"]
+    assert graph["menu"]["route"] == "/"
+    assert len(graph["scenarios"][0]["evidence"]) > 0

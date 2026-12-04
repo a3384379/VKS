@@ -1370,6 +1370,11 @@ class Service:
             if not j:
                 raise DomainError("VKS_NOT_FOUND", "未找到任务", 404)
             self.require(s, actor, j.project_id, JOB_SCOPES[j.kind])
+            from .versioning.library_exports import FIXED, validate
+
+            fixed_export = j.kind == "export" and FIXED in j.input_json
+            if fixed_export:
+                s.scalar(select(Project.id).where(Project.id == j.project_id).with_for_update())
             if j.kind == "prototype_preview":
                 from .prototype_previews import require_idle_preview
 
@@ -1383,6 +1388,12 @@ class Service:
                 raise DomainError("VKS_STATE_CONFLICT", "只有失败或取消的任务可重试", 409)
             if j.kind == "prototype_preview":
                 require_idle_preview(s, j.project_id)
+            if fixed_export:
+                from .versioning.service import VersionService
+                from .versioning.storage import write_fence
+
+                write_fence(s)
+                validate(VersionService(self), s, actor, j)
             j.state = "queued"
             j.cancel_requested = False
             j.error_json = {}
@@ -2207,13 +2218,24 @@ class Service:
         return perform_export(self, s, j)
 
     def download_export(self, actor, pid, jid):
-        from .exports import allow_artifact, visible_export_sources
+        from .exports import visible_export_sources
+        from .versioning.library_exports import FIXED, validate
+        from .versioning.service import VersionService
 
         with self.db() as s:
             self.require(s, actor, pid, "knowledge:export")
             j = s.get(Job, jid)
             if not j or j.project_id != pid or j.kind != "export" or j.state != "succeeded" or j.created_by != actor.id:
                 raise DomainError("VKS_NOT_FOUND", "未找到导出结果", 404)
+            source = None
+            if FIXED in j.input_json:
+                from .versioning.storage import write_fence
+
+                s.scalar(select(Project.id).where(Project.id == pid).with_for_update())
+                write_fence(s)
+                if j.result_json.get("download_until", "") <= now():
+                    raise DomainError("VKS_EXPORT_EXPIRED", "成品库下载已过期，请重新导出", 410)
+                source = validate(VersionService(self), s, actor, j)
             if j.input_json["format"] == "readonly_html" and j.input_json.get("_export_navigation_scope_version") != 1:
                 if not self._can(s, actor, pid, "source:read") or not self._can(s, actor, pid, "trace:read"):
                     raise DomainError("VKS_FORBIDDEN", "旧成品库缺少完整目录来源范围，请重新导出", 403)
@@ -2233,35 +2255,12 @@ class Service:
                 }
             if snapshots != visible_export_sources(s, pid, snapshots, j.input_json):
                 raise DomainError("VKS_FORBIDDEN", "导出内容的当前来源权限已变化，请重新导出", 403)
-            if any(
-                not (art := s.get(Artifact, aid)) or art.project_id != pid or not allow_artifact(art, j.input_json, s)
-                for aid in j.input_json.get("_export_artifact_ids", [])
-            ):
-                raise DomainError("VKS_FORBIDDEN", "导出原型或出处的当前权限已变化，请重新导出", 403)
-            from .versioning.export import export_evidence, export_relation, release_projection
+            from .versioning.library_exports import validate_dependencies
 
-            saved = s.get(Release, j.input_json["release_id"])
-            fixed = (release_projection(self, s, actor, pid, saved, include_graphs=False)[0]
-                     if saved and saved.project_id == pid and saved.storage_format == "state_root" else None)
-            if "_export_revision_ids" in j.input_json:
-                if (
-                    any(
-                        not self._visible_revision(s, actor, pid, s.get(Revision, rid))
-                        for rid in j.input_json["_export_revision_ids"]
-                    )
-                    or any(
-                        not self._visible_relation(
-                            s, actor, pid, export_relation(fixed, {"id": rid}) if fixed else s.get(Relation, rid),
-                        )
-                        for rid in j.input_json.get("_export_relation_ids", [])
-                    )
-                    or any(
-                        not (evidence := export_evidence(s, fixed, eid)) or not self._visible_evidence(s, actor, pid, evidence)
-                        for eid in j.input_json.get("_export_evidence_ids", [])
-                    )
-                ):
-                    raise DomainError("VKS_FORBIDDEN", "导出内容的当前来源权限已变化，请重新导出", 403)
-            elif not self._can(s, actor, pid, "source:read") or not self._can(s, actor, pid, "trace:read"):
+            validate_dependencies(self, s, actor, pid, j.input_json, j.input_json, source)
+            if "_export_revision_ids" not in j.input_json and (
+                not self._can(s, actor, pid, "source:read") or not self._can(s, actor, pid, "trace:read")
+            ):
                 raise DomainError("VKS_FORBIDDEN", "旧导出缺少准确输入范围，请重新导出", 403)
             self.audit(s, actor, pid, "export.download", jid)
             try:

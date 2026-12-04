@@ -71,6 +71,24 @@
               ],
               "title": "Selector"
             }
+          },
+          {
+            "name": "package_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 36
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Package Id"
+            }
           }
         ],
         "responses": {
@@ -400,6 +418,142 @@
         }
       }
     },
+    "/api/v5/projects/{pid}/versions/trash": {
+      "get": {
+        "summary": "Version Trash",
+        "operationId": "version_trash_api_v5_projects__pid__versions_trash_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_VersionTrash_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v5/projects/{pid}/versions/{release_id}/trash": {
+      "post": {
+        "summary": "Set Version Deleted",
+        "operationId": "set_version_deleted_api_v5_projects__pid__versions__release_id__trash_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "release_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Release Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 90,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VersionTrashInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v5/projects/{pid}/versions/workspace": {
       "post": {
         "summary": "Name Workspace",
@@ -638,7 +792,8 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "integer"
+                  "type": "integer",
+                  "minimum": 1
                 },
                 {
                   "type": "null"
@@ -666,7 +821,10 @@
             "schema": {
               "anyOf": [
                 {
-                  "const": "graphs",
+                  "enum": [
+                    "graphs",
+                    "document_packages"
+                  ],
                   "type": "string"
                 },
                 {
@@ -674,6 +832,32 @@
                 }
               ],
               "title": "Domain"
+            }
+          },
+          {
+            "name": "named",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Named"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
             }
           }
         ],
@@ -965,6 +1149,24 @@
                 }
               ],
               "title": "Release Id"
+            }
+          },
+          {
+            "name": "package_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 36
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Package Id"
             }
           }
         ],
@@ -2143,6 +2345,137 @@
         }
       }
     },
+    "/api/v5/projects/{pid}/exports/context": {
+      "get": {
+        "summary": "Library Export Context",
+        "operationId": "library_export_context_api_v5_projects__pid__exports_context_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "commit_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Commit Id"
+            }
+          },
+          {
+            "name": "release_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Release Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_LibraryExportContext_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v5/projects/{pid}/exports": {
+      "post": {
+        "summary": "Queue Library Export",
+        "operationId": "queue_library_export_api_v5_projects__pid__exports_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 90,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LibraryExportInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_LibraryExportJob_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v5/projects/{pid}/exports/readonly": {
       "get": {
         "summary": "Export Version",
@@ -2697,6 +3030,24 @@
         "type": "object",
         "title": "ComparisonDetails"
       },
+      "ComparisonSection": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "title": "Document Id"
+          },
+          "section_revision_id": {
+            "type": "string",
+            "title": "Section Revision Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "document_id",
+          "section_revision_id"
+        ],
+        "title": "ComparisonSection"
+      },
       "ComparisonSide": {
         "properties": {
           "title": {
@@ -3090,6 +3441,171 @@
         ],
         "title": "HistoricalQuestion"
       },
+      "LibraryExportContext": {
+        "properties": {
+          "commit_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit Id"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "root_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Root Hash"
+          },
+          "manifest_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Sha256"
+          },
+          "storage_format": {
+            "type": "string",
+            "title": "Storage Format"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "current": {
+            "type": "boolean",
+            "title": "Current"
+          },
+          "can_include_source": {
+            "type": "boolean",
+            "title": "Can Include Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "storage_format",
+          "name",
+          "created_at",
+          "current",
+          "can_include_source"
+        ],
+        "title": "LibraryExportContext"
+      },
+      "LibraryExportInput": {
+        "properties": {
+          "commit_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 36,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit Id"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 36,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "document_mode": {
+            "type": "string",
+            "pattern": "^(project|original)$",
+            "title": "Document Mode",
+            "default": "project"
+          },
+          "include_source": {
+            "type": "boolean",
+            "title": "Include Source",
+            "default": false
+          },
+          "local_vectors": {
+            "type": "boolean",
+            "title": "Local Vectors",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "LibraryExportInput"
+      },
+      "LibraryExportJob": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "stage": {
+            "type": "string",
+            "title": "Stage"
+          },
+          "progress": {
+            "type": "integer",
+            "title": "Progress"
+          },
+          "source": {
+            "$ref": "#/components/schemas/PinnedLibrarySource"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "state",
+          "stage",
+          "progress",
+          "source"
+        ],
+        "title": "LibraryExportJob"
+      },
       "ObjectHistory": {
         "properties": {
           "items": {
@@ -3109,6 +3625,39 @@
               }
             ],
             "title": "Next Before"
+          },
+          "package_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Package Name"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "partial_coverage": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Partial Coverage"
           }
         },
         "type": "object",
@@ -3117,6 +3666,80 @@
           "next_before"
         ],
         "title": "ObjectHistory"
+      },
+      "PinnedLibrarySource": {
+        "properties": {
+          "commit_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit Id"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "root_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Root Hash"
+          },
+          "manifest_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Sha256"
+          },
+          "storage_format": {
+            "type": "string",
+            "title": "Storage Format"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "storage_format",
+          "name",
+          "created_at"
+        ],
+        "title": "PinnedLibrarySource"
       },
       "PrototypeEnvelope_DocumentSnippet_": {
         "properties": {
@@ -3135,6 +3758,42 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[DocumentSnippet]"
+      },
+      "PrototypeEnvelope_LibraryExportContext_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/LibraryExportContext"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[LibraryExportContext]"
+      },
+      "PrototypeEnvelope_LibraryExportJob_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/LibraryExportJob"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[LibraryExportJob]"
       },
       "PrototypeEnvelope_ObjectHistory_": {
         "properties": {
@@ -3341,6 +4000,44 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[VersionSearch]"
+      },
+      "PrototypeEnvelope_VersionTrash_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/VersionTrash"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[VersionTrash]"
+      },
+      "PrototypeEnvelope_dict_": {
+        "properties": {
+          "data": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Data"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[dict]"
       },
       "PrototypeFileInfo": {
         "properties": {
@@ -3572,7 +4269,8 @@
             "enum": [
               "project",
               "document",
-              "prototype"
+              "prototype",
+              "document_package"
             ],
             "title": "Scope Kind"
           },
@@ -3617,7 +4315,8 @@
             "enum": [
               "project",
               "document",
-              "prototype"
+              "prototype",
+              "document_package"
             ],
             "title": "Scope Kind"
           },
@@ -3653,6 +4352,27 @@
             },
             "type": "object",
             "title": "Affected References"
+          },
+          "affected_members": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "propertyNames": {
+                  "enum": [
+                    "added",
+                    "modified",
+                    "removed"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Affected Members"
           },
           "estimated_new_content_bytes": {
             "type": "integer",
@@ -3777,6 +4497,17 @@
               }
             ],
             "title": "Workspace Generation"
+          },
+          "active_document_package": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Document Package"
           },
           "storage_format": {
             "anyOf": [
@@ -4253,6 +4984,19 @@
               }
             ],
             "title": "Domain"
+          },
+          "package_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 36,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Package Id"
           }
         },
         "additionalProperties": false,
@@ -4337,6 +5081,26 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ComparisonDetails"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "before_section": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComparisonSection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "after_section": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ComparisonSection"
               },
               {
                 "type": "null"
@@ -4692,6 +5456,17 @@
             ],
             "title": "Workspace Generation"
           },
+          "active_document_package": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Document Package"
+          },
           "storage_format": {
             "anyOf": [
               {
@@ -4929,6 +5704,313 @@
         "type": "object",
         "title": "StudioVersionInfo"
       },
+      "TrashedVersion": {
+        "properties": {
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "commit_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit Id"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "release_no": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release No"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "root_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Root Hash"
+          },
+          "manifest_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Sha256"
+          },
+          "workspace_generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Generation"
+          },
+          "active_document_package": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Document Package"
+          },
+          "storage_format": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "legacy_manifest",
+                  "state_root"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Storage Format"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          },
+          "restore_source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restore Source Id"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Id"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "item_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "release",
+                  "commit"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Item Kind"
+          },
+          "retained": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retained"
+          },
+          "read_only": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Only"
+          },
+          "scope_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope Fingerprint"
+          },
+          "studio_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Studio Url"
+          },
+          "no_op": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Op"
+          },
+          "new_stored_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "New Stored Bytes"
+          },
+          "collection": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Collection"
+          },
+          "before_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before Ref"
+          },
+          "after_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After Ref"
+          },
+          "deleted_at": {
+            "type": "string",
+            "title": "Deleted At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "deleted_at"
+        ],
+        "title": "TrashedVersion"
+      },
       "ValidationError": {
         "properties": {
           "loc": {
@@ -5150,6 +6232,17 @@
               }
             ],
             "title": "Workspace Generation"
+          },
+          "active_document_package": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Document Package"
           },
           "storage_format": {
             "anyOf": [
@@ -5535,6 +6628,53 @@
         "additionalProperties": false,
         "type": "object",
         "title": "VersionSelection"
+      },
+      "VersionTrash": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TrashedVersion"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "can_restore": {
+            "type": "boolean",
+            "title": "Can Restore"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor",
+          "can_restore"
+        ],
+        "title": "VersionTrash"
+      },
+      "VersionTrashInput": {
+        "properties": {
+          "deleted": {
+            "type": "boolean",
+            "title": "Deleted"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "deleted"
+        ],
+        "title": "VersionTrashInput"
       }
     }
   }

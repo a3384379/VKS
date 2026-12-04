@@ -4247,6 +4247,514 @@
         }
       }
     },
+    "/api/v3/projects/{pid}/materials/current": {
+      "get": {
+        "summary": "Current",
+        "operationId": "current_api_v3_projects__pid__materials_current_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Analysis Set Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 96,
+              "default": "",
+              "title": "Cursor"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "all",
+                "active",
+                "inactive"
+              ],
+              "type": "string",
+              "default": "all",
+              "title": "Status"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 160,
+              "default": "",
+              "title": "Q"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "prototype",
+                    "documents"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_CurrentMaterials_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/projects/{pid}/materials/pending": {
+      "get": {
+        "summary": "Pending",
+        "operationId": "pending_api_v3_projects__pid__materials_pending_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Analysis Set Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 96,
+              "default": "",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_PendingMaterials_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/projects/{pid}/materials/pending/{item_id}/cancel": {
+      "post": {
+        "summary": "Cancel Pending",
+        "operationId": "cancel_pending_api_v3_projects__pid__materials_pending__item_id__cancel_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Item Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PendingMaterialAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/projects/{pid}/materials/pending/{item_id}/recheck": {
+      "post": {
+        "summary": "Recheck Pending",
+        "operationId": "recheck_pending_api_v3_projects__pid__materials_pending__item_id__recheck_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Item Id"
+            }
+          },
+          {
+            "name": "if-match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "If-Match"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PendingMaterialAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/projects/{pid}/materials/trash": {
+      "get": {
+        "summary": "Package Trash",
+        "operationId": "package_trash_api_v3_projects__pid__materials_trash_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Analysis Set Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 96,
+              "default": "",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_TrashedMaterials_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Trash",
+        "operationId": "trash_api_v3_projects__pid__materials_trash_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "if-match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "If-Match"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrashMaterial"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/projects/{pid}/materials/tasks": {
+      "get": {
+        "summary": "Material Tasks",
+        "operationId": "material_tasks_api_v3_projects__pid__materials_tasks_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Analysis Set Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v3/projects/{pid}/materials/versions": {
       "get": {
         "summary": "History",
@@ -4324,74 +4832,6 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/SaveMaterialVersion"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PrototypeEnvelope_dict_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v3/projects/{pid}/materials/trash": {
-      "post": {
-        "summary": "Trash",
-        "operationId": "trash_api_v3_projects__pid__materials_trash_post",
-        "parameters": [
-          {
-            "name": "pid",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Pid"
-            }
-          },
-          {
-            "name": "if-match",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "If-Match"
-            }
-          },
-          {
-            "name": "idempotency-key",
-            "in": "header",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "maxLength": 100,
-              "title": "Idempotency-Key"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TrashMaterial"
               }
             }
           }
@@ -6392,7 +6832,7 @@
               "minLength": 1
             },
             "type": "array",
-            "maxItems": 100,
+            "maxItems": 10000,
             "title": "Remove Package Ids"
           },
           "replace_all": {
@@ -6422,6 +6862,38 @@
             "type": "boolean",
             "title": "Prepared",
             "default": false
+          },
+          "workspace_generation": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Generation"
+          },
+          "prepared_item_ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 96,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Prepared Item Ids"
+          },
+          "reenable_package_ids": {
+            "items": {
+              "type": "string",
+              "maxLength": 96,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Reenable Package Ids"
           },
           "preparation_keys": {
             "items": {
@@ -7668,6 +8140,174 @@
           "selection_version"
         ],
         "title": "ConversationOutput"
+      },
+      "CurrentMaterial": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "prototype",
+              "documents"
+            ],
+            "title": "Kind"
+          },
+          "active_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Revision Id"
+          },
+          "last_effective_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Effective Revision Id"
+          },
+          "can_reactivate": {
+            "type": "boolean",
+            "title": "Can Reactivate"
+          },
+          "source": {
+            "$ref": "#/components/schemas/MaterialOrigin"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/MaterialSummaryRevision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "active_revision_id",
+          "last_effective_revision_id",
+          "can_reactivate",
+          "source",
+          "revision"
+        ],
+        "title": "CurrentMaterial"
+      },
+      "CurrentMaterials": {
+        "properties": {
+          "analysis_set_id": {
+            "type": "string",
+            "title": "Analysis Set Id"
+          },
+          "selection_version": {
+            "type": "integer",
+            "title": "Selection Version"
+          },
+          "workspace_generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Generation"
+          },
+          "commit_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit Id"
+          },
+          "primary_package_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Package Id"
+          },
+          "editable": {
+            "type": "boolean",
+            "title": "Editable"
+          },
+          "legacy_compatible": {
+            "type": "boolean",
+            "title": "Legacy Compatible"
+          },
+          "can_import": {
+            "type": "boolean",
+            "title": "Can Import"
+          },
+          "can_export": {
+            "type": "boolean",
+            "title": "Can Export"
+          },
+          "can_view_history": {
+            "type": "boolean",
+            "title": "Can View History"
+          },
+          "packages": {
+            "items": {
+              "$ref": "#/components/schemas/CurrentMaterial"
+            },
+            "type": "array",
+            "title": "Packages"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "pending_count": {
+            "type": "integer",
+            "title": "Pending Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "analysis_set_id",
+          "selection_version",
+          "workspace_generation",
+          "commit_id",
+          "primary_package_id",
+          "editable",
+          "legacy_compatible",
+          "can_import",
+          "can_export",
+          "can_view_history",
+          "packages",
+          "next_cursor",
+          "pending_count"
+        ],
+        "title": "CurrentMaterials"
       },
       "DOMTarget": {
         "properties": {
@@ -12765,6 +13405,322 @@
         ],
         "title": "LegacyDocument"
       },
+      "MaterialOrigin": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "upload",
+              "local_directory",
+              "legacy"
+            ],
+            "title": "Kind"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "label"
+        ],
+        "title": "MaterialOrigin"
+      },
+      "MaterialPreflight": {
+        "properties": {
+          "package_id": {
+            "type": "string",
+            "title": "Package Id"
+          },
+          "revision_id": {
+            "type": "string",
+            "title": "Revision Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "prototype",
+              "documents"
+            ],
+            "title": "Kind"
+          },
+          "format": {
+            "type": "string",
+            "title": "Format"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "artifact_id": {
+            "type": "string",
+            "title": "Artifact Id"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "title": "Size Bytes"
+          },
+          "documents": {
+            "type": "integer",
+            "title": "Documents"
+          },
+          "sections": {
+            "type": "integer",
+            "title": "Sections"
+          },
+          "target_count": {
+            "type": "integer",
+            "title": "Target Count"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "selection_version": {
+            "type": "integer",
+            "title": "Selection Version"
+          },
+          "changes": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Changes"
+          },
+          "storage_write": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MaterialPreparationCost"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preview": {
+            "$ref": "#/components/schemas/MaterialPreflightPreview"
+          },
+          "item_id": {
+            "type": "string",
+            "title": "Item Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "stale"
+            ],
+            "title": "Status"
+          },
+          "expires_at": {
+            "type": "string",
+            "title": "Expires At"
+          },
+          "base_selection_version": {
+            "type": "integer",
+            "title": "Base Selection Version"
+          },
+          "base_generation": {
+            "type": "integer",
+            "title": "Base Generation"
+          }
+        },
+        "type": "object",
+        "required": [
+          "package_id",
+          "revision_id",
+          "name",
+          "kind",
+          "format",
+          "created_at",
+          "artifact_id",
+          "sha256",
+          "size_bytes",
+          "documents",
+          "sections",
+          "target_count",
+          "warnings",
+          "selection_version",
+          "changes",
+          "preview",
+          "item_id",
+          "status",
+          "expires_at",
+          "base_selection_version",
+          "base_generation"
+        ],
+        "title": "MaterialPreflight"
+      },
+      "MaterialPreflightChange": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "document",
+              "section",
+              "file"
+            ],
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "added",
+              "updated",
+              "removed"
+            ],
+            "title": "Action"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "name",
+          "action"
+        ],
+        "title": "MaterialPreflightChange"
+      },
+      "MaterialPreflightPreview": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MaterialPreflightChange"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "truncated"
+        ],
+        "title": "MaterialPreflightPreview"
+      },
+      "MaterialPreparationCost": {
+        "properties": {
+          "preparation_key": {
+            "type": "string",
+            "title": "Preparation Key"
+          },
+          "upload_bytes": {
+            "type": "integer",
+            "title": "Upload Bytes"
+          },
+          "prepare_bytes": {
+            "type": "integer",
+            "title": "Prepare Bytes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "preparation_key",
+          "upload_bytes",
+          "prepare_bytes"
+        ],
+        "title": "MaterialPreparationCost"
+      },
+      "MaterialSummaryRevision": {
+        "properties": {
+          "package_id": {
+            "type": "string",
+            "title": "Package Id"
+          },
+          "revision_id": {
+            "type": "string",
+            "title": "Revision Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "prototype",
+              "documents"
+            ],
+            "title": "Kind"
+          },
+          "format": {
+            "type": "string",
+            "title": "Format"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "artifact_id": {
+            "type": "string",
+            "title": "Artifact Id"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "title": "Size Bytes"
+          },
+          "documents": {
+            "type": "integer",
+            "title": "Documents"
+          },
+          "sections": {
+            "type": "integer",
+            "title": "Sections"
+          },
+          "target_count": {
+            "type": "integer",
+            "title": "Target Count"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "package_id",
+          "revision_id",
+          "name",
+          "kind",
+          "format",
+          "created_at",
+          "artifact_id",
+          "sha256",
+          "size_bytes",
+          "documents",
+          "sections",
+          "target_count",
+          "warnings"
+        ],
+        "title": "MaterialSummaryRevision"
+      },
       "MigrateMaterials": {
         "properties": {
           "analysis_set_id": {
@@ -12973,6 +13929,50 @@
         ],
         "title": "OperationReceipt"
       },
+      "PendingMaterialAction": {
+        "properties": {
+          "analysis_set_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Analysis Set Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id"
+        ],
+        "title": "PendingMaterialAction"
+      },
+      "PendingMaterials": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MaterialPreflight"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "PendingMaterials"
+      },
       "PlanInput": {
         "properties": {
           "action": {
@@ -13102,6 +14102,23 @@
             "maxItems": 100,
             "minItems": 1,
             "title": "Artifact Ids"
+          },
+          "stage": {
+            "type": "boolean",
+            "title": "Stage",
+            "default": false
+          },
+          "workspace_generation": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Generation"
           }
         },
         "additionalProperties": false,
@@ -14346,6 +15363,24 @@
         ],
         "title": "PrototypeEnvelope[ConversationOutput]"
       },
+      "PrototypeEnvelope_CurrentMaterials_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/CurrentMaterials"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[CurrentMaterials]"
+      },
       "PrototypeEnvelope_DraftDocumentLocation_": {
         "properties": {
           "data": {
@@ -14760,6 +15795,24 @@
         ],
         "title": "PrototypeEnvelope[JobOutput]"
       },
+      "PrototypeEnvelope_PendingMaterials_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PendingMaterials"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[PendingMaterials]"
+      },
       "PrototypeEnvelope_PresentationOutput_": {
         "properties": {
           "data": {
@@ -15047,6 +16100,24 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[ToolContext]"
+      },
+      "PrototypeEnvelope_TrashedMaterials_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/TrashedMaterials"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[TrashedMaterials]"
       },
       "PrototypeEnvelope_Union_DocumentPage__LegacyDocument__": {
         "properties": {
@@ -17530,6 +18601,63 @@
           "target_id"
         ],
         "title": "TrashTarget"
+      },
+      "TrashedMaterial": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "kind": {
+            "type": "string",
+            "const": "package",
+            "title": "Kind"
+          },
+          "deleted_at": {
+            "type": "string",
+            "title": "Deleted At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "deleted_at"
+        ],
+        "title": "TrashedMaterial"
+      },
+      "TrashedMaterials": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TrashedMaterial"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "TrashedMaterials"
       },
       "ValidationError": {
         "properties": {

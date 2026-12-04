@@ -12,13 +12,28 @@ from io import BytesIO
 from pathlib import PurePosixPath
 from typing import Annotated, ClassVar, Literal
 
-from fastapi import Depends, Header, Request
-from pydantic import Field, field_validator
-from sqlalchemy import ForeignKey, or_, select
+from fastapi import Depends, Header, Query, Request
+from pydantic import Field, field_validator, model_validator
+from sqlalchemy import ForeignKey, func, or_, select
 from sqlalchemy.orm import Mapped, load_only, mapped_column
 
 from .documents import DocumentService, assert_section_locks, match_sections, parse_sections
 from .knowledge import AnalysisSource, KnowledgeService, SourceSnapshot
+from .material_workspace import (
+    STAGED,
+    CurrentMaterials,
+    CurrentStatus,
+    MaterialEffective,
+    MaterialKind,
+    MaterialPreparation,
+    MaterialWorkspace,
+    PendingMaterials,
+    TrashedMaterials,
+    active_preparations,
+    expires_at,
+    preparation_dto,
+    workspace_context,
+)
 from .models import (
     Analysis,
     Artifact,
@@ -99,19 +114,34 @@ class MaterialSource(Input):
 
 class PrepareMaterial(MaterialSource):
     artifact_ids: list[Ref] = Field(min_length=1, max_length=100)
+    stage: bool = False
+    workspace_generation: int | None = Field(default=None, ge=0)
+
+
+class PendingMaterialAction(Input):
+    analysis_set_id: Ref
 
 
 class ActivateMaterials(Input):
     analysis_set_id: Ref
     revision_ids: list[Ref] = Field(default_factory=list, max_length=100)
-    remove_package_ids: list[Ref] = Field(default_factory=list, max_length=100)
+    remove_package_ids: list[Ref] = Field(default_factory=list, max_length=10000)
     replace_all: bool = False
     primary_package_id: Ref | None = None
     auto_migrate: bool = True
     prepared: bool = False
+    workspace_generation: int | None = Field(default=None, ge=0)
+    prepared_item_ids: list[Ref] = Field(default_factory=list, max_length=100)
+    reenable_package_ids: list[Ref] = Field(default_factory=list, max_length=100)
     preparation_keys: list[Annotated[str, Field(min_length=1, max_length=90)]] = Field(
         default_factory=list, max_length=100,
     )
+
+    @model_validator(mode="after")
+    def limit_remove_items(self):
+        if len(self.remove_package_ids) > 100 and not (self.replace_all and self.workspace_generation is not None):
+            raise ValueError("一次停用最多指定 100 个资料包")
+        return self
 
 
 class ExpectedDocumentRevision(Input):
@@ -144,8 +174,8 @@ class RestoreMaterialVersion(Input):
     analysis_set_id: Ref
 
 
-def roots(s, pid, choices=None):
-    key = (pid, frozenset(choices.items())) if s.info.get("vks_read_only") and isinstance(choices, dict) else None
+def roots(s, pid, choices=None, *, package_id=None):
+    key = (pid, frozenset(choices.items())) if s.info.get("vks_read_only") and isinstance(choices, dict) and not package_id else None
     cache = s.info.setdefault("vks_material_roots", {})
     if key is not None and key in cache:
         return list(cache[key])
@@ -154,6 +184,8 @@ def roots(s, pid, choices=None):
         .join(Entity, Revision.entity_id == Entity.id)
         .where(Entity.project_id == pid, Entity.type == "page", Entity.stable_key.startswith("material."))
     )
+    if package_id is not None:
+        query = query.where(Entity.id == package_id)
     if choices is not None:
         # Do not scan every historical package revision on normal reads.
         query = (
@@ -328,7 +360,7 @@ class MaterialService:
         if any(not self.service._visible_revision(s, actor, pid, r) for r in rows):
             raise DomainError("VKS_FORBIDDEN", "管理完整资料组合需要读取其中全部资料的权限", 403)
 
-    def _prepare_access(self, s, actor, pid, analysis, form):
+    def _prepare_access(self, s, actor, pid, analysis, form, *, replacing=None):
         self.service.require(s, actor, pid, "source:import")
         self._complete_access(s, actor, pid, analysis)
         if form.package_id:
@@ -336,11 +368,52 @@ class MaterialService:
                 raise DomainError("VKS_STATE_CONFLICT", "该资料包已从回收站删除，请重新导入。", 409)
             if s.get(MaterialTrash, (pid, "package", form.package_id)):
                 raise DomainError("VKS_STATE_CONFLICT", "请先从回收站恢复资料包，再更新。", 409)
-            candidates = [r for r in roots(s, pid) if r.entity_id == form.package_id]
+            if getattr(form, "stage", False):
+                selected = s.get(Selection, (analysis.id, form.package_id))
+                previous = s.get(MaterialEffective, (analysis.id, form.package_id))
+                if selected or previous:
+                    rid = selected.entity_revision_id if selected else previous.revision_id
+                    candidates = [root(s, pid, rid)]
+                elif replacing and replacing.package_id == form.package_id:
+                    candidates = [root(s, pid, replacing.revision_id)]
+                else:
+                    registered = self._first_registered_revision(s, pid, form.package_id)
+                    candidates = [registered] if registered else []
+            else:
+                candidates = [row for row in roots(s, pid, package_id=form.package_id) if self._registered(s, row)]
             if not candidates or any(not readable(self.service, s, actor, pid, r) for r in candidates):
                 raise missing()
             if any(r.metadata_json[ROOT]["kind"] != form.kind for r in candidates):
                 raise DomainError("VKS_INVALID_INPUT", "更新资料包不能改变原型/文档类型", 422)
+
+    @staticmethod
+    def _registered(s, row):
+        if not row.metadata_json[ROOT].get(STAGED):
+            return True
+        return s.scalar(
+            select(MaterialPreparation.id).where(
+                MaterialPreparation.revision_id == row.id, MaterialPreparation.state == "applied",
+            ).limit(1)
+        ) is not None
+
+    @staticmethod
+    def _first_package_revision(s, pid, package_id):
+        row = s.scalar(select(Revision).where(Revision.project_id == pid, Revision.entity_id == package_id)
+                       .order_by(Revision.created_at, Revision.id).limit(1))
+        return row if row is not None and ROOT in row.metadata_json else None
+
+    def _first_registered_revision(self, s, pid, package_id):
+        applied = s.scalar(
+            select(MaterialPreparation.revision_id)
+            .where(
+                MaterialPreparation.project_id == pid, MaterialPreparation.package_id == package_id,
+                MaterialPreparation.state == "applied",
+            ).order_by(MaterialPreparation.created_at, MaterialPreparation.id).limit(1)
+        )
+        if applied:
+            return root(s, pid, applied)
+        first = self._first_package_revision(s, pid, package_id)
+        return first if first and not first.metadata_json[ROOT].get(STAGED) else None
 
     def _revision(self, s, pid, kind, key, art, name, content, meta, locator=None):
         entity = _identity(s, pid, kind, key) or _new_entity(s, pid, kind, key)
@@ -612,7 +685,7 @@ class MaterialService:
             }
             library = {}
             for rev in roots(s, pid):
-                if ("purged_package", rev.entity_id) in trash:
+                if ("purged_package", rev.entity_id) in trash or not self._registered(s, rev):
                     continue
                 if not readable(self.service, s, actor, pid, rev):
                     continue
@@ -685,7 +758,7 @@ class MaterialService:
             version(analysis.selection_version, expected)
             if form.kind == "package":
                 self.service.require(s, actor, pid, "source:import")
-                candidates = [r for r in roots(s, pid) if r.entity_id == form.target_id]
+                candidates = [row for row in roots(s, pid, package_id=form.target_id) if self._registered(s, row)]
                 if not candidates or any(not readable(self.service, s, actor, pid, r) for r in candidates):
                     raise missing()
                 current = s.get(StudioWorkspace, pid)
@@ -700,7 +773,14 @@ class MaterialService:
                 release = s.get(Release, form.target_id)
                 if not release or release.project_id != pid:
                     raise missing()
-                self.service._saved_snapshot(s, actor, release)
+                if release.storage_format == "state_root":
+                    from .versioning.service import VersionService
+
+                    versioning = VersionService(self.service)
+                    versioning._authorize(s, actor, pid, "knowledge:edit")
+                    versioning._named(s, pid, form.target_id)
+                else:
+                    self.service._saved_snapshot(s, actor, release)
 
             def apply():
                 row = s.scalar(
@@ -783,24 +863,60 @@ class MaterialService:
                 s, actor, pid, "material.trash.purge", key, {**form.model_dump(), "expected": expected}, apply
             )
 
-    def prepare(self, actor, pid, form, expected, key):
+    def prepare(self, actor, pid, form, expected, key, *, replace_item_id=None):
         from .material_parser import parse
         from .versioning.models import ProjectHead
         from .versioning.prototype_files import MANIFEST_FIELD, RENDERERS, manifest_from_record, prepare_files
         from .versioning.state_tree import StateTree
 
+        payload = form.model_dump(exclude={"stage", "workspace_generation"})
+        if form.stage:
+            payload.update(
+                stage=True, workspace_generation=form.workspace_generation, recheck_item_id=replace_item_id,
+                expected=str(expected).strip('"'),
+            )
+        operation = "material.prepare"
         with self.service.db() as s:
             self.service.require(s, actor, pid, "source:import")
             analysis = self._draft(s, actor, pid, form.analysis_set_id)
+            if form.stage:
+                self._complete_access(s, actor, pid, analysis)
+                self.service._idempotency_lock(s, actor, pid, operation, key)
+                if previous := self._operation_receipt(s, actor, pid, operation, key):
+                    if previous.payload_hash != sha(canonical(payload)):
+                        raise DomainError("VKS_IDEMPOTENCY_CONFLICT", "相同幂等键对应不同内容", 409)
+                    revision = root(s, pid, previous.response_json["revision_id"])
+                    item = s.get(MaterialPreparation, previous.response_json.get("item_id") or "")
+                    if not readable(self.service, s, actor, pid, revision) or (
+                        item and item.base_revision_id and
+                        not readable(self.service, s, actor, pid, root(s, pid, item.base_revision_id))
+                    ):
+                        raise missing()
+                    return previous.response_json
+                generation = self._preparation_base(s, analysis, form.workspace_generation)
+            else:
+                generation = None
             version(analysis.selection_version, expected)
-            self._prepare_access(s, actor, pid, analysis, form)
+            replacing = self._pending_item(s, actor, pid, analysis.id, replace_item_id) if replace_item_id else None
+            self._prepare_access(s, actor, pid, analysis, form, replacing=replacing)
             files = []
             for artifact_id in form.artifact_ids:
                 raw, upload = self.service._upload_data(s, actor, pid, artifact_id)
                 files.append((upload.filename, raw))
-            duplicate = self._duplicate_input(s, actor, pid, analysis, form, files)
+            input_hash = sha(canonical({"inputs": self._input_fingerprint(form, files), "name": form.name}))
+            cached = self._repeat_preparation(s, actor, pid, analysis, form, generation, input_hash) if (
+                form.stage and not replace_item_id
+            ) else None
+            duplicate = cached or self._duplicate_input(s, actor, pid, analysis, form, files)
             if duplicate:
-                return self.service.idem(s, actor, pid, "material.prepare", key, form.model_dump(), lambda: duplicate)
+                def reuse():
+                    if replacing:
+                        replacing.state = "superseded"
+                    return duplicate
+
+                return self.service.idem(s, actor, pid, operation, key, payload, reuse)
+            if form.stage and not replacing:
+                self._check_preparation_capacity(s, actor, pid, analysis)
             versioned = form.kind == "prototype" and (
                 self.service.catalogue_writes or s.get(ProjectHead, pid) is not None
             )
@@ -827,9 +943,16 @@ class MaterialService:
             version(analysis.selection_version, expected)
             # Parsing is intentionally outside the transaction. Recheck every
             # grant and source closure before committing derived revisions.
-            self._prepare_access(s, actor, pid, analysis, form)
+            replacing = self._pending_item(s, actor, pid, analysis.id, replace_item_id) if replace_item_id else None
+            self._prepare_access(s, actor, pid, analysis, form, replacing=replacing)
+            if form.stage:
+                self._preparation_base(s, analysis, generation)
 
             def prepare_package():
+                if form.stage and not replacing:
+                    cached = self._repeat_preparation(s, actor, pid, analysis, form, generation, input_hash)
+                    if cached:
+                        return cached
                 before = s.info.get("vks_catalogue_added_bytes", 0)
                 row = self._prepare(
                     s, actor, pid, analysis, form, parsed, files,
@@ -841,17 +964,147 @@ class MaterialService:
                         "upload_bytes": self._claim_upload_bytes(s, actor, pid, form.artifact_ids, key),
                         "prepare_bytes": s.info.get("vks_catalogue_added_bytes", 0) - before,
                     }
+                if replacing:
+                    replacing.state = "superseded"
+                if form.stage and not row.get("unchanged"):
+                    row = self._record_preparation(s, actor, pid, analysis, generation, form, input_hash, row)
                 return row
 
-            return self.service.idem(
-                s,
-                actor,
-                pid,
-                "material.prepare",
-                key,
-                form.model_dump(),
-                prepare_package,
-            )
+            return self.service.idem(s, actor, pid, operation, key, payload, prepare_package)
+
+    @staticmethod
+    def _operation_receipt(s, actor, pid, operation, key):
+        return s.scalar(select(Idempotency).where(
+            Idempotency.project_id == pid, Idempotency.actor_id == actor.id,
+            Idempotency.operation == operation, Idempotency.key == key,
+        ))
+
+    def _preparation_base(self, s, analysis, expected_generation=None):
+        generation = workspace_context(self.service, s, analysis).generation
+        if generation is None:
+            raise DomainError("VKS_INVALID_SCOPE", "此工作区尚不能使用待应用，请打开当前工作区或使用兼容入口", 409)
+        if expected_generation is not None:
+            self.service._version(generation, expected_generation)
+        return generation
+
+    @staticmethod
+    def _pending_item(s, actor, pid, aid, item_id):
+        record = s.get(MaterialPreparation, item_id)
+        if not record or (record.project_id, record.analysis_set_id, record.actor_id) != (pid, aid, actor.id):
+            raise missing()
+        if record.state != "pending" or record.expires_at <= now():
+            raise DomainError("VKS_MATERIAL_PREPARATION_EXPIRED", "此预检已经处理或过期，请重新准备", 409)
+        return record
+
+    def _repeat_preparation(self, s, actor, pid, analysis, form, generation, input_hash):
+        rows = active_preparations(pid, analysis.id, actor.id).where(
+            MaterialPreparation.input_hash == input_hash,
+        ).order_by(MaterialPreparation.created_at.desc(), MaterialPreparation.id.desc())
+        for record in s.scalars(rows):
+            if record.input_json.get("package_id") == form.package_id:
+                return preparation_dto(record, analysis, generation)
+        return None
+
+    @staticmethod
+    def _check_preparation_capacity(s, actor, pid, analysis):
+        active = active_preparations(pid, analysis.id, actor.id)
+        if s.scalar(select(func.count()).select_from(active.subquery())) >= 100:
+            raise DomainError("VKS_STATE_CONFLICT", "待应用资料已达 100 项，请应用或取消部分资料后重试", 409)
+
+    def _record_preparation(self, s, actor, pid, analysis, generation, form, input_hash, response):
+        self._check_preparation_capacity(s, actor, pid, analysis)
+        candidate = root(s, pid, response["revision_id"])
+        base = candidate.metadata_json[ROOT].get("base_revision_id")
+        current = s.get(Revision, base) if base else None
+        if current is None:
+            previous = s.get(MaterialEffective, (analysis.id, candidate.entity_id))
+            current = s.get(Revision, previous.revision_id) if previous else None
+        record = MaterialPreparation(
+            id=uid(), project_id=pid, analysis_set_id=analysis.id, actor_id=actor.id,
+            package_id=candidate.entity_id, revision_id=candidate.id, base_revision_id=current.id if current else None,
+            base_selection_version=analysis.selection_version, base_generation=generation,
+            expires_at=expires_at(), input_hash=input_hash, input_json=form.model_dump(),
+            receipt={**response, "preview": self._material_preview(s, analysis, current, candidate)},
+        )
+        s.add(record)
+        s.flush()
+        return preparation_dto(record, analysis, generation)
+
+    def _material_preview(self, s, analysis, current, candidate):
+        from .reading import chunks
+
+        def members(root):
+            if root is None:
+                return {}
+            props = root.metadata_json[ROOT]
+            if props["kind"] == "prototype":
+                from .versioning.prototype_files import MANIFEST_FIELD, manifest_from_record
+                from .versioning.state_tree import StateTree
+
+                artifact = s.get(Artifact, root.artifact_id)
+                manifest = artifact.metadata_json.get(MANIFEST_FIELD)
+                if not manifest:
+                    entry = props.get("entry") or root.name
+                    return {entry: ("file", entry, artifact.sha256)}
+                files = manifest_from_record(StateTree(self.service.objects, s), manifest)["files"]
+                return {file["path"]: ("file", file["path"], file["sha256"]) for file in files}
+            documents = {}
+            for batch in chunks(props.get("members", [])):
+                for eid, rid, kind in s.execute(
+                    select(Revision.entity_id, Revision.id, Entity.type)
+                    .join(Entity, Entity.id == Revision.entity_id)
+                    .where(Revision.id.in_(batch), Entity.type == "document")
+                ):
+                    choice = s.get(Selection, (analysis.id, eid)) if root is current else None
+                    doc = s.get(Revision, choice.entity_revision_id if choice else rid)
+                    documents[eid] = ("document", doc.name, doc.id)
+                    for chapter in self.docs._sections(s, s.get(Entity, eid), doc):
+                        documents[chapter.entity_id] = ("section", f"{doc.name} / {chapter.name}", chapter.id)
+            return documents
+
+        before, after = members(current), members(candidate)
+        items = []
+        for stable_id in sorted(before.keys() | after.keys()):
+            left, right = before.get(stable_id), after.get(stable_id)
+            if left != right:
+                kind, name, _ = right or left
+                items.append({
+                    "kind": kind, "name": name,
+                    "action": "added" if not left else "removed" if not right else "updated",
+                })
+        if candidate.metadata_json[ROOT]["kind"] == "prototype" and not items:
+            artifact = s.get(Artifact, candidate.artifact_id)
+            old_artifact = s.get(Artifact, current.artifact_id) if current else None
+            if not old_artifact or old_artifact.sha256 != artifact.sha256:
+                items.append({"kind": "file", "name": candidate.name, "action": "updated" if current else "added"})
+        items.sort(key=lambda item: (item["kind"], item["name"], item["action"]))
+        return {"items": items[:100], "truncated": len(items) > 100}
+
+    def cancel_preparation(self, actor, pid, form, item_id):
+        with self.service.db() as s:
+            self.service.require(s, actor, pid, "source:import")
+            analysis = self._draft(s, actor, pid, form.analysis_set_id)
+            row = s.get(MaterialPreparation, item_id)
+            if not row or (row.project_id, row.analysis_set_id, row.actor_id) != (pid, analysis.id, actor.id):
+                raise missing()
+            if row.state == "cancelled":
+                return {"item_id": item_id, "status": "cancelled"}
+            self._pending_item(s, actor, pid, analysis.id, item_id)
+            row.state = "cancelled"
+            return {"item_id": item_id, "status": "cancelled"}
+
+    def recheck_preparation(self, actor, pid, form, item_id, expected, key):
+        from .reading import ReadingService
+
+        with ReadingService(self.service).db() as s:
+            self.service.require(s, actor, pid, "source:import")
+            item = s.get(MaterialPreparation, item_id)
+            if not item or (item.project_id, item.analysis_set_id, item.actor_id) != (pid, form.analysis_set_id, actor.id):
+                raise missing()
+            payload = PrepareMaterial.model_validate({
+                **item.input_json, "package_id": item.package_id, "workspace_generation": None,
+            })
+        return self.prepare(actor, pid, payload, expected, key, replace_item_id=item_id)
 
     def _claim_upload_bytes(self, s, actor, pid, artifact_ids, preparation_key):
         receipts = s.execute(
@@ -900,8 +1153,8 @@ class MaterialService:
             if len(files) == 1 and files[0][0].lower().endswith((".html", ".htm")) and not form.entry
             else None
         )
-        for candidate in roots(s, pid):
-            if s.get(MaterialTrash, (pid, "purged_package", candidate.entity_id)):
+        for candidate in roots(s, pid, package_id=form.package_id):
+            if s.get(MaterialTrash, (pid, "purged_package", candidate.entity_id)) or not self._registered(s, candidate):
                 continue
             meta = candidate.metadata_json[ROOT]
             if meta["kind"] != form.kind or form.package_id and candidate.entity_id != form.package_id:
@@ -915,13 +1168,15 @@ class MaterialService:
                 same = artifact.sha256 == original_sha
             if not same or not readable(self.service, s, actor, pid, candidate):
                 continue
+            choice = s.get(Selection, (analysis.id, candidate.entity_id))
             if not form.package_id:
+                if getattr(form, "stage", False) and choice and choice.entity_revision_id == candidate.id:
+                    return {**descriptor(s, candidate), "unchanged": True, "selection_version": analysis.selection_version}
                 raise DomainError(
                     "VKS_DUPLICATE_MATERIAL",
                     f"相同资料已存在于“{candidate.name}”，请使用已有包或在回收站恢复；更新内容请选择“更新已有资料包”。",
                     409,
                 )
-            choice = s.get(Selection, (analysis.id, candidate.entity_id))
             if choice and choice.entity_revision_id == candidate.id and candidate.name == form.name:
                 return {**descriptor(s, candidate), "unchanged": True, "selection_version": analysis.selection_version}
         return None
@@ -941,8 +1196,11 @@ class MaterialService:
         previous = s.get(Revision, selected.entity_revision_id) if selected else None
         active_base = previous.id if previous else None
         if not previous:
-            previous = s.scalar(
-                select(Revision).where(Revision.entity_id == package.id).order_by(Revision.created_at.desc()).limit(1)
+            effective = s.get(MaterialEffective, (analysis.id, package.id))
+            previous = s.get(Revision, effective.revision_id) if effective else None
+        if not previous:
+            previous = self._first_registered_revision(s, pid, package.id) or self._first_package_revision(
+                s, pid, package.id,
             )
         previous_meta = previous.metadata_json[ROOT] if previous else {}
         fingerprint = sha(
@@ -1209,6 +1467,7 @@ class MaterialService:
             "base_revision_id": active_base,
             "changes": counts,
             "prepared_for": analysis.id,
+            **({STAGED: True} if getattr(form, "stage", False) else {}),
         }
         rev = self.docs._revision(
             s, package, runtime, form.name, "", {"kind": "file", "relative_path": runtime.relative_path}, {ROOT: meta}
@@ -1303,6 +1562,8 @@ class MaterialService:
             )
 
     def activate(self, actor, pid, form, expected, key):
+        if form.workspace_generation is not None or form.prepared_item_ids or form.reenable_package_ids:
+            return self._activate_current(actor, pid, form, expected, key)
         # The checkpoint is independently idempotent; a stale apply leaves the old workspace intact.
         from .versioning.models import ProjectHead
 
@@ -1332,6 +1593,10 @@ class MaterialService:
             analysis = self._draft(s, actor, pid, form.analysis_set_id)
 
             def apply():
+                if s.get(ProjectHead, pid) is not None:
+                    workspace = s.get(StudioWorkspace, pid)
+                    if workspace is None or workspace.analysis_set_id != analysis.id:
+                        raise DomainError("VKS_INVALID_SCOPE", "请先打开当前工作区再切换资料", 409)
                 result = self._activate(s, actor, pid, analysis, form, expected, checkpoint)
                 if self.service.catalogue_writes or s.get(ProjectHead, pid) is not None:
                     from .versioning.service import capture_workspace
@@ -1350,10 +1615,92 @@ class MaterialService:
                 pid,
                 "material.activate",
                 key,
-                {**form.model_dump(exclude={"preparation_keys"}),
+                {**form.model_dump(exclude={
+                    "preparation_keys", "workspace_generation", "prepared_item_ids", "reenable_package_ids",
+                }),
                  **({"preparation_keys": form.preparation_keys} if form.preparation_keys else {}), "expected": expected},
                 apply,
             )
+
+    def _activate_current(self, actor, pid, form, expected, key):
+        from .versioning.service import capture_workspace
+
+        with self.service.db() as s:
+            self.service.require(s, actor, pid, "source:import")
+            analysis = self._draft(s, actor, pid, form.analysis_set_id)
+            self._complete_access(s, actor, pid, analysis)
+            active_read_scopes = {
+                scope for scope in ("source:read", "trace:read") if self.service._can(s, actor, pid, scope)
+            }
+            if form.workspace_generation is None:
+                raise DomainError("VKS_INVALID_INPUT", "需要工作区代次才能应用待处理资料", 422)
+
+            def apply():
+                self.service._version(analysis.selection_version, expected)
+                generation = self._preparation_base(s, analysis, form.workspace_generation)
+                if len(set(form.prepared_item_ids)) != len(form.prepared_item_ids):
+                    raise DomainError("VKS_INVALID_INPUT", "同一预检不能在同一次应用中重复选择", 422)
+                records = [self._pending_item(s, actor, pid, analysis.id, item_id) for item_id in form.prepared_item_ids]
+                revisions = list(form.revision_ids)
+                keys = list(form.preparation_keys)
+                for record in records:
+                    if record.base_selection_version != analysis.selection_version or record.base_generation != generation:
+                        raise DomainError("VKS_VERSION_CONFLICT", "预检后工作区已变化，请重新核对待应用资料", 412)
+                    if record.revision_id not in revisions:
+                        revisions.append(record.revision_id)
+                    if write := record.receipt.get("storage_write"):
+                        keys.append(write["preparation_key"])
+                for package_id in form.reenable_package_ids:
+                    if s.get(Selection, (analysis.id, package_id)):
+                        raise DomainError("VKS_STATE_CONFLICT", "资料包已启用，请刷新当前资料", 409)
+                    previous = s.get(MaterialEffective, (analysis.id, package_id))
+                    if not previous:
+                        raise DomainError("VKS_MATERIAL_EFFECTIVE_UNKNOWN", "缺少上次有效资料记录，请在历史中选择", 409)
+                    revisions.append(previous.revision_id)
+                if len(revisions) > 100:
+                    raise DomainError("VKS_INVALID_INPUT", "单次最多应用 100 项资料", 422)
+                request = form.model_copy(update={"revision_ids": revisions, "preparation_keys": sorted(set(keys))})
+                result = self._activate(
+                    s, actor, pid, analysis, request, expected, None, staged={row.revision_id for row in records},
+                )
+                for record in records:
+                    record.state = "applied"
+                if result["no_change"]:
+                    commit_id = workspace_context(self.service, s, analysis).commit_id
+                    return {
+                        **result, "commit_id": commit_id, "workspace_generation": generation,
+                        "_required_read_scopes": sorted(active_read_scopes),
+                    }
+                commit = capture_workspace(
+                    self.service, s, actor.id, pid, kind="material.activate", expected=generation,
+                )
+                return {
+                    **result,
+                    "_required_read_scopes": sorted(active_read_scopes),
+                    "commit_id": commit["commit_id"],
+                    "workspace_generation": commit["workspace_generation"],
+                    "storage_write": {
+                        **self._claim_preparation_bytes(s, actor, pid, request, key),
+                        "activation_bytes": commit["new_stored_bytes"],
+                        "commit_id": commit["commit_id"],
+                    },
+                }
+
+            receipt = self.service.idem(
+                s, actor, pid, "material.activate.current", key,
+                {**form.model_dump(), "expected": str(expected).strip('"')}, apply,
+            )
+            if not set(receipt.get("_required_read_scopes", ())).issubset(active_read_scopes):
+                raise DomainError("VKS_FORBIDDEN", "当前身份无法读取原资料变更回执", 403)
+            return {name: value for name, value in receipt.items() if name != "_required_read_scopes"}
+
+    @staticmethod
+    def _remember_effective(s, aid, revision):
+        row = s.get(MaterialEffective, (aid, revision.entity_id))
+        if row:
+            row.revision_id = revision.id
+        else:
+            s.add(MaterialEffective(analysis_set_id=aid, package_id=revision.entity_id, revision_id=revision.id))
 
     def _claim_preparation_bytes(self, s, actor, pid, form, activation_key):
         if not form.preparation_keys:
@@ -1375,12 +1722,16 @@ class MaterialService:
                     totals[phase] += data["storage_write"][phase]
         return totals
 
-    def _activate(self, s, actor, pid, analysis, form, expected, checkpoint):
+    def _activate(self, s, actor, pid, analysis, form, expected, checkpoint, *, staged=frozenset()):
         version(analysis.selection_version, expected)
         old = {r.entity_id: r for r in roots(s, pid, analysis.id)}
         incoming = [root(s, pid, rid) for rid in form.revision_ids]
-        if any(s.get(MaterialTrash, (pid, "package", r.entity_id)) for r in incoming):
+        if any(
+            s.get(MaterialTrash, (pid, state, r.entity_id)) for r in incoming for state in ("package", "purged_package")
+        ):
             raise DomainError("VKS_STATE_CONFLICT", "请先从回收站恢复资料包，再启用。", 409)
+        if any(r.id not in staged and not self._registered(s, r) for r in incoming):
+            raise missing()
         if len({r.entity_id for r in incoming}) != len(incoming):
             raise DomainError("VKS_INVALID_INPUT", "同一资料包不能同时启用两个版本", 422)
         if form.prepared:
@@ -1392,10 +1743,24 @@ class MaterialService:
         for rev in [*incoming, *[old[k] for k in form.remove_package_ids if k in old]]:
             if not readable(self.service, s, actor, pid, rev):
                 raise missing()
+        if form.replace_all and form.workspace_generation is not None:
+            acknowledged = set(form.remove_package_ids)
+            planned = old.keys() - {revision.entity_id for revision in incoming}
+            if len(acknowledged) != len(form.remove_package_ids) or acknowledged != planned:
+                raise DomainError("VKS_VERSION_CONFLICT", "整组替换范围已变化，请重新核对将停用的资料", 412)
         if any(k not in old for k in form.remove_package_ids):
             raise missing()
         desired = {} if form.replace_all else {k: r for k, r in old.items() if k not in form.remove_package_ids}
         desired.update({r.entity_id: r for r in incoming})
+        current_primary = self._primary_selection(s, pid, analysis.id)
+        prototypes = sorted(r.entity_id for r in desired.values() if r.metadata_json[ROOT]["kind"] == "prototype")
+        chosen = form.primary_package_id or current_primary
+        if form.primary_package_id and chosen not in prototypes:
+            raise DomainError("VKS_INVALID_INPUT", "当前原型必须属于已启用的原型包", 422)
+        chosen = chosen if chosen in prototypes else next(iter(prototypes), None)
+        if form.workspace_generation is not None and desired == old and chosen == current_primary:
+            return {"analysis_set_id": analysis.id, "selection_version": analysis.selection_version, "no_change": True}
+
         selected_before = {r.entity_id: r for r in self.service._revisions(s, analysis.id)}
         from .reading import ReadingService
 
@@ -1409,11 +1774,13 @@ class MaterialService:
         wanted = {eid for rows in desired_members.values() for eid in rows}
         for eid, previous in old.items():
             if eid not in desired:
+                effective = previous
                 actual = [r.id for r in old_members[eid].values()]
                 if set(actual) != set(previous.metadata_json[ROOT]["members"]):
                     meta = deepcopy(previous.metadata_json)
                     meta[ROOT].update(members=actual, captured_edits=True, base_revision_id=previous.id)
-                    self.docs._revision(
+                    meta[ROOT].pop(STAGED, None)
+                    effective = self.docs._revision(
                         s,
                         s.get(Entity, eid),
                         s.get(Artifact, previous.artifact_id),
@@ -1422,6 +1789,9 @@ class MaterialService:
                         previous.locator,
                         meta,
                     )
+                self._remember_effective(s, analysis.id, effective)
+        for package in incoming:
+            self._remember_effective(s, analysis.id, package)
         choices = {c.entity_id: c for c in s.scalars(select(Selection).where(Selection.analysis_set_id == analysis.id))}
         for choice in list(choices.values()):
             if choice.entity_id in old.keys() - desired.keys() or choice.entity_id in owned - wanted:
@@ -1446,11 +1816,6 @@ class MaterialService:
                 Selection, (analysis.id, action.entity_id)
             ):
                 _select(s, analysis, action)
-        chosen = form.primary_package_id or primary(s, pid, {e: r.id for e, r in selected_before.items()})
-        prototypes = [r.entity_id for r in desired.values() if r.metadata_json[ROOT]["kind"] == "prototype"]
-        if form.primary_package_id and chosen not in prototypes:
-            raise DomainError("VKS_INVALID_INPUT", "当前原型必须属于已启用的原型包", 422)
-        chosen = chosen if chosen in prototypes else next(iter(prototypes), None)
         self._composition(s, analysis, chosen)
         from .document_presentation import DocumentPresentation, PresentationSettings
 
@@ -1527,9 +1892,22 @@ class MaterialService:
             "analysis_set_id": analysis.id,
             "selection_version": analysis.selection_version,
             "checkpoint_id": checkpoint,
+            "no_change": False,
             "migration": report,
             "job_id": job.id if job else None,
         }
+
+    @staticmethod
+    def _primary_selection(s, pid, aid):
+        return s.scalar(
+            select(Revision.metadata_json[COMPOSITION]["primary_package_id"].as_string())
+            .select_from(Entity).join(Selection, Selection.entity_id == Entity.id)
+            .join(Revision, Revision.id == Selection.entity_revision_id)
+            .where(
+                Entity.project_id == pid, Entity.type == "page", Entity.stable_key == "studio.composition",
+                Selection.analysis_set_id == aid, Revision.project_id == pid,
+            )
+        )
 
     @staticmethod
     def composition_digest(s, pid, aid):
@@ -2145,6 +2523,7 @@ def migrate_job(service, jid):
 
 def install_materials(app, service, actor, envelope):
     shared = MaterialService(service)
+    workspace = MaterialWorkspace(service)
     ActorDep = Annotated[Actor, Depends(actor)]
     prefix = "/api/v3/projects/{pid}/materials"
 
@@ -2155,6 +2534,43 @@ def install_materials(app, service, actor, envelope):
     @app.get(prefix, response_model=PrototypeEnvelope[dict])
     def library(pid: str, analysis_set_id: str, a: ActorDep, request: Request, include_versions: bool = True):
         return envelope(request, shared.library(a, pid, analysis_set_id, include_versions))
+
+    @app.get(prefix + "/current", response_model=PrototypeEnvelope[CurrentMaterials])
+    def current(
+        pid: str, analysis_set_id: str, a: ActorDep, request: Request,
+        limit: int = Query(50, ge=1, le=100), cursor: str = Query("", max_length=96),
+        status: CurrentStatus = "all", q: str = Query("", max_length=160), kind: MaterialKind | None = None,
+    ):
+        return envelope(request, workspace.current(a, pid, analysis_set_id, limit, cursor, status, q.strip(), kind))
+
+    @app.get(prefix + "/pending", response_model=PrototypeEnvelope[PendingMaterials])
+    def pending(
+        pid: str, analysis_set_id: str, a: ActorDep, request: Request,
+        limit: int = Query(50, ge=1, le=100), cursor: str = Query("", max_length=96),
+    ):
+        return envelope(request, workspace.pending(a, pid, analysis_set_id, limit, cursor))
+
+    @app.post(prefix + "/pending/{item_id}/cancel", response_model=PrototypeEnvelope[dict])
+    def cancel_pending(pid: str, item_id: str, payload: PendingMaterialAction, a: ActorDep, request: Request):
+        return envelope(request, shared.cancel_preparation(a, pid, payload, item_id))
+
+    @app.post(prefix + "/pending/{item_id}/recheck", response_model=PrototypeEnvelope[dict])
+    def recheck_pending(
+        pid: str, item_id: str, payload: PendingMaterialAction, a: ActorDep, request: Request,
+        if_match: str = Header(...), idempotency_key: str = Header(..., max_length=100),
+    ):
+        return envelope(request, shared.recheck_preparation(a, pid, payload, item_id, if_match, idempotency_key))
+
+    @app.get(prefix + "/trash", response_model=PrototypeEnvelope[TrashedMaterials])
+    def package_trash(
+        pid: str, analysis_set_id: str, a: ActorDep, request: Request,
+        limit: int = Query(50, ge=1, le=100), cursor: str = Query("", max_length=96),
+    ):
+        return envelope(request, workspace.trash(a, pid, analysis_set_id, limit, cursor))
+
+    @app.get(prefix + "/tasks", response_model=PrototypeEnvelope[dict])
+    def material_tasks(pid: str, analysis_set_id: str, a: ActorDep, request: Request):
+        return envelope(request, workspace.tasks(a, pid, analysis_set_id))
 
     @app.get(prefix + "/versions", response_model=PrototypeEnvelope[dict])
     def history(pid: str, analysis_set_id: str, a: ActorDep, request: Request):
