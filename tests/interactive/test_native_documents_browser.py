@@ -4,7 +4,6 @@ import asyncio
 import json
 import os
 import re
-import socket
 import subprocess
 import time
 from contextlib import contextmanager
@@ -51,19 +50,35 @@ document.querySelector('#ai-form').onsubmit=async event=>{event.preventDefault()
 @contextmanager
 def native_studio(app, tmp_path, monkeypatch):
     """Separate API, Vite cache, runtime policy key, and browser origin per test."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    url = f"http://127.0.0.1:{port}"
-    monkeypatch.setenv("VKS_STUDIO_ALLOWED_ORIGINS", url)
     monkeypatch.setenv("VKS_RUNTIME_DATA_DIR", str(tmp_path / "runtime-state"))
     runtime = ThreadingHTTPServer(("127.0.0.1", 0), RuntimeHandler)
     thread = Thread(target=runtime.serve_forever, daemon=True)
     thread.start()
     process = None
-    script = """import {createServer} from 'vite';const s=await createServer({root:process.argv[1]+'/apps/studio',configFile:process.argv[1]+'/apps/studio/vite.config.ts',cacheDir:process.argv[2],define:{'import.meta.env.VITE_RUNTIME_PORT':JSON.stringify(process.argv[5])},server:{host:'127.0.0.1',port:Number(process.argv[3]),strictPort:true,proxy:{'/api':{target:process.argv[4],changeOrigin:false}}}});await s.listen();"""
+    script = """
+        import { once } from 'node:events';
+        import { renameSync, writeFileSync } from 'node:fs';
+        import { createServer } from 'vite';
+
+        const [, root, cacheDir, portFile, api, runtimePort] = process.argv;
+        const { httpServer } = await createServer({
+            root: root + '/apps/studio',
+            configFile: root + '/apps/studio/vite.config.ts',
+            cacheDir,
+            define: { 'import.meta.env.VITE_RUNTIME_PORT': JSON.stringify(runtimePort) },
+            server: { host: '127.0.0.1', proxy: { '/api': { target: api, changeOrigin: false } } },
+        });
+        // Bind the HTTP server directly so the OS can choose an available port.
+        const listening = once(httpServer, 'listening');
+        httpServer.listen(0, '127.0.0.1');
+        await listening;
+        writeFileSync(portFile + '.tmp', String(httpServer.address().port));
+        renameSync(portFile + '.tmp', portFile);
+    """
+    port_file = tmp_path / "vite-port"
+    log_file = tmp_path / "vite.log"
     try:
-        with live_api(app) as api, (tmp_path / "vite.log").open("wb") as log:
+        with live_api(app) as api, log_file.open("wb") as log:
             process = subprocess.Popen(
                 [
                     "node",
@@ -72,7 +87,7 @@ def native_studio(app, tmp_path, monkeypatch):
                     script,
                     str(ROOT),
                     str(tmp_path / "cache"),
-                    str(port),
+                    str(port_file),
                     api,
                     str(runtime.server_port),
                 ],
@@ -82,15 +97,17 @@ def native_studio(app, tmp_path, monkeypatch):
                 env=os.environ.copy(),
             )
             for _ in range(180):
-                assert process.poll() is None, (tmp_path / "vite.log").read_text()
+                assert process.poll() is None, log_file.read_text()
                 try:
+                    url = f"http://127.0.0.1:{int(port_file.read_text())}"
                     if httpx.get(url, timeout=0.4).status_code == 200:
                         break
-                except httpx.HTTPError:
+                except (FileNotFoundError, httpx.HTTPError):
                     pass
                 time.sleep(0.05)
             else:
-                raise AssertionError("Studio did not start")
+                raise AssertionError(f"Studio did not start\n{log_file.read_text()}")
+            monkeypatch.setenv("VKS_STUDIO_ALLOWED_ORIGINS", url)
             yield url
     finally:
         if process:
