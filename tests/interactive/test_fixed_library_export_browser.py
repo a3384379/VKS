@@ -1,0 +1,69 @@
+"""Drive the fixed export dialog and its actual backend job with a fresh browser profile."""
+
+from playwright.sync_api import expect, sync_playwright
+from vks_api.readonly_export import decode_envelope
+
+from tests.interactive import test_materials
+from tests.interactive.test_native_documents_browser import native_studio
+from tests.ui.test_frontend_browser import chromium_path
+
+materials = test_materials.materials
+
+
+def test_fixed_library_export_keyboard_narrow_screen_and_download(materials, tmp_path, monkeypatch):
+    web, service, owner, manager, projects = materials
+    service.catalogue_writes = True
+    pid, aid = projects[0]
+    _, document = test_materials.install(service, owner, manager, pid, aid)
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chromium_path(p), headless=True)
+        browser_context = browser.new_context(viewport={"width": 1280, "height": 850}, accept_downloads=True)
+        try:
+            page = browser_context.new_page()
+            problems = []
+            page.on("pageerror", lambda error: problems.append(str(error)))
+            page.goto(url + f"/#project={pid}&analysis={aid}&view=materials")
+            page.get_by_label("密码", exact=True).fill("owner")
+            page.get_by_role("button", name="打开交互工作台", exact=True).click()
+            trigger = page.get_by_role("button", name="导出当前成品库", exact=True)
+            dialog = page.get_by_role("dialog", name="导出成品库", exact=True)
+            expect(trigger).to_be_enabled()
+            for width in (1280, 1024, 390):
+                page.set_viewport_size({"width": width, "height": 740})
+                trigger.focus()
+                page.keyboard.press("Enter")
+                expect(dialog.get_by_role("button", name="关闭", exact=True)).to_be_focused()
+                expect(dialog.get_by_role("button", name="开始导出", exact=True)).to_be_enabled()
+                assert dialog.evaluate("(node) => node.scrollWidth <= node.clientWidth")
+                for _ in range(10):
+                    page.keyboard.press("Tab")
+                    assert dialog.evaluate("(node) => node.contains(document.activeElement)")
+                page.keyboard.press("Escape")
+                expect(dialog).not_to_be_visible()
+                expect(trigger).to_be_focused()
+            trigger.click()
+            expect(dialog.get_by_role("button", name="开始导出", exact=True)).to_be_enabled()
+            pinned = dialog.locator("code").inner_text()
+            dialog.get_by_label("生成离线语义检索向量").uncheck()
+            staged = test_materials.stage(
+                service, owner, manager, pid, aid, "documents",
+                "# 另一个工作区原文", package_id=document["package_id"],
+            )
+            test_materials.activate(service, owner, manager, pid, aid, [staged])
+            with page.expect_response(f"**/api/v5/projects/{pid}/exports") as response:
+                dialog.get_by_role("button", name="开始导出", exact=True).click()
+            assert response.value.request.post_data_json["commit_id"] == pinned
+            job_id = response.value.json()["data"]["id"]
+            service.process_job(job_id)
+            with page.expect_download() as download:
+                dialog.get_by_role("link", name="下载只读 HTML", exact=True).click()
+            payload = decode_envelope(download.value.path().read_bytes())[1]
+            assert payload["snapshot"]["commit_id"] == pinned
+            assert "删除前检查引用" in payload["documents"][0]["markdown"]
+            page.reload()
+            trigger.click()
+            expect(page.get_by_role("link", name="下载只读 HTML", exact=True)).to_be_visible()
+            assert not problems
+        finally:
+            browser_context.close()
+            browser.close()

@@ -13,9 +13,10 @@ from ..document_presentation import DocumentPresentation
 from ..document_references import refresh_index
 from ..documents import DocumentService
 from ..knowledge import AnalysisSource
-from ..materials import ROOT, MaterialService, MaterialTrash, StudioWorkspace
+from ..materials import ROOT, MaterialService, MaterialTrash, StudioWorkspace, roots
 from ..models import (
     Analysis,
+    Artifact,
     DocumentReferenceIndex,
     Entity,
     Evidence,
@@ -32,11 +33,12 @@ from ..object_store import ObjectCatalog
 from ..reading import ReadingService, chunks
 from ..relationships import RelationshipFeedback
 from ..service import DomainError, future
-from .commits import locked_head, publish, working_analysis
+from .commits import commit_dto, locked_head, publish, working_analysis
 from .domains import same_property_definitions
+from .material_history import base_members, package_changes, package_snapshot
 from .models import GraphSelection, RestorePlan, RetentionRoot
-from .projection import WorkspaceProjection
-from .state_tree import StateTree, encode
+from .projection import WorkspaceProjection, artifact_dependencies, revision_artifacts
+from .state_tree import Change, StateTree, encode
 from .storage import protected_read, reachable, write_fence
 
 BACKGROUND_RECORDS = 2000
@@ -193,7 +195,108 @@ def _guard_private_view_identity(s, pid, actor, changes):
         )
 
 
+def _document_package_changes(service, s, tree, pid, current, source, target_id):
+    old = package_snapshot(s, tree, pid, target_id, current.root_hash)
+    wanted = package_snapshot(s, tree, pid, target_id, source.root_hash)
+    if not old.refs or not wanted.refs:
+        raise _conflict("局部恢复要求资料包在所选版本和工作区中均处于启用状态。请先找回或启用该资料包。")
+    selected = list(package_changes(old, wanted))
+    if not selected:
+        return [], []
+    changed = {change.stable_id for change in selected}
+    # A stable member that belongs to another active package is out of scope,
+    # even when the historical package used to own it.
+    already_selected = tree.find_many(pid, current.root_hash, "entities", wanted.refs.keys() - old.refs.keys())
+    if any(already_selected.values()):
+        raise _conflict("部分历史成员已移至其他资料或工作区范围，请先解决归属冲突。")
+    analysis = working_analysis(s, pid)
+    for package in roots(s, pid, analysis.id):
+        if package.entity_id == target_id:
+            continue
+        members = base_members(s, pid, package.metadata_json[ROOT].get("members", ()))
+        if any(identity in changed for identity, _ in members.values()):
+            raise _conflict("此次恢复会修改其他资料包共享的成员，请先解决共享归属。")
+    for stable_id in sorted(changed):
+        record = old.records.get(stable_id) or wanted.records[stable_id]
+        if record["entity_type"] == "document":
+            _check_document_restore(s, tree, pid, source.root_hash, stable_id, old.records, wanted.records)
+
+    old_ids, new_ids = old.revisions(), wanted.revisions()
+    removed, added = old_ids - new_ids, new_ids - old_ids
+    shared_evidence = set()
+    evidence_needed = set()
+    changes = tree.compare(pid, current.root_hash, source.root_hash)
+    for collection in ("references", "relations"):
+        left = dict(tree.items(pid, current.root_hash, collection))
+        right = dict(tree.items(pid, source.root_hash, collection))
+        for identity in sorted(left.keys() | right.keys()):
+            before, after = left.get(identity), right.get(identity)
+            previous = tree.record(before) if before else None
+            incoming = tree.record(after) if after and before != after else previous
+            if collection == "relations":
+                endpoints = lambda record: {record["from_revision_id"], record["to_revision_id"]}
+                if previous and not endpoints(previous) <= old_ids:
+                    shared_evidence.update(previous["evidence_ids"])
+            else:
+                endpoints = _reference_endpoints
+            left_end = endpoints(previous) if previous else set()
+            right_end = endpoints(incoming) if incoming else set()
+            left_inside = bool(previous and left_end and left_end <= old_ids)
+            right_inside = bool(incoming and right_end and right_end <= new_ids)
+            if (left_end & removed and not left_inside) or (right_end & added and not right_inside):
+                raise _conflict("此次恢复涉及包外引用或关联。请先处理关联，再重新预览。")
+            if before == after or not (left_inside or right_inside):
+                continue
+            if (previous and not left_inside) or (incoming and not right_inside):
+                raise _conflict("同一引用或关联在两个版本中的归属不同。请先处理关联。")
+            selected.append(Change(collection, identity, before, after))
+            if collection == "relations" and incoming:
+                evidence_needed.update(incoming["evidence_ids"])
+
+    for change in changes:
+        if change.collection == "evidence" and change.stable_id in evidence_needed:
+            if change.after is None or change.stable_id in shared_evidence:
+                raise _conflict("所需的证据缺失或与其他资料共享。请先处理证据依赖。")
+            selected.append(change)
+    return selected, []
+
+
+def _guard_package_projection(updates, intended, tree, pid, root, old, wanted):
+    allowed = {}
+    for change in intended:
+        allowed.setdefault(change.collection, set()).add(change.stable_id)
+    allowed["embeds"] = allowed.get("entities", set())
+    allowed_artifacts = set()
+    for snapshot in (old, wanted):
+        for record in snapshot.records.values():
+            allowed_artifacts.update(revision_artifacts(record["artifact_id"], record["metadata_json"]))
+    pending = [identity for identity in allowed_artifacts if identity]
+    while pending:
+        art = tree.session.get(Artifact, pending.pop())
+        if art:
+            descendants = {identity for identity in artifact_dependencies(art) if identity}
+            pending.extend(descendants - allowed_artifacts)
+            allowed_artifacts.update(descendants)
+    allowed["artifacts"] = allowed_artifacts
+    unexpected = {
+        collection: len(rows.keys() - allowed.get(collection, set()))
+        for collection, rows in updates.items() if rows.keys() - allowed.get(collection, set())
+    }
+    if unexpected:
+        raise _conflict("当前投影包含包外变更，已停止恢复。请先核对工作区状态。", {"collections": unexpected})
+    # An unchanged selection has no row in the projection's delta.
+    for change in intended:
+        if (
+            change.collection == "entities"
+            and updates.get("entities", {}).get(change.stable_id) != change.after
+            and tree.find(pid, root, "entities", change.stable_id) != change.after
+        ):
+            raise _conflict("恢复后的资料成员无法与目标版本准确对应。")
+
+
 def _closure(service, s, tree, pid, current, source, kind, target_id):
+    if kind == "document_package":
+        return _document_package_changes(service, s, tree, pid, current, source, target_id)
     if kind == "project":
         return list(_project_changes(tree, pid, current.root_hash, source.root_hash)), []
     if kind == "document":
@@ -369,6 +472,12 @@ class RestoreService:
                 s, actor, pid, source_id, scope, target, generation
             )
             dependencies, dependency_bytes = _dependency_closure(s, changes)
+            members = None
+            if scope == "document_package":
+                members = Counter(
+                    "added" if change.before is None else "removed" if change.after is None else "modified"
+                    for change in changes if change.collection == "entities" and change.stable_id != target
+                )
             plan = RestorePlan(
                 id=uid(),
                 project_id=pid,
@@ -394,6 +503,7 @@ class RestoreService:
                 "fingerprint": fingerprint,
                 "changes": Counter(change.collection for change in changes),
                 "affected_references": {"revalidate": len(revalidate)},
+                **({"affected_members": members} if members is not None else {}),
                 "estimated_new_content_bytes": 0,
                 "dependency_objects": dependencies,
                 "dependency_bytes": dependency_bytes,
@@ -630,6 +740,8 @@ class RestoreService:
             def execute():
                 plan, computed = self._confirmed_plan(s, actor, pid, plan_id, fingerprint)
                 tree, analysis, source_analysis, head, source, changes, revalidate, _ = computed
+                if plan.scope_kind == "document_package" and not changes:
+                    return {**commit_dto(self.versions._commit(s, pid, head.head_commit_id)), "no_op": True}
                 if allow_background and changes and self._large_restore(s, changes):
                     job = self.service._new_job(
                         s, actor, pid, "version_restore", {"plan_id": plan_id, "fingerprint": fingerprint}
@@ -669,15 +781,23 @@ class RestoreService:
                         rebuild_references=rebuild_references,
                     )
                 projection = WorkspaceProjection(self.service, s, analysis, head)
+                updates = projection.changes(
+                    relation_changes=None if refresh_all_relations else changed_relations,
+                    evidence_additions=None if refresh_all_relations else set(),
+                )
+                if plan.scope_kind == "document_package":
+                    current = self.versions._commit(s, pid, head.head_commit_id)
+                    _guard_package_projection(
+                        updates, changes, tree, pid, current.root_hash,
+                        package_snapshot(s, tree, pid, plan.target_id, current.root_hash),
+                        package_snapshot(s, tree, pid, plan.target_id, source.root_hash),
+                    )
                 receipt = publish(
                     s,
                     self.service.objects,
                     actor.id,
                     analysis,
-                    projection.changes(
-                        relation_changes=None if refresh_all_relations else changed_relations,
-                        evidence_additions=None if refresh_all_relations else set(),
-                    ),
+                    updates,
                     expected=head.workspace_generation,
                     kind=f"restore.{plan.scope_kind}",
                     restore_source=source.id,

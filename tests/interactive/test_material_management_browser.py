@@ -153,6 +153,7 @@ def test_offline_export_reports_vector_progress_before_download(materials, tmp_p
     web, service, owner, manager, projects = materials
     pid, aid = projects[0]
     test_materials.install(service, owner, manager, pid, aid)
+    fixed = manager.checkpoint(owner, pid, aid, "Chosen legacy release", "legacy-export-fixture")
     continue_inference = Event()
 
     class Model:
@@ -172,15 +173,18 @@ def test_offline_export_reports_vector_progress_before_download(materials, tmp_p
         page = browser.new_page()
         login(page, url, pid, aid)
         studio_menu_action(page, "资料管理").click()
+        page.get_by_role("button", name="导出当前成品库", exact=True).click()
+        dialog = page.get_by_role("dialog", name="导出成品库")
+        expect(dialog.get_by_text(fixed["id"], exact=True)).to_be_visible()
         with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/exports")) as accepted:
-            page.get_by_role("button", name="导出当前成品库", exact=True).click()
+            dialog.get_by_role("button", name="开始导出", exact=True).click()
         assert accepted.value.status == 202
-        assert accepted.value.request.post_data_json["include_linked_graphs"] is True
+        assert accepted.value.request.post_data_json["release_id"] == fixed["id"]
         job_id = accepted.value.json()["data"]["id"]
         with ThreadPoolExecutor(max_workers=1) as pool:
             task = pool.submit(service.process_job, job_id)
             try:
-                expect(page.get_by_text("正在生成本地向量… 15%", exact=True)).to_be_visible(timeout=12000)
+                expect(page.get_by_text("生成本地向量 · 15%", exact=True)).to_be_visible(timeout=12000)
             finally:
                 continue_inference.set()
             task.result(timeout=15)

@@ -6,17 +6,26 @@ from contextlib import nullcontext
 from urllib.parse import urlencode
 
 from sqlalchemy import and_, case, func, literal, or_, select, union_all
+from sqlalchemy.orm import aliased
 
 from ..documents import DocumentService
-from ..materials import MaterialTrash
-from ..models import Artifact, Entity, Release, Revision, Selection, uid
+from ..materials import ROOT, MaterialService, MaterialTrash, StudioWorkspace, TrashMaterial
+from ..models import Analysis, Artifact, Entity, Release, Revision, Selection, uid
 from ..reading import ReadingService
 from ..service import DomainError, sha
 from .commits import commit_dto, locked_head, publish, working_analysis
 from .comparison_details import ComparisonDetails
 from .domains import (
-    ChangePage, change_domain, change_domain_expression, change_kind, empty_breakdown, empty_counts,
-    prototype_action, same_property_definitions, with_change_entity, working_inventory,
+    ChangePage,
+    change_domain,
+    change_domain_expression,
+    change_kind,
+    empty_breakdown,
+    empty_counts,
+    prototype_action,
+    same_property_definitions,
+    with_change_entity,
+    working_inventory,
 )
 from .models import CommitChange, FrozenVersionView, ProjectCommit, ProjectHead, RetentionRoot
 from .projection import WorkspaceProjection
@@ -221,13 +230,16 @@ class VersionService:
 
             return self.service.idem(s, actor, pid, "version.read_default", key, {"release_id": release_id}, save)
 
-    def context(self, actor, pid, *, commit_id=None, release_id=None, selector=None):
+    def context(self, actor, pid, *, commit_id=None, release_id=None, selector=None, package_id=None):
         with self.reading.db() as s:
             if release_id or selector in ("default", "latest_saved"):
                 project = self.service.require(s, actor, pid, "knowledge:read")
             else:
                 project = self._authorize(s, actor, pid)
-            if sum(bool(value) for value in (commit_id, release_id, selector)) > 1:
+            if (
+                sum(bool(value) for value in (commit_id, release_id, selector)) > 1
+                or (package_id and (commit_id or release_id or selector))
+            ):
                 raise DomainError("VKS_INVALID_SCOPE", "只能选择一个版本范围")
             if selector == "default":
                 release_id = s.scalar(select(Release.id).where(
@@ -271,12 +283,19 @@ class VersionService:
             self.service.require(s, actor, pid, "knowledge:edit")
             head = s.get(ProjectHead, pid)
             commit = self._commit(s, pid, head.head_commit_id) if head else None
+            package_status = {}
+            if package_id:
+                tree = StateTree(self.service.objects, s)
+                ref = tree.find(pid, commit.root_hash, "entities", package_id) if commit else None
+                record = tree.record(ref) if ref else {}
+                package_status["active_document_package"] = record.get("metadata_json", {}).get(ROOT, {}).get("kind") == "documents"
             return self.describe_scope(
                 pid,
                 {
                     **(commit_dto(commit) if commit else {"workspace_generation": 0}),
                     "storage_format": "state_root",
                     "read_only": False,
+                    **package_status,
                 },
             )
 
@@ -386,6 +405,47 @@ class VersionService:
                 workspace_counts=working_inventory(self.service, s, pid),
             )
             return result
+
+    def version_trash(self, actor, pid, *, after=None, limit=50):
+        with self.reading.db() as s:
+            self._authorize(s, actor, pid)
+            purged = aliased(MaterialTrash)
+            statement = (
+                select(Release, MaterialTrash.deleted_at)
+                .join(MaterialTrash, and_(MaterialTrash.project_id == Release.project_id,
+                    MaterialTrash.target_id == Release.id, MaterialTrash.kind == "version"))
+                .where(Release.project_id == pid, ~Release.release_no.startswith("embed-dependency-"), ~select(purged.target_id)
+                    .where(purged.project_id == pid, purged.target_id == Release.id, purged.kind == "purged_version")
+                    .correlate(Release).exists())
+            )
+            if marker := _cursor(after):
+                stamp, identity = marker
+                statement = statement.where(or_(
+                    MaterialTrash.deleted_at < stamp,
+                    and_(MaterialTrash.deleted_at == stamp, Release.id < identity),
+                ))
+            rows = s.execute(statement.order_by(MaterialTrash.deleted_at.desc(), Release.id.desc()).limit(limit + 1)).all()
+            page = rows[:limit]
+            workspace = s.get(StudioWorkspace, pid)
+            return {
+                "items": [{**_release_dto(release), "deleted_at": deleted_at} for release, deleted_at in page],
+                "next_cursor": f"{page[-1][1]}|{page[-1][0].id}" if len(rows) > limit else None,
+                "can_restore": bool(workspace and self.service._can(s, actor, pid, "knowledge:edit")),
+            }
+
+    def set_version_deleted(self, actor, pid, release_id, deleted, key):
+        with self.reading.db() as s:
+            self._authorize(s, actor, pid, "knowledge:edit")
+            release = self._named(s, pid, release_id)
+            if release.release_no.startswith("embed-dependency-"):
+                raise _missing()
+            workspace = s.get(StudioWorkspace, pid)
+            analysis = s.get(Analysis, workspace.analysis_set_id) if workspace else None
+            if analysis is None or analysis.state != "draft":
+                raise DomainError("VKS_INVALID_SCOPE", "当前工作区不可编辑", 409)
+            aid, sequence = analysis.id, analysis.selection_version
+        form = TrashMaterial(analysis_set_id=aid, kind="version", target_id=release_id, deleted=deleted)
+        return MaterialService(self.service).trash(actor, pid, form, str(sequence), key)
 
     def save_workspace(self, actor, pid, payload, key, *, session=None):
         """Pin a guarded Studio selection without creating a second analysis."""

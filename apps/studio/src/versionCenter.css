@@ -786,3 +786,18 @@
 .version-file-list li > small {
   margin-inline-start: 0.65rem;
 }
+
+.version-trash-list {
+  list-style: none;
+  padding: 0;
+}
+.version-trash-list li {
+  align-items: center;
+  justify-content: space-between;
+  padding-block: .6rem;
+  border-bottom: 1px solid var(--line, #d9e0e7);
+  overflow-wrap: anywhere;
+}
+.version-trash-list p {
+  margin: .25rem 0 0;
+}

@@ -1,0 +1,43 @@
+{
+  "date": "2026-12-05",
+  "endpoint": "GET /api/v5/projects/{pid}/objects/{package_id}/history?domain=document_packages&limit=50",
+  "environment": {
+    "machine_model": "Mac16,10",
+    "architecture": "arm64",
+    "logical_processors": 10,
+    "memory_bytes": 17179869184,
+    "database": "SQLite 3.53.1",
+    "client": "FastAPI TestClient"
+  },
+  "fixture": {
+    "packages": 20,
+    "target_documents": 1,
+    "target_clause_headings": 50,
+    "method": "Create both exact roots through material activation and a chapter edit, then extend the retained chronological index with alternating roots.",
+    "history_page_limit": 50,
+    "first_requests_per_depth": 1,
+    "additional_warmup_requests_per_depth": 5,
+    "measured_requests_per_depth": 50
+  },
+  "results": [
+    {
+      "project_history_depth": 10,
+      "package_records_returned": 9,
+      "first_request_ms": 12.10,
+      "p50_ms": 7.83,
+      "p95_ms": 8.83,
+      "max_sql_statements": 46,
+      "response_bytes": 6492
+    },
+    {
+      "project_history_depth": 1000,
+      "package_records_returned": 50,
+      "first_request_ms": 10.00,
+      "p50_ms": 8.82,
+      "p95_ms": 10.11,
+      "max_sql_statements": 46,
+      "response_bytes": 35502
+    }
+  ],
+  "boundary": "Synthetic in-process HTTP and SQL measurements after fixture setup. Alternate retained roots reuse two content states. First request latency is separate from the warm percentiles. Production network, cold process boot, and growth in distinct material bodies are outside this measurement."
+}

@@ -4,7 +4,6 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-
 VersionDomain = Literal[
     "documents", "prototypes", "prototype_points", "graphs", "references", "relations", "evidence", "properties", "other"
 ]
@@ -20,6 +19,7 @@ class VersionInfo(BaseModel):
     root_hash: str | None = None
     manifest_sha256: str | None = None
     workspace_generation: int | None = None
+    active_document_package: bool | None = None
     storage_format: Literal["legacy_manifest", "state_root"] | None = None
     parent_id: str | None = None
     restore_source_id: str | None = None
@@ -48,6 +48,16 @@ class VersionHistory(BaseModel):
     items: list[VersionInfo]
     next_cursor: str | None
     has_more: bool
+
+
+class TrashedVersion(VersionInfo):
+    deleted_at: str
+
+
+class VersionTrash(BaseModel):
+    items: list[TrashedVersion]
+    next_cursor: str | None
+    can_restore: bool
 
 
 class StudioVersionInfo(VersionInfo):
@@ -118,6 +128,9 @@ class VersionAnswer(BaseModel):
 class ObjectHistory(BaseModel):
     items: list[VersionInfo]
     next_before: int | None
+    package_name: str | None = None
+    next_cursor: str | None = None
+    partial_coverage: bool | None = None
 
 
 class VersionChange(BaseModel):
@@ -161,8 +174,15 @@ class ComparisonDetails(BaseModel):
     after: ComparisonSide | None = None
 
 
+class ComparisonSection(BaseModel):
+    document_id: str
+    section_revision_id: str
+
+
 class StudioVersionChange(VersionChange):
     details: ComparisonDetails | None = None
+    before_section: ComparisonSection | None = None
+    after_section: ComparisonSection | None = None
     domain: VersionDomain | None = None
 
 
@@ -183,12 +203,13 @@ class RestorePlanOutput(BaseModel):
     plan_id: str
     source: str
     workspace_generation: int
-    scope_kind: Literal["project", "document", "prototype"]
+    scope_kind: Literal["project", "document", "prototype", "document_package"]
     target_id: str | None
     expires_at: str
     fingerprint: str
     changes: dict[str, int]
     affected_references: dict[str, int] = Field(default_factory=dict)
+    affected_members: dict[ChangeKind, int] | None = None
     estimated_new_content_bytes: int
     dependency_objects: int
     dependency_bytes: int

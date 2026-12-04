@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { VERSION_DOMAINS, type VersionDomain } from "./versionDomains";
+import { VERSION_DOMAINS, type VersionHistoryDomain } from "./versionDomains";
 
 const fields = [
   "project",
@@ -43,7 +43,7 @@ export const knowledgeTabs = ["library", "evidence", "changes", "maintenance", "
 export type KnowledgeTab = (typeof knowledgeTabs)[number];
 const versionFields = ["version_tab", "selected_commit", "selected_release", "from_commit", "to_commit", "from_release", "to_release", "compare_offset", "version_read", "history_object", "history_domain"] as const;
 const versionTabs = ["history", "changes", "compare"];
-export type HistoryDomain = VersionDomain;
+export type HistoryDomain = VersionHistoryDomain;
 const referenceTabs = ["prototype", "documents", "check"];
 const readers = ["auto", "standard", "source", "original", "handbook"];
 export const graphPanels = ["flow", "impact", "data"] as const;
@@ -88,7 +88,8 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
     (!!route.view && !views.includes(route.view)) ||
     (route.view !== "versions" && versionFields.some((key) => !!route[key])) ||
     (!!route.version_tab && !legacyStorage && !versionTabs.includes(route.version_tab)) ||
-    (!!route.history_domain && !VERSION_DOMAINS.some((domain) => domain === route.history_domain)) ||
+    (!!route.history_domain && route.history_domain !== "document_packages" &&
+      !VERSION_DOMAINS.some((domain) => domain === route.history_domain)) ||
     (!!route.selected_commit && !!route.selected_release) ||
     (!!route.from_commit && !!route.from_release) ||
     (!!route.to_commit && !!route.to_release) ||
@@ -283,13 +284,14 @@ export function useStudioNavigation() {
     object?: string;
     label?: string;
     releaseId?: string;
+    commitId?: string;
     originState?: object;
   } = {}) => {
     const from = getRoute();
     const target = {
       view: "versions", version_tab: "history",
       history_domain: options.domain || "", history_object: options.object || "",
-      selected_commit: "", selected_release: options.releaseId || "", version_read: "",
+      selected_commit: options.commitId || "", selected_release: options.releaseId || "", version_read: "",
       from_commit: "", to_commit: "", from_release: "", to_release: "",
     };
     if (from.view === "versions") {

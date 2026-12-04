@@ -11,6 +11,7 @@ export const VERSION_DOMAINS = [
 ] as const;
 
 export type VersionDomain = typeof VERSION_DOMAINS[number];
+export type VersionHistoryDomain = VersionDomain | "document_packages";
 
 export const VERSION_DOMAIN_LABELS: Record<VersionDomain, string> = {
   documents: "文档",

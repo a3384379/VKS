@@ -710,7 +710,7 @@ def _execute_job(service, jid):
                 if kind == "export" and payload["format"] == "readonly_html":
                     from .readonly_export import prepare_job
 
-                    readonly_output = prepare_job(service, jid, processing_cancelled, report=export_progress)
+                    readonly_output = prepare_job(service, jid, processing_cancelled, report=export_progress, staging=staging)
                 if kind == "knowledge_maintenance_run":
                     from .knowledge_maintenance_run import MaintenanceExecutor
 

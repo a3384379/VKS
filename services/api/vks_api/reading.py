@@ -1803,6 +1803,28 @@ class ReadingService:
                     "code": "VKS_NOT_FOUND", "message": "当前身份无法查看任务结果", "retryable": False,
                 }
             return dto
+        if job.kind == "export":
+            from .versioning.library_exports import FIXED
+
+            if FIXED in job.input_json:
+                required = {"knowledge:read", "knowledge:export"}
+                if job.input_json.get("commit_id"):
+                    required.update(("source:read", "trace:read"))
+                if job.input_json.get("include_source") or job.input_json.get("allowed_confidential"):
+                    required.add("source:read")
+                if job.input_json.get("allowed_trace"):
+                    required.add("trace:read")
+                if actor.id != job.created_by or not all(
+                    self.service._can(s, actor, job.project_id, scope) for scope in required
+                ):
+                    dto.pop("result", None)
+                    dto.pop("issue_count", None)
+                    dto["result_refs"] = []
+                    dto["diagnostics_restricted"] = True
+                    dto["error"] = {"code": "VKS_FORBIDDEN", "message": "当前账号无法查看导出结果", "retryable": False}
+                else:
+                    dto["source"] = job.input_json[FIXED]
+                return dto
         if job.kind in {"knowledge_change_prepare", "knowledge_change_batch_prepare"}:
             from .document_change_sets import ChangeSetService
             from .service import DomainError

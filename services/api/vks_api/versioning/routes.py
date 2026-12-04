@@ -7,10 +7,11 @@ from urllib.parse import quote
 from fastapi import Depends, Header, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from ..materials import MaterialService, SaveMaterialVersion
 from ..prototype_contracts import PrototypeEnvelope
 from ..schemas import DraftInput
 from ..service import Actor, DomainError
-from . import schedule
+from . import library_exports, schedule
 from .assistant import HistoricalAssistant
 from .backup import newest_records
 from .comparison_jobs import ComparisonJobs
@@ -28,9 +29,11 @@ from .contracts import (
     VersionIndexStatus,
     VersionInfo,
     VersionSearch,
+    VersionTrash,
 )
+from .library_exports import LibraryExportContext, LibraryExportInput, LibraryExportJob
+from .material_history import DOCUMENT_PACKAGES, compare_package, package_documents, package_history
 from .models import BackupRecord
-from ..materials import MaterialService, SaveMaterialVersion
 from .reader import SnapshotReader
 from .restore import RestoreService
 from .service import VersionService, _release_dto
@@ -64,18 +67,19 @@ class ComparisonInput(BaseModel):
 
 class StudioComparisonInput(ComparisonInput):
     domain: VersionDomain | None = None
+    package_id: str | None = Field(default=None, min_length=1, max_length=36)
 
 
 class RestoreInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     commit_id: str = Field(min_length=1, max_length=36)
-    scope_kind: Literal["project", "document", "prototype"]
+    scope_kind: Literal["project", "document", "prototype", "document_package"]
     target_id: str | None = Field(default=None, min_length=1, max_length=160)
 
     @model_validator(mode="after")
     def valid_target(self):
         if (self.target_id is None) != (self.scope_kind == "project"):
-            raise ValueError("文档和原型恢复需要准确对象，项目恢复无需指定对象")
+            raise ValueError("资料局部恢复需要准确对象，项目恢复无需指定对象")
         return self
 
 
@@ -92,6 +96,11 @@ class RetentionInput(BaseModel):
 class BackupInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     project_id: str = Field(min_length=1, max_length=36)
+
+
+class VersionTrashInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    deleted: bool
 
 
 class DefaultReadingInput(BaseModel):
@@ -152,10 +161,11 @@ def install_versioning(app, service, actor, envelope):
         commit_id: str | None = None,
         release_id: str | None = None,
         selector: Literal["default", "latest_saved", "recent_baseline"] | None = None,
+        package_id: Annotated[str | None, Query(min_length=1, max_length=36)] = None,
     ):
-        return envelope(
-            request, versions.context(a, pid, commit_id=commit_id, release_id=release_id, selector=selector)
-        )
+        return envelope(request, versions.context(
+            a, pid, commit_id=commit_id, release_id=release_id, selector=selector, package_id=package_id,
+        ))
 
     @app.put(
         base + "/versioning/default", response_model=PrototypeEnvelope[VersionInfo], response_model_exclude_unset=True
@@ -183,6 +193,14 @@ def install_versioning(app, service, actor, envelope):
             request, versions.save_named(a, pid, body.model_dump(exclude_none=True), _generation(expected), key)
         )
 
+    @app.get(base + "/versions/trash", response_model=PrototypeEnvelope[VersionTrash], response_model_exclude_unset=True)
+    def version_trash(pid: str, request: Request, a: ActorDep, after: str | None = None, limit: Limit = 50):
+        return envelope(request, versions.version_trash(a, pid, after=after, limit=limit))
+
+    @app.post(base + "/versions/{release_id}/trash", response_model=PrototypeEnvelope[dict])
+    def set_version_deleted(pid: str, release_id: str, body: VersionTrashInput, request: Request, a: ActorDep, key: Key):
+        return envelope(request, versions.set_version_deleted(a, pid, release_id, body.deleted, key))
+
     @app.post(
         base + "/versions/workspace", response_model=PrototypeEnvelope[VersionInfo],
         response_model_exclude_unset=True,
@@ -206,7 +224,10 @@ def install_versioning(app, service, actor, envelope):
         response_model_exclude_unset=True,
     )
     def compare(pid: str, body: StudioComparisonInput, request: Request, a: ActorDep):
-        return envelope(request, comparisons.compare(a, pid, body.model_dump(exclude_none=True)))
+        payload = body.model_dump(exclude_none=True)
+        if body.package_id:
+            return envelope(request, compare_package(versions, a, pid, payload))
+        return envelope(request, comparisons.compare(a, pid, payload))
 
     @app.get(
         base + "/comparisons/{job_id}",
@@ -230,9 +251,15 @@ def install_versioning(app, service, actor, envelope):
         response_model_exclude_unset=True,
     )
     def object_history(
-        pid: str, stable_id: str, request: Request, a: ActorDep, before: int | None = None, limit: Limit = 50,
-        domain: Literal["graphs"] | None = None,
+        pid: str, stable_id: str, request: Request, a: ActorDep,
+        before: Annotated[int | None, Query(ge=1)] = None, limit: Limit = 50,
+        domain: Literal["graphs", "document_packages"] | None = None,
+        named: bool = False, after: str | None = None,
     ):
+        if domain == DOCUMENT_PACKAGES:
+            return envelope(request, package_history(
+                versions, a, pid, stable_id, before, limit, named=named, after=after,
+            ))
         return envelope(request, versions.object_history(a, pid, stable_id, before=before, limit=limit, domain=domain))
 
     @app.get(
@@ -290,7 +317,12 @@ def install_versioning(app, service, actor, envelope):
         )
 
     @app.get(base + "/documents")
-    def documents(pid: str, request: Request, a: ActorDep, commit_id: str | None = None, release_id: str | None = None):
+    def documents(
+        pid: str, request: Request, a: ActorDep, commit_id: str | None = None, release_id: str | None = None,
+        package_id: Annotated[str | None, Query(min_length=1, max_length=36)] = None,
+    ):
+        if package_id:
+            return envelope(request, package_documents(versions, a, pid, package_id, commit_id, release_id))
         return envelope(request, versions.document_catalog(a, pid, commit_id=commit_id, release_id=release_id))
 
     @app.get(base + "/documents/{stable_id}")
@@ -463,6 +495,17 @@ def install_versioning(app, service, actor, envelope):
     @app.get(base + "/graphs")
     def graphs(pid: str, request: Request, a: ActorDep, commit_id: str | None = None, release_id: str | None = None):
         return envelope(request, reader.graphs(a, pid, commit_id, release_id))
+
+    @app.get(base + "/exports/context", response_model=PrototypeEnvelope[LibraryExportContext],
+             response_model_exclude_unset=True)
+    def library_export_context(
+        pid: str, request: Request, a: ActorDep, commit_id: str | None = None, release_id: str | None = None,
+    ):
+        return envelope(request, library_exports.context(versions, a, pid, commit_id, release_id))
+
+    @app.post(base + "/exports", status_code=202, response_model=PrototypeEnvelope[LibraryExportJob])
+    def queue_library_export(pid: str, body: LibraryExportInput, request: Request, a: ActorDep, key: Key):
+        return envelope(request, library_exports.enqueue(versions, a, pid, body.model_dump(exclude_none=True), key))
 
     @app.get(base + "/exports/readonly", response_class=Response)
     def export_version(
