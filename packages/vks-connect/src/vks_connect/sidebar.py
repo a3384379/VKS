@@ -27,6 +27,8 @@ ID_PATTERN = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 STUDIO_FRAGMENT = re.compile(
     rf"project={ID_PATTERN}&release={ID_PATTERN}&view=documents"
     rf"(?:&doc={ID_PATTERN}&section={ID_PATTERN}&reader=standard)?"
+    rf"|project={ID_PATTERN}&view=versions&version_tab=history&version_read=yes"
+    rf"&selected_release={ID_PATTERN}(?:&history_domain=documents&history_object={ID_PATTERN})?"
 )
 ICON = b"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#176b57"/><path d="m8 9 8 15 8-15" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>"""
 

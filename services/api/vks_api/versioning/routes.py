@@ -30,9 +30,10 @@ from .contracts import (
     VersionSearch,
 )
 from .models import BackupRecord
+from ..materials import MaterialService, SaveMaterialVersion
 from .reader import SnapshotReader
 from .restore import RestoreService
-from .service import VersionService
+from .service import VersionService, _release_dto
 from .storage import StorageService, _owner
 from .vectors import HistoricalVectors
 
@@ -181,6 +182,23 @@ def install_versioning(app, service, actor, envelope):
         return envelope(
             request, versions.save_named(a, pid, body.model_dump(exclude_none=True), _generation(expected), key)
         )
+
+    @app.post(
+        base + "/versions/workspace", response_model=PrototypeEnvelope[VersionInfo],
+        response_model_exclude_unset=True,
+    )
+    def name_workspace(pid: str, body: SaveMaterialVersion, request: Request, a: ActorDep, key: Key):
+        values = body.model_dump(mode="json", exclude_none=True)
+        if service.catalogue_writes:
+            return envelope(request, versions.save_workspace(a, pid, values, key))
+        saved = MaterialService(service).checkpoint(
+            a, pid, values["analysis_set_id"], values["name"], key,
+            expected_selection_version=values.get("expected_selection_version"),
+            expected_documents={row["document_id"]: row["revision_id"] for row in values.get("expected_documents", [])},
+            saved_views=values.get("saved_views"),
+        )
+        with versions.reading.db() as s:
+            return envelope(request, _release_dto(versions._named(s, pid, saved["id"])))
 
     @app.post(
         base + "/comparisons",

@@ -267,7 +267,7 @@ def _stored_receipt(service, s, actor, pid, assessment_id):
     if not artifact or artifact.project_id != pid or artifact.kind != ASSESSMENT_KIND:
         raise _missing()
     try:
-        raw = service.objects.read(artifact.object_key)
+        raw = service.read_artifact(artifact)
         if len(raw) != artifact.size_bytes or sha(raw) != artifact.sha256:
             raise ValueError("Invalid stored digest")
         saved = json.loads(raw)

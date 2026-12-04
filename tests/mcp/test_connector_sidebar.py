@@ -264,6 +264,10 @@ def test_sidebar_renders_pinned_chapters_and_opens_studio():
                     } else if (method === "tools/call") {
                       let result;
                       switch (params.name) {
+                        case "get_project_version_context":
+                          result = {project_id:locator.project_id,release_id:locator.release_id,
+                            name:"v23",storage_format:"legacy_manifest"};
+                          break;
                         case "get_project_context":
                           result = {scope:{project_id:locator.project_id,release_id:locator.release_id,
                             release_label:"v23"}};
@@ -369,8 +373,9 @@ def test_sidebar_renders_pinned_chapters_and_opens_studio():
             expect(app.locator("#navigation-status")).to_have_text("已请求系统浏览器打开 Studio。")
             expect(app.get_by_label("Studio 地址")).to_have_value(LINK)
             calls = page.evaluate("window.messages.filter(m => m.method === 'tools/call').map(m => m.params)")
-            assert calls[0]["arguments"] == {"project_id": PROJECT, "release_selector": "latest_saved"}
-            assert calls[1]["arguments"] == {
+            assert calls[0]["arguments"] == {"project_id": PROJECT, "selector": "latest_saved"}
+            assert calls[1]["arguments"] == {"project_id": PROJECT, "release_id": RELEASE}
+            assert calls[2]["arguments"] == {
                 "project_id": PROJECT,
                 "release_id": RELEASE,
                 "query": "收费标准公式",
@@ -553,3 +558,100 @@ def test_library_sidebar_shows_analysis_and_loads_chapters_only_for_preview():
             expect(app.locator("#results .rich-markdown")).to_have_count(0)
         finally:
             browser.close()
+
+
+def test_online_sidebar_search_preview_and_studio_share_the_resolved_version():
+    latest = "10000000-0000-0000-0000-000000000006"
+    with (
+        sync_playwright() as playwright,
+        playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 440, "height": 900})
+        page.route(STUDIO + "/", lambda route: route.fulfill(
+            content_type="text/html",
+            body='<iframe title="VKS" sandbox="allow-scripts" style="width:100%;height:95vh"></iframe>',
+        ))
+        page.goto(STUDIO + "/")
+        page.evaluate(
+            """({html, project, latest, legacy, locator, link, studio}) => {
+              const frame = document.querySelector("iframe");
+              window.calls = [];
+              const send = packet => frame.contentWindow.postMessage({jsonrpc:"2.0",...packet},"*");
+              window.addEventListener("message", ({source,data}) => {
+                if (source !== frame.contentWindow) return;
+                const {id,method,params} = data;
+                if (method === "ui/initialize") {
+                  send({id,result:{protocolVersion:params.protocolVersion}});
+                  return;
+                }
+                if (method === "ui/notifications/initialized") {
+                  send({method:"ui/notifications/tool-result",params:{_meta:{"vks/workspace":{
+                    studioBaseUrl:studio,defaultProjectId:project,projects:[{id:project,name:"混合保存版本"}]
+                  }}}});
+                  return;
+                }
+                if (method !== "tools/call") return;
+                window.calls.push(params);
+                const args = params.arguments;
+                let result;
+                switch (params.name) {
+                  case "get_project_version_context":
+                    result = args.release_id === legacy
+                      ? {project_id:project,release_id:legacy,name:"旧版",storage_format:"legacy_manifest"}
+                      : {project_id:project,release_id:latest,name:"新版",storage_format:"state_root"};
+                    break;
+                  case "get_project_context":
+                    result = {scope:{project_id:project,release_id:legacy,release_label:"旧版"}};
+                    break;
+                  case "search_version_documents":
+                    result = {scope:{release_id:latest},items:[{title:"新版检索结果",excerpt:"新版摘录",document_id:locator.document_id}]};
+                    break;
+                  case "read_version_document":
+                    result = {scope:{release_id:latest},document_id:locator.document_id,document_revision_id:locator.document_revision_id,
+                      markdown:"**新版固定正文**",offset:args.offset,next_offset:null};
+                    break;
+                  case "search_knowledge":
+                    result = [{entity:{name:"旧版检索结果"},locator,studio_url:link}];
+                    break;
+                  case "get_workspace_document":
+                    result = {document_id:locator.document_id,entity_revision_id:locator.document_revision_id,
+                      offset:args.offset,next_offset:null,sections:[{locator,section_revision_id:locator.section_revision_id,
+                        content:"**旧版固定正文**"}]};
+                    break;
+                  case "open_vks_studio":
+                    result = {requested:true};
+                    break;
+                }
+                send({id,result:{structuredContent:{data:result}}});
+              });
+              frame.srcdoc = html;
+            }""",
+            {"html": sidebar_page(), "project": PROJECT, "latest": latest, "legacy": RELEASE,
+             "locator": LOCATOR, "link": LINK, "studio": STUDIO},
+        )
+        app = page.frame_locator('iframe[title="VKS"]')
+        expect(app.get_by_text("保存版本 新版", exact=True)).to_be_visible()
+        app.get_by_label("搜索保存版本").fill("原文")
+        app.get_by_role("button", name="搜索", exact=True).click()
+        expect(app.get_by_text("新版摘录", exact=True)).to_be_visible()
+        app.get_by_role("button", name="新版检索结果", exact=True).click()
+        expect(app.get_by_text("新版固定正文", exact=True)).to_be_visible()
+        dialog = app.get_by_role("dialog", name="新版检索结果")
+        dialog.get_by_role("link", name="在 Studio 打开固定版文档").click()
+        expect(app.get_by_label("Studio 地址")).to_have_value(
+            STUDIO + f"/#project={PROJECT}&view=versions&version_tab=history&version_read=yes&selected_release={latest}"
+                     f"&history_domain=documents&history_object={DOCUMENT}"
+        )
+        app.get_by_label("固定保存版 ID").fill(RELEASE)
+        app.locator("#choose-version").click()
+        expect(app.get_by_text("保存版本 旧版", exact=True)).to_be_visible()
+        app.get_by_label("搜索保存版本").fill("原文")
+        app.get_by_role("button", name="搜索", exact=True).click()
+        app.get_by_role("button", name="旧版检索结果", exact=True).click()
+        expect(app.get_by_text("旧版固定正文", exact=True)).to_be_visible()
+        calls = page.evaluate("window.calls")
+        by_name = {call["name"]: call["arguments"] for call in calls}
+        for name in ("search_version_documents", "read_version_document"):
+            assert by_name[name]["project_id"] == PROJECT and by_name[name]["release_id"] == latest
+        for name in ("get_project_context", "search_knowledge", "get_workspace_document"):
+            assert by_name[name]["project_id"] == PROJECT and by_name[name]["release_id"] == RELEASE

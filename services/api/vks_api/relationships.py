@@ -14,7 +14,7 @@ class RelationshipFeedback(Identified, Base):
     __tablename__ = "relationship_feedback"
     project_id: Mapped[str] = mapped_column(ForeignKey("project.id"), index=True)
     analysis_set_id: Mapped[str] = mapped_column(ForeignKey("analysis_set.id"))
-    relation_id: Mapped[str] = mapped_column(ForeignKey("relation.id"))
+    relation_id: Mapped[str] = mapped_column(String(36))
     actor_id: Mapped[str] = mapped_column(String(36))
     reason: Mapped[str] = mapped_column(Text)
     correct_target_revision_id: Mapped[str | None] = mapped_column(ForeignKey("entity_revision.id"), nullable=True)
@@ -132,7 +132,7 @@ class RelationshipService:
                 actor_id=actor.id,
                 reason=payload["reason"],
                 correct_target_revision_id=target_id,
-                details={"base_version": r.row_version, "evaluation_only": True},
+                details={"base_version": r.row_version, "evaluation_only": True, "relation_snapshot": self.service.relation_dto(r)},
             )
             s.add(feedback)
             self.service.audit(s, actor, r.project_id, "relation.feedback", feedback.id)

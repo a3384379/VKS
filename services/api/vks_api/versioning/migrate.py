@@ -154,12 +154,40 @@ def _source_database(root, snapshot, database_url, pg_tools_container):
         return rows, catalog, payloads
 
 
+def _existing_parent(path):
+    while not path.exists():
+        path = path.parent
+    return path
+
+
+def _staged_bytes(staging):
+    return sum(path.stat().st_size for path in staging.rglob("*") if not path.is_symlink() and path.is_file())
+
+
 @contextmanager
-def audit_source(source, *, graph_dir=None, database_url=None, pg_tools_container=None):
+def audit_source(source, *, graph_dir=None, database_url=None, pg_tools_container=None, snapshot_dir=None):
     root = Path(source).resolve(strict=True)
     identity = _regular(root / "owner-id").read_text(encoding="utf-8").strip()
     graph_root = Path(graph_dir) if graph_dir else root / "business-graphs"
-    with tempfile.TemporaryDirectory(prefix="vks-migration-audit-") as directory:
+    temporary_volume = Path(snapshot_dir or tempfile.gettempdir()).resolve()
+    if not temporary_volume.is_dir():
+        raise _error("迁移快照路径必须是目录")
+    if database_url:
+        engine = create_engine(database_url)
+        try:
+            with engine.connect() as connection:
+                source_bytes = int(connection.scalar(text("SELECT pg_database_size(current_database())")))
+        finally:
+            engine.dispose()
+    else:
+        database = _regular(root / "vks.db")
+        source_bytes = database.stat().st_size
+        wal = database.with_name(database.name + "-wal")
+        if wal.exists():
+            source_bytes += _regular(wal).stat().st_size
+    if shutil.disk_usage(temporary_volume).free < source_bytes + 16 * 1024 * 1024:
+        raise _error("迁移快照卷空间不足", status=507, details={"required_bytes": source_bytes + 16 * 1024 * 1024})
+    with tempfile.TemporaryDirectory(prefix="vks-migration-audit-", dir=temporary_volume) as directory:
         snapshot = Path(directory) / "database.snapshot"
         rows, catalog, payloads = _source_database(root, snapshot, database_url, pg_tools_container)
         if catalog or any(row.get("storage_format") == "state_root" for row in rows["knowledge_release"]):
@@ -448,12 +476,25 @@ def migrate(
     source_database_url=None,
     target_database_url=None,
     pg_tools_container=None,
+    snapshot_dir=None,
+    staging_dir=None,
 ):
     origin = Path(source).resolve(strict=True)
     target = Path(destination).resolve()
-    staging = target.with_name(f".{target.name}.vks5-staging")
+    candidate = Path(staging_dir) if staging_dir else target.with_name(f".{target.name}.vks5-staging")
+    if candidate.is_symlink():
+        raise _error("迁移暂存目录路径不安全")
+    staging = candidate.resolve()
     if target == origin or origin in target.parents or target in origin.parents:
         raise _error("迁移目标需要独立于源实例目录")
+    if staging in {target, origin} or any(
+        other in staging.parents or staging in other.parents for other in (target, origin)
+    ):
+        raise _error("迁移暂存目录需要独立于源和目标")
+    target_volume = _existing_parent(target.parent)
+    staging_volume = _existing_parent(staging.parent)
+    if target_volume.stat().st_dev != staging_volume.stat().st_dev:
+        raise _error("暂存与目标必须使用同一卷才能原子发布")
     source_pg = _postgres_identity(source_database_url)
     target_pg = _postgres_identity(target_database_url)
     if target_pg and not source_pg or source_pg and not target_pg and not dry_run:
@@ -465,18 +506,12 @@ def migrate(
         graph_dir=graph_dir,
         database_url=source_database_url,
         pg_tools_container=pg_tools_container,
+        snapshot_dir=snapshot_dir,
     ) as (info, snapshot, keys, rag, graph_root):
-        if dry_run:
-            return info
-        if info["missing_or_invalid_objects"]:
+        if info["missing_or_invalid_objects"] and not dry_run:
             raise _error("源目录有原始对象缺失或损坏", details={"count": len(info["missing_or_invalid_objects"])})
-        if target.exists():
+        if target.exists() and not dry_run:
             raise _error("迁移目标已存在")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if shutil.disk_usage(target.parent).free < info["estimated_peak_target_bytes"]:
-            raise _error("目标卷空间不足，未开始迁移", status=507)
-        if staging.is_symlink():
-            raise _error("迁移暂存目录路径不安全")
         marker = staging / MARKER
         if staging.exists():
             if not marker.is_file() or marker.is_symlink():
@@ -489,8 +524,34 @@ def migrate(
             ):
                 raise _error("源快照或格式已变化，旧检查点不能继续使用")
         else:
-            staging.mkdir(mode=0o700)
             state = {"source": info, "state": "running", "processed_objects": 0, "target_database": target_pg}
+        staged = _staged_bytes(staging) if staging.is_dir() else 0
+        verified = state["state"] == "verified"
+        remaining = 0 if verified else max(0, info["estimated_peak_target_bytes"] - staged)
+        snapshot_volume = Path(snapshot_dir or tempfile.gettempdir()).resolve()
+        available = shutil.disk_usage(target_volume).free
+        storage_budget = {
+            "source_free_bytes": shutil.disk_usage(origin).free,
+            "snapshot_free_bytes": shutil.disk_usage(snapshot_volume).free,
+            "target_free_bytes": available,
+            "staged_bytes": staged,
+            "remaining_target_bytes": remaining,
+            "target_can_continue": available >= remaining,
+        }
+        if dry_run:
+            return {**info, "storage_budget": storage_budget}
+        if available < remaining:
+            raise _error("目标卷空间不足，迁移尚需更多可用空间", status=507, details=storage_budget)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if verified:
+            result = verify_directory(staging, target_database_url)
+            if result != state.get("verification"):
+                raise _error("暂存内容与已验证的检查点不一致")
+            _install_directory(staging, target)
+            return {"destination": str(target), **state}
+        if not staging.exists():
+            staging.parent.mkdir(parents=True, exist_ok=True)
+            staging.mkdir(mode=0o700)
             _write_json(marker, state)
         if target_pg:
             _prepare_postgres(snapshot, target_database_url, info["source_database_sha256"], pg_tools_container, checkpoint)

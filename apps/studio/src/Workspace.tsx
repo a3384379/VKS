@@ -3546,6 +3546,11 @@ export default function Workspace({
       });
       return;
     }
+    if (inFixedVersion && (destination === "documents" || destination === "prototype" || destination === "business-graphs")) {
+      const historyDomain = { documents: "documents", prototype: "prototypes", "business-graphs": "graphs" }[destination];
+      if (route.history_domain !== historyDomain) navigate({ history_domain: historyDomain, history_object: "" });
+      return;
+    }
     if (destination === "business-graphs") {
       openGraphDirectory();
       return;
@@ -3617,7 +3622,7 @@ export default function Workspace({
           {!inStorage && <span className="draft">
             <i />
             <span title={route.release || undefined}>
-              {route.release ? `知识快照（只读） · ${route.release.slice(0, 8)}` : "当前资料"}
+              {inFixedVersion ? "历史版本（只读）" : route.release ? `知识快照（只读） · ${route.release.slice(0, 8)}` : "当前资料"}
             </span>
           </span>}
           <button
@@ -4121,8 +4126,12 @@ export default function Workspace({
                 onOpenDraft={() => openWorkingDraft("knowledge-workbench")}
                 onTab={(tab) => navigate({ knowledge_tab: tab })}
                 onOpenChangeSet={(id) => navigate({ knowledge_tab: "changes" }, false, { vksWorkbenchChangeSet: id })}
-                onOpen={(target, exact) => {
+                onOpen={(target, exact, versioned) => {
                   if (!visibleWorkbench) return;
+                  if (versioned && exact.release_id) {
+                    openFixedVersion(exact.release_id, target.document_id);
+                    return;
+                  }
                   setRetainedWorkbench({
                     ...visibleWorkbench,
                     focus: document.activeElement instanceof HTMLElement ? document.activeElement : null,

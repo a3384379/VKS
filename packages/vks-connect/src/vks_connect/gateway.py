@@ -199,6 +199,8 @@ class APIBridge:
         except (ValueError, TypeError):
             raise tool_error("VKS_INVALID_API_RESPONSE", "VKS API 未返回 JSON 对象") from None
         if response.is_error:
+            if response.status_code == 404 and path.endswith("/versioning/context") and payload.get("detail") == "Not Found":
+                raise tool_error("VKS_VERSION_API_UNAVAILABLE", "此服务尚未提供版本上下文接口")
             raise GatewayError(
                 payload.get("error", {"code": "VKS_INTERNAL_ERROR", "message": "API 请求失败", "retryable": False})
             )

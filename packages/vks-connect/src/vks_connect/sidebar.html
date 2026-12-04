@@ -148,6 +148,11 @@
     <button id="pick-library" type="button" hidden>选择成品库</button>
     <label id="project-label" for="project">项目</label>
     <select id="project" disabled></select>
+    <label id="saved-version-label" for="saved-version" hidden>固定保存版 ID（留空使用最新）</label>
+    <div id="saved-version-controls" class="search" hidden>
+      <input id="saved-version" maxlength="36">
+      <button id="choose-version" type="button">选择版本</button>
+    </div>
     <p id="scope">正在读取可访问项目…</p>
     <label for="query">搜索保存版本</label>
     <div class="search">
@@ -277,7 +282,8 @@
   async function callToolResult(name, args, timeoutMs = 35000) {
     const reply = await rpc("tools/call", {name, arguments: args}, timeoutMs);
     if (reply.isError || !reply.structuredContent) {
-      throw new Error(reply.structuredContent?.error?.message || "VKS 未返回可用数据。");
+      const error = reply.structuredContent?.error;
+      throw Object.assign(new Error(error?.message || "VKS 未返回可用数据。"), {code: error?.code});
     }
     return reply.structuredContent;
   }
@@ -342,16 +348,35 @@
       scopeLabel.textContent = "当前凭据没有可访问的项目。";
       return;
     }
-    scopeLabel.textContent = "正在读取最新保存版本…";
+    scopeLabel.textContent = "正在读取保存版本…";
     const projectId = project.value;
+    const selected = byId("saved-version").value.trim().toLowerCase();
+    const releaseChoice = selected ? {release_id: selected} : {};
     try {
-      const context = await callTool("get_project_context", {
-        project_id: projectId, release_selector: "latest_saved",
+      let version;
+      try {
+        version = await callTool("get_project_version_context", {
+          project_id: projectId, ...(selected ? releaseChoice : {selector: "latest_saved"}),
+        });
+      } catch (error) {
+        if (error.code !== "VKS_VERSION_API_UNAVAILABLE") throw error;
+      }
+      if (ticket !== request) return;
+      if (version && (version.project_id !== projectId || !version.release_id || (selected && version.release_id !== selected))) {
+        throw new Error("缺少准确的保存版本。");
+      }
+      const exact = version?.release_id || selected;
+      const oldContext = version?.storage_format === "state_root" ? null : await callTool("get_project_context", {
+        project_id: projectId, ...(exact ? {release_id: exact} : {release_selector: "latest_saved"}),
       });
       if (ticket !== request) return;
-      if (!context.scope?.release_id || context.scope.project_id !== projectId) throw new Error("缺少准确的保存版本。");
-      scope = {project_id: projectId, release_id: context.scope.release_id};
-      scopeLabel.textContent = "保存版本 " + (context.scope.release_label || context.scope.release_id);
+      if (oldContext && (!oldContext.scope?.release_id || oldContext.scope.project_id !== projectId ||
+          (exact && oldContext.scope.release_id !== exact))) throw new Error("缺少准确的保存版本。");
+      scope = {project_id: projectId, release_id: version?.release_id || oldContext.scope.release_id};
+      scopeLabel.textContent = "保存版本 " + (version?.name || oldContext?.scope.release_label || scope.release_id);
+      scope.versioned = version?.storage_format === "state_root";
+      if (scope.versioned && studioBase) studio.hidden = !navigationLink(studio, fixedDocumentLink(scope));
+      else if (studioBase) studio.hidden = !navigationLink(studio, studioBase.href);
       query.disabled = submit.disabled = false;
     } catch (error) {
       if (ticket === request) scopeLabel.textContent = error.message;
@@ -360,6 +385,7 @@
 
   function useLibrary(data) {
     libraryMode = true;
+    byId("saved-version-label").hidden = byId("saved-version-controls").hidden = true;
     ++request;
     chapterPreview.close();
     results.replaceChildren();
@@ -599,6 +625,8 @@
     planSettings.hidden = offlineSearch.hidden = true;
     byId("embedding-settings").hidden = true;
     byId("project-label").hidden = project.hidden = false;
+    byId("saved-version-label").hidden = byId("saved-version-controls").hidden = false;
+    byId("saved-version").value = "";
     submit.textContent = "搜索";
     document.querySelector('label[for="query"]').textContent = "搜索保存版本";
     query.placeholder = "输入关键词或完整问题";
@@ -666,6 +694,22 @@
     }
     const {project_id, release_id, document_id, document_revision_id, section_revision_id, content_sha256} = locator;
     if (project_id !== scope.project_id || release_id !== scope.release_id) throw new Error();
+    if (locator.versioned) {
+      const parts = [];
+      let offset = 0;
+      let revision;
+      while (offset <= 1000000 && ticket === request) {
+        const page = await callTool("read_version_document", {project_id, release_id, document_id, offset, max_chars: 24000});
+        if (page.scope?.release_id !== release_id || page.document_id !== document_id || page.offset !== offset ||
+            typeof page.markdown !== "string" || (revision && revision !== page.document_revision_id)) throw new Error();
+        revision = page.document_revision_id;
+        parts.push(page.markdown);
+        if (page.next_offset == null) return parts.join("");
+        if (!Number.isInteger(page.next_offset) || page.next_offset <= offset) throw new Error();
+        offset = page.next_offset;
+      }
+      throw new Error();
+    }
     const chunks = [];
     let offset = 0;
     for (let index = 0; index < 8 && ticket === request; index++) {
@@ -724,7 +768,7 @@
     }
     const markdown = displayMarkdown(await readChapter(row.locator, ticket));
     if (ticket !== request) throw new Error();
-    return {markdown, images: await chapterImages(markdown, row.locator, ticket)};
+    return {markdown, images: row.locator.versioned ? new Map() : await chapterImages(markdown, row.locator, ticket)};
   }
 
   function chapterMarkup({markdown, images}, title) {
@@ -757,7 +801,8 @@
     const source = byId("chapter-source");
     const wholeDocument = libraryMode && row.locator.document_revision_id;
     source.textContent = row.locator.reference_id ? "在成品库打开固定来源"
-      : wholeDocument ? "在成品库打开文档" : libraryMode ? "在成品库打开原文章节" : "在 Studio 打开原文章节";
+      : wholeDocument ? "在成品库打开文档" : libraryMode ? "在成品库打开原文章节"
+        : row.locator.versioned ? "在 Studio 打开固定版文档" : "在 Studio 打开原文章节";
     byId("chapter-footer").hidden = !navigationLink(source, libraryMode ? row.url : row.studio_url, row.locator,
       () => chapterPreview.close());
     const loading = document.createElement("p");
@@ -1047,7 +1092,31 @@
     }
   }
 
-  project.addEventListener("change", selectProject);
+  function fixedDocumentLink(scope, documentId) {
+    if (!studioBase) return null;
+    const url = new URL("/", studioBase);
+    url.hash = new URLSearchParams({
+      project: scope.project_id, view: "versions", version_tab: "history", version_read: "yes",
+      selected_release: scope.release_id,
+      ...(documentId ? {history_domain: "documents", history_object: documentId} : {}),
+    }).toString();
+    return url.href;
+  }
+
+  function versionRow(row, scope) {
+    return {
+      entity: {name: row.title},
+      excerpt: row.excerpt,
+      studio_url: fixedDocumentLink(scope, row.document_id),
+      locator: {...scope, document_id: row.document_id},
+    };
+  }
+
+  project.addEventListener("change", () => {
+    byId("saved-version").value = "";
+    selectProject();
+  });
+  byId("choose-version").addEventListener("click", selectProject);
   async function search() {
     const term = query.value.trim();
     if (!scope || !term || (libraryMode ? offlineSearch.disabled : submit.disabled)) return;
@@ -1063,9 +1132,22 @@
         retrieval_mode: byId("cloud-search").checked ? "hybrid" : "auto",
         ...retrievalOptions(),
       }) : null;
-      const rows = libraryResult ? libraryResult.data.map((row) => libraryRow(row, libraryRef)) : await callTool("search_knowledge", {
-        ...scope, query: term, retrieval_mode: "keyword", kinds: ["section"], limit: 8,
-      });
+      let rows;
+      if (libraryResult) {
+        rows = libraryResult.data.map((row) => libraryRow(row, libraryRef));
+      } else {
+        const {project_id, release_id, versioned} = scope;
+        const fixed = {project_id, release_id};
+        if (versioned) {
+          const result = await callTool("search_version_documents", {...fixed, query: term, retrieval_mode: "keyword", limit: 8});
+          if (result.scope?.release_id !== release_id) throw new Error("搜索返回了不同的保存版本。");
+          rows = result.items.map((row) => versionRow(row, scope));
+        } else {
+          rows = await callTool("search_knowledge", {
+            ...fixed, query: term, retrieval_mode: "keyword", kinds: ["section"], limit: 8,
+          });
+        }
+      }
       if (ticket !== request) return;
       for (const row of rows) {
         const article = document.createElement("article");
@@ -1088,7 +1170,7 @@
           if (navigationLink(link, row.studio_url)) article.append(link);
         }
         if (libraryMode) appendEvidenceLabel(article, row);
-        const showExcerpt = libraryMode && (row.locator?.document_revision_id ||
+        const showExcerpt = row.locator?.versioned || libraryMode && (row.locator?.document_revision_id ||
           row.retrieval_origin === "reference" && row.traversal?.steps.at(-1)?.direction === "incoming");
         if (row.notice || showExcerpt && row.excerpt) {
           const note = document.createElement("p");

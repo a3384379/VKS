@@ -369,59 +369,70 @@ class ProjectTools:
                 raise DomainError("VKS_NOT_FOUND", "保存结果的当前来源不可访问", 404)
             return result
 
-    def document_snapshot(self, actor, pid, form, key):
-        """Pin the baseline; the export projection filters exact document IDs."""
+    def document_snapshot(self, s, actor, pid, form):
+        """Validate the selected documents and return their exact revisions."""
         from .documents import DocumentService
-        from .materials import MaterialService
-        from .models import Entity, Revision
+        from .models import Analysis, Entity, Release, Revision
 
-        with self.service.db() as s:
+        named = s.get(Release, form.release_id) if form.release_id else None
+        if named and named.project_id == pid and named.storage_format == "state_root":
+            from .versioning.export import release_projection
+
+            release, choices, _ = release_projection(self.service, s, actor, pid, named, include_graphs=False)
+            analysis = s.get(Analysis, release.analysis_set_id)
+        else:
             analysis, release, choices, _ = self.links.reader.scope(
-                s, actor, pid, form.analysis_set_id, form.release_id
+                s, actor, pid, form.analysis_set_id, form.release_id,
             )
-            document_ids = set(form.document_ids)
-            for eid in document_ids:
-                row = s.get(Revision, choices.get(eid)) if choices.get(eid) else None
-                entity = s.get(Entity, eid)
-                if (
-                    not row
-                    or not entity
-                    or entity.type != "document"
-                    or not self.service._visible_revision(s, actor, pid, row)
-                ):
-                    raise DomainError("VKS_NOT_FOUND", "所选版本中没有可导出的文档", 404)
-                for section in DocumentService(self.service)._sections(s, entity, row, analysis.id):
-                    if not self.service._visible_revision(s, actor, pid, section):
-                        raise DomainError("VKS_NOT_FOUND", "文档章节不可访问", 404)
-            if release:
-                return release.id
-            aid = analysis.id
-        return MaterialService(self.service).checkpoint(actor, pid, aid, "指定文档导出", key)["id"]
+        documents = []
+        for eid in sorted(set(form.document_ids)):
+            row = s.get(Revision, choices[eid]) if eid in choices else None
+            entity = s.get(Entity, eid)
+            if (not row or not entity or entity.type != "document"
+                    or not self.service._visible_revision(s, actor, pid, row)):
+                raise DomainError("VKS_NOT_FOUND", "所选版本中没有可导出的文档", 404)
+            for section in DocumentService(self.service)._sections(s, entity, row, None if release else analysis.id):
+                if not self.service._visible_revision(s, actor, pid, section):
+                    raise DomainError("VKS_NOT_FOUND", "文档章节不可访问", 404)
+            documents.append({"document_id": eid, "revision_id": row.id})
+        return analysis, release, documents
 
     def export(self, actor, pid, form, key):
         from .materials import MaterialService
+        from .versioning.commits import locked_head, working_analysis
+        from .versioning.service import VersionService
 
         if form.document_ids and form.format == "vksbundle":
             raise DomainError("VKS_INVALID_INPUT", "指定文档导出支持 Markdown、PDF 或 HTML；可回导资料包请导出整个项目")
-        # Stable derivation fits the existing checkpoint's key length limits.
         operation_key = "chat-export." + sha(key)[:48]
         with self.service.db() as s:
             self.service.require(s, actor, pid, "knowledge:export")
-            # Validate key reuse before creating any clone/checkpoint.
-            self.service.idem(
-                s, actor, pid, "workspace.export.request", key,
-                form.model_dump(exclude=set() if form.local_vectors else {"local_vectors"}),
-                lambda: {"accepted": True},
-            )
-        with self.service.db() as s:
-            self.service.require(s, actor, pid, "knowledge:export")
-        release = form.release_id
-        if form.document_ids:
-            release = self.document_snapshot(actor, pid, form, operation_key)
-        elif not release:
-            release = MaterialService(self.service).checkpoint(
-                actor, pid, form.analysis_set_id, "会话 / MCP 导出", operation_key
-            )["id"]
+            request = form.model_dump(exclude=set() if form.local_vectors else {"local_vectors"})
+            self.service.idem(s, actor, pid, "workspace.export.request", key, request, lambda: {"accepted": True})
+
+            def pin():
+                if not form.release_id:
+                    locked_head(s, pid)
+                analysis, release, documents = self.document_snapshot(s, actor, pid, form) if form.document_ids else (
+                    None, None, [],
+                )
+                if release or form.release_id:
+                    return {"release_id": release.id if release else form.release_id}
+                name = "指定文档导出" if documents else "会话 / MCP 导出"
+                working = working_analysis(s, pid) if self.service.catalogue_writes else None
+                if working and working.id == form.analysis_set_id:
+                    return VersionService(self.service).save_workspace(
+                        actor, pid, {"analysis_set_id": working.id, "name": name,
+                                     "expected_selection_version": analysis.selection_version if analysis else None,
+                                     "expected_documents": documents},
+                        operation_key, session=s,
+                    )
+                legacy = MaterialService(self.service).checkpoint(
+                    actor, pid, form.analysis_set_id, name, operation_key, session=s,
+                )
+                return {"release_id": legacy["id"]}
+
+            release = self.service.idem(s, actor, pid, "workspace.export.selection", key, request, pin)["release_id"]
         return self.service.export(
             actor,
             pid,

@@ -4,21 +4,25 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import stat
 from collections import defaultdict
 from contextlib import contextmanager
 from datetime import timedelta
 from itertools import batched
+from time import time
 
 from sqlalchemy import delete, func, select, text
 
 from ..jobs import Checkpoint
 from ..models import Artifact, Evidence, Job, KnowledgeEvidencePack, Release, Revision, Upload, now, uid
-from ..object_store import HASH, ObjectCatalog, ObjectLimitExceeded
+from ..object_store import GENERATIONS, HASH, ObjectCatalog, ObjectLimitExceeded
 from ..reading import ReadingService, chunks
 from ..service import DomainError, future
 from ..storage_audit import summarize
 from .models import (
     GraphSelection,
+    LegacyReleaseRoot,
     ObjectEdge,
     ObjectLinkSet,
     ProjectCommit,
@@ -186,11 +190,18 @@ class StorageService:
             if release_id:
                 release = versions._named(s, pid, release_id)
                 if release.storage_format != "state_root":
-                    raise DomainError("VKS_INVALID_SCOPE", "旧保存版没有独立的 5.0 对象统计", 409)
-                commit_id = release.commit_id
+                    mapping = s.get(LegacyReleaseRoot, release.id)
+                    retained = s.get(RetentionRoot, ("legacy", release.id))
+                    if not mapping or not retained or retained.root_hash != mapping.root_hash or (
+                        mapping.manifest_sha256 != release.manifest_sha256
+                    ):
+                        raise DomainError("VKS_INVALID_SCOPE", "此旧保存版尚未登记可核验的对象闭包", 409)
+                    roots = {mapping.root_hash}
+                else:
+                    commit_id = release.commit_id
             if commit_id:
                 roots = {versions._commit(s, pid, commit_id).root_hash}
-            else:
+            elif release_id is None:
                 roots = set(
                     s.scalars(
                         select(RetentionRoot.root_hash)
@@ -198,6 +209,16 @@ class StorageService:
                         .where(RetentionRoot.kind == "commit", ProjectCommit.project_id == pid)
                     )
                 )
+                roots.update(s.scalars(
+                    select(RetentionRoot.root_hash)
+                    .join(LegacyReleaseRoot, LegacyReleaseRoot.release_id == RetentionRoot.owner_id)
+                    .join(Release, Release.id == LegacyReleaseRoot.release_id)
+                    .where(
+                        RetentionRoot.kind == "legacy", Release.project_id == pid,
+                        Release.manifest_sha256 == LegacyReleaseRoot.manifest_sha256,
+                        RetentionRoot.root_hash == LegacyReleaseRoot.root_hash,
+                    )
+                ))
             hashes = reachable(s, roots)
             totals = {"objects": 0, "raw_bytes": 0, "inline_encoded_bytes": 0, "file_encoded_bytes": 0}
             for group in chunks(hashes):
@@ -264,11 +285,52 @@ class StorageService:
                     break
         return result
 
+    def _orphan_files(self, s):
+        if _leased(s):
+            return []
+        directory = self.service.objects.directory / "sha256"
+        if directory.is_symlink() or not directory.is_dir():
+            return []
+        cutoff = time() - AGE.total_seconds()
+
+        def candidates():
+            for shard in directory.iterdir():
+                if not re.fullmatch("[0-9a-f]{2}", shard.name) or shard.is_symlink() or not shard.is_dir():
+                    continue
+                for path in shard.iterdir():
+                    tail, separator, remainder = path.name.partition(".")
+                    generation, _, codec = remainder.partition(".")
+                    key = shard.name + tail
+                    if not separator or not HASH.fullmatch(key) or not GENERATIONS.fullmatch(generation) or codec not in {"raw", "zstd"}:
+                        continue
+                    try:
+                        info = path.lstat()
+                    except FileNotFoundError:
+                        continue
+                    if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
+                        yield key, generation, codec, info.st_size
+
+        orphaned = []
+        for part in batched(candidates(), 400):
+            live = {
+                (key, generation, codec) for key, generation, codec in s.execute(
+                    select(ObjectCatalog.hash, ObjectCatalog.storage_generation, ObjectCatalog.codec).where(
+                        ObjectCatalog.hash.in_({key for key, _, _, _ in part}),
+                        ObjectCatalog.location == "file",
+                    )
+                )
+            }
+            orphaned.extend(item for item in part if item[:3] not in live)
+            if len(orphaned) >= MAX_PLAN_OBJECTS:
+                break
+        return orphaned[:MAX_PLAN_OBJECTS]
+
     def prepare_gc(self, actor):
         _owner(self.service, actor)
         with self.service.db() as s:
             write_fence(s)
             items = self._candidates(s)
+            orphans = self._orphan_files(s)
             plan = self._plan(s, actor, "gc", {"objects": items})
             return {
                 "plan_id": plan.id,
@@ -278,6 +340,8 @@ class StorageService:
                 "encoded_bytes": sum(item[2] for item in items),
                 "active_lease": _leased(s),
                 "quarantine_seconds": int(QUARANTINE.total_seconds()),
+                "orphan_objects": len(orphans),
+                "orphan_encoded_bytes": sum(item[3] for item in orphans),
             }
 
     def quarantine(self, actor, plan_id, fingerprint):
@@ -368,6 +432,18 @@ class StorageService:
                 s.delete(row)
                 deleted += 1
                 released += row.stored_size
+        with self.service.db() as s:
+            write_fence(s)
+            for key, generation, codec, size in self._orphan_files(s):
+                try:
+                    self.service.objects.file_path(key, codec, generation).unlink()
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    retryable += 1
+                    continue
+                deleted += 1
+                released += size
         return {"objects": deleted, "encoded_bytes_removed": released, "retries_pending": retryable}
 
     def _prunable(self, s, pid, keys):

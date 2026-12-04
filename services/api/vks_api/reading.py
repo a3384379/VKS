@@ -19,7 +19,8 @@ from threading import RLock
 from sqlalchemy import Text, case, cast, func, literal, or_, select
 from sqlalchemy.orm import load_only
 
-from .models import Analysis, Artifact, Entity, Evidence, Relation, Release, Revision, Selection, external_text
+from .models import Analysis, Artifact, Entity, Evidence, Relation, Release, Revision, Selection
+from .object_store import ObjectCatalog
 
 UNKNOWN = [
     "尚未接入真实业务环境；运行与源码版本未核对",
@@ -94,14 +95,17 @@ def project_prototype_metadata(s, pid, entities):
     return entities
 
 
-def relation_is_visible(row, revision_ids, evidence_ids, *, s=None, source_allowed=False, trace_allowed=False):
+def relation_is_visible(
+    row, revision_ids, evidence_ids, *, s=None, policy=None, source_allowed=False, trace_allowed=False,
+):
     visible = (
         row["from_revision_id"] in revision_ids
         and row["to_revision_id"] in revision_ids
         and bool(set(row["evidence_ids"]) & evidence_ids)
     )
-    if visible and s is not None and not (source_allowed and trace_allowed):
-        policy = relation_policy(s, row)
+    if visible and (s is not None or policy is not None) and not (source_allowed and trace_allowed):
+        if policy is None:
+            policy = relation_policy(s, row)
         visible = (not policy["requires_source_read"] or source_allowed) and (
             not policy["requires_trace_read"] or trace_allowed
         )
@@ -941,6 +945,16 @@ class ReadingService:
                     visible.add(eid)
         return visible
 
+    def preload_document_bodies(self, s, revisions):
+        retained = s.info.setdefault("vks_prefetched", {})
+        keys = {
+            row.external_content_hash for row in revisions
+            if row.external_content_hash and (ObjectCatalog, row.external_content_hash) not in retained
+        }
+        for batch in chunks(keys):
+            for row in s.scalars(select(ObjectCatalog).where(ObjectCatalog.hash.in_(batch))):
+                retained[(ObjectCatalog, row.hash)] = row
+
     def preload(self, s, revisions=(), evidence=()):
         revisions = list(revisions)
         evidence = list(evidence)
@@ -1499,7 +1513,7 @@ class ReadingService:
                     Revision.metadata_json,
                     Revision.locator,
                     Entity.stable_key,
-                    Entity.type,
+                    Entity.type.label("entity_type"),
                     Artifact.relative_path,
                     Artifact.snapshot_id,
                     Revision.project_id,
@@ -1570,6 +1584,16 @@ class ReadingService:
                         )
                     )
                 )
+            rows = s.execute(statement).all()
+            keys = {
+                row.external_content_hash for row in rows
+                if row.external_content_hash and (query is not None or row.entity_type != "document")
+            }
+            # Keep the fetched catalogue rows alive while yielding this page.
+            # This bounds each batch and avoids one catalogue SELECT per body.
+            catalogue = {
+                item.hash: item for item in s.scalars(select(ObjectCatalog).where(ObjectCatalog.hash.in_(keys)))
+            } if keys else {}
             for (
                 rid,
                 eid,
@@ -1588,7 +1612,7 @@ class ReadingService:
                 entity_project,
                 artifact_project,
                 external_hash,
-            ) in s.execute(statement):
+            ) in rows:
                 # The exact revision IDs anchor the modern corpus query. A
                 # project/kind SQL predicate can invite SQLite to scan every
                 # section per batch. Filter ownership before yielding rows.
@@ -1604,7 +1628,9 @@ class ReadingService:
                 if payload.get("service_key") and payload["service_key"] != service_key:
                     continue
                 if external_hash and (query is not None or kind != "document"):
-                    content = external_text(s, external_hash)
+                    content = self.service.objects.read(
+                        external_hash, session=s, row=catalogue.get(external_hash),
+                    ).decode("utf-8")
                 yield (rid, eid, name, content, content_hash, semantic_hash, schema, metadata, locator, stable_key, kind, path)
 
     @staticmethod

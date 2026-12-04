@@ -251,8 +251,8 @@ class ObjectStore:
             if remaining or digest.hexdigest() != key:
                 raise CorruptObject("Object raw digest or size mismatch")
 
-    def read(self, key, *, session=None, limit=None):
-        return b"".join(self.iter_bytes(key, session=session, limit=limit))
+    def read(self, key, *, session=None, limit=None, row=None):
+        return b"".join(self.iter_bytes(key, session=session, limit=limit, row=row))
 
     def read_many(self, session, keys, *, limit):
         """Fetch catalogue rows in bounded batches and apply a total byte budget."""
@@ -341,6 +341,10 @@ class ObjectStore:
     def install(self, session, prepared):
         """Register one available representation in the transaction publishing its references."""
         key = prepared.hash
+        if prepared.path is not None:
+            from .versioning.storage import write_fence
+
+            write_fence(session)
         existing = session.get(ObjectCatalog, key)
         if existing is not None:
             self._verify_existing(session, existing, prepared)
@@ -367,6 +371,8 @@ class ObjectStore:
             _sync_directory(path.parent.parent)
             _sync_directory(self.directory)
         reused = location == "legacy"
+        if not reused:
+            session.info["vks_catalogue_added_bytes"] = session.info.get("vks_catalogue_added_bytes", 0) + stored
         return WriteReceipt(key, prepared.raw_size, 0 if reused else stored, reused)
 
     @staticmethod
@@ -435,7 +441,9 @@ class ObjectStore:
             }
             for key in missing:
                 self._verify_existing(session, contested.get(key), prepared[key])
-        return sum(row["stored_size"] for row in entries if row["hash"] in added and row["location"] == "inline")
+        stored = sum(row["stored_size"] for row in entries if row["hash"] in added and row["location"] == "inline")
+        session.info["vks_catalogue_added_bytes"] = session.info.get("vks_catalogue_added_bytes", 0) + stored
+        return stored
 
     def _verify_existing(self, session, row, prepared):
         rescued = row is not None and row.state == "quarantined"

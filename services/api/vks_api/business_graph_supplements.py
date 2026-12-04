@@ -347,10 +347,20 @@ class GraphSupplements:
                 selection = materials._activate(s, actor, pid, analysis, ActivateMaterials(
                     analysis_set_id=aid, revision_ids=[staged["revision_id"]], prepared=True, auto_migrate=False,
                 ), analysis.selection_version, None)
-                release = materials.checkpoint(
-                    actor, pid, aid, name, f"inline-graph.{tag}",
-                    expected_selection_version=selection["selection_version"], session=s,
-                )
+                if self.service.catalogue_writes:
+                    from .versioning.service import VersionService
+
+                    named = VersionService(self.service).save_workspace(
+                        actor, pid, {"analysis_set_id": aid, "name": name,
+                                     "expected_selection_version": selection["selection_version"]},
+                        f"inline-graph.{tag}", session=s,
+                    )
+                    release = {"id": named["release_id"]}
+                else:
+                    release = materials.checkpoint(
+                        actor, pid, aid, name, f"inline-graph.{tag}",
+                        expected_selection_version=selection["selection_version"], session=s,
+                    )
                 return {
                     "source_release_id": release["id"], "material_package_id": staged["package_id"],
                     "filenames": [filename for filename, _ in accepted], "unmatched": unmatched,
@@ -456,6 +466,19 @@ class GraphSupplements:
                 gap, evidence = match[2][ref.gap_key]
                 yield ref, gap, evidence
 
+    def _source_choices(self, s, actor, pid, release_id):
+        release = s.get(Release, release_id)
+        if release and release.project_id == pid and release.storage_format == "state_root":
+            from .versioning.export import release_projection
+
+            compiled, choices, _ = release_projection(self.service, s, actor, pid, release, include_graphs=False)
+            compiled.created_at = release.created_at
+            return compiled, choices
+        reading = self.graphs.reading
+        analysis, release = reading.baseline(s, actor, pid, release_id=release_id)
+        choices, _ = reading.selections(s, analysis, release)
+        return release, choices
+
     def _visible_sources(self, s, actor, pid, references):
         by_release = defaultdict(list)
         for ref in references:
@@ -467,8 +490,7 @@ class GraphSupplements:
             if source_id in unavailable:
                 continue
             try:
-                analysis, release = self.graphs.reading.baseline(s, actor, pid, release_id=source_id)
-                choices, _ = self.graphs.reading.selections(s, analysis, release)
+                release, choices = self._source_choices(s, actor, pid, source_id)
             except DomainError as error:
                 if error.status in (403, 404) or error.code == "VKS_INTEGRITY_ERROR":
                     continue
@@ -845,10 +867,7 @@ class GraphSupplements:
             self.service.require(s, actor, pid, "trace:read")
             if self._unavailable_versions(s, pid, [str(form.source_release_id)]):
                 raise DomainError("VKS_NOT_FOUND", "未找到可读取的补充资料保存版本", 404)
-            analysis, source_release = self.graphs.reading.baseline(
-                s, actor, pid, release_id=str(form.source_release_id),
-            )
-            choices, _ = self.graphs.reading.selections(s, analysis, source_release)
+            source_release, choices = self._source_choices(s, actor, pid, str(form.source_release_id))
             requested = form.filenames or [str(uid) for uid in form.document_ids]
             versions = self._versions(s, actor, pid, choices, form)
             stored, proposed, skipped = self._store(pid), [], defaultdict(list)

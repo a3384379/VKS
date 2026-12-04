@@ -1,7 +1,10 @@
 """Resolve workbench scopes with the same draft and release rules as references."""
 
+from sqlalchemy import select
+
 from .document_references import DocumentReferenceService
 from .knowledge_workbench_contracts import Scope
+from .models import Analysis, Release
 from .service import canonical, sha
 
 SCOPE_VERSION = "knowledge-scope-v1"
@@ -35,5 +38,17 @@ def build_scope(service, s, analysis, release, *, generation=None):
 
 def resolve_scope(service, s, actor, pid, form):
     """Resolve an explicit scope after applying current permissions."""
-    analysis, release = DocumentReferenceService(service)._scope(s, actor, pid, form)
+    rid = form.get("release_id")
+    versioned = rid and not form.get("analysis_set_id") and s.scalar(select(Release.id).where(
+        Release.id == rid, Release.project_id == pid, Release.storage_format == "state_root",
+    ))
+    if versioned:
+        from .versioning.export import release_projection
+
+        release, _, _ = release_projection(
+            service, s, actor, pid, s.get(Release, rid), include_graphs=False, saved_views=True,
+        )
+        analysis = s.get(Analysis, release.analysis_set_id)
+    else:
+        analysis, release = DocumentReferenceService(service)._scope(s, actor, pid, form)
     return analysis, release, build_scope(service, s, analysis, release)

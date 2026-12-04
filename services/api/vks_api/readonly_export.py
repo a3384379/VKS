@@ -202,9 +202,15 @@ def projection(
     from .explanation_batches import saved_explanations
     from .materials import ROOT, roots
     from .reading import artifact_policy
+    from .versioning.export import export_evidence, export_relation
 
     links = InteractiveKnowledgeService(service)
-    if snapshot_override is None:
+    state_release = s.get(Release, release_id) if snapshot_override is None else None
+    if state_release is not None and state_release.project_id == pid and state_release.storage_format == "state_root":
+        from .versioning.export import release_projection
+
+        release, choices, frozen_graphs = release_projection(service, s, actor, pid, state_release)
+    elif snapshot_override is None:
         _, release, choices, _ = links.reader.scope(s, actor, pid, None, release_id)
     else:
         release, choices = snapshot_override
@@ -321,9 +327,9 @@ def projection(
         and edge["to_revision_id"] in rows
         and not edge["excluded"]
         and edge["validity_status"] == "valid"
-        and service._visible_relation(s, actor, pid, edge)
+        and service._visible_relation(s, actor, pid, export_relation(release, edge))
         and all(
-            (ev := s.get(Evidence, eid))
+            (ev := export_evidence(s, release, eid))
             and service._visible_evidence(s, actor, pid, ev)
             and allow_artifact(s.get(Artifact, ev.artifact_id), caps, s)
             for eid in edge.get("evidence_ids", [])
@@ -474,6 +480,12 @@ def projection(
         "_export_source_snapshot_ids": [],
         "_export_navigation_scope_version": 1,
     }
+    if state_release is not None and state_release.storage_format == "state_root":
+        payload["schema_version"] = 2
+        payload["snapshot"].update(
+            storage_format="state_root", root_hash=state_release.root_hash, commit_id=state_release.commit_id,
+        )
+        payload["capabilities"] = {**payload.get("capabilities", {}), "state_root": True}
     return payload, deps, sorted(section_ids)
 
 

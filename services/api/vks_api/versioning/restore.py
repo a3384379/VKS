@@ -30,6 +30,7 @@ from ..models import (
 )
 from ..object_store import ObjectCatalog
 from ..reading import ReadingService, chunks
+from ..relationships import RelationshipFeedback
 from ..service import DomainError, future
 from .commits import locked_head, publish, working_analysis
 from .models import GraphSelection, RestorePlan, RetentionRoot
@@ -164,9 +165,34 @@ def _current_endpoints(s, tree, pid, root, revision_ids, replaced_entities):
     }
 
 
+def _project_changes(tree, pid, current, target):
+    for change in tree.compare(pid, current, target):
+        if change.collection == "properties" and change.stable_id == "definitions" and change.before and change.after:
+            if tree.record(change.before)["properties"] == tree.record(change.after)["properties"]:
+                continue
+        yield change
+
+
+def _guard_private_view_identity(s, pid, actor, changes):
+    shared = {row.stable_id for row in changes if row.collection == "shared_views" and row.after is not None}
+    conflicts = sum(len(list(s.scalars(
+        select(KnowledgeSavedView.id).where(
+            KnowledgeSavedView.project_id == pid,
+            KnowledgeSavedView.visibility == "private",
+            KnowledgeSavedView.owner_id != actor.id,
+            KnowledgeSavedView.id.in_(part),
+        )
+    ))) for part in chunks(shared))
+    if conflicts:
+        raise _conflict(
+            "历史共享视图的标识已被其他成员的个人视图使用，请由该成员处理后再恢复。",
+            {"private_view_conflicts": conflicts},
+        )
+
+
 def _closure(service, s, tree, pid, current, source, kind, target_id):
     if kind == "project":
-        return list(tree.compare(pid, current.root_hash, source.root_hash)), []
+        return list(_project_changes(tree, pid, current.root_hash, source.root_hash)), []
     if kind == "document":
         old = _document_records(service, s, tree, pid, current.root_hash, target_id)
         wanted = _document_records(service, s, tree, pid, source.root_hash, target_id)
@@ -316,6 +342,7 @@ class RestoreService:
                 raise _conflict("历史工作区投影不可编辑")
         tree = StateTree(self.service.objects, s)
         changes, revalidate = _closure(self.service, s, tree, pid, current, source, scope, target)
+        _guard_private_view_identity(s, pid, actor, changes)
         fingerprint = hashlib.sha256(
             encode(
                 [
@@ -370,7 +397,7 @@ class RestoreService:
                 "no_op": not changes,
             }
 
-    def _apply_changes(self, s, tree, analysis, changes, *, copied_scope=False, rebuild_references=False):
+    def _apply_changes(self, s, tree, analysis, changes, *, actor_id, copied_scope=False, rebuild_references=False):
         aid, pid = analysis.id, analysis.project_id
         groups = {}
         for change in changes:
@@ -396,8 +423,19 @@ class RestoreService:
         changed_relations = set(relation_values)
         evidence_values = groups.get("evidence", {})
         # Remove selected relationship keys before changing endpoint pairs.
-        for identity, value in relation_values.items():
-            if value is None and (row := s.get(Relation, identity)) and row.analysis_set_id == aid:
+        removals = {identity for identity, value in relation_values.items() if value is None}
+        feedback = {}
+        for part in chunks(removals):
+            for item in s.scalars(select(RelationshipFeedback).where(
+                RelationshipFeedback.project_id == pid, RelationshipFeedback.relation_id.in_(part),
+            )):
+                feedback.setdefault(item.relation_id, []).append(item)
+        for identity in removals:
+            row = s.get(Relation, identity)
+            if row is not None and row.analysis_set_id == aid:
+                for item in feedback.get(identity, ()):
+                    if "relation_snapshot" not in item.details:
+                        item.details = {**item.details, "relation_snapshot": self.service.relation_dto(row)}
                 s.delete(row)
         if copied_scope:
             # Evidence and relationship row IDs belong to their original SQL
@@ -441,6 +479,25 @@ class RestoreService:
             versioned=True,
             lookup=Relation.id,
         )
+        shared = groups.get("shared_views", {})
+        for part in chunks(key for key, record in shared.items() if record is not None):
+            private_views = s.scalars(select(KnowledgeSavedView).where(
+                KnowledgeSavedView.project_id == pid,
+                KnowledgeSavedView.visibility == "private",
+                KnowledgeSavedView.id.in_(part),
+            ).with_for_update()).all()
+            for view in private_views:
+                if view.owner_id != actor_id:
+                    raise _conflict("恢复涉及其他成员的个人视图，请重新读取恢复计划。")
+                # Restore the historical identity while keeping the personal
+                # definition and ownership as an independent view.
+                s.add(KnowledgeSavedView(
+                    id=uid(), project_id=pid, owner_id=view.owner_id, visibility="private",
+                    name=view.name, definition_json=view.definition_json, archived=view.archived,
+                    created_at=view.created_at, updated_at=view.updated_at, row_version=view.row_version,
+                ))
+                view.visibility = "project"
+        s.flush()
         _projection_rows(
             s,
             KnowledgeSavedView,
@@ -593,7 +650,8 @@ class RestoreService:
                         # Reconcile its actual rows with the explicitly chosen root.
                         projection = WorkspaceProjection(self.service, s, source_analysis, None)
                         actual = tree.update(pid, None, projection.changes())
-                        changes = list(tree.compare(pid, actual, source.root_hash))
+                        changes = list(_project_changes(tree, pid, actual, source.root_hash))
+                        _guard_private_view_identity(s, pid, actor, changes)
                         workspace = s.get(StudioWorkspace, pid)
                         workspace.analysis_set_id = source_analysis.id
                         workspace.row_version += 1
@@ -603,6 +661,7 @@ class RestoreService:
                         tree,
                         analysis,
                         changes,
+                        actor_id=actor.id,
                         copied_scope=source.analysis_set_id != analysis.id,
                         rebuild_references=rebuild_references,
                     )

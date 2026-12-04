@@ -36,7 +36,7 @@ type Page = {
   definition: Definition;
 };
 type ViewPage = { items: SavedView[]; next_cursor: string | null };
-type ReleaseItem = { id: string; release_no: string };
+type ReleaseItem = { id: string; release_no: string; storage_format?: "state_root" | "legacy_manifest" };
 type Applied = { definition: Definition; view?: SavedView };
 type DialogMode = "create" | "update" | "copy" | "rename" | "archive" | "settings" | "snapshot" | "batch";
 const initial = (properties = true): Definition => ({
@@ -52,7 +52,7 @@ export function KnowledgeLibrary({
   projectId, scope, editable, selectionVersion, onOpen, onSaved,
 }: {
   projectId: string; scope: KnowledgeScope; editable: boolean; selectionVersion?: number;
-  onOpen: (target: Target, scope: KnowledgeScope) => void; onSaved: () => void;
+  onOpen: (target: Target, scope: KnowledgeScope, versioned?: boolean) => void; onSaved: () => void;
 }) {
   const { analysis_set_id, release_id } = scope;
   const exact = useMemo<KnowledgeScope>(() => analysis_set_id !== undefined
@@ -75,7 +75,7 @@ export function KnowledgeLibrary({
   const [schemaAttempt, setSchemaAttempt] = useState(0);
   const [refresh, setRefresh] = useState(0);
   const [mode, setMode] = useState<DialogMode>();
-  const [snapshot, setSnapshot] = useState<ReleaseItem>();
+  const [snapshot, setSnapshot] = useState<{ release: ReleaseItem; view: SavedView }>();
   const dialog = useRef<HTMLDialogElement>(null);
   const moreViewsRequest = useRef<AbortController | null>(null);
   const prefix = knowledgePath(projectId);
@@ -126,7 +126,12 @@ export function KnowledgeLibrary({
     if (!applied) return;
     const controller = new AbortController();
     const url = applied.view ? `${prefix}/views/${encodeURIComponent(applied.view.view_id)}/query` : `${prefix}/query`;
-    const body = applied.view ? { ...exact, view_row_version: applied.view.row_version, cursor }
+    const viewScope = applied.view?.definition.scope;
+    const requested = applied.view && applied.view === snapshot?.view
+      ? { release_id: snapshot.release.id }
+      : applied.view && !applied.view.editable && viewScope?.mode === "frozen"
+        ? { release_id: viewScope.release_id } : exact;
+    const body = applied.view ? { ...requested, view_row_version: applied.view.row_version, cursor }
       : { ...exact, definition: applied.definition, cursor };
     setBusy(true);
     setFailure("");
@@ -146,7 +151,7 @@ export function KnowledgeLibrary({
       else setFailure(error.message);
     }).finally(() => { if (!controller.signal.aborted) setBusy(false); });
     return () => controller.abort();
-  }, [applied, cursor, exact, prefix, refresh, selectionVersion]);
+  }, [applied, cursor, exact, prefix, refresh, selectionVersion, snapshot]);
 
   useEffect(() => setChosen([]), [rows?.scope.selection_version]);
 
@@ -304,7 +309,10 @@ export function KnowledgeLibrary({
         }}>批量编辑属性</button>
         <button type="button" onClick={() => setChosen([])}>清除选择</button>
       </div>}
-      {snapshot && <p role="status">已将视图冻结到保存版 {snapshot.release_no}。</p>}
+      {snapshot && <div className="knowledge-actions">
+        <span role="status">已保存「{snapshot.view.name}」。</span>
+        <button type="button" onClick={() => choose(snapshot.view)}>查看保存的视图</button>
+      </div>}
       {failure && <p role="alert" className="knowledge-error">{failure} <button type="button" onClick={() => {
         if (schema) setRefresh((v) => v + 1);
         else setSchemaAttempt((v) => v + 1);
@@ -320,7 +328,7 @@ export function KnowledgeLibrary({
     {selected && rows && <aside className="knowledge-library-context" aria-label="所选资料">
       <header>
         <h2>{selected.title}</h2><p>{selected.path}</p>
-        <button type="button" className="knowledge-primary" onClick={() => onOpen(selected, rows.scope)}>打开原文</button>
+        <button type="button" className="knowledge-primary" onClick={() => onOpen(selected, rows.scope, snapshot?.release.storage_format === "state_root" && rows.scope.release_id === snapshot.release.id)}>打开原文</button>
       </header>
       <DocumentProperties projectId={projectId} scope={rows.scope} editable={editable && !rows.scope.release_id}
         selectionVersion={selectionVersion} documentId={selected.document_id} documentRevisionId={selected.document_revision_id}
@@ -341,7 +349,22 @@ export function KnowledgeLibrary({
           setRefresh((v) => v + 1);
         }} /> : mode === "snapshot" ? active && exact.analysis_set_id && <SnapshotEditor
           projectId={projectId} analysisSetId={exact.analysis_set_id} selectionVersion={selectionVersion}
-          view={active} onSaved={(release) => { setMode(undefined); setSnapshot(release); onSaved(); }} />
+          view={active} onSaved={(release) => {
+            setMode(undefined);
+            const scope = active.definition.scope;
+            setSnapshot({
+              release,
+              view: {
+                ...active,
+                editable: false,
+                definition: {
+                  ...active.definition,
+                  scope: scope.mode === "dynamic" ? { mode: "frozen", release_id: release.id } : scope,
+                },
+              },
+            });
+            onSaved();
+          }} />
           : <ViewEditor mode={mode} active={active} definition={definition} projectId={projectId} scope={exact}
           onSaved={(view) => {
             setMode(undefined);
@@ -415,14 +438,14 @@ function SnapshotEditor({ projectId, analysisSetId, selectionVersion, view, onSa
     setBusy(true);
     setError("");
     try {
-      const release = await api<ReleaseItem>(
-        `/api/v3/projects/${encodeURIComponent(projectId)}/materials/versions`,
+      const release = await api<{ release_id: string; release_no: string; storage_format: ReleaseItem["storage_format"] }>(
+        `/api/v5/projects/${encodeURIComponent(projectId)}/versions/workspace`,
         mutation("POST", {
           name: name.trim(), analysis_set_id: analysisSetId, expected_selection_version: selectionVersion,
           saved_views: [{ view_id: view.view_id, row_version: view.row_version }],
         }),
       );
-      onSaved(release);
+      onSaved({ id: release.release_id, release_no: release.release_no, storage_format: release.storage_format });
     } catch (reason) {
       setError((reason as Error).message);
     } finally {

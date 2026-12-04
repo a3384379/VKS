@@ -87,6 +87,8 @@ class ComparisonDetails:
         if collection == "entities":
             entity_type = row.get("entity_type")
             metadata = row.get("metadata_json", {})
+            if entity_type in {"document", "section"} and row.get("payload_hash"):
+                return {"title": row["name"], "source": self._source(row.get("artifact_id"))}
             if entity_type == "business_point" or (entity_type == "action" and
                                                    (row.get("point_action") or prototype_action(metadata))):
                 revision = self.session.get(Revision, row.get("revision_id") or row["id"])
@@ -122,5 +124,16 @@ class ComparisonDetails:
         elif collection == "evidence":
             label = "原文证据"
         elif collection == "entities":
-            label = "业务点" if row["entity_type"] == "business_point" else "原型操作"
+            entity_type = row["entity_type"]
+            if entity_type in {"document", "section"}:
+                label = "文档" if entity_type == "document" else "章节"
+                if before and after and before.get("payload_hash") and after.get("payload_hash"):
+                    if before["payload_hash"] != after["payload_hash"]:
+                        fields.append("正文")
+                    if before.get("artifact_id") != after.get("artifact_id"):
+                        fields.append("来源制品")
+                    if before.get("locator") != after.get("locator"):
+                        fields.append("定位")
+            else:
+                label = "业务点" if entity_type == "business_point" else "原型操作"
         return {"details": {"label": label, "before": old, "after": new, "changed_fields": fields}}

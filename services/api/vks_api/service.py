@@ -183,6 +183,9 @@ class Service:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.data_dir.chmod(0o700)
         self.objects = ObjectStore(self.data_dir)
+        from .versioning.prototype_files import PrototypeRuntimeCache
+
+        self.prototype_runtime = PrototypeRuntimeCache()
         self.checkpoints = None
         self.objects.directory.mkdir(exist_ok=True)
         from .connection import database_url as configured_database_url
@@ -237,9 +240,10 @@ class Service:
                 # (which only creates indexes for newly created tables).
                 ensure_sqlite_query_indexes(connection)
                 Base.metadata.create_all(connection)
-                from .versioning.migration import add_external_text_columns
+                from .versioning.migration import add_external_text_columns, migrate_sqlite_restore_receipts
 
                 add_external_text_columns(connection)
+                migrate_sqlite_restore_receipts(connection)
                 if "quarantined_at" not in {
                     row[1] for row in connection.exec_driver_sql("PRAGMA table_info(v5_object_catalog)")
                 }:
@@ -2150,8 +2154,6 @@ class Service:
             r = s.get(Release, payload["release_id"])
             if not r or r.project_id != pid:
                 raise DomainError("VKS_NOT_FOUND", "未找到发布版", 404)
-            if r.storage_format != "legacy_manifest":
-                raise DomainError("VKS_VERSION_FORMAT_UNSUPPORTED", "请使用 5.0 导出入口", 409)
             if payload["format"] not in ("markdown_bundle", "pdf", "vksbundle", "readonly_html"):
                 raise DomainError("VKS_INVALID_INPUT", "不支持的导出格式")
             if payload.get("expand_embeds") and payload["format"] != "markdown_bundle":
@@ -2228,6 +2230,11 @@ class Service:
                 for aid in j.input_json.get("_export_artifact_ids", [])
             ):
                 raise DomainError("VKS_FORBIDDEN", "导出原型或出处的当前权限已变化，请重新导出", 403)
+            from .versioning.export import export_evidence, export_relation, release_projection
+
+            saved = s.get(Release, j.input_json["release_id"])
+            fixed = (release_projection(self, s, actor, pid, saved, include_graphs=False)[0]
+                     if saved and saved.project_id == pid and saved.storage_format == "state_root" else None)
             if "_export_revision_ids" in j.input_json:
                 if (
                     any(
@@ -2235,11 +2242,13 @@ class Service:
                         for rid in j.input_json["_export_revision_ids"]
                     )
                     or any(
-                        not self._visible_relation(s, actor, pid, s.get(Relation, rid))
+                        not self._visible_relation(
+                            s, actor, pid, export_relation(fixed, {"id": rid}) if fixed else s.get(Relation, rid),
+                        )
                         for rid in j.input_json.get("_export_relation_ids", [])
                     )
                     or any(
-                        not (evidence := s.get(Evidence, eid)) or not self._visible_evidence(s, actor, pid, evidence)
+                        not (evidence := export_evidence(s, fixed, eid)) or not self._visible_evidence(s, actor, pid, evidence)
                         for eid in j.input_json.get("_export_evidence_ids", [])
                     )
                 ):
@@ -2252,6 +2261,17 @@ class Service:
             except OSError as exc:
                 raise DomainError("VKS_INTEGRITY_ERROR", "导出文件完整性校验失败", 409) from exc
             return raw, j.result_json["filename"]
+
+    def read_artifact(self, artifact, *, session=None, limit=None):
+        from .versioning.prototype_files import RUNTIME_FIELD
+
+        if artifact.metadata_json.get(RUNTIME_FIELD) is True:
+            session = session if session is not None else self.objects.current.get()
+            if session is None:
+                with self.Session() as reader:
+                    return self.prototype_runtime.read(self.objects, reader, artifact, limit=limit)
+            return self.prototype_runtime.read(self.objects, session, artifact, limit=limit)
+        return self.objects.read(artifact.object_key, session=session, limit=limit)
 
     def artifact_bytes(self, actor, pid, aid):
         from .reading import ReadingService, artifact_policy
@@ -2284,7 +2304,7 @@ class Service:
                     s, actor, a, can_edit
                 ):
                     raise DomainError("VKS_NOT_FOUND", "未找到文件", 404)
-            raw = self.objects.read(a.object_key)
+            raw = self.read_artifact(a)
             if a.relative_path == "offline/original.html" and (len(raw) != a.size_bytes or sha(raw) != a.sha256):
                 raise DomainError("VKS_INTEGRITY_ERROR", "离线包原始文件完整性校验失败", 409)
             self.audit(s, actor, pid, "artifact.download", aid)

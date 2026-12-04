@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from urllib.parse import urlencode
 
 from sqlalchemy import and_, case, func, literal, or_, select, union_all
 
 from ..documents import DocumentService
-from ..models import Artifact, Entity, Release, Revision, uid
+from ..materials import MaterialTrash
+from ..models import Artifact, Entity, Release, Revision, Selection, uid
 from ..reading import ReadingService
 from ..service import DomainError, sha
 from .commits import commit_dto, locked_head, publish, working_analysis
@@ -16,7 +18,7 @@ from .domains import (
     ChangePage, change_domain, change_domain_expression, change_kind, empty_breakdown, empty_counts,
     prototype_action, with_change_entity, working_inventory,
 )
-from .models import CommitChange, ProjectCommit, ProjectHead, RetentionRoot
+from .models import CommitChange, FrozenVersionView, ProjectCommit, ProjectHead, RetentionRoot
 from .projection import WorkspaceProjection
 from .state_tree import Change, StateTree, encode
 from .storage import protected_read, write_fence
@@ -24,6 +26,17 @@ from .storage import protected_read, write_fence
 
 def _missing():
     return DomainError("VKS_NOT_FOUND", "未找到可读取的版本或对象", 404)
+
+
+def _active_release():
+    return (
+        ~Release.release_no.startswith("embed-dependency-")
+        & ~select(MaterialTrash.target_id).where(
+            MaterialTrash.project_id == Release.project_id,
+            MaterialTrash.target_id == Release.id,
+            MaterialTrash.kind.in_(("version", "purged_version")),
+        ).correlate(Release).exists()
+    )
 
 
 def _release_dto(release):
@@ -143,7 +156,10 @@ class VersionService:
 
     def _named(self, s, pid, release_id):
         release = s.get(Release, release_id)
-        if release is None or release.project_id != pid or release.release_no.startswith("embed-dependency-"):
+        if (
+            release is None or release.project_id != pid or release.release_no.startswith("embed-dependency-")
+            or s.get(MaterialTrash, (pid, "purged_version", release_id)) is not None
+        ):
             raise _missing()
         if release.storage_format == "state_root":
             commit = self._commit(s, pid, release.commit_id)
@@ -197,6 +213,8 @@ class VersionService:
 
             def save():
                 release = self._named(s, pid, release_id)
+                if s.get(MaterialTrash, (pid, "version", release_id)) is not None:
+                    raise _missing()
                 project.current_release_id = release.id
                 self.service.audit(s, actor, pid, "version.read_default", release.id)
                 return self.describe_scope(pid, {**_release_dto(release), "read_only": True})
@@ -212,13 +230,15 @@ class VersionService:
             if sum(bool(value) for value in (commit_id, release_id, selector)) > 1:
                 raise DomainError("VKS_INVALID_SCOPE", "只能选择一个版本范围")
             if selector == "default":
-                release_id = project.current_release_id
+                release_id = s.scalar(select(Release.id).where(
+                    Release.id == project.current_release_id, Release.project_id == pid, _active_release(),
+                ))
             elif selector in ("latest_saved", "recent_baseline"):
                 release_id = s.scalar(
                     select(Release.id)
                     .where(
                         Release.project_id == pid,
-                        ~Release.release_no.startswith("embed-dependency-"),
+                        _active_release(),
                     )
                     .order_by(Release.created_at.desc(), Release.id.desc())
                     .limit(1)
@@ -270,7 +290,7 @@ class VersionService:
             releases_feed = select(
                 Release.created_at.label("stamp"), Release.id.label("identity"),
                 literal("release").label("kind"), Release.commit_id.label("anchor"),
-            ).where(Release.project_id == pid, ~Release.release_no.startswith("embed-dependency-"))
+            ).where(Release.project_id == pid, _active_release())
             if query := (query or "").strip().lower():
                 commits_feed = commits_feed.where(func.lower(ProjectCommit.kind).contains(query, autoescape=True))
                 releases_feed = releases_feed.where(or_(
@@ -367,8 +387,12 @@ class VersionService:
             )
             return result
 
-    def save_named(self, actor, pid, payload, expected, key):
-        with self.service.db() as s:
+    def save_workspace(self, actor, pid, payload, key, *, session=None):
+        """Pin a guarded Studio selection without creating a second analysis."""
+        return self.save_named(actor, pid, payload, None, key, session=session)
+
+    def save_named(self, actor, pid, payload, expected, key, *, session=None):
+        with nullcontext(session) if session is not None else self.service.db() as s:
             self._authorize(s, actor, pid, "knowledge:edit")
             # Keep one lock order for operations manipulating a project's head.
             locked_head(s, pid)
@@ -376,7 +400,29 @@ class VersionService:
 
             def save():
                 head = locked_head(s, pid, expected)
-                if cid := payload.get("commit_id"):
+                if aid := payload.get("analysis_set_id"):
+                    analysis = working_analysis(s, pid)
+                    if analysis is None or analysis.id != aid:
+                        raise DomainError("VKS_INVALID_SCOPE", "请选择当前可编辑工作区", 409)
+                    if (selection := payload.get("expected_selection_version")) is not None:
+                        self.service._version(analysis.selection_version, selection)
+                    for item in payload.get("expected_documents", []):
+                        document = s.get(Entity, item["document_id"])
+                        choice = s.get(Selection, (aid, item["document_id"]))
+                        if (not document or document.project_id != pid or document.type != "document"
+                                or not choice or choice.entity_revision_id != item["revision_id"]):
+                            raise DomainError("VKS_VERSION_CONFLICT", "待保存的文档修订已变化，请重新读取当前资料", 412)
+                    from .graphs import archive_workspace_graphs
+
+                    s.flush()
+                    if head is not None:
+                        archive_workspace_graphs(self.service, s, pid)
+                    captured = capture_workspace(
+                        self.service, s, actor.id, pid, kind="workspace.checkpoint",
+                        expected=head.workspace_generation if head else 0,
+                    )
+                    commit = self._commit(s, pid, captured["commit_id"])
+                elif cid := payload.get("commit_id"):
                     commit = self._commit(s, pid, cid)
                 elif head:
                     from .graphs import archive_workspace_graphs
@@ -405,11 +451,20 @@ class VersionService:
                 s.add(row)
                 s.add(RetentionRoot(kind="release", owner_id=rid, root_hash=commit.root_hash))
                 s.flush()
+                if refs := payload.get("saved_views"):
+                    from ..knowledge_views import freeze_saved_views
+
+                    tree = StateTree(self.service.objects, s)
+                    ref = tree.find(pid, commit.root_hash, "properties", "definitions")
+                    schema = tree.record(ref) if ref else None
+                    for view in freeze_saved_views(self.service, s, actor, pid, rid, refs, schema):
+                        s.add(FrozenVersionView(release_id=rid, view_id=view["view_id"], definition=view))
                 self.service.audit(s, actor, pid, "version.name", rid)
                 return _release_dto(row)
 
             return self.service.idem(
-                s, actor, pid, "version.name", key, {**payload, "expected_generation": expected}, save
+                s, actor, pid, "version.workspace.name" if "analysis_set_id" in payload else "version.name",
+                key, {**payload, "expected_generation": expected}, save
             )
 
     def compare(
@@ -648,10 +703,10 @@ class VersionService:
                     raise DomainError("VKS_OBJECT_CORRUPT", "历史章节成员与文档不一致", 409)
             markdown = self.service.objects.read(document["payload_hash"], session=s).decode("utf-8")
             scope = commit_dto(commit)
-            if release and not (
-                self.service._can(s, actor, pid, "source:read") and self.service._can(s, actor, pid, "trace:read")
-            ):
-                scope = _release_dto(release)
+            if release:
+                if not (self.service._can(s, actor, pid, "source:read") and self.service._can(s, actor, pid, "trace:read")):
+                    scope = {}
+                scope.update(_release_dto(release))
             return {
                 **DocumentService(self.service)._dto(s, doc, revision, sections=sections),
                 "markdown": markdown,
@@ -685,6 +740,12 @@ class VersionService:
                 s.info["v5_document_changes"] = changes
                 try:
                     result = DocumentService(self.service).save_draft(actor, stable_id, payload, row_version, session=s)
+                    if result["entity_revision_id"] == payload["base_revision_id"]:
+                        current = self._commit(s, pid, initialized["commit_id"] if head is None else head.head_commit_id)
+                        return {
+                            "document_id": stable_id, "revision_id": result["entity_revision_id"],
+                            "commit": {**commit_dto(current), "no_op": True, "new_stored_bytes": 0},
+                        }
                     receipt = capture_workspace(
                         self.service,
                         s,

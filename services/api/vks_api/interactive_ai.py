@@ -1032,7 +1032,7 @@ class InteractiveAssistant:
         for ref in artifact.metadata_json.get("input_revision_provenance", []):
             if not self.service._visible_revision(s, actor, pid, s.get(Revision, ref["revision_id"])):
                 raise missing()
-        raw = self.service.objects.read(artifact.object_key)
+        raw = self.service.read_artifact(artifact)
         if len(raw) != artifact.size_bytes or sha(raw) != artifact.sha256:
             failure("VKS_INTEGRITY_ERROR", "预览内容校验失败，请重新生成", 409)
         return json.loads(raw)

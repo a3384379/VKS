@@ -85,6 +85,13 @@ async def test_named_release_reader_gets_only_authorized_objects_in_rest_and_mcp
         assert facts["release_id"] == rid
     assert [row["stable_id"] for row in data(web.get(endpoint + "/documents", headers=headers, params=scope))] == [public]
     assert "Visibility marker common." in data(web.get(endpoint + f"/documents/{public}", headers=headers, params=scope))["markdown"]
+    full = service.create_token(owner, pid, {
+        "name": "Full-grant fixed reader", "scopes": ["knowledge:read", "source:read", "trace:read"],
+    })["token"]
+    excerpt = data(web.get(
+        endpoint + f"/documents/{public}/excerpt", headers={"Authorization": f"Bearer {full}"}, params=scope,
+    ))
+    assert excerpt["scope"]["release_id"] == rid and excerpt["scope"]["commit_id"] == commit
     search = {"query": "Visibility", **scope}
     items = data(web.get(endpoint + "/search", headers=headers, params=search))["items"]
     assert items and {item["document_id"] for item in items} == {public}

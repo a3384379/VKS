@@ -20,6 +20,8 @@ type GCPlan = {
   encoded_bytes: number;
   active_lease: boolean;
   quarantine_seconds: number;
+  orphan_objects?: number;
+  orphan_encoded_bytes?: number;
 };
 type Backup = {
   id: string;
@@ -262,6 +264,9 @@ export default function StorageSettings({ project }: { project: string }) {
                 ? "正在读取或备份，暂缓回收。"
                 : `找到 ${plan.objects} 项可隔离对象，编码长度 ${bytes(plan.encoded_bytes)}。`}
             </p>
+            {!!plan.orphan_objects && (
+              <p>另有 {plan.orphan_objects} 个未登记对象已过保留期，可回收 {bytes(plan.orphan_encoded_bytes ?? 0)}。</p>
+            )}
             {plan.objects > 0 && (
               <p>
                 计划有效至 {date(plan.expires_at)}。隔离期{" "}

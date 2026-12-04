@@ -1216,7 +1216,7 @@ def install_scenarios(app, service, actor, envelope, API="/api/v1"):
             art = s.get(Artifact, aid)
             if not art or art.project_id != c.project_id or art.snapshot_id != cid:
                 raise DomainError("VKS_NOT_FOUND", "未找到采集制品", 404)
-            raw = service.objects.read(art.object_key)
+            raw = service.read_artifact(art)
             return Response(
                 raw,
                 media_type=art.media_type,

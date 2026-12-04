@@ -18,7 +18,7 @@ from sqlalchemy import select
 
 from packages.analyzers.vks_ingest import BundleError, _DOM, _document_key, parse_bundle, source_digest
 
-from .models import Artifact, Entity, Evidence, Project, Relation, Release, Revision
+from .models import Artifact, Entity, Project, Relation, Release, Revision
 
 SOURCE_TYPES = {"symbol", "sql", "table"}
 
@@ -85,7 +85,8 @@ def document_export_choices(s, choices, document_ids):
 
 
 def visible_release(s, release, capabilities):
-    from .reading import relation_is_visible
+    from .reading import relation_is_visible, relation_policy
+    from .versioning.export import export_evidence, export_relation
 
     rows = []
     choices = document_export_choices(
@@ -122,22 +123,25 @@ def visible_release(s, release, capabilities):
             continue
         allowed = []
         for eid in relation["evidence_ids"]:
-            ev = s.get(Evidence, eid)
+            ev = export_evidence(s, release, eid)
             if ev and allow_artifact(s.get(Artifact, ev.artifact_id), capabilities, s):
                 allowed.append(eid)
+                evidence[eid] = ev
         if not relation_is_visible(
             relation,
             ids,
             set(allowed),
-            s=s,
+            policy=(
+                relation_policy(s, export_relation(release, relation))
+                if not (capabilities.get("allowed_source") and capabilities.get("allowed_trace")) else None
+            ),
             source_allowed=bool(capabilities.get("allowed_source")),
             trace_allowed=bool(capabilities.get("allowed_trace")),
         ):
             continue
-        for eid in allowed:
-            evidence[eid] = s.get(Evidence, eid)
         relations.append(dict(relation, evidence_ids=allowed, reason=relation.get("reason", "")))
-    return rows, relations, evidence
+    retained = {eid for relation in relations for eid in relation["evidence_ids"]}
+    return rows, relations, {eid: evidence[eid] for eid in retained}
 
 
 def metadata(service, release, capabilities, relations):
@@ -157,7 +161,7 @@ def metadata(service, release, capabilities, relations):
 
 
 def read_original(service, art):
-    raw = service.objects.read(art.object_key)
+    raw = service.read_artifact(art)
     if digest(raw) != art.sha256:
         from .service import DomainError
 
@@ -255,6 +259,7 @@ def reimport_bundle(service, s, actor, release, capabilities, rows, relations, e
     from .prototype_export import add_prototypes, portable_points
     from .reading import artifact_policy
     from .studio_bundle import document_layout, export_studio, file_prefix
+    from .versioning.export import export_relation
 
     # Destination identities cannot reproduce all model input permissions.
     # Omit derived wording rather than mislabel its input scope as evidence.
@@ -267,7 +272,10 @@ def reimport_bundle(service, s, actor, release, capabilities, rows, relations, e
     layout = document_layout(s, rows)
     transferable = []
     for relation in relations:
-        stored = s.get(Relation, relation["id"])
+        stored = (
+            export_relation(release, relation) if getattr(release, "state_tree", None)
+            else s.get(Relation, relation["id"])
+        )
         origin = (stored.metadata_json or {}) if stored else {}
         if (
             origin.get("generation_kind") == "model"
@@ -1001,7 +1009,11 @@ def perform_export(service, s, job):
     release = s.get(Release, job.input_json["release_id"])
     if not release or release.project_id != job.project_id:
         raise DomainError("VKS_NOT_FOUND", "未找到发布版", 404)
-    if digest(canonical(release.manifest_json)) != release.manifest_sha256:
+    if release.storage_format == "state_root":
+        from .versioning.export import release_projection
+
+        release, _, _ = release_projection(service, s, actor, job.project_id, release, include_graphs=False)
+    elif digest(canonical(release.manifest_json)) != release.manifest_sha256:
         raise DomainError("VKS_INTEGRITY_ERROR", "导出的发布清单摘要不匹配", 409)
     rows, relations, evidence = visible_release(s, release, capabilities)
     format = job.input_json["format"]

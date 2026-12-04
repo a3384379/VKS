@@ -363,7 +363,8 @@ def test_only_current_explicit_operation_enables_tools(text, expected):
 
 
 @pytest.mark.parametrize("fmt", ["markdown_bundle", "pdf", "readonly_html"])
-def test_scoped_document_exports_do_not_include_other_document(materials, fmt, monkeypatch):
+@pytest.mark.parametrize("catalogue_writes", [False, True])
+def test_scoped_document_exports_do_not_include_other_document(materials, fmt, monkeypatch, catalogue_writes):
     import base64
     import gzip
     import re
@@ -376,6 +377,7 @@ def test_scoped_document_exports_do_not_include_other_document(materials, fmt, m
     from tests.interactive.test_document_navigation import zip_docs
 
     _web, service, owner, manager, projects = materials
+    service.catalogue_writes = catalogue_writes
     pid, aid = projects[0]
     package = test_materials.stage(
         service,

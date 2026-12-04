@@ -59,7 +59,7 @@ class VersionService:
             if artifact.id not in java_tokens:
                 from packages.analyzers.java_spring import java_lexical_sha
 
-                raw = self.service.objects.read(artifact.object_key)
+                raw = self.service.read_artifact(artifact)
                 java_tokens[artifact.id] = java_lexical_sha(raw) if sha256(raw).hexdigest() == artifact.sha256 else None
             return java_tokens[artifact.id]
 

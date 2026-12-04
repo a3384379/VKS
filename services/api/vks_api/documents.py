@@ -461,6 +461,11 @@ class DocumentService:
         known = s.info.get("vks_known_revisions", {}).get((entity.id, fingerprint))
         if known is not None:
             return known
+        raw = content.encode("utf-8")
+        if self.service.catalogue_writes and len(raw) > 4096 and entity.type in {"document", "section"}:
+            storage = {"inline_content": "", "external_content_hash": self.service.objects.put(s, raw).hash}
+        else:
+            storage = {"inline_content": content}
         if s.info.get("vks_completion_batch") and s.bind.dialect.name == "sqlite":
             from sqlalchemy.dialects.sqlite import insert
 
@@ -472,7 +477,7 @@ class DocumentService:
                     entity_id=entity.id,
                     artifact_id=artifact.id,
                     name=name,
-                    content=content,
+                    **storage,
                     locator=locator,
                     metadata_json=metadata,
                     content_sha256=fingerprint,
@@ -497,7 +502,7 @@ class DocumentService:
             entity_id=entity.id,
             artifact_id=artifact.id,
             name=name,
-            content=content,
+            **storage,
             locator=locator,
             metadata_json=metadata,
             content_sha256=fingerprint,
@@ -911,6 +916,18 @@ class DocumentService:
                 validate(s)
             edit = self.prepare_draft(s, actor, analysis, document, old, payload, generation=generation)
             metadata = self.validate_draft(s, actor, analysis, edit)
+            from .versioning.models import ProjectHead
+
+            versioned = self.service.catalogue_writes or s.get(ProjectHead, analysis.project_id) is not None
+            if (versioned and generation is None and not payload.get("section_identity_map")
+                    and edit.source.revision.content == old.content):
+                old_fields = {key: value for key, value in old.metadata_json.items() if key != "row_version"}
+                new_fields = {key: value for key, value in metadata.items() if key != "row_version"}
+                unchanged_locks = set(metadata.get("locked_section_ids", [])) == set(old_fields.get("locked_section_ids", []))
+                if (edit.metadata_only and new_fields == old_fields) or (
+                    unchanged_locks and not (edit.reference_patches or edit.property_patches or edit.embed_patches)
+                ):
+                    return self._dto(s, document, old, analysis.id, sections=edit.old_chapters)
             installed = self.install_draft(s, actor, analysis, edit, metadata)
             self.update_draft_relations(s, analysis, [installed], metadata_only=edit.metadata_only)
             analysis.selection_version += 1
@@ -926,8 +943,11 @@ class DocumentService:
             return self._dto(s, document, final, analysis.id, sections=installed[1])
 
     def _dto(self, s, document, revision, aid=None, *, sections=None):
+        from .reading import ReadingService
+
         if sections is None:
             sections = self._sections(s, document, revision, aid)
+        ReadingService(self.service).preload_document_bodies(s, [revision, *sections])
         return {
             "document_id": document.id,
             "entity_revision_id": revision.id,
