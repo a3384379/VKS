@@ -53,7 +53,10 @@ test("Mac gateway maps only the configured Site owner to a project credential", 
     assert.equal(received[3].headers.origin, "http://127.0.0.1:" + studio.address().port);
     await chmod(tokenFile, 0o644);
     assert.equal((await call("/mcp", { "X-VKS-Site-Mcp-Email": "owner@example.test" })).status, 503);
-    assert.equal(received.length, 4);
+    assert.equal((await call("/api/v5/projects/fixture/versions/workspace", {})).status, 200);
+    assert.equal(received[4].path, "/api/v5/projects/fixture/versions/workspace");
+    assert.equal((await call("/api/v5/projects/fixture/versions/other", {})).status, 404);
+    assert.equal(received.length, 5);
   } finally {
     lines.close();
     gateway.kill();
