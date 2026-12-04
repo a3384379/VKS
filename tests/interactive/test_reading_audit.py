@@ -100,7 +100,9 @@ def test_native_source_parse_is_shared_and_prepared_once(tmp_path, monkeypatch):
     raw = b'<html><body><h1 id="guide">Guide</h1><p>Rule.</p></body></html>'
     digest = sha(raw)
     (objects / digest).write_bytes(raw)
-    service = SimpleNamespace(data_dir=tmp_path)
+    from vks_api.object_store import ObjectStore
+
+    service = SimpleNamespace(data_dir=tmp_path, objects=ObjectStore(tmp_path))
     artifact = SimpleNamespace(id="source", sha256=digest, size_bytes=len(raw), object_key=digest)
     original, counter, lock = native_documents._sources, [], Lock()
     start = Barrier(5)

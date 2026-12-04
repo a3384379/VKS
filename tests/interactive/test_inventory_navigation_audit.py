@@ -8,7 +8,7 @@ from playwright.sync_api import expect, sync_playwright
 from tests.interactive import test_bulk_association, test_materials
 from tests.interactive import test_runtime_inventory_browser as browser_inventory
 from tests.interactive.test_document_navigation import zip_docs
-from tests.interactive.test_native_documents_browser import login, native_studio
+from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
 from tests.interactive.test_scan_pipeline_audit import jobs as pipeline_jobs
 from tests.ui.test_frontend_browser import chromium_path
 
@@ -57,7 +57,7 @@ def test_three_route_pipeline_survives_navigation_and_refresh_without_duplicate_
 
             page.on("request", observe)
             login(page, url, pid, aid)
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             with page.expect_response(
                 lambda response: (
                     response.request.method == "PUT"
@@ -80,8 +80,8 @@ def test_three_route_pipeline_survives_navigation_and_refresh_without_duplicate_
             assert len(calls) == 2
             page.get_by_role("button", name="文档", exact=True).click()
             expect(page.locator(".document-reader").get_by_role("heading", name="收费项", level=1, exact=True)).to_be_visible()
-            page.get_by_role("button", name="AI 设置", exact=True).click()
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "AI 设置").click()
+            studio_menu_action(page, "关联管理").click()
             returned = page.request.get(endpoint).json()["data"]["run"]
             assert returned["id"] == before["id"] and returned["pages_completed"] >= before["pages_completed"]
             assert returned["pages_completed"] < 3, (
@@ -141,7 +141,7 @@ def test_partial_pipeline_refresh_keeps_failures_and_only_admits_captured_page_c
                 ),
             )
             login(page, url, pid, aid)
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             browser_inventory.start_legacy_pipeline(page, service, owner, pid, aid)
             saved = page.get_by_label("已保存的预扫描进度", exact=True)
             expect(saved.get_by_text("预扫描部分完成", exact=True)).to_be_visible(timeout=20000)
@@ -209,7 +209,7 @@ def test_three_parallel_workers_have_distinct_storage_origins_and_stop_before_la
             )
             login(page, url, pid, aid)
             page.evaluate("localStorage.setItem('audit-worker-isolation','USER')")
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             browser_inventory.start_legacy_pipeline(page, service, owner, pid, aid)
             frames = page.locator('iframe[title="预扫描原型"]')
             expect(frames).to_have_count(3)

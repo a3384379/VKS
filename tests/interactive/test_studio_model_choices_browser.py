@@ -5,7 +5,7 @@ import json
 from playwright.sync_api import expect, sync_playwright
 
 from tests.interactive import test_materials
-from tests.interactive.test_native_documents_browser import login, native_studio
+from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
@@ -56,7 +56,7 @@ def test_model_choices_expand_page_search_and_preserve_current(materials, tmp_pa
                 ),
             )
             login(page, url, pid, aid)
-            page.get_by_role("button", name="AI 设置", exact=True).click()
+            studio_menu_action(page, "AI 设置").click()
             select = page.get_by_label("回答模型", exact=True)
             options = select.locator("optgroup option")
             expect(options).to_have_count(5)
@@ -189,7 +189,7 @@ def test_source_switch_does_not_change_configuration_tab_or_save_drafts(material
             page.route("**/model-connections/models", lambda route: route.fulfill(json={"data": {"models": [api_model]}}))
             page.route("**/chatgpt-plan", plan_request)
             login(page, url, pid, aid)
-            page.get_by_role("button", name="AI 设置", exact=True).click()
+            studio_menu_action(page, "AI 设置").click()
             title_bar = page.locator(".ai-title-row")
             sources = title_bar.get_by_role("group", name="项目模型来源")
             codex = sources.get_by_role("button", name="Codex 授权", exact=True)

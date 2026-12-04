@@ -125,17 +125,11 @@ def current_selection(actor, project):
 
 
 @lru_cache(maxsize=4)
-def saved_vector_index(path, object_key, release):
-    from .readonly_export import decode_envelope, digest, section_inputs, LibraryVectors, PROFILE, MODEL, DIMENSIONS
+def saved_vector_index(objects, object_key, release):
+    from .readonly_export import decode_envelope, section_inputs, LibraryVectors, PROFILE, MODEL, DIMENSIONS
     from vks_connect.library import MAX_FILE_BYTES
 
-    source = Path(path)
-    if source.is_symlink() or not source.is_file():
-        return None
-    with source.open("rb") as stream:
-        raw = stream.read(MAX_FILE_BYTES + 1)
-    if len(raw) > MAX_FILE_BYTES or digest(raw) != object_key:
-        return None
+    raw = objects.read(object_key, limit=MAX_FILE_BYTES)
     _, payload = decode_envelope(raw)
     index = payload.get("local_rag", {})
     if payload["snapshot"]["id"] != release or (
@@ -160,9 +154,8 @@ def rerank_saved_chapters(service, actor, project, release, query, chapters, lex
     for _, object_key in exports:
         if not isinstance(object_key, str) or not re.fullmatch("[a-f0-9]{64}", object_key):
             continue
-        path = service.data_dir / "objects" / object_key
         try:
-            index = saved_vector_index(str(path), object_key, release)
+            index = saved_vector_index(service.objects, object_key, release)
             if index is None:
                 continue
             model = Path(os.getenv("VKS_LOCAL_EMBEDDING_MODEL_DIR") or ROOT / "output/vks-connect/local-model")

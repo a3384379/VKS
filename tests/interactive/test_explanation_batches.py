@@ -19,7 +19,7 @@ from vks_api.vector_rag import VectorRag
 from tests.interactive import test_assistant
 from tests.interactive.test_explanation_separation import saved_binding
 from tests.interactive.test_knowledge import current, form, root
-from tests.interactive.test_native_documents_browser import login, native_studio
+from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
 from tests.prototype.test_v3_workflow import _headers
 from tests.ui.test_frontend_browser import chromium_path
 
@@ -188,7 +188,7 @@ def test_manager_starts_a_batch_and_recovers_progress_after_reload(assistant, tm
             page = browser.new_page(viewport={"width": 1440, "height": 900})
             page.add_init_script("localStorage.setItem('vks.studio.auto-associate','off')")
             login(page, url, pid, aid)
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             start = page.get_by_role("button", name="批量 AI 讲解", exact=True)
             expect(start).to_be_disabled()
             page.get_by_role("checkbox", name="选择关联：Add rule", exact=True).check()

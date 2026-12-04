@@ -144,9 +144,10 @@ def test_corrupt_vector_rebuilt_and_revocation_during_network_does_not_commit(ve
         db.execute("UPDATE chunks SET embedding=? WHERE project=?", (b"bad", pid))
     before = len(calls)
     assert rag.export_index(owner, pid, analysis_set_id=aid) == result
-    assert len(calls) > before
+    assert len(calls) == before
     with rag.store.db() as db:
         db.execute("DELETE FROM chunks WHERE project=?", (pid,))
+        db.execute("DELETE FROM content_embeddings WHERE project=?", (pid,))
     original = ai_gateway.request_model
 
     def revoke(config, payload):
@@ -169,6 +170,7 @@ def test_corrupt_vector_rebuilt_and_revocation_during_network_does_not_commit(ve
     assert exc.value.code == "VKS_VERSION_CONFLICT"
     with rag.store.db() as db:
         assert db.execute("SELECT COUNT(*) FROM chunks WHERE project=?", (pid,)).fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM content_embeddings WHERE project=?", (pid,)).fetchone()[0] == 0
 
 
 def test_snapshot_uses_immutable_document_selection_and_empty_scope_needs_no_ai(vectors):

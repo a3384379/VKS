@@ -3,7 +3,7 @@
 from playwright.sync_api import expect, sync_playwright
 
 from tests.interactive import test_materials
-from tests.interactive.test_native_documents_browser import NATIVE_HTML, login, native_studio, source_frame
+from tests.interactive.test_native_documents_browser import NATIVE_HTML, login, native_studio, source_frame, studio_menu_action
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
@@ -134,7 +134,7 @@ def test_implicit_prototype_entry_is_retained_after_leaving_view(materials, tmp_
             expect(page.locator('iframe[title="原 HTML 手册"]')).to_have_count(0)
             assert not any(f"/packages/{document['artifact_id']}/content" in request for request in requests)
             source.get_by_label("Default memo", exact=True).fill("Keep default entry state")
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             expect(page.get_by_role("status").filter(has_text="正在加载关联…")).to_be_visible()
             expect(page.get_by_role("button", name="选择控件并关联知识", exact=True)).to_have_count(0)
             expect(page.get_by_label("知识标题", exact=True)).to_have_count(0)
@@ -191,5 +191,6 @@ def test_selecting_documents_while_opening_another_project(materials, tmp_path, 
         page.get_by_role("button", name="文档", exact=True).click()
         held[0].continue_()
         expect(page.locator(".document-reader")).to_contain_text("这是第二个项目的正文。")
-        expect(page.locator("nav .selected")).to_have_text("文档")
+        expect(page.get_by_role("navigation", name="项目工作区")
+                   .get_by_role("button", name="文档", exact=True)).to_have_attribute("aria-current", "page")
         assert len(opened) == 1

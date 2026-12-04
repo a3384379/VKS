@@ -13,6 +13,7 @@ import {
 import { DetachedPortal, useDetachedAssistant } from "./DetachedAssistant";
 import { ChapterActions } from "./ChapterActions";
 import { DocumentAdvancedTools } from "./DocumentAdvancedTools";
+import { StudioProjectNav, type ProjectNavigationDestination } from "./StudioProjectNav";
 import {
   BookOpen,
   ChevronRight,
@@ -39,6 +40,7 @@ import {
   Copy,
   Network,
   ListChecks,
+  Clock3,
 } from "lucide-react";
 import {
   RichMarkdown as Markdown,
@@ -124,6 +126,7 @@ import {
   getRoute,
   sameWorkspace,
   type useStudioNavigation,
+  type HistoryDomain,
   type Route,
 } from "./studioNavigation";
 
@@ -144,6 +147,9 @@ function AssistantBody({
     </div>
   );
 }
+
+const VersionCenter = lazy(() => import("./VersionCenter"));
+const StorageSettings = lazy(() => import("./StorageSettings"));
 
 type DocRef = {
   id: string;
@@ -267,6 +273,13 @@ type PreparedCatalog = {
   selection: number;
   result: Promise<Catalog | null>;
 };
+type ActiveWorkspace = { analysis_set_id: string; selection_version: number; editable: boolean };
+function readActiveWorkspace(project: string, signal: AbortSignal) {
+  return api<ActiveWorkspace>(
+    `/api/v3/projects/${encodeURIComponent(project)}/materials/open`,
+    { ...mutation("POST", {}), signal },
+  );
+}
 type RegisteredPage = Pick<Target, "route" | "frame_path"> & {
   package_artifact_id: string;
   page_ref: string;
@@ -312,7 +325,7 @@ const defaultWorkspaceView = hostedStudio ? "documents" : "prototype";
 function materialsWorkspaceRoute(analysis = ""): Partial<Route> {
   return {
     view: "materials", release: "", analysis,
-    package: "", page_ref: "", binding: "", doc: "", section: "",
+    package: "", page_ref: "", binding: "", doc: "", doc_directory: "", section: "",
     book: "", reader: "", review: "",
   };
 }
@@ -367,6 +380,7 @@ export default function Workspace({
   const {
     route, invalid, generation, pageBinding, directory, external, navigate, isCurrent,
     jump, previousRoute, returnToPrevious, replaceDirectoryGraph, switchDirectoryGraph,
+    openVersionHistory, versionHistoryOrigin, returnFromVersionHistory,
     report: reportNavigation, status: navigationStatus, retry: retryNavigation,
   } = navigation;
   const inPrototype = !route.view || route.view === "prototype";
@@ -374,6 +388,7 @@ export default function Workspace({
   const inBusinessGraph = route.view === "business-graph";
   const inBusinessGraphDirectory = route.view === "business-graphs";
   const inMaterials = route.view === "materials";
+  const inStorage = route.view === "storage";
   const savedMaterials = inMaterials && !!route.release;
   const openFirstGraph = inBusinessGraphDirectory && history.state?.vksOpenFirstGraph === true;
   const requestedGraphVersion = inBusinessGraphDirectory
@@ -408,6 +423,8 @@ export default function Workspace({
     [loadedBindings, setBindings] = useState<Binding[]>([]),
     [bindingsReady, setBindingsReady] = useState(false),
     [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
+  const versionWorkspaceRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => versionWorkspaceRequest.current?.abort(), [route.project]);
   const prefix = `/api/v3/projects/${route.project}/interactive`,
     scope = route.release
       ? `release_id=${encodeURIComponent(route.release)}`
@@ -489,8 +506,16 @@ export default function Workspace({
   );
   // Keep the background package mounted across view switches. A specified
   // package or binding may never fall back to a different visible package.
-  const packageChoice = route.package
-    ? prototypePackages.find((pack) => (pack.package_key || pack.id) === route.package)
+  const historyPrototypeKey = versionHistoryOrigin?.state.vksHistoryPrototypeKey;
+  const versionOriginPackage =
+    versionHistoryOrigin && (!versionHistoryOrigin.route.view || versionHistoryOrigin.route.view === "prototype") &&
+    sameWorkspace(versionHistoryOrigin.route, route)
+      ? (typeof historyPrototypeKey === "string" ? historyPrototypeKey : versionHistoryOrigin.route.package)
+      : "";
+  const storagePackage = inStorage ? history.state?.vksStoragePrototypeKey : undefined;
+  const selectedPackage = route.package || versionOriginPackage || (typeof storagePackage === "string" ? storagePackage : "");
+  const packageChoice = selectedPackage
+    ? prototypePackages.find((pack) => (pack.package_key || pack.id) === selectedPackage)
     : prototypePackages.find((pack) => pack.id === linkedBinding?.package_id) ||
       (bindingId ? undefined : (prototypePackages.find(
         (pack) => (pack.package_key || pack.id) === catalog?.primary_package_id,
@@ -952,6 +977,22 @@ export default function Workspace({
     setBindingsReady(true);
     return { c, b };
   }, [prefix, scope]);
+  const inFixedVersion = route.view === "versions" && route.version_read === "yes";
+  const openFixedVersion = useCallback((releaseId: string, documentId = "") => {
+    setFailedScope("");
+    setError("");
+    navigate({
+      view: "versions",
+      analysis: "",
+      release: "",
+      version_tab: "history",
+      version_read: "yes",
+      selected_commit: "",
+      selected_release: releaseId,
+      history_object: documentId,
+      history_domain: documentId ? "documents" : "",
+    }, true);
+  }, [navigate]);
   useEffect(() => {
     if (invalid) return;
     if (savedMaterials) {
@@ -971,18 +1012,33 @@ export default function Workspace({
         else if (!route.project) navigate({ view: "projects" }, true);
       });
     async function openSelectedProject() {
-      if (cancelled || !route.project || route.release || workspaceAlreadyOpened) return;
+      if (cancelled || !route.project || route.release || workspaceAlreadyOpened || inFixedVersion || inStorage) return;
       // An explicit draft can be read concurrently. Opening may adopt legacy
       // material, so only use the catalog if it matches the resulting selection.
       const candidate = hostedStudio && route.analysis
         ? api<Catalog>(`${prefix}/catalog?${scope}`, { signal: requests.signal }).catch(() => null)
         : null;
-      const workspace = await api<{ analysis_set_id: string; selection_version: number }>(
+      const workspace = await api<{ analysis_set_id: string; selection_version: number; editable: boolean }>(
         `/api/v3/projects/${route.project}/materials/open`,
         { ...mutation("POST", { analysis_set_id: route.analysis || null }), signal: requests.signal },
       );
       const current = getRoute();
-      if (cancelled || !sameWorkspace(route, current)) return;
+      if (cancelled || current.view === "storage" || !sameWorkspace(route, current)) return;
+      if (!workspace.editable && !current.analysis) {
+        const version = await api<{ release_id?: string; storage_format: string }>(
+          `/api/v5/projects/${current.project}/versioning/context?selector=default`,
+          { signal: requests.signal },
+        ).catch((reason) => {
+          if (reason instanceof ApiError && [403, 404].includes(reason.status)) return undefined;
+          throw reason;
+        });
+        const latest = getRoute();
+        if (cancelled || latest.view === "storage" || !sameWorkspace(route, latest)) return;
+        if (version?.release_id && version.storage_format === "state_root") {
+          openFixedVersion(version.release_id);
+          return;
+        }
+      }
       const key = `${current.project}:${workspace.analysis_set_id}`;
       if (candidate && workspace.analysis_set_id === current.analysis) {
         preparedCatalog.current = {
@@ -1018,7 +1074,8 @@ export default function Workspace({
       cancelled = true;
       requests.abort();
     };
-  }, [invalid, route.project, route.analysis, route.release, navigate, scopeRetry, savedMaterials]);
+  }, [invalid, route.project, route.analysis, route.release, navigate, scopeRetry, savedMaterials,
+    inFixedVersion, inStorage, openFixedVersion]);
   useEffect(() => {
     if (invalid || savedMaterials || !route.project || (!route.analysis && !route.release)) return;
     if (
@@ -1072,10 +1129,16 @@ export default function Workspace({
     const prepared = preparedCatalog.current;
     preparedCatalog.current = null;
     void reload(generation, prepared || undefined).catch((e) => {
-      if (!cancelled) {
-        setFailedScope(prefix + scope);
-        setError(text(e));
+      if (cancelled) return;
+      if (
+        e instanceof ApiError && e.code === "VKS_VERSION_FORMAT_UNSUPPORTED" &&
+        route.release && getRoute().view !== "storage" && ["documents", ""].includes(route.view)
+      ) {
+        openFixedVersion(route.release, route.doc);
+        return;
       }
+      setFailedScope(prefix + scope);
+      setError(text(e));
     });
     return () => {
       cancelled = true;
@@ -1090,6 +1153,7 @@ export default function Workspace({
     reload,
     workspaceReady,
     scopeRetry,
+    openFixedVersion,
   ]);
   useEffect(() => {
     if (invalid || !needsFreshCatalog || loadedScope.current !== prefix + scope ||
@@ -2444,6 +2508,38 @@ export default function Workspace({
       chapterOffset: chapter ? chapter.getBoundingClientRect().top - container.getBoundingClientRect().top : undefined,
     } satisfies ReadingPosition }, "");
   }, []);
+  const openObjectHistory = useCallback((domain: HistoryDomain, object: string, label: string, anchor: string, originState: object = {}) => {
+    if (editing || documentEditor) {
+      setNotice("请先保存或取消当前编辑");
+      return;
+    }
+    if (domain === "documents") rememberReadingPosition();
+    openVersionHistory({
+      domain, object, label,
+      originState: { ...originState, vksVersionHistoryFocus: anchor },
+    });
+  }, [documentEditor, editing, openVersionHistory, rememberReadingPosition, setNotice]);
+  useEffect(() => {
+    const anchor = history.state?.vksVersionHistoryFocus;
+    if (route.view === "versions" || typeof anchor !== "string") return;
+    function restoreFocus() {
+      const target = document.getElementById(anchor);
+      if (!target?.getClientRects().length) return false;
+      history.replaceState({ ...history.state, vksVersionHistoryFocus: undefined }, "");
+      target.focus({ preventScroll: true });
+      return true;
+    }
+    if (restoreFocus()) return;
+    const observer = new MutationObserver(() => {
+      if (restoreFocus()) observer.disconnect();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    const timeout = window.setTimeout(() => observer.disconnect(), 5000);
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(timeout);
+    };
+  }, [route.view, generation]);
   const referencePreview = useDocumentReferencePreview(`${workspaceReferenceKey}:${generation}:${catalog?.selection_version}`, rememberReadingPosition);
   const showReference: OpenReference = (location, item) => referencePreview.show({ location, item });
   const openMarkdownReference = useCallback((link: MarkdownReferenceLink) => {
@@ -2745,7 +2841,10 @@ export default function Workspace({
     [handbookReader, catalog, route.doc],
   );
   const openStandardDocument = useCallback(
-    (doc: string, section = "") => navigate({ view: "documents", doc, section, reader: "standard" }),
+    (doc: string, section = "", fromCategory = false) => navigate({
+      view: "documents", doc, section, reader: "standard",
+      ...(fromCategory && { doc_directory: "" }),
+    }),
     [navigate],
   );
   const documentArticle = useMemo(
@@ -2761,6 +2860,11 @@ export default function Workspace({
               {viewDoc?.name || documentRef?.name || "选择一篇文档开始阅读"}
             </h1>
             {titleChapter && chapterTools(titleChapter)}
+            {viewDoc && <button type="button" id="studio-document-history" className="workspace-history-action"
+              disabled={editing || !!documentEditor}
+              onClick={() => openObjectHistory("documents", viewDoc.id, viewDoc.name, "studio-document-history")}>
+              <Clock3 size={14} aria-hidden="true" /> 文档历史
+            </button>}
           </div>
           {embedError && <p role="status" className="reference-muted">{embedError} <button type="button" onClick={refreshEmbeds}>重试嵌入读取</button></p>}
           {embedProjection?.truncated && <p role="status" className="reference-muted">部分嵌入已达到本篇展开上限。</p>}
@@ -2877,6 +2981,8 @@ export default function Workspace({
       catalog,
       p?.id,
       editing,
+      documentEditor,
+      openObjectHistory,
       navigate,
       titleChapter,
       chapterTools,
@@ -2919,8 +3025,17 @@ export default function Workspace({
       reference_document: "",
       reference_problem: "",
       reader: hostedStudio ? "standard" : "",
-      view: inBusinessGraphDirectory || inBusinessGraph ? "business-graphs" : defaultWorkspaceView,
+      view: inStorage ? "storage" : inBusinessGraphDirectory || inBusinessGraph ? "business-graphs" : defaultWorkspaceView,
     }, false, { vksOpenFirstGraph: inBusinessGraphDirectory || inBusinessGraph });
+  }
+  function openWorkingDraft(view: string = currentView) {
+    const nextView = view === "business-graph" || view === "business-graphs" ? defaultWorkspaceView : view;
+    navigate({
+      ...materialsWorkspaceRoute(),
+      view: nextView,
+      knowledge_tab: nextView === "knowledge-workbench" ? route.knowledge_tab || "library" : "",
+      reference_tab: "", reference_document: "", reference_problem: "",
+    }, false, { vksReturnKey: undefined });
   }
   async function materialsChanged(result: { analysis_set_id: string }) {
     if (
@@ -3213,6 +3328,7 @@ export default function Workspace({
       : undefined;
     navigate({ view: "business-graphs", analysis: "", release }, false, {
       vksReturnKey: undefined, vksRequestedGraphVersion: requestedGraph,
+      vksDraftLinkedSnapshot: undefined,
     });
   }
   function openGraphGapLocation(location: Partial<Route>) {
@@ -3316,115 +3432,196 @@ export default function Workspace({
   const toolbarDocument = referenceContext && catalog?.editable && viewDoc?.row_version != null && !associationBlocked
     ? { workspace: workspaceReferenceKey, document: viewDoc, context: referenceContext } : undefined;
 
+  async function withActiveVersionWorkspace(
+    followVersionSelection: boolean,
+    action: (workspace: ActiveWorkspace, signal: AbortSignal, isStillViewing: () => boolean) => Promise<void>,
+  ) {
+    const source = getRoute();
+    const sourceHash = location.hash;
+    if (!source.project || source.view !== "versions" || source.project !== route.project) return;
+    versionWorkspaceRequest.current?.abort();
+    const request = new AbortController();
+    versionWorkspaceRequest.current = request;
+    const { signal } = request;
+    const isStillViewing = () => {
+      const live = getRoute();
+      return !signal.aborted && live.project === source.project && live.view === "versions" &&
+        (followVersionSelection || location.hash === sourceHash);
+    };
+    setError("");
+    try {
+      const workspace = await readActiveWorkspace(source.project, signal);
+      if (!isStillViewing()) return;
+      if (!workspace.editable) throw new Error("当前账号无权打开可编辑工作区。");
+      await action(workspace, signal, isStillViewing);
+    } catch (reason) {
+      if (isStillViewing()) setError(
+        (followVersionSelection ? "恢复已完成，刷新工作区失败。" : "无法打开当前工作区。") + text(reason),
+      );
+    } finally {
+      if (versionWorkspaceRequest.current === request) versionWorkspaceRequest.current = null;
+    }
+  }
+
+  function refreshRestoredWorkspace() {
+    void withActiveVersionWorkspace(true, async (workspace) => {
+      const live = getRoute();
+      if (live.analysis === workspace.analysis_set_id && !live.release) {
+        await reload();
+        return;
+      }
+      const key = `${live.project}:${workspace.analysis_set_id}`;
+      setWorkspaceReady(key);
+      openedOnCurrentNavigation.current = key;
+      navigate({ analysis: workspace.analysis_set_id, release: "" }, true);
+    });
+  }
+
+  function openDomainWorkspace(domain: "documents" | "prototypes" | "graphs", object = route.history_object) {
+    const view = { documents: "documents", prototypes: "prototype", graphs: "business-graphs" }[domain];
+    void withActiveVersionWorkspace(false, async (workspace, signal, isStillViewing) => {
+      const analysis = workspace.analysis_set_id;
+      const sameDraft = !route.release && route.analysis === analysis;
+      const requestedScope = prefix + "analysis_set_id=" + encodeURIComponent(analysis);
+      const filteredCatalog = object && domain !== "graphs"
+        ? await api<Catalog>(`${prefix}/catalog?analysis_set_id=${encodeURIComponent(analysis)}`, { signal })
+        : undefined;
+      if (!isStillViewing()) return;
+
+      const prepared = filteredCatalog ? {
+        scope: requestedScope, selection: workspace.selection_version, result: Promise.resolve(filteredCatalog),
+      } : undefined;
+      if (sameDraft) {
+        if (prepared || catalog?.selection_version !== workspace.selection_version) await reload(undefined, prepared);
+      } else {
+        preparedCatalog.current = prepared || null;
+      }
+      if (!isStillViewing()) return;
+      const key = `${route.project}:${analysis}`;
+      setWorkspaceReady(key);
+      openedOnCurrentNavigation.current = key;
+
+      const doc = domain === "documents" && filteredCatalog?.documents.find((item) => item.id === object);
+      const pack = domain === "prototypes" && filteredCatalog?.packages.some((item) => (item.package_key || item.id) === object);
+      const graph = domain === "graphs" && object && { graph: object, scenario: "", panel: "" };
+      if (filteredCatalog && !doc && !pack) setNotice("这份资料已不在当前工作区。");
+      if (domain === "documents" && !object) setDocQuery("");
+      navigate({
+        ...materialsWorkspaceRoute(analysis), view,
+        ...(domain === "documents" && {
+          doc: doc ? doc.revision_id : "", reader: "standard", doc_directory: object ? "" : "all",
+        }),
+        ...(domain === "prototypes" && pack && { package: object }),
+        reference_tab: "", reference_document: "", reference_problem: "",
+      }, false, { vksReturnKey: undefined, ...(graph && { vksRequestedGraphVersion: graph }) });
+    });
+  }
+
+  function openProjectDestination(destination: ProjectNavigationDestination) {
+    if (editing || documentEditor) {
+      setNotice("请先保存或取消当前编辑");
+      return;
+    }
+    if (destination === "storage") {
+      if (!inStorage) {
+        if (currentView === "documents") rememberReadingPosition();
+        jump({ view: "storage" }, {}, {
+          vksStoragePrototypeKey: currentView === "prototype" ? p?.package_key || p?.id : undefined,
+        });
+      }
+      return;
+    }
+    if (inStorage && previousRoute && destination === (previousRoute.view || "prototype")) {
+      returnToPrevious();
+      return;
+    }
+    if (destination === "versions") {
+      if (currentView === "documents") rememberReadingPosition();
+      openVersionHistory({
+        originState: {
+          vksVersionHistoryFocus: "studio-version-management",
+          vksHistoryPrototypeKey: currentView === "prototype" ? p?.package_key || p?.id : undefined,
+          ...(inBusinessGraph && { vksBusinessGraphPosition: history.state?.vksBusinessGraphPosition }),
+        },
+      });
+      return;
+    }
+    if (destination === "business-graphs") {
+      openGraphDirectory();
+      return;
+    }
+    if (route.release && (destination === "materials" || (
+      currentView !== destination && history.state?.vksDraftLinkedSnapshot === route.project
+    ))) {
+      openWorkingDraft(destination);
+      return;
+    }
+    if (destination === "documents") {
+      setCitationChat(null);
+      if (canReturnToReading) {
+        returnToPrevious();
+        return;
+      }
+    }
+    navigate({
+      view: destination,
+      ...(destination === "knowledge-workbench" && { knowledge_tab: "library" }),
+      ...(destination === "documents" && !handbookReader && !route.doc && catalog?.documents[0] &&
+        (readerChoice === "standard" || !catalog.documents.some((doc) => doc.native_package_id)) && {
+          doc: firstNavigationDocument(catalog.navigation, catalog.documents),
+        }),
+    }, false, inBusinessGraph || inBusinessGraphDirectory ? { vksReturnKey: undefined } : {});
+  }
+
   const body = (
     <div
       className="studio"
       data-document-view={currentView === "documents" ? "" : undefined}
     >
       <header className="topbar">
-        <div className="brand">
-          <span className="brand-mark">
-            <BookOpen size={21} />
-          </span>
-          <b>
-            知境 <span>Studio</span>
-          </b>
-          <span className="version">4.1</span>
+        <div className="studio-project-context">
+          <div className="brand">
+            <span className="brand-mark" aria-hidden="true"><BookOpen size={20} /></span>
+            <b>知境 <span>Studio</span></b>
+          </div>
+          <button
+            type="button"
+            className="project-center-trigger"
+            aria-label="项目中心"
+            title="项目中心"
+            onClick={() => navigate({ view: "projects" })}
+            disabled={editing}
+          >
+            <Folders size={17} />
+          </button>
+          <select
+            aria-label="当前项目"
+            disabled={editing}
+            value={route.project}
+            onChange={(e) => openProject(e.target.value)}
+          >
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
         </div>
-        <button
-          className="project-center-trigger"
-          aria-label="项目中心"
-          onClick={() => navigate({ view: "projects" })}
-          disabled={editing}
-        >
-          <Folders size={18} />
-        </button>
-        <span className="top-divider" />
-        <select
-          aria-label="当前项目"
-          disabled={editing}
-          value={route.project}
-          onChange={(e) => openProject(e.target.value)}
-        >
-          {projects.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
-        <nav>
-          {[
-            ["prototype", "原型"],
-            ["documents", "文档"],
-            ["knowledge-workbench", "知识工作台"],
-            ["materials", "资料管理"],
-            ["links", "关联管理"],
-            ["business-graphs", "关联图谱"],
-            ["ai", "AI 设置"],
-          ].map(([v, l]) => (
-            <button
-              key={v}
-              className={currentView === v || v === "business-graphs" && inBusinessGraph ? "selected" : ""}
-              aria-label={v === "business-graphs" ? "关联图谱目录" : undefined}
-              aria-current={currentView === v || v === "business-graphs" && (inBusinessGraph || inBusinessGraphDirectory) ? "page" : undefined}
-              onPointerEnter={hostedStudio && v === "prototype" && prototypeMaterial
-                ? () => void prototypeMaterial.load().catch(() => {})
-                : undefined}
-              onClick={() => {
-                if (editing) {
-                  setNotice("请先保存或取消当前编辑");
-                  return;
-                }
-                if (v === "business-graphs") {
-                  openGraphDirectory();
-                  return;
-                }
-                if (v === "knowledge-workbench") {
-                  navigate({ view: v, knowledge_tab: "library" });
-                  return;
-                }
-                if (v === "materials" && route.release) {
-                  navigate(materialsWorkspaceRoute(), false, { vksReturnKey: undefined });
-                  return;
-                }
-                if (v === "documents") {
-                  setCitationChat(null);
-                  if (canReturnToReading) {
-                    returnToPrevious();
-                    return;
-                  }
-                }
-                navigate({ view: v }, false, inBusinessGraph || inBusinessGraphDirectory
-                  ? { vksReturnKey: undefined } : {});
-                if (
-                  v === "documents" &&
-                  !handbookReader &&
-                  !route.doc &&
-                  catalog?.documents[0] &&
-                  (readerChoice === "standard" ||
-                    !catalog.documents.some((doc) => doc.native_package_id))
-                )
-                  navigate({
-                    view: v,
-                    doc: firstNavigationDocument(
-                      catalog.navigation,
-                      catalog.documents,
-                    ),
-                  });
-              }}
-            >
-              {l}
-            </button>
-          ))}
-        </nav>
+        <StudioProjectNav current={inBusinessGraph ? "business-graphs" : currentView}
+          hasProject={!!route.project}
+          onNavigate={openProjectDestination}
+          onWarmPrototype={hostedStudio && prototypeMaterial
+            ? () => void prototypeMaterial.load().catch(() => {})
+            : undefined} />
         <div className="top-actions">
-          <span className="draft">
+          {!inStorage && <span className="draft">
             <i />
             <span title={route.release || undefined}>
-              {route.release ? `知识快照 · ${route.release.slice(0, 8)}` : "当前资料"}
+              {route.release ? `知识快照（只读） · ${route.release.slice(0, 8)}` : "当前资料"}
             </span>
-          </span>
+          </span>}
           <button
+            type="button"
             aria-label="退出登录"
             className="icon"
             onClick={() => void onLogout()}
@@ -3433,7 +3630,7 @@ export default function Workspace({
           </button>
         </div>
       </header>
-      <div className="contextbar">
+      <div className="contextbar" style={inStorage || currentView === "versions" ? { display: "none" } : undefined}>
         <div>
           {currentView === "documents" && history.state?.vksReferenceOrigin && (
             <button type="button" className="reference-context-return" onClick={returnFromReference}>{history.state?.vksKnowledgeReturn || "返回引用"}</button>
@@ -3488,6 +3685,11 @@ export default function Workspace({
           </span>
         </div>
         <div>
+          {route.release && currentView !== "projects" && (
+            <button type="button" className="snapshot-draft-action" disabled={editing} onClick={() => openWorkingDraft()}>
+              返回工作草稿
+            </button>
+          )}
           {currentView === "documents" && route.project && (
             <button
               type="button"
@@ -3520,6 +3722,15 @@ export default function Workspace({
                 </option>
               ))}
             </select>
+          )}
+          {currentView === "prototype" && p && (
+            <button type="button" id="studio-prototype-history" className="workspace-history-action"
+              disabled={editing || picking}
+              onClick={() => openObjectHistory("prototypes", p.package_key || p.id, p.name, "studio-prototype-history", {
+                vksHistoryPrototypeKey: p.package_key || p.id,
+              })}>
+              <Clock3 size={14} aria-hidden="true" /> 原型历史
+            </button>
           )}
           {currentView === "prototype" && picking && (
             <button
@@ -3600,6 +3811,13 @@ export default function Workspace({
             className="document-overview-action" onClick={() => navigate({ reader: "standard" })}>
             <FileText size={14} aria-hidden="true" /> 返回文档
           </button>}
+          {currentView === "documents" && originalBook && documentRef && (
+            <button type="button" id="studio-document-history" className="workspace-history-action"
+              disabled={editing || !!documentEditor}
+              onClick={() => openObjectHistory("documents", documentRef.id, documentRef.name, "studio-document-history")}>
+              <Clock3 size={14} aria-hidden="true" /> 文档历史
+            </button>
+          )}
           {currentView !== "documents" && route.release && canCopyDocument && (
             <button type="button" onClick={copyPosition}>
               <Copy size={14} aria-hidden="true" /> 复制准确位置
@@ -3842,6 +4060,8 @@ export default function Workspace({
             selectionVersion={catalog?.selection_version}
             query={docQuery}
             onQuery={setDocQuery}
+            allDocuments={route.doc_directory === "all"}
+            onShowAll={() => navigate({ doc_directory: "all" })}
             onOpen={openStandardDocument}
             loadDocument={(revision) => documentCache.load(revision)}
             linkedDocuments={bindings
@@ -3898,7 +4118,7 @@ export default function Workspace({
                 editable={Boolean(workbench.catalog.editable && !workbench.release && !associationBlocked)}
                 documents={workbench.catalog.documents}
                 blockedReason={associationBlocked || undefined}
-                onOpenDraft={() => navigate({ analysis: "", release: "" }, false, { vksWorkbenchChangeSet: undefined })}
+                onOpenDraft={() => openWorkingDraft("knowledge-workbench")}
                 onTab={(tab) => navigate({ knowledge_tab: tab })}
                 onOpenChangeSet={(id) => navigate({ knowledge_tab: "changes" }, false, { vksWorkbenchChangeSet: id })}
                 onOpen={(target, exact) => {
@@ -3954,6 +4174,8 @@ export default function Workspace({
               onOpen={(destination, _menu, fromState) => {
                 if (isCurrent(generation)) jump(destination, fromState);
               }}
+              onHistory={(graph, label, fromState) =>
+                openObjectHistory("graphs", graph, label, "studio-directory-history-" + graph, fromState)}
             />
           )}
           {inBusinessGraph && (
@@ -3990,6 +4212,8 @@ export default function Workspace({
                 }}
                 onImport={() => openGraphImport()}
                 onBack={returnToGraphMenu}
+                onHistory={(title, position) =>
+                  openObjectHistory("graphs", route.graph, title, "studio-graph-history", { vksBusinessGraphPosition: position })}
                 backLabel={graphDirectoryOrigin ? "返回图谱目录" : previousRoute?.view === "business-graph" ? "返回来源图谱" : undefined}
                 onSaved={openSavedBusinessGraph}
                 onOpen={openGraphLocation}
@@ -3997,6 +4221,26 @@ export default function Workspace({
                 restorePosition={history.state?.vksBusinessGraphPosition as GraphReadPosition | undefined}
               />
             </div>
+          )}
+          {currentView === "versions" && route.project && (
+            <Panel>
+              <VersionCenter key={accountId + ":" + route.project} route={route} navigate={navigate} account={accountId}
+                onReturnOrigin={versionHistoryOrigin ? returnFromVersionHistory : undefined}
+                historyObjectLabel={versionHistoryOrigin?.label}
+                onOpenDomain={openDomainWorkspace}
+                onRestored={refreshRestoredWorkspace}
+                onBack={(stableId) => {
+                  const domain = route.history_domain === "graphs" || route.history_domain === "prototypes"
+                    ? route.history_domain : "documents";
+                  openDomainWorkspace(domain, domain === "documents" ? stableId : route.history_object);
+                }}
+              />
+            </Panel>
+          )}
+          {inStorage && route.project && (
+            <Suspense fallback={<div className="splash">正在打开存储与备份…</div>}>
+              <StorageSettings key={route.project} project={route.project} />
+            </Suspense>
           )}
           {currentView === "projects" && (
             <Projects onOpen={openProject} onUpdate={refreshProjects} />
@@ -4009,6 +4253,7 @@ export default function Workspace({
               onChanged={materialsChanged}
               onAI={() => navigate({ view: "ai" })}
               onAssociations={() => navigate({ view: "links" })}
+              onVersions={() => openVersionHistory({ originState: { vksVersionHistoryFocus: "studio-materials-history" } })}
               onApplying={(active) =>
                 setApplyingMaterials((scopes) => {
                   const { [migrationScope]: count = 0, ...others } = scopes;

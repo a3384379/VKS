@@ -1,8 +1,9 @@
 from __future__ import annotations
 from datetime import datetime, timezone
+from hashlib import sha256
 from uuid import uuid4
-from sqlalchemy import String, Integer, Text, JSON, ForeignKey, UniqueConstraint, Boolean, Index
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy import String, Integer, Text, JSON, ForeignKey, UniqueConstraint, Boolean, Index, CheckConstraint
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, object_session, synonym
 
 
 def uid():
@@ -21,6 +22,31 @@ class InputEpoch(Base):
     __tablename__ = "input_epoch"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     token: Mapped[str] = mapped_column(String(32))
+
+
+def external_text(session, key):
+    from .object_store import CorruptObject
+
+    if session is None or "vks_objects" not in session.info:
+        raise CorruptObject("External text requires the instance's object store")
+    return session.info["vks_objects"].read(key, session=session).decode("utf-8")
+
+
+def payload_text(inline, external):
+    def read(row):
+        key = getattr(row, external)
+        if key is None:
+            return getattr(row, inline)
+        return external_text(object_session(row), key)
+
+    def write(row, value):
+        if key := getattr(row, external):
+            if sha256(value.encode("utf-8")).hexdigest() == key:
+                return
+            setattr(row, external, None)
+        setattr(row, inline, value)
+
+    return synonym(inline, descriptor=property(read, write))
 
 
 class Identified:
@@ -130,7 +156,9 @@ class Revision(Identified, Base):
     project_id: Mapped[str] = mapped_column(ForeignKey("project.id"), index=True)
     artifact_id: Mapped[str | None] = mapped_column(ForeignKey("artifact.id"), nullable=True)
     name: Mapped[str] = mapped_column(String(1000))
-    content: Mapped[str] = mapped_column(Text, default="")
+    inline_content: Mapped[str] = mapped_column("content", Text, default="")
+    external_content_hash: Mapped[str | None] = mapped_column(String(64))
+    content = payload_text("inline_content", "external_content_hash")
     content_sha256: Mapped[str] = mapped_column(String(64))
     semantic_content_sha256: Mapped[str] = mapped_column(String(64))
     locator: Mapped[dict] = mapped_column(JSON, default=dict)
@@ -203,8 +231,12 @@ class Evidence(Identified, Base):
     evidence_kind: Mapped[str] = mapped_column(String(20))
     content_sha256: Mapped[str] = mapped_column(String(64))
     locator: Mapped[dict] = mapped_column(JSON, default=dict)
-    excerpt: Mapped[str] = mapped_column(Text, default="")
-    claim: Mapped[str] = mapped_column(Text, default="")
+    inline_excerpt: Mapped[str] = mapped_column("excerpt", Text, default="")
+    inline_claim: Mapped[str] = mapped_column("claim", Text, default="")
+    external_excerpt_hash: Mapped[str | None] = mapped_column(String(64))
+    external_claim_hash: Mapped[str | None] = mapped_column(String(64))
+    excerpt = payload_text("inline_excerpt", "external_excerpt_hash")
+    claim = payload_text("inline_claim", "external_claim_hash")
 
 
 class Relation(Identified, Base):
@@ -254,17 +286,31 @@ class Outbox(Identified, Base):
     dispatched: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+RELEASE_FORMAT_CHECK = (
+    "(storage_format = 'legacy_manifest' AND analysis_set_id IS NOT NULL "
+    "AND manifest_json IS NOT NULL AND manifest_sha256 IS NOT NULL "
+    "AND commit_id IS NULL AND root_hash IS NULL) OR "
+    "(storage_format = 'state_root' AND analysis_set_id IS NULL "
+    "AND manifest_json IS NULL AND manifest_sha256 IS NULL "
+    "AND commit_id IS NOT NULL AND root_hash IS NOT NULL)"
+)
+
+
 class Release(Identified, Base):
     __tablename__ = "knowledge_release"
     __table_args__ = (
         UniqueConstraint("project_id", "release_no"),
         UniqueConstraint("analysis_set_id"),
+        CheckConstraint(RELEASE_FORMAT_CHECK, name="ck_knowledge_release_format"),
     )
     project_id: Mapped[str] = mapped_column(ForeignKey("project.id"), index=True)
-    analysis_set_id: Mapped[str] = mapped_column(ForeignKey("analysis_set.id"))
+    analysis_set_id: Mapped[str | None] = mapped_column(ForeignKey("analysis_set.id"))
     release_no: Mapped[str] = mapped_column(String(64))
-    manifest_sha256: Mapped[str] = mapped_column(String(64))
-    manifest_json: Mapped[dict] = mapped_column(JSON)
+    manifest_sha256: Mapped[str | None] = mapped_column(String(64))
+    manifest_json: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    storage_format: Mapped[str] = mapped_column(String(20), default="legacy_manifest", server_default="legacy_manifest")
+    commit_id: Mapped[str | None] = mapped_column(ForeignKey("project_commit.id", name="fk_release_commit"), index=True)
+    root_hash: Mapped[str | None] = mapped_column(String(64))
     published_by: Mapped[str] = mapped_column(String(36))
     change_note: Mapped[str] = mapped_column(Text)
 

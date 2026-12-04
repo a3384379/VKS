@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import worker, { createStudioWorker } from "./worker.mjs";
+import worker, { createStudioWorker, isStudioApi } from "./worker.mjs";
 
 const site = "https://studio.chatgpt.site";
 const user = { "oai-authenticated-user-id": "site-owner" };
@@ -286,4 +286,27 @@ test("rejects malformed success but preserves API authorization errors when crea
   const denied = await worker.fetch(request(), env);
   assert.equal(denied.status, 403);
   assert.deepEqual(await denied.json(), forbidden);
+});
+
+test("routes VKS 5 version operations through the authenticated Site", async (context) => {
+  const env = { VKS_MAC_GATEWAY: "https://gateway.example", VKS_SITES_GATEWAY_TOKEN: "fixture-token" };
+  const project = "/api/v5/projects/fixture";
+  for (const [path, method] of [
+    [project + "/history", "GET"], [project + "/versions", "POST"],
+    [project + "/comparisons/queue", "GET"], [project + "/restore-plans/plan/apply", "POST"],
+    [project + "/prototypes/p/content", "GET"], [project + "/exports/readonly", "GET"],
+    ["/api/v5/backups/schedule", "PUT"], ["/api/v5/storage/gc-plans", "POST"],
+  ]) assert.equal(isStudioApi(path, method), true, path);
+  assert.equal(isStudioApi(project + "/versions", "DELETE"), false);
+  assert.equal(isStudioApi(project + "/unknown", "GET"), false);
+  assert.equal(isStudioApi("/api/v5/auth/session", "POST"), false);
+  context.mock.method(globalThis, "fetch", async (_url, request) => {
+    assert.equal(request.headers.get("x-document-version"), "7");
+    assert.equal(request.headers.get("if-match"), "12");
+    return Response.json({ data: {} });
+  });
+  const request = new Request(site + project + "/documents/doc/draft", {
+    method: "PUT", headers: { ...user, Origin: site, "X-Document-Version": "7", "If-Match": "12" }, body: "{}",
+  });
+  assert.equal((await worker.fetch(request, env)).status, 200);
 });

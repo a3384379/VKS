@@ -227,7 +227,10 @@ def resolve(service, actor, eid, rid, path, analysis_set_id=None, release_id=Non
             service.require(s, actor, revision.project_id, "source:read")
         if policy.get("requires_trace_read"):
             service.require(s, actor, revision.project_id, "trace:read")
-        raw = (service.data_dir / "objects" / attachment.object_key).read_bytes()
+        try:
+            raw = service.objects.read(attachment.object_key, limit=attachment.size_bytes)
+        except (OSError, ValueError) as exc:
+            raise DomainError("VKS_INTEGRITY_ERROR", "附件完整性校验失败", 409) from exc
         if len(raw) != attachment.size_bytes or sha256(raw).hexdigest() != attachment.sha256:
             raise DomainError("VKS_INTEGRITY_ERROR", "附件完整性校验失败", 409)
         media = mimetypes.guess_type(relative)[0] or "application/octet-stream"
@@ -274,7 +277,7 @@ def available_paths(service, actor, eid, rid, paths, analysis_set_id, release_id
                 continue
             if policy.get("requires_trace_read") and not service._can(s, actor, revision.project_id, "trace:read"):
                 continue
-            if (service.data_dir / "objects" / artifact.object_key).is_file():
+            if service.objects.exists(artifact.object_key):
                 readable.add(artifact.relative_path)
         return [path for path, relative in relative_paths.items() if relative in readable]
 

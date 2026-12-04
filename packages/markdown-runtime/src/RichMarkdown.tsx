@@ -107,6 +107,7 @@ export type ReadingContext = {
   analysisSetId?: string;
   releaseId?: string;
   selectionVersion?: number;
+  historicalVersion?: { projectId: string; commitId?: string; releaseId?: string };
   documents: MarkdownDocument[];
   onDocument?: (document: MarkdownDocument, fragment: string, signal?: AbortSignal) => void;
   previewDocumentLinks?: boolean;

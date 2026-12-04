@@ -17,6 +17,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 import zipfile
 from contextlib import closing
@@ -27,6 +28,9 @@ from uuid import UUID
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services" / "api"))
+from vks_api.object_store import ObjectStore  # noqa: E402
 
 HASH = re.compile(r"^[a-f0-9]{64}$")
 MAX_BYTES = 2 * 1024 * 1024 * 1024
@@ -100,6 +104,12 @@ def _restore_rag(staging, raw):
     return "restored"
 
 
+EXTERNAL_TEXT_REFERENCES = {
+    "entity_revision": ("external_content_hash",),
+    "evidence": ("external_excerpt_hash", "external_claim_hash"),
+}
+
+
 def _reference_keys(rows):
     keys = set()
     for table, records in rows.items():
@@ -114,6 +124,7 @@ def _reference_keys(rows):
                     value = json.loads(value)
                 if value.get("object_key"):
                     keys.add(value["object_key"])
+            keys.update(row[field] for field in EXTERNAL_TEXT_REFERENCES.get(table, ()) if row.get(field))
     if any(not HASH.fullmatch(k) for k in keys):
         raise BackupError("数据库包含非法对象键")
     return keys
@@ -151,36 +162,55 @@ def _validate_restored_database(rows, files, declared_releases):
         raise BackupError("备份清单与数据库中的发布记录不一致")
 
 
+BACKUP_TABLES = ("artifact", "upload_session", "job", "job_checkpoint", "knowledge_release", "knowledge_evidence_pack")
+
+
 def _sqlite_rows(connection):
     names = {r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     result = {}
     connection.row_factory = sqlite3.Row
-    for table in ("artifact", "upload_session", "job", "job_checkpoint", "knowledge_release", "knowledge_evidence_pack"):
+    for table in BACKUP_TABLES:
         result[table] = [dict(r) for r in connection.execute(f"SELECT * FROM {table}")] if table in names else []
+    for table, fields in EXTERNAL_TEXT_REFERENCES.items():
+        if table in names:
+            present = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+            if set(fields) <= present:
+                columns = ", ".join(fields)
+                predicate = " OR ".join(f"{field} IS NOT NULL" for field in fields)
+                result[table] = [dict(row) for row in connection.execute(f"SELECT {columns} FROM {table} WHERE {predicate}")]
     return result
 
 
 def _postgres_rows(connection):
-    names = set(inspect(connection).get_table_names())
-    return {
-        table: [dict(row._mapping) for row in connection.execute(text(f"SELECT * FROM {table}"))]
-        if table in names
-        else []
-        for table in ("artifact", "upload_session", "job", "job_checkpoint", "knowledge_release", "knowledge_evidence_pack")
+    schema = inspect(connection)
+    columns = {
+        table: {column["name"] for column in schema.get_columns(table)} if table in EXTERNAL_TEXT_REFERENCES else set()
+        for table in schema.get_table_names()
     }
+    return _postgres_rows_from(lambda sql: connection.execute(text(sql)).mappings(), columns)
+
+
+def _postgres_rows_from(query, columns):
+    rows = {
+        table: [dict(row) for row in query(f"SELECT * FROM {table}")] if table in columns else []
+        for table in BACKUP_TABLES
+    }
+    for table, fields in EXTERNAL_TEXT_REFERENCES.items():
+        if set(fields) <= columns.get(table, set()):
+            selected_columns = ", ".join(fields)
+            predicate = " OR ".join(f"{field} IS NOT NULL" for field in fields)
+            rows[table] = [dict(row) for row in query(f"SELECT {selected_columns} FROM {table} WHERE {predicate}")]
+    return rows
 
 
 def _read_object(root, key):
-    path = root / "objects" / key
-    if not HASH.fullmatch(key) or path.is_symlink() or not path.is_file():
-        raise BackupError("缺少引用对象或检测到符号链接")
-    raw = path.read_bytes()
-    if digest(raw) != key:
-        raise BackupError("对象 SHA-256 校验失败")
-    return raw
+    try:
+        return ObjectStore(root).read(key)
+    except OSError as exc:
+        raise BackupError("备份对象缺失或 SHA-256 校验失败") from exc
 
 
-def _pg_command(action, database_url, *, container=None, snapshot=None):
+def _pg_command(action, database_url, *, container=None, snapshot=None, restore_script=False):
     url = make_url(database_url)
     if not url.database or url.database in ("postgres", "template0", "template1"):
         raise BackupError("请使用明确的应用数据库")
@@ -195,6 +225,10 @@ def _pg_command(action, database_url, *, container=None, snapshot=None):
         if shutil.which(action) is None:
             raise BackupError("需要匹配版本的 PostgreSQL 客户端，或指定 pg-tools-container")
         host, port = url.host or "127.0.0.1", url.port or 5432
+    if restore_script:
+        if action != "pg_restore":
+            raise ValueError("a PostgreSQL restore script requires pg_restore")
+        return [*command, action, "--no-owner", "--no-acl", "--file=-"], environment
     command += [
         action,
         "--host",
@@ -205,13 +239,13 @@ def _pg_command(action, database_url, *, container=None, snapshot=None):
         url.username or "vks",
         "--dbname",
         url.database,
-        "--no-owner",
-        "--no-acl",
     ]
     if action == "pg_dump":
-        command += ["--format=custom", *(["--snapshot", snapshot] if snapshot else [])]
-    else:
-        command += ["--exit-on-error", "--single-transaction"]
+        command += ["--no-owner", "--no-acl", "--format=custom", *(["--snapshot", snapshot] if snapshot else [])]
+    elif action == "pg_restore":
+        command += ["--no-owner", "--no-acl", "--exit-on-error", "--single-transaction"]
+    elif action == "psql":
+        command += ["--no-psqlrc", "--quiet", "--single-transaction", "--set=ON_ERROR_STOP=1"]
     return command, environment
 
 
@@ -405,21 +439,24 @@ def _invalidate_credentials(connection, dialect):
         connection.commit()
     else:
         names = set(inspect(connection).get_table_names())
-        if "credential" in names:
-            connection.execute(text("UPDATE credential SET revoked=true"))
-        if "client_project_grant" in names:
-            connection.execute(text("UPDATE client_project_grant SET active=false"))
-        if "job" in names:
-            connection.execute(
-                text(
-                    "UPDATE job SET state='failed',stage='RESTORED_REAUTH_REQUIRED',lease_until=NULL,error_json=:error WHERE state IN ('running','queued','retry_wait','cancelling')"
+        _invalidate_postgres_credentials(lambda sql, params: connection.execute(text(sql), params), names)
+
+
+def _invalidate_postgres_credentials(execute, names):
+    if "credential" in names:
+        execute("UPDATE credential SET revoked=true", {})
+    if "client_project_grant" in names:
+        execute("UPDATE client_project_grant SET active=false", {})
+    if "job" in names:
+        execute(
+            "UPDATE job SET state='failed',stage='RESTORED_REAUTH_REQUIRED',lease_until=NULL,error_json=:error "
+            "WHERE state IN ('running','queued','retry_wait','cancelling')",
+            {
+                "error": json.dumps(
+                    {"code": "VKS_APPROVAL_REQUIRED", "message": "恢复后需要重新授权任务", "retryable": False}
                 ),
-                {
-                    "error": json.dumps(
-                        {"code": "VKS_APPROVAL_REQUIRED", "message": "恢复后需要重新授权任务", "retryable": False}
-                    )
-                },
-            )
+            },
+        )
 
 
 def restore(archive, destination, *, expected_sha256, database_url=None, pg_tools_container=None):

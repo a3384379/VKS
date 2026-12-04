@@ -1,7 +1,7 @@
 {
   "name": "vks-workspace",
   "private": true,
-  "version": "4.1.0-rc.1",
+  "version": "5.0.0-alpha.1",
   "workspaces": [
     "apps/web",
     "apps/studio"
@@ -29,7 +29,7 @@
     "katex": "0.19.1",
     "lowlight": "3.3.0",
     "mermaid": "12.2.0",
-    "dompurify": "3.4.17",
+    "dompurify": "3.5.1",
     "esbuild": "0.28.2",
     "remark-cjk-friendly": "2.3.4",
     "remark-cjk-friendly-gfm-strikethrough": "2.3.3",

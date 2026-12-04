@@ -353,7 +353,7 @@ class SourceSyncService:
                 })
             if rows and self.service._can(s, actor, pid, "source:import"):
                 digest = job.input_json["_source_sync"]["snapshot_sha256"]
-                raw = (self.service.data_dir / "objects" / digest).read_bytes()
+                raw = self.service.objects.read(digest)
                 if sha(raw) != digest:
                     raise DomainError("VKS_INTEGRITY_ERROR", "原同步材料校验失败", 409)
                 files = _read_zip(raw)

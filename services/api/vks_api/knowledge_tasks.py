@@ -778,7 +778,7 @@ class KnowledgeTaskService:
                     self.service._can(s, actor, job.project_id, "source:read"),
                     self.service._can(s, actor, job.project_id, "trace:read"),
                 ):
-                    raw = (self.service.data_dir / "objects" / artifact.object_key).read_bytes()
+                    raw = self.service.objects.read(artifact.object_key)
                     if sha(raw) != artifact.sha256:
                         raise DomainError("VKS_STATE_CONFLICT", "任务报告摘要不匹配", 409)
                     dto["report"] = json.loads(raw)
@@ -827,10 +827,7 @@ class KnowledgeTaskService:
         try:
             if len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
                 raise ValueError()
-            path = self.service.data_dir / "objects" / key
-            if path.stat().st_size > MAX_STAGE_BYTES:
-                raise ValueError()
-            raw = path.read_bytes()
+            raw = self.service.objects.read(key, limit=MAX_STAGE_BYTES)
             packet = json.loads(raw)
             if (
                 sha(raw) != key
@@ -897,7 +894,7 @@ class KnowledgeTaskService:
                     )
                 ):
                     raise DomainError("VKS_STATE_CONFLICT", "此候选已由人员拒绝，请基于新任务重新评估", 409)
-                raw = (self.service.data_dir / "objects" / artifact.object_key).read_bytes()
+                raw = self.service.objects.read(artifact.object_key)
                 if sha(raw) != artifact.sha256:
                     raise DomainError("VKS_STATE_CONFLICT", "候选报告摘要不匹配", 409)
                 report = json.loads(raw)

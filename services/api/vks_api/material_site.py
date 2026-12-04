@@ -4,10 +4,16 @@ import json
 import mimetypes
 from base64 import b64encode
 
+# Increment when the wrapper changes; historical inventories identify this renderer.
+SITE_RENDERER = "vks.site.v1"
 
-def site_html(entry, files):
+
+def site_html(entry, files, *, media_types=None):
     payload = {
-        path: {"data": b64encode(raw).decode(), "type": mimetypes.guess_type(path)[0] or "application/octet-stream"}
+        path: {
+            "data": b64encode(raw).decode(),
+            "type": media_types[path] if media_types else mimetypes.guess_type(path)[0] or "application/octet-stream",
+        }
         for path, raw in files
     }
     # This platform-owned bootstrap constructs browser Blob resources. Source

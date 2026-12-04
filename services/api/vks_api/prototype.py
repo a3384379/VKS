@@ -78,7 +78,7 @@ def prototype_image(service, actor, pid, page_key, state_key, page_revision_id, 
         ):
             raise unavailable
         try:
-            raw = (service.data_dir / "objects" / art.object_key).read_bytes()
+            raw = service.objects.read(art.object_key)
         except OSError:
             raise unavailable from None
         if len(raw) != art.size_bytes or sha256(raw).hexdigest() != art.sha256:

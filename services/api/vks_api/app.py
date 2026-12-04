@@ -1,5 +1,5 @@
 from __future__ import annotations
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit, quote
 from uuid import uuid4
@@ -12,7 +12,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException
 from sqlalchemy import text
-from .service import Service, DomainError, Actor
+from .service import Service, DomainError, Actor, storage_full_error
+from .sqlite_checkpoints import SQLiteCheckpoints
 from .version import VERSION
 from .schemas import *
 
@@ -22,13 +23,17 @@ MAX_UPLOAD = 128 * 1024 * 1024
 
 def create_app(data_dir=None, database_url=None, enable_worker=True):
     service = Service(data_dir, database_url)
+    checkpoints = service.checkpoints = SQLiteCheckpoints.for_service(service)
 
     @asynccontextmanager
     async def lifespan(app):
-        if enable_worker:
-            service.start_worker()
-        yield
-        service.stop_worker()
+        with checkpoints.running() if checkpoints else nullcontext():
+            try:
+                if enable_worker:
+                    service.start_worker()
+                yield
+            finally:
+                service.stop_worker()
 
     app = FastAPI(title="知境 VKS · Project Knowledge API", version=VERSION, lifespan=lifespan)
     app.state.service = service
@@ -77,6 +82,22 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
     @app.exception_handler(DomainError)
     async def domain_error(request, e):
         return error(request, e)
+
+    from .object_store import ContentUnavailable, CorruptObject
+
+    @app.exception_handler(ContentUnavailable)
+    async def object_missing(request, _error):
+        return error(request, DomainError("VKS_CONTENT_UNAVAILABLE", "内容对象不可用", 409))
+
+    @app.exception_handler(CorruptObject)
+    async def object_corrupt(request, _error):
+        return error(request, DomainError("VKS_OBJECT_CORRUPT", "内容对象完整性校验失败", 409))
+
+    @app.exception_handler(OSError)
+    async def object_storage_error(request, exc):
+        if failure := storage_full_error(exc):
+            return error(request, failure)
+        raise exc
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request, e):
@@ -632,6 +653,10 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
     from .materials import install_materials
 
     install_materials(app, service, actor, envelope)
+
+    from .versioning.routes import install_versioning
+
+    install_versioning(app, service, actor, envelope)
     from .bulk_association import install_bulk_association
     from .document_presentation import install_document_presentation
 

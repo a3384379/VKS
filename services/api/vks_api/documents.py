@@ -378,7 +378,7 @@ class DocumentService:
         project_id = document.project_id
         if project_id not in cache:
             releases = []
-            for release in s.scalars(select(Release).where(Release.project_id == project_id)):
+            for release in s.scalars(select(Release).where(Release.project_id == project_id, Release.storage_format == "legacy_manifest")):
                 ids = [choice["entity_revision_id"] for choice in release.manifest_json["selections"]]
                 releases.append((release, ids, set(ids)))
             cache[project_id] = (releases, {})
@@ -914,7 +914,13 @@ class DocumentService:
             installed = self.install_draft(s, actor, analysis, edit, metadata)
             self.update_draft_relations(s, analysis, [installed], metadata_only=edit.metadata_only)
             analysis.selection_version += 1
-            refresh_index(self.service, s, analysis)
+            empty_edit = None
+            if not (metadata.get("reference_sidecar") or {}).get("declarations"):
+                empty_edit = (
+                    tuple((row.entity_id, row.id) for row in (old, *edit.old_chapters)),
+                    tuple((row.entity_id, row.id) for row in (installed[0], *installed[1])),
+                )
+            refresh_index(self.service, s, analysis, empty_edit=empty_edit)
             final = s.get(Revision, s.get(Selection, (analysis.id, document.id)).entity_revision_id)
             record_document_change(self.service, s, actor, analysis, revision_ids=[final.id])
             return self._dto(s, document, final, analysis.id, sections=installed[1])
@@ -946,7 +952,7 @@ class DocumentService:
             if not self.service._can(s, actor, document.project_id, "knowledge:edit"):
                 from .models import Release
 
-                releases = s.scalars(select(Release).where(Release.project_id == document.project_id))
+                releases = s.scalars(select(Release).where(Release.project_id == document.project_id, Release.storage_format == "legacy_manifest"))
                 if not any(
                     any(x["entity_revision_id"] == rid for x in rel.manifest_json["selections"]) for rel in releases
                 ):

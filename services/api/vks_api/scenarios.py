@@ -404,7 +404,7 @@ class ScenarioService:
 
                 if not any(
                     any(x["entity_revision_id"] == r.entity_revision_id for x in rel.manifest_json["selections"])
-                    for rel in s.scalars(select(Release).where(Release.project_id == pid))
+                    for rel in s.scalars(select(Release).where(Release.project_id == pid, Release.storage_format == "legacy_manifest"))
                 ):
                     raise DomainError("VKS_NOT_FOUND", "未找到场景修订", 404)
             return self._dto(r)
@@ -1074,7 +1074,7 @@ class ScenarioService:
         from .models import Release
 
         revision = s.get(ScenarioRevision, capture.scenario_revision_id)
-        for release in s.scalars(select(Release).where(Release.project_id == capture.project_id)):
+        for release in s.scalars(select(Release).where(Release.project_id == capture.project_id, Release.storage_format == "legacy_manifest")):
             analysis = s.get(Analysis, release.analysis_set_id)
             if capture.result.get("baseline_sha256") != self._baseline_digest(s, analysis):
                 continue
@@ -1216,7 +1216,7 @@ def install_scenarios(app, service, actor, envelope, API="/api/v1"):
             art = s.get(Artifact, aid)
             if not art or art.project_id != c.project_id or art.snapshot_id != cid:
                 raise DomainError("VKS_NOT_FOUND", "未找到采集制品", 404)
-            raw = (service.data_dir / "objects" / art.object_key).read_bytes()
+            raw = service.objects.read(art.object_key)
             return Response(
                 raw,
                 media_type=art.media_type,

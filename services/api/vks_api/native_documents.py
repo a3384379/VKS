@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 
 from bs4 import BeautifulSoup, SoupStrainer
 from markdown_it import MarkdownIt
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from packages.analyzers.cancellation import cancellation_scope
 from packages.analyzers.offline_prototype import HANDBOOK, _inflate, _scripts
@@ -488,7 +488,7 @@ def _source_cache(service, artifact, fmt, path):
         with guard:
             sources = cache.get(key)
         if sources is None:
-            raw = (service.data_dir / "objects" / artifact.object_key).read_bytes()
+            raw = service.objects.read(artifact.object_key)
             if len(raw) != artifact.size_bytes or sha(raw) != artifact.sha256:
                 raise DomainError("VKS_INTEGRITY_ERROR", "原始资料完整性校验失败", 409)
             # Source parsing never opens an independent task DB checkpoint.
@@ -595,11 +595,17 @@ def describe(service, s, actor, pid, choices, row, chapters, packages, *, packag
                 select(Revision).where(
                     Revision.project_id == pid,
                     Revision.entity_id == row.entity_id,
-                    Revision.content == source["content"],
+                    or_(
+                        Revision.inline_content == source["content"],
+                        Revision.external_content_hash == sha(source["content"].encode("utf-8")),
+                    ),
                 )
             )
         )
-        matches = [candidate.id for candidate in matches if service._visible_revision(s, actor, pid, candidate)]
+        matches = [
+            candidate.id for candidate in matches
+            if service._visible_revision(s, actor, pid, candidate) and candidate.content == source["content"]
+        ]
         source_revision = matches[0] if len(matches) == 1 else None
     return {
         "package_id": artifact.id,

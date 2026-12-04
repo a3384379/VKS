@@ -41,6 +41,8 @@ from .prototype_previews import PrototypePreviews
 from .service import Actor, DomainError, canonical, sha
 
 MAX_GRAPH_BYTES = 1_048_576
+# A legacy snapshot can include a generated graph, a fallback and their impact relationships.
+MAX_GRAPH_ARCHIVE_BYTES = 4 * MAX_GRAPH_BYTES + 4_096
 FRAME_PATH = TypeAdapter(Annotated[list[Annotated[str, Field(min_length=1, max_length=160)]], Field(max_length=8)])
 LOG = logging.getLogger(__name__)
 
@@ -324,7 +326,7 @@ class BusinessGraphService:
                 return page
             return None
 
-        generated = load_generated_graph(self.directory, pid, release, graph_key)
+        generated = load_generated_graph(self.directory, pid, release, graph_key, session=s, objects=self.links.service.objects)
         return self._project_graph(
             generated,
             lambda: load_saved_graph(self.directory, pid, release, graph_key),
@@ -336,10 +338,12 @@ class BusinessGraphService:
     @staticmethod
     def _project_graph(generated, saved, evidence, page, impact_sidecar=None):
         use_stored = generated is not None and (
-            generated.origin == "authored" or len(evidence(generated.inputs)) == len(generated.inputs)
+            generated.origin in {"authored", "legacy"} or len(evidence(generated.inputs)) == len(generated.inputs)
         )
         if use_stored:
             graph = generated.graph
+        elif generated is not None and generated.origin == "legacy_generated":
+            graph = generated.fallback_graph
         else:
             graph = saved()
         if graph is None:
@@ -347,7 +351,9 @@ class BusinessGraphService:
         menu_page = page(graph.menu)
         if not menu_page:
             return None
-        if impact_sidecar and not (use_stored and generated.origin == "authored"):
+        if impact_sidecar and (generated is None or generated.origin != "legacy_generated") and (
+            not use_stored or generated.origin == "generated"
+        ):
             graph = add_impact_sidecar(graph, impact_sidecar())
         projection = BusinessGraphProjection(graph, evidence(graph.evidence))
         if not projection.supported(graph) or not projection.scenarios():
@@ -424,7 +430,7 @@ class BusinessGraphService:
         def stored(row):
             from .business_graph_generation import load_generated_graph
 
-            generated = load_generated_graph(self.directory, pid, release, row.graph_key)
+            generated = load_generated_graph(self.directory, pid, release, row.graph_key, session=s, objects=self.links.service.objects)
             return generated.graph if generated else load_saved_graph(self.directory, pid, release, row.graph_key)
 
         for row in candidates:
@@ -448,7 +454,7 @@ class BusinessGraphService:
     @staticmethod
     def _workspace_releases(s, pid):
         return list(s.scalars(
-            select(Release.id).where(Release.project_id == pid).order_by(Release.created_at.desc(), Release.id.desc())
+            select(Release.id).where(Release.project_id == pid, Release.storage_format == "legacy_manifest").order_by(Release.created_at.desc(), Release.id.desc())
         ))
 
     @staticmethod
@@ -481,7 +487,7 @@ class BusinessGraphService:
             versions = []
             for rid in self._workspace_releases(s, pid):
                 has_legacy = (self.directory / f"{rid}.json").is_file()
-                index = load_active_graph_revisions(self.directory, rid)
+                index = load_active_graph_revisions(self.directory, rid, session=s)
                 candidates = set(index.revisions) if index else set()
                 for storage in ("generated", "releases"):
                     candidates.update(item.stem for item in (self.directory / storage / rid).glob("*.json"))

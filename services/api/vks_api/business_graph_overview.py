@@ -141,7 +141,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         def files(rid, key):
             saved, _ = saved_scope(rid)
             return (
-                load_generated_graph(graphs.directory, pid, saved, key),
+                load_generated_graph(graphs.directory, pid, saved, key, session=s, objects=graphs.links.service.objects),
                 load_saved_graph(graphs.directory, pid, saved, key),
             )
 
@@ -156,7 +156,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
 
         plans = []
         releases = graphs._workspace_releases(s, pid) if aid else [release_id]
-        indexes = {rid: load_active_graph_revisions(graphs.directory, rid) for rid in releases} if aid else {}
+        indexes = {rid: load_active_graph_revisions(graphs.directory, rid, session=s) for rid in releases} if aid else {}
         for row in graphs._registry(pid):
             package_key = str(row.menu.package_key)
             selected_pages = pages(release_id, package_key)

@@ -11,7 +11,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import Depends, Request
-from pydantic import Field, ValidationError, model_validator
+from pydantic import Field, TypeAdapter, ValidationError, model_validator
 from sqlalchemy import select, text
 
 from packages.private_files import write_private_file
@@ -196,6 +196,26 @@ class StoredGraphProposal(GraphRecord):
     added_scenario_keys: list[GraphKey] | None = None
 
 
+class LegacyGeneratedGraphArchive(StoredGraphProposal):
+    origin: Literal["legacy_generated"] = "legacy_generated"
+    fallback_graph: BusinessGraphInput | None = None
+
+
+class LegacyGraphArchive(GraphRecord):
+    """A frozen side file without a recorded preview or author."""
+
+    preview_id: UUID
+    graph: BusinessGraphInput
+    origin: Literal["legacy"]
+
+    @property
+    def inputs(self):
+        return self.graph.evidence
+
+
+GRAPH_ARCHIVE = TypeAdapter(StoredGraphProposal | LegacyGeneratedGraphArchive | LegacyGraphArchive)
+
+
 class ActiveGraphRevisions(GraphRecord):
     project_id: UUID
     release_id: UUID
@@ -223,10 +243,23 @@ def active_graph_revisions_path(directory, release_id):
     return directory / "generated" / str(release_id) / "_active.json"
 
 
-def load_active_graph_revisions(directory, release_id):
+def load_active_graph_revisions(directory, release_id, *, session=None):
     from .business_graphs import load_graph_file
 
-    return load_graph_file(active_graph_revisions_path(directory, release_id), ActiveGraphRevisions)
+    legacy = load_graph_file(active_graph_revisions_path(directory, release_id), ActiveGraphRevisions)
+    if session is None:
+        return legacy
+    from .versioning.models import GraphSelection
+
+    rows = list(session.scalars(select(GraphSelection).where(GraphSelection.release_id == str(release_id))))
+    if not rows:
+        return legacy
+    release = session.get(Release, str(release_id))
+    collected = {**(legacy.revisions if legacy else {}), **{row.graph_key: row.revision_id for row in rows}}
+    return ActiveGraphRevisions(
+        project_id=release.project_id, release_id=release.id, manifest_sha256=release.manifest_sha256,
+        revisions=collected,
+    )
 
 
 def graph_revision_path(directory, release_id, graph_key, revision_id):
@@ -237,10 +270,37 @@ def generated_graph_exists(directory, release_id, graph_key, index):
     return bool(index and graph_key in index.revisions) or generated_graph_path(directory, release_id, graph_key).is_file()
 
 
-def load_generated_graph(directory, pid, release, graph_key):
+def read_graph_object(objects, session, release, graph_key, revision_id, payload_hash):
+    from .business_graphs import MAX_GRAPH_ARCHIVE_BYTES
+
+    raw = objects.read(payload_hash, session=session, limit=MAX_GRAPH_ARCHIVE_BYTES)
+    try:
+        record = GRAPH_ARCHIVE.validate_json(raw)
+    except ValidationError as exc:
+        raise DomainError("VKS_OBJECT_CORRUPT", "业务图谱对象内容无效", 409) from exc
+    expected = (release.project_id, release.id, release.manifest_sha256, graph_key)
+    graphs = (record.graph, getattr(record, "fallback_graph", None))
+    if str(record.preview_id) != revision_id or any(
+        (str(graph.project_id), str(graph.release_id), graph.manifest_sha256, graph.graph_key) != expected
+        for graph in graphs if graph is not None
+    ):
+        raise DomainError("VKS_OBJECT_CORRUPT", "业务图谱对象范围不一致", 409)
+    return record
+
+
+def load_generated_graph(directory, pid, release, graph_key, *, session=None, objects=None):
     if not graph_key:
         return None
     from .business_graphs import load_graph_file
+
+    if session is not None:
+        from .versioning.models import GraphSelection
+
+        stored = session.get(GraphSelection, (pid, release.id, graph_key))
+        if stored:
+            return read_graph_object(
+                objects, session, release, graph_key, stored.revision_id, stored.payload_hash
+            )
 
     index = load_active_graph_revisions(directory, release.id)
     revision_id = None
@@ -470,7 +530,7 @@ class GraphGenerator:
             analysis, release = self.graphs.reading.baseline(s, actor, pid, release_id=rid)
             choices, _ = self.graphs.reading.selections(s, analysis, release)
             manual = load_saved_graph(self.graphs.directory, pid, release, key)
-            automatic = load_generated_graph(self.graphs.directory, pid, release, key)
+            automatic = load_generated_graph(self.graphs.directory, pid, release, key, session=s, objects=self.service.objects)
             registry = self.graphs._registered_menu(s, actor, pid, choices, graph_key=key, release=release)
             stored = automatic.graph if automatic else manual
             if registry:
@@ -583,7 +643,7 @@ class GraphGenerator:
         if len(base.scenarios) >= MAX_GRAPH_SCENARIOS:
             raise DomainError("VKS_LIMIT_EXCEEDED", "此图谱的业务场景数量已达上限", 413)
         GraphAuthoring(self.graphs)._validate_links(s, actor, pid, target, base, existing=True)
-        active = load_generated_graph(self.graphs.directory, pid, target.release, key)
+        active = load_generated_graph(self.graphs.directory, pid, target.release, key, session=s, objects=self.service.objects)
         return base, active.inputs if active else base.evidence
 
     def generate(self, actor, pid, key, form):
@@ -738,10 +798,33 @@ class GraphGenerator:
         except OSError as error:
             raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "图谱资料目录不可写", 503) from error
 
-    def _publish(self, pid, target, proposals):
+    def _publish(self, pid, target, proposals, *, session):
         from .business_graphs import load_graph_file
 
         release, directory = target.release, self.graphs.directory
+        from .versioning.models import GraphSelection, ProjectHead
+
+        if session.get(ProjectHead, pid):
+            from .business_graphs import MAX_GRAPH_BYTES
+
+            established = load_active_graph_revisions(directory, release.id, session=session)
+            graph_keys = set(established.revisions) if established else set()
+            if len(graph_keys | {proposal.graph.graph_key for proposal in proposals}) > 512:
+                raise DomainError("VKS_LIMIT_EXCEEDED", "此保存版本的图谱数量超过上限", 413)
+            for proposal in proposals:
+                raw = proposal.model_dump_json(exclude={"added_scenario_keys"}).encode()
+                if len(raw) > MAX_GRAPH_BYTES:
+                    raise DomainError("VKS_LIMIT_EXCEEDED", "图谱资料超过保存上限，请缩小范围后重试", 413)
+                key = proposal.graph.graph_key
+                stored = session.get(GraphSelection, (pid, release.id, key))
+                content_hash = self.service.objects.put(session, raw).hash
+                if stored is None:
+                    stored = GraphSelection(project_id=pid, release_id=release.id, graph_key=key)
+                    session.add(stored)
+                stored.revision_id = str(proposal.preview_id)
+                stored.payload_hash = content_hash
+                self.service.audit(session, str(proposal.created_by), pid, "graph.save", stored.revision_id)
+            return
         index_path = active_graph_revisions_path(directory, release.id)
         current_index = load_active_graph_revisions(directory, release.id)
         if (index_path.exists() and current_index is None) or (
@@ -823,13 +906,13 @@ class GraphGenerator:
                 raise missing()
             if str(proposal.graph.release_id) != target.release.id:
                 raise DomainError("VKS_VERSION_CONFLICT", "保存版本已变化，请重新生成预览", 412)
-            active = load_generated_graph(self.graphs.directory, pid, target.release, key)
+            active = load_generated_graph(self.graphs.directory, pid, target.release, key, session=s, objects=self.service.objects)
             if active is None or active.preview_id != proposal.preview_id:
                 self._verify_current(s, actor, pid, key, target, proposal.input_fingerprint, proposal.existing_version)
                 if target.has_existing_graph and not proposal.added_scenario_keys and not form.replace_existing:
                     raise DomainError("VKS_STATE_CONFLICT", "请确认采用新图谱替换当前展示内容", 409)
                 self._project(s, actor, pid, target, proposal)
-                self._publish(pid, target, [proposal])
+                self._publish(pid, target, [proposal], session=s)
             return GraphGenerationSaved(graph_key=key, release_id=target.release.id, release_no=target.release.release_no)
 
 

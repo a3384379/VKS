@@ -7,7 +7,7 @@ from playwright.sync_api import expect, sync_playwright
 from vks_api.bulk_association import BulkAssociationService
 
 from tests.interactive import test_materials
-from tests.interactive.test_native_documents_browser import login, native_studio
+from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
@@ -36,7 +36,7 @@ def capture(materials, tmp_path, monkeypatch, source, *, visible_worker=False):
         )
         try:
             login(page, url, pid, aid)
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             if visible_worker:
                 # Chromium can pause CSS animations in completely offscreen
                 # frames. Paint this fixture to test a real CSS-only change.

@@ -265,7 +265,7 @@ def prepare_packages(service, s, actor, analysis, studio, artifacts):
         for index, ref in enumerate(pack["inputs"]):
             stored = artifacts[ref["path"]]
             if ref["encoding"] == "base64":
-                raw = (service.data_dir / "objects" / stored.object_key).read_bytes()
+                raw = service.objects.read(stored.object_key)
                 raw = original_input(ref, raw)
                 original = materials._artifact(
                     s,

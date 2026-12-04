@@ -16,6 +16,8 @@ jobs:
       - run: uv sync --frozen --python "$env:pythonLocation/python.exe"
       - run: uv run python scripts/build_demo.py
       - run: uv run pytest -q tests/collector tests/v2/test_sync.py tests/v2/test_collector_agent.py tests/v2/test_collector_distribution.py
+      - name: Verify version storage and file-in-use recovery on Windows
+        run: uv run --frozen pytest -q tests/versioning/test_object_store.py tests/versioning/test_commits.py tests/versioning/test_prototype_files.py tests/versioning/test_storage_governance.py
       - run: uv run python scripts/build_collector_agent.py
       - name: Install and start the packaged Windows Agent in isolation
         shell: pwsh

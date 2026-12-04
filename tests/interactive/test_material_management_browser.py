@@ -10,7 +10,7 @@ from vks_api.materials import RestoreMaterialVersion
 from vks_api.models import uid
 
 from tests.interactive import test_business_graphs, test_materials
-from tests.interactive.test_native_documents_browser import login, native_studio
+from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
@@ -56,7 +56,6 @@ def test_materials_opens_current_workspace_from_saved_views(materials, pilot, tm
         page.get_by_role("button", name="打开交互工作台", exact=True).click()
         graph_heading = page.get_by_role("heading", name=raw["title"], exact=True)
         expect(graph_heading).to_be_visible()
-        materials_tab = page.get_by_role("button", name="资料管理", exact=True)
         current_card = page.locator(".material-card").filter(
             has=page.get_by_role("heading", name="Current workspace only", exact=True),
         )
@@ -74,7 +73,7 @@ def test_materials_opens_current_workspace_from_saved_views(materials, pilot, tm
         page.route(opening_path, lambda route: deferred.append(route))
         try:
             with page.expect_request(opening_path) as opening:
-                materials_tab.click()
+                studio_menu_action(page, "资料管理").click()
             assert opening.value.post_data_json == {"analysis_set_id": None}
             expect(page.get_by_role("status").filter(has_text="正在打开当前资料…")).to_be_visible()
             expect(current_card).to_have_count(0)
@@ -95,7 +94,7 @@ def test_materials_opens_current_workspace_from_saved_views(materials, pilot, tm
         saved_document_url = url + "/#" + urlencode(saved_document)
         page.goto(saved_document_url)
         expect(page.get_by_role("heading", name="Public sample", exact=True).first).to_be_visible()
-        materials_tab.click()
+        studio_menu_action(page, "资料管理").click()
         assert_current_workspace()
         page.go_back()
         expect(page.get_by_role("heading", name="Public sample", exact=True).first).to_be_visible()
@@ -134,7 +133,7 @@ def test_hosted_upload_retries_same_session_when_tunnel_closes(materials, tmp_pa
         page.route("**/uploads/*", upload)
         page.on("request", lambda r: sessions.append(r.url) if r.url.endswith("/upload-sessions") else None)
         login(page, url, pid, aid, "&reader=standard")
-        page.get_by_role("button", name="资料管理", exact=True).click()
+        studio_menu_action(page, "资料管理").click()
         with page.expect_file_chooser() as chooser:
             page.get_by_role("button", name="上传新版本", exact=True).click()
         chooser.value.set_files({"name": "guide.md", "mimeType": "text/markdown", "buffer": b"# Guide\n\nNew text."})
@@ -172,7 +171,7 @@ def test_offline_export_reports_vector_progress_before_download(materials, tmp_p
     ):
         page = browser.new_page()
         login(page, url, pid, aid)
-        page.get_by_role("button", name="资料管理", exact=True).click()
+        studio_menu_action(page, "资料管理").click()
         with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/exports")) as accepted:
             page.get_by_role("button", name="导出当前成品库", exact=True).click()
         assert accepted.value.status == 202
@@ -212,7 +211,7 @@ def test_materials_progressive_loading_deduplication_and_recycle_ui(materials, t
             )
             page.route("**/materials/versions?*", lambda route: history.append(route))
             login(page, url, pid, aid)
-            page.get_by_role("button", name="资料管理", exact=True).click()
+            studio_menu_action(page, "资料管理").click()
             card = page.locator(".material-card").filter(has=page.get_by_role("heading", name="Guide", exact=True))
             expect(card).to_be_visible(timeout=10000)
             assert history
@@ -313,7 +312,7 @@ def test_double_submit_import_only_prepares_one_package(materials, tmp_path, mon
             page = browser.new_page(viewport={"width": 1600, "height": 1000})
             held = []
             login(page, url, pid, aid)
-            page.get_by_role("button", name="资料管理", exact=True).click()
+            studio_menu_action(page, "资料管理").click()
             page.get_by_label("导入方式", exact=True).select_option("")
             page.get_by_label("选择资料文件", exact=True).set_input_files(
                 {"name": "new.html", "mimeType": "text/html", "buffer": b"<title>New</title><button>Open</button>"}
@@ -360,7 +359,7 @@ def test_current_migration_and_disabled_retry_are_separate_from_history(material
         try:
             page = browser.new_page(viewport={"width": 1600, "height": 1100})
             login(page, url, pid, aid)
-            page.get_by_role("button", name="资料管理", exact=True).click()
+            studio_menu_action(page, "资料管理").click()
             current = page.locator(".material-job[data-current-scope=true]")
             expect(current).to_have_count(1)
             expect(current).to_contain_text("正在核对关联")
@@ -422,7 +421,7 @@ def test_recycle_delete_cancel_clear_and_restore_preserve_original_facts(materia
                 lambda r: purges.append(r.post_data_json) if r.url.endswith("/materials/trash/purge") else None,
             )
             login(page, url, pid, aid)
-            page.get_by_role("button", name="资料管理", exact=True).click()
+            studio_menu_action(page, "资料管理").click()
             card = lambda name: page.locator(".material-card").filter(
                 has=page.get_by_role("heading", name=name, exact=True)
             )

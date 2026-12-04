@@ -174,7 +174,7 @@ def _pack_payload(service, s, actor, pid, pack_id):
     if not row or row.project_id != pid or row.actor_id != actor.id:
         raise _missing()
     try:
-        raw = (service.data_dir / "objects" / row.object_key).read_bytes()
+        raw = service.objects.read(row.object_key)
         if sha(raw) != row.object_key:
             raise ValueError("hash")
         return json.loads(raw)

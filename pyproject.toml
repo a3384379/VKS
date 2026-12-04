@@ -1,6 +1,6 @@
 [project]
 name = "visual-knowledge-studio"
-version = "4.1.0rc1"
+version = "5.0.0a1"
 description = "知境 VKS — evidence-backed interactive project knowledge"
 requires-python = ">=3.12,<3.14"
 dependencies = [
@@ -31,6 +31,7 @@ dependencies = [
   "tokenizers==0.22.2",
   "pywin32>=312,<313; sys_platform == 'win32'",
   "tiktoken>=0.12,<1",
+  "zstandard==0.25.0",
 ]
 [dependency-groups]
 dev = ["pytest>=8.3,<10", "pytest-asyncio>=0.25,<2", "openapi-spec-validator>=0.7,<1", "ruff>=0.11,<1", "pypdf>=6,<7"]

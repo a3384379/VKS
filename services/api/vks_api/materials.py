@@ -6,8 +6,9 @@ snapshot. No package can supply server-side executable adapters.
 """
 
 from collections import defaultdict
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from copy import deepcopy
+from io import BytesIO
 from pathlib import PurePosixPath
 from typing import Annotated, ClassVar, Literal
 
@@ -343,14 +344,15 @@ class MaterialService:
             s, entity, art, name, content, locator or {"kind": "file", "relative_path": art.relative_path}, meta
         )
 
-    def _artifact(self, s, pid, snapshot, path, raw, kind="fixture", metadata=None, media_type=None):
+    def _artifact(self, s, pid, snapshot, path, raw, kind="fixture", metadata=None, media_type=None, *, prepared=None):
+        digest = prepared.hash if prepared is not None else sha(raw)
         old = s.scalar(
             select(Artifact).where(
                 Artifact.project_id == pid, Artifact.snapshot_id == snapshot, Artifact.relative_path == path
             )
         )
         if old:
-            if old.sha256 != sha(raw):
+            if old.sha256 != digest:
                 raise DomainError("VKS_INTEGRITY_ERROR", "不可变制品路径发生冲突", 409)
             return old
         art = Artifact(
@@ -358,12 +360,15 @@ class MaterialService:
             project_id=pid,
             snapshot_id=snapshot,
             relative_path=path,
-            sha256=sha(raw),
+            sha256=digest,
             size_bytes=len(raw),
             kind=kind,
             media_type=media_type or ("text/markdown" if kind == "markdown" else "text/html"),
             sensitivity="internal",
-            object_key=self.service._put_object(raw),
+            object_key=(
+                self.service.objects.install(s, prepared).hash
+                if prepared is not None else self.service._put_object(raw)
+            ),
             metadata_json=metadata or {},
         )
         s.add(art)
@@ -759,6 +764,9 @@ class MaterialService:
 
     def prepare(self, actor, pid, form, expected, key):
         from .material_parser import parse
+        from .versioning.models import ProjectHead
+        from .versioning.prototype_files import MANIFEST_FIELD, manifest_from_record, prepare_files
+        from .versioning.state_tree import StateTree
 
         with self.service.db() as s:
             self.service.require(s, actor, pid, "source:import")
@@ -772,8 +780,28 @@ class MaterialService:
             duplicate = self._duplicate_input(s, actor, pid, analysis, form, files)
             if duplicate:
                 return self.service.idem(s, actor, pid, "material.prepare", key, form.model_dump(), lambda: duplicate)
-        parsed = parse(form.kind, files, form.entry)
-        with self.service.db() as s:
+            versioned = form.kind == "prototype" and (
+                self.service.catalogue_writes or s.get(ProjectHead, pid) is not None
+            )
+            previous_inventory = None
+            if versioned and form.package_id:
+                selected = s.get(Selection, (analysis.id, form.package_id))
+                current = s.get(Revision, selected.entity_revision_id) if selected else None
+                artifact = s.get(Artifact, current.artifact_id) if current and current.artifact_id else None
+                if artifact and (manifest := artifact.metadata_json.get(MANIFEST_FIELD)):
+                    previous_inventory = manifest_from_record(StateTree(self.service.objects, s), manifest)
+        parsed = parse(form.kind, files, form.entry, include_prototype_files=versioned)
+        with ExitStack() as staging:
+            prepared_files = (
+                staging.enter_context(prepare_files(self.service.objects, parsed, previous_inventory))
+                if versioned else None
+            )
+            runtime = self._runtime_bytes(parsed, prepared_files)
+            prepared_runtime = (
+                staging.enter_context(self.service.objects.prepare(BytesIO(runtime), limit=len(runtime)))
+                if versioned else None
+            )
+            s = staging.enter_context(self.service.db())
             analysis = self._draft(s, actor, pid, form.analysis_set_id)
             version(analysis.selection_version, expected)
             # Parsing is intentionally outside the transaction. Recheck every
@@ -786,8 +814,23 @@ class MaterialService:
                 "material.prepare",
                 key,
                 form.model_dump(),
-                lambda: self._prepare(s, actor, pid, analysis, form, parsed, files),
+                lambda: self._prepare(
+                    s, actor, pid, analysis, form, parsed, files,
+                    prepared_files=prepared_files, runtime=runtime, prepared_runtime=prepared_runtime,
+                ),
             )
+
+    @staticmethod
+    def _runtime_bytes(parsed, prepared_files):
+        if not (parsed["format"] == "static-site" or parsed["format"] == "html-document" and len(parsed["files"]) > 1):
+            return parsed["original"]
+        from .material_site import site_html
+
+        resources = parsed["files"]
+        if prepared_files is None:
+            return site_html(parsed["entry"], resources)
+        media_types = {row["path"]: row["media_type"] for row in prepared_files[0]["files"]}
+        return site_html(parsed["entry"], sorted(resources), media_types=media_types)
 
     @staticmethod
     def _input_fingerprint(form, files):
@@ -833,7 +876,9 @@ class MaterialService:
                 return {**descriptor(s, candidate), "unchanged": True, "selection_version": analysis.selection_version}
         return None
 
-    def _prepare(self, s, actor, pid, analysis, form, parsed, files):
+    def _prepare(
+        self, s, actor, pid, analysis, form, parsed, files, *, prepared_files=None, runtime=None, prepared_runtime=None,
+    ):
         duplicate = self._duplicate_input(s, actor, pid, analysis, form, files)
         if duplicate:
             return duplicate
@@ -897,13 +942,15 @@ class MaterialService:
             # current restrictions on every retained attachment. The individual
             # attachment still carries the original input provenance above.
             runtime_meta = {"prototype_input_artifact_ids": [a.id for a in [*inputs, *attachments]]}
-        original = parsed["original"]
-        if parsed["format"] == "static-site" or parsed["format"] == "html-document" and len(parsed["files"]) > 1:
-            from .material_site import site_html
+        if prepared_files is not None:
+            from .versioning.prototype_files import MANIFEST_FIELD, install_manifest
 
-            original = site_html(parsed["entry"], parsed["files"])
+            runtime_meta[MANIFEST_FIELD] = install_manifest(self.service.objects, s, prepared_files)
+        original = runtime if runtime is not None else self._runtime_bytes(parsed, prepared_files)
+        runtime_digest = prepared_runtime.hash if prepared_runtime is not None else sha(original)
         runtime = self._artifact(
-            s, pid, snapshot.id, "runtime/" + sha(original) + ".html", original, metadata=runtime_meta
+            s, pid, snapshot.id, "runtime/" + runtime_digest + ".html", original,
+            metadata=runtime_meta, prepared=prepared_runtime,
         )
         members, counts = [], {"added": 0, "updated": 0, "reused": 0, "removed": 0}
         from .reading import ReadingService
@@ -1173,6 +1220,8 @@ class MaterialService:
 
     def activate(self, actor, pid, form, expected, key):
         # The checkpoint is independently idempotent; a stale apply leaves the old workspace intact.
+        from .versioning.models import ProjectHead
+
         with self.service.db() as s:
             self.service.require(s, actor, pid, "source:import")
             analysis = self._draft(s, actor, pid, form.analysis_set_id)
@@ -1188,7 +1237,8 @@ class MaterialService:
             if not existing_result:
                 version(analysis.selection_version, expected)
             has_content = (
-                s.scalar(select(Selection.entity_id).where(Selection.analysis_set_id == analysis.id).limit(1))
+                not self.service.catalogue_writes and s.get(ProjectHead, pid) is None
+                and s.scalar(select(Selection.entity_id).where(Selection.analysis_set_id == analysis.id).limit(1))
                 is not None
             )
         checkpoint = None
@@ -1526,7 +1576,11 @@ class MaterialService:
                 raise missing()
             self.service._saved_snapshot(s, actor, release)
             aid = release.analysis_set_id
-        self.checkpoint(actor, pid, form.analysis_set_id, "回退前自动保存", "restore-before." + key)
+            has_content = s.scalar(
+                select(Selection.entity_id).where(Selection.analysis_set_id == analysis.id).limit(1)
+            ) is not None
+        if has_content:
+            self.checkpoint(actor, pid, form.analysis_set_id, "回退前自动保存", "restore-before." + key)
         clone = KnowledgeService(self.service).clone(actor, pid, aid, "从版本恢复的工作区", "material-restore." + key)
         with self.service.db() as s:
             current = self._draft(s, actor, pid, form.analysis_set_id)

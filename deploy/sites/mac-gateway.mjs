@@ -23,7 +23,7 @@ if (origins.size === 0) throw new Error("请在 VKS_SITES_ORIGINS 中登记 Site
 const studioPort = Number(process.env.VKS_STUDIO_PORT || 5193);
 const gatewayPort = Number(process.env.VKS_SITES_GATEWAY_PORT || 5294);
 const localOrigin = "http://127.0.0.1:" + studioPort;
-const forwarded = ["accept", "content-length", "content-type", "cookie", "idempotency-key", "if-match", "range", "x-csrf-token", "x-vks-model-access"];
+const forwarded = ["accept", "content-length", "content-type", "cookie", "idempotency-key", "if-match", "range", "x-csrf-token", "x-document-version", "x-vks-model-access"];
 const responseHeaders = ["accept-ranges", "cache-control", "content-disposition", "content-length", "content-range", "content-security-policy", "content-type", "referrer-policy", "set-cookie", "x-content-sha256", "x-content-type-options", "x-frame-options", "x-request-id", "x-vks-instance-id"];
 const MAX_CACHED_PROTOTYPE_BYTES = 24 * 1024 * 1024;
 const mcpOwnerEmail = process.env.VKS_SITES_MCP_OWNER_EMAIL?.trim().toLowerCase();

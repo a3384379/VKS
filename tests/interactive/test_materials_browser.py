@@ -13,6 +13,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from apps.runtime.server import RuntimeHandler
 from tests.interactive import test_materials
+from tests.interactive.test_native_documents_browser import studio_menu_action
 from tests.ui.test_frontend_browser import chromium_path, live_api
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -112,7 +113,7 @@ def test_project_import_replace_and_complete_rollback_in_studio(materials, tmp_p
                     source = page.frame_locator('iframe[title="原 HTML 原型"]').frame_locator("#material")
                     source.get_by_role("button", name="新增收费项", exact=True).click()
                     source.get_by_label("名称", exact=True).fill("保留原型表单")
-                    page.get_by_role("button", name="资料管理", exact=True).click()
+                    studio_menu_action(page, "资料管理").click()
                     page.get_by_label("资料类型", exact=True).select_option("documents")
                     page.get_by_label("导入方式", exact=True).select_option(label="更新：收费指南")
                     picker.set_input_files(
@@ -130,7 +131,7 @@ def test_project_import_replace_and_complete_rollback_in_studio(materials, tmp_p
                     expect(source.get_by_label("名称", exact=True)).to_have_value("保留原型表单")
                     page.get_by_role("button", name="文档", exact=True).click()
                     expect(page.locator(".document-reader")).to_contain_text("更新版本增加类别")
-                    page.get_by_role("button", name="资料管理", exact=True).click()
+                    studio_menu_action(page, "资料管理").click()
                     baseline = page.locator(".material-history article").filter(has_text="UI 原始完整版本")
                     baseline.get_by_role("button", name="恢复", exact=True).click()
                     expect(page.get_by_role("heading", name="原型与文档", exact=True)).to_be_visible()

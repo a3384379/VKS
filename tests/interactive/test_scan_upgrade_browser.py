@@ -4,7 +4,7 @@ from playwright.sync_api import expect, sync_playwright
 from vks_api.models import Analysis
 
 from tests.interactive import test_materials, test_scan_runs
-from tests.interactive.test_native_documents_browser import login, native_studio
+from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
@@ -49,7 +49,7 @@ def test_completed_legacy_scan_uses_origin_version_to_upgrade_without_rescanning
         )
         try:
             login(page, url, pid, aid)
-            page.get_by_role("button", name="关联管理", exact=True).click()
+            studio_menu_action(page, "关联管理").click()
             page.locator(".batch-task-details > summary").click()
             page.get_by_role("button", name="开始 AI 关联", exact=True).click()
             expect(page.get_by_label("后台 AI 关联进度", exact=True)).to_contain_text("排队")

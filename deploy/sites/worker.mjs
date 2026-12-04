@@ -10,6 +10,18 @@ const V4_KNOWLEDGE = new Map([
 ]);
 const KNOWLEDGE_PREFIX = /^\/api\/v4\/projects\/[A-Za-z0-9_-]+\/knowledge\/(.+)$/;
 const V4_MAP = /^\/api\/v4\/projects\/[A-Za-z0-9_-]+\/map-(?:context|entities)$/;
+const V5_PROJECT = /^\/api\/v5\/projects\/[A-Za-z0-9_-]+\/(.+)$/;
+const V5_PROJECT_ROUTES = new Map([
+  ["GET", /^(?:versioning\/context|history|commits\/[A-Za-z0-9_-]+(?:\/changes)?|comparisons\/[A-Za-z0-9_-]+|objects\/[A-Za-z0-9_.-]+\/history|documents(?:\/[A-Za-z0-9_-]+(?:\/(?:excerpt|attachments|links))?)?|prototypes(?:\/[A-Za-z0-9_-]+\/(?:content|files|file))?|search|vector-index|graphs|exports\/readonly|storage\/summary)$/],
+  ["POST", /^(?:versions|comparisons|restore-plans(?:\/[A-Za-z0-9_-]+\/apply)?|answer|vector-index|retention-plans(?:\/[A-Za-z0-9_-]+\/apply)?)$/],
+  ["PUT", /^(?:versioning\/default|documents\/[A-Za-z0-9_-]+\/draft)$/],
+]);
+const V5_INSTANCE_ROUTES = new Map([
+  ["GET", /^\/api\/v5\/(?:storage\/summary|backups(?:\/schedule)?)$/],
+  ["POST", /^\/api\/v5\/(?:storage\/(?:gc-plans(?:\/[A-Za-z0-9_-]+\/apply)?|gc\/sweep)|backups(?:\/[A-Za-z0-9_-]+\/restore-plans)?)$/],
+  ["PUT", /^\/api\/v5\/backups\/schedule$/],
+]);
+const V5_PROTOTYPE_CONTENT = /^\/api\/v5\/projects\/[A-Za-z0-9_-]+\/prototypes\/[A-Za-z0-9_-]+\/content$/;
 const PROTOTYPE_CONTENT = /^\/api\/v3\/projects\/[a-z0-9_-]+\/interactive\/packages\/[a-z0-9_-]+\/content$/i;
 const UPLOAD_SESSION = /^\/api\/v1\/projects\/([a-z0-9_-]+)\/upload-sessions$/i;
 export const siteMcpPath = "/mcp";
@@ -17,16 +29,18 @@ export const internalMcpPath = "/api/v3/site-mcp";
 const directMcpPath = "/vks-mcp";
 const STUDIO_REQUEST_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-export const isPrototypeContent = (path) => PROTOTYPE_CONTENT.test(path);
+export const isPrototypeContent = (path) => PROTOTYPE_CONTENT.test(path) || V5_PROTOTYPE_CONTENT.test(path);
 
 // Keep the bootstrap token exchange on the Mac. The hosted Studio uses
 // the normal VKS account login and keeps the user's project permissions.
 export function isStudioApi(path, method) {
   const knowledge = path.match(KNOWLEDGE_PREFIX)?.[1];
+  const v5 = path.match(V5_PROJECT)?.[1];
   return (
     (API.test(path) || (path === COLLECTOR_ARCHIVE && (method === "GET" || method === "HEAD")) ||
       (method === "POST" && V4_DOCUMENT_REFERENCE.test(path)) ||
-      (method === "GET" && V4_MAP.test(path)) || !!(knowledge && V4_KNOWLEDGE.get(method)?.test(knowledge))) &&
+      (method === "GET" && V4_MAP.test(path)) || !!(knowledge && V4_KNOWLEDGE.get(method)?.test(knowledge)) ||
+      !!(v5 && V5_PROJECT_ROUTES.get(method)?.test(v5)) || !!V5_INSTANCE_ROUTES.get(method)?.test(path)) &&
     !path.includes("//") &&
     path.replace(/\/$/, "") !== internalMcpPath &&
     (method !== "POST" || path.replace(/\/$/, "") !== "/api/v1/auth/session")
@@ -106,7 +120,7 @@ async function upstream(request, env, url, api, mcp) {
   });
   const passthrough = mcp
     ? ["accept", "content-type", "mcp-protocol-version"]
-    : ["accept", "content-type", "if-match", "if-none-match", "idempotency-key", "range", "x-csrf-token", "x-vks-model-access", "x-vks-prototype-cache", "x-vks-prototype-encoding"];
+    : ["accept", "content-type", "if-match", "if-none-match", "idempotency-key", "range", "x-csrf-token", "x-document-version", "x-vks-model-access", "x-vks-prototype-cache", "x-vks-prototype-encoding"];
   for (const name of passthrough) {
     const value = request.headers.get(name);
     if (value) headers.set(name, value);

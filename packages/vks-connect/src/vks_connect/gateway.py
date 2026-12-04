@@ -49,7 +49,7 @@ from .sidebar import (
     sidebar_tool,
 )
 
-VERSION = "4.1.0-rc.4"
+VERSION = "5.0.0-alpha.1"
 HTTP_TOKEN: ContextVar[str | None] = ContextVar("vks_mcp_http_token", default=None)
 CATALOG: dict = {}
 TOOLS: dict = {}
@@ -75,7 +75,18 @@ def load_packaged_catalog():
 
 FULL = "full"
 REQUIREMENTS_READONLY = "requirements-readonly"
+VERSION_READ_TOOLS = (
+    "get_project_version_context",
+    "list_project_versions",
+    "get_version_changes",
+    "compare_versions",
+    "get_version_comparison",
+    "get_object_history",
+    "read_version_document",
+    "search_version_documents",
+)
 READONLY_TOOLS = (
+    *VERSION_READ_TOOLS,
     "list_projects",
     "get_project_context",
     "search_knowledge",
@@ -110,12 +121,12 @@ def tools_for_profile(profile):
         return TOOLS
     if profile != REQUIREMENTS_READONLY:
         raise ValueError("Unknown MCP profile")
-    tools = {name: deepcopy(TOOLS[name]) for name in READONLY_TOOLS}
+    tools = {name: deepcopy(TOOLS[name]) for name in READONLY_TOOLS if name in TOOLS}
     uuid = {"type": "string", "format": "uuid"}
     for name, tool in tools.items():
         schema = tool["inputSchema"]
         properties = schema["properties"]
-        if name not in ("list_projects", "get_project_context"):
+        if name not in ("list_projects", "get_project_context", *VERSION_READ_TOOLS):
             properties.pop("analysis_set_id", None)
             properties["release_id"] = uuid
             if name != "collect_knowledge_evidence":
@@ -257,6 +268,34 @@ class APIBridge:
         prefix = f"/projects/{project}"
         interactive = f"/api/v3/projects/{project}/interactive"
         knowledge = f"/api/v4/projects/{project}/knowledge"
+        versions = f"/api/v5/projects/{project}"
+        if name == "get_project_version_context":
+            return await self.request("GET", versions + "/versioning/context", params=a)
+        if name == "list_project_versions":
+            return await self.request("GET", versions + "/history", params=a)
+        if name == "get_version_changes":
+            commit = a.pop("commit_id")
+            return await self.request("GET", f"{versions}/commits/{commit}/changes", params=a)
+        if name == "compare_versions":
+            return await self.request("POST", versions + "/comparisons", body=a)
+        if name == "get_version_comparison":
+            job_id = a.pop("job_id")
+            return await self.request("GET", f"{versions}/comparisons/{job_id}", params=a)
+        if name == "get_object_history":
+            stable_id = a.pop("stable_id")
+            return await self.request("GET", f"{versions}/objects/{stable_id}/history", params=a)
+        if name == "read_version_document":
+            document_id = a.pop("document_id")
+            return await self.request("GET", f"{versions}/documents/{document_id}/excerpt", params=a)
+        if name == "search_version_documents":
+            return await self.request("GET", versions + "/search", params=a)
+        if name in {"save_named_version", "prepare_version_restore"}:
+            version = a.pop("workspace_generation")
+            path = "/versions" if name == "save_named_version" else "/restore-plans"
+            return await self.request("POST", versions + path, body=a, key=key, if_match=version)
+        if name == "apply_version_restore":
+            plan_id = a.pop("plan_id")
+            return await self.request("POST", f"{versions}/restore-plans/{plan_id}/apply", body=a, key=key)
         if name == "get_knowledge_schema":
             return await self.request("GET", knowledge + "/schema", params=a)
         if name == "save_knowledge_schema":
@@ -619,7 +658,7 @@ def create_server(bridge: APIBridge, profile=FULL, *, default_project_id=None, s
                 if readonly:
                     raise tool_error("VKS_READONLY_PROFILE", "此工具不在只读接入范围内")
                 raise tool_error("VKS_NOT_FOUND", "工具不存在")
-            if readonly and name != "list_projects":
+            if readonly and name not in ("list_projects", *VERSION_READ_TOOLS):
                 has_selector = name == "get_project_context" and arguments.get("release_selector") == "latest_saved"
                 if "analysis_set_id" in arguments or not (arguments.get("release_id") or has_selector):
                     raise tool_error("VKS_SAVED_SCOPE_REQUIRED", "请指定项目及保存版本")
@@ -627,6 +666,10 @@ def create_server(bridge: APIBridge, profile=FULL, *, default_project_id=None, s
                     raise tool_error("VKS_INVALID_SCOPE", "保存版本 ID 与选择方式只能选择一个")
             if not validators[name].is_valid(arguments):
                 raise tool_error("VKS_INVALID_INPUT", "参数不符合工具契约")
+            if readonly and name == "get_project_version_context" and not any(
+                arguments.get(key) for key in ("commit_id", "release_id", "selector")
+            ):
+                arguments["selector"] = "latest_saved"
             if readonly and name == "get_evidence":
                 arguments.setdefault("max_chars", 4000)
             enhanced_search = name == "search_knowledge" and (

@@ -396,7 +396,7 @@ class JourneyService:
                 raise DomainError("VKS_NOT_FOUND", "未找到流程修订", 404)
             if not self.service._can(s, actor, pid, "knowledge:edit") and not any(
                 any(item["entity_revision_id"] == rid for item in release.manifest_json["selections"])
-                for release in s.scalars(select(Release).where(Release.project_id == pid))
+                for release in s.scalars(select(Release).where(Release.project_id == pid, Release.storage_format == "legacy_manifest"))
             ):
                 raise DomainError("VKS_NOT_FOUND", "未找到流程修订", 404)
             return self._dto(s, row)

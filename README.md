@@ -2,6 +2,8 @@
 
 VKS 从业务操作连接到文档章节、接口、源码与证据。Studio 在隔离 Runtime 中打开原 HTML 原型，支持从控件查看原文章节、从文档返回准确原型目标。Web 提供截图和热区导览。参见 [Studio](docs/upgrades/v3/STUDIO.md)、[3.0 实施记录](docs/upgrades/v3/IMPLEMENTATION.md)、[验证记录](docs/upgrades/v3/VERIFICATION.md)及[安装、升级与回退](docs/upgrades/v3/RELEASE.md)。
 
+5.0 开发预览的隔离启动、版本操作和升级范围见 [5.0 发行说明](docs/upgrades/v5/RELEASE_NOTES.md)。
+
 ## Windows Codex 插件
 
 安装 VKS 3.1 候选版的 `vks@vks-local` 后，可在 Codex 左栏选择 Studio 导出的 HTML 成品库，使用本地语义检索并打开原文章节。离线查询免装 Studio、免配嵌入 API Key。

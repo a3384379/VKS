@@ -1,6 +1,6 @@
 {
   "name": "@vks/web",
-  "version": "4.1.0-rc.1",
+  "version": "5.0.0-alpha.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,7 +12,7 @@
   "dependencies": {
     "@plantuml/core": "1.2026.9",
     "domhandler": "5.0.3",
-    "dompurify": "3.4.17",
+    "dompurify": "3.5.1",
     "htmlparser2": "10.0.0",
     "katex": "0.19.1",
     "lowlight": "3.3.0",

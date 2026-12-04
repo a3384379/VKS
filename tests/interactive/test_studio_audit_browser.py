@@ -5,7 +5,7 @@ from vks_api.model_connections import ConnectionService
 
 from tests.interactive import test_assistant, test_materials
 from tests.interactive.test_document_navigation import zip_docs
-from tests.interactive.test_native_documents_browser import login, native_studio
+from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
@@ -56,7 +56,7 @@ def test_model_save_freezes_edited_fields_until_server_result(assistant, tmp_pat
         try:
             page = browser.new_page(viewport={"width": 1440, "height": 1000})
             login(page, url, pid, aid)
-            page.get_by_role("button", name="AI 设置", exact=True).click()
+            studio_menu_action(page, "AI 设置").click()
             key = page.get_by_label("API Key", exact=True)
             expect(key).to_be_visible()
             key.fill("synthetic-audit-key-not-real")
@@ -162,7 +162,7 @@ def test_rag_probe_does_not_continue_after_switching_version(assistant, tmp_path
         try:
             page = browser.new_page(viewport={"width": 1440, "height": 1000})
             login(page, url, pid, aid)
-            page.get_by_role("button", name="AI 设置", exact=True).click()
+            studio_menu_action(page, "AI 设置").click()
             page.get_by_role("tab", name="知识检索", exact=True).click()
             panel = page.get_by_role("region", name="RAG 向量知识库")
             panel.locator(".rag-parameters > summary").click()

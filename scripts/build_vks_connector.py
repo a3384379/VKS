@@ -126,7 +126,7 @@ def bundle(uv, work, out, source, python, installer, platform_name, model_dir):
     manifest = json.loads((PLUGIN / "plugin.json").read_text(encoding="utf-8"))
     version = manifest["version"]
     wheel_version = tomllib.loads((PACKAGE / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-    if version.replace("-rc.", "rc") != wheel_version:
+    if version.replace("-rc.", "rc").replace("-alpha.", "a") != wheel_version:
         raise ValueError("Plugin and wheel versions differ")
     run(
         uv,

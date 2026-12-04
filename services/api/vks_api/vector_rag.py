@@ -95,6 +95,7 @@ class VectorStore:
                 CREATE TABLE IF NOT EXISTS status(project TEXT PRIMARY KEY, data TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS chunks(project TEXT, space TEXT, id TEXT, revision TEXT, start INTEGER, content TEXT, embedding BLOB, PRIMARY KEY(project,space,id));
                 CREATE INDEX IF NOT EXISTS chunks_scope ON chunks(project,space,revision);
+                CREATE TABLE IF NOT EXISTS content_embeddings(project TEXT, space TEXT, input_sha256 TEXT, embedding BLOB NOT NULL, PRIMARY KEY(project,space,input_sha256));
                 CREATE TABLE IF NOT EXISTS queries(project TEXT, space TEXT, id TEXT, embedding BLOB, PRIMARY KEY(project,space,id));
                 CREATE TABLE IF NOT EXISTS usage(id TEXT PRIMARY KEY,project TEXT,day TEXT,model TEXT,reserved INTEGER,used INTEGER,state TEXT);
                 CREATE TABLE IF NOT EXISTS index_build(project TEXT, space TEXT, token TEXT NOT NULL, lease_until REAL NOT NULL, PRIMARY KEY(project,space));
@@ -103,6 +104,9 @@ class VectorStore:
                 CREATE TRIGGER IF NOT EXISTS chunks_insert_epoch AFTER INSERT ON chunks BEGIN UPDATE chunk_epoch SET value=value+1 WHERE id=1; END;
                 CREATE TRIGGER IF NOT EXISTS chunks_update_epoch AFTER UPDATE ON chunks BEGIN UPDATE chunk_epoch SET value=value+1 WHERE id=1; END;
                 CREATE TRIGGER IF NOT EXISTS chunks_delete_epoch AFTER DELETE ON chunks BEGIN UPDATE chunk_epoch SET value=value+1 WHERE id=1; END;
+                CREATE TRIGGER IF NOT EXISTS content_embeddings_insert_epoch AFTER INSERT ON content_embeddings BEGIN UPDATE chunk_epoch SET value=value+1 WHERE id=1; END;
+                CREATE TRIGGER IF NOT EXISTS content_embeddings_update_epoch AFTER UPDATE ON content_embeddings BEGIN UPDATE chunk_epoch SET value=value+1 WHERE id=1; END;
+                CREATE TRIGGER IF NOT EXISTS content_embeddings_delete_epoch AFTER DELETE ON content_embeddings BEGIN UPDATE chunk_epoch SET value=value+1 WHERE id=1; END;
             """)
         os.chmod(self.path, 0o600)
 
@@ -165,6 +169,23 @@ class VectorStore:
                 ).fetchall()
             cached.update({("query", pid, space, key): None for key in missing})
             cached.update({("query", pid, space, key): value for key, value in rows})
+
+    @staticmethod
+    def content_vectors(db, pid, space, inputs):
+        return dict(db.execute(
+            "SELECT input_sha256, embedding FROM content_embeddings WHERE project=? AND space=? "
+            "AND input_sha256 IN (SELECT value FROM json_each(?))",
+            (pid, space, json.dumps(sorted(inputs))),
+        ))
+
+    @staticmethod
+    def save_content_vectors(db, pid, space, rows):
+        db.executemany(
+            "INSERT INTO content_embeddings VALUES (?,?,?,?) "
+            "ON CONFLICT(project,space,input_sha256) DO UPDATE SET embedding=excluded.embedding "
+            "WHERE content_embeddings.embedding != excluded.embedding",
+            ((pid, space, digest, value) for digest, value in rows.items()),
+        )
 
     def state(self, pid, data=None):
         with self.db() as db:
@@ -331,6 +352,7 @@ def split(chapters):
                 "start": start,
                 "content": content,
                 "input": full,
+                "input_sha256": sha(full.encode()),
             }
             if start + 900 >= len(text):
                 break
@@ -712,7 +734,7 @@ class VectorRag:
 
                     def batch(rows):
                         unchanged()
-                        values = self.embed(actor, pid, settings, config, [r["input"] for r in rows])
+                        values = self._embed_document_chunks(actor, pid, settings, config, space, rows)
                         unchanged()
                         with self.store.db() as db:
                             # Lease ownership and vector writes share this
@@ -720,11 +742,12 @@ class VectorRag:
                             # between the token check and this batch's commit.
                             db.execute("BEGIN IMMEDIATE")
                             self.store.index_owner(db, pid, space, token)
+                            self.store.save_content_vectors(db, pid, space, values)
                             db.executemany(
                                 "INSERT OR REPLACE INTO chunks VALUES (?,?,?,?,?,?,?)",
                                 [
-                                    (pid, space, r["id"], r["revision"], r["start"], r["content"], value)
-                                    for r, value in zip(rows, values, strict=True)
+                                    (pid, space, r["id"], r["revision"], r["start"], r["content"], values[r["input_sha256"]])
+                                    for r in rows
                                 ],
                             )
                         return len(rows)
@@ -873,7 +896,22 @@ class VectorRag:
             self.store.settle(key, used if submitted else 0, "failed")
             raise
 
-    def search_cached(self, actor, pid, query, chapters, control, validate_scope):
+    def _embed_document_chunks(self, actor, pid, settings, config, space, rows):
+        inputs = {row["input_sha256"]: row["input"] for row in rows}
+        with self.store.db() as db:
+            cached = self.store.content_vectors(db, pid, space, inputs)
+        values = {
+            key: blob for key, blob in cached.items()
+            if isinstance(blob, bytes) and len(blob) == settings.dimensions * 4
+            and 0.999 <= math.hypot(*vector(blob)) <= 1.001
+        }
+        missing = [key for key in inputs if key not in values]
+        if missing:
+            embedded = self.embed(actor, pid, settings, config, [inputs[key] for key in missing])
+            values.update(zip(missing, embedded, strict=True))
+        return values
+
+    def search_cached(self, actor, pid, query, chapters, control, validate_scope, *, shared_content=False):
         """Look up existing exact chapter vectors and optionally embed the query."""
         if not self.store.settings(pid).enabled:
             return {}, "embedding_disabled", False
@@ -886,12 +924,15 @@ class VectorRag:
                 return {}, "embedding_disabled", False
             raise
         expected = {}
+        content_hashes = {} if shared_content else None
         for chunk in split(chapters):
             control.check()
             expected[chunk["id"]] = (chunk["revision"], chunk["start"], chunk["content"])
+            if content_hashes is not None:
+                content_hashes[chunk["id"]] = chunk["input_sha256"]
         snapshot = self.vector_search.snapshot(
             self.store, pid, space, {row["revision_id"] for row in chapters}, settings.dimensions,
-            expected=expected, check=control.check,
+            expected=expected, content_hashes=content_hashes, check=control.check,
         )
         if not snapshot[0]:
             return {}, "index_revision_mismatch" if snapshot[4] else "index_unavailable", False
@@ -1224,15 +1265,16 @@ class VectorRag:
                 now = self.assistant.prepare(actor, pid, form)
                 if now[2] != corpus:
                     failure("VKS_VERSION_CONFLICT", "文档范围或权限已变化，请重新建立索引", 412)
-                embeddings = self.embed(actor, pid, settings, config, [r["input"] for r in rows])
+                embeddings = self._embed_document_chunks(actor, pid, settings, config, space, rows)
                 if self.assistant.prepare(actor, pid, form)[2] != corpus:
                     failure("VKS_VERSION_CONFLICT", "嵌入期间资料或权限已变化", 412)
                 with self.store.db() as db:
+                    self.store.save_content_vectors(db, pid, space, embeddings)
                     db.executemany(
                         "INSERT OR IGNORE INTO chunks VALUES (?,?,?,?,?,?,?)",
                         [
-                            (pid, space, r["id"], r["revision"], r["start"], r["content"], v)
-                            for r, v in zip(rows, embeddings, strict=True)
+                            (pid, space, r["id"], r["revision"], r["start"], r["content"], embeddings[r["input_sha256"]])
+                            for r in rows
                         ],
                     )
                 return len(rows)

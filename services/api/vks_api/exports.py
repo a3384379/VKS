@@ -157,7 +157,7 @@ def metadata(service, release, capabilities, relations):
 
 
 def read_original(service, art):
-    raw = (service.data_dir / "objects" / art.object_key).read_bytes()
+    raw = service.objects.read(art.object_key)
     if digest(raw) != art.sha256:
         from .service import DomainError
 
