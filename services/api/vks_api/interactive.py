@@ -495,7 +495,7 @@ class InteractiveKnowledgeService:
 
     def catalog(self, actor, pid, aid=None, release_id=None):
         with self.reader.reading.db() as s:
-            analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id)
+            analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id, versioned=True)
             rows = self._rows(s, actor, pid, choices, types={"document"})
             from .document_navigation import build_navigation
             from .materials import primary
@@ -521,7 +521,10 @@ class InteractiveKnowledgeService:
                 else presentation_for_analysis(s, analysis),
                 "primary_package_id": primary_id,
                 "release_id": release.id if release else None,
-                "selection_version": analysis.selection_version,
+                "selection_version": (
+                    release.manifest_json["selection_version"]
+                    if getattr(release, "state_tree", None) else analysis.selection_version
+                ),
                 "source_fingerprint": self._source_fingerprint(s, actor, pid, choices, rows, packages),
                 "editable": not release
                 and analysis.state != "frozen"
@@ -747,7 +750,7 @@ class InteractiveKnowledgeService:
 
     def bindings(self, actor, pid, aid=None, release_id=None, *, session=None):
         with nullcontext(session) if session is not None else self.reader.reading.db() as s:
-            analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id)
+            analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id, versioned=True)
             relations = self._binding_relations(s, analysis, release)
             return self._project_bindings(s, actor, pid, choices, relations)
 

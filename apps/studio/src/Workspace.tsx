@@ -4262,7 +4262,10 @@ export default function Workspace({
               onChanged={materialsChanged}
               onAI={() => navigate({ view: "ai" })}
               onAssociations={() => navigate({ view: "links" })}
-              onVersions={() => openVersionHistory({ originState: { vksVersionHistoryFocus: "studio-materials-history" } })}
+              onVersions={(releaseId) => openVersionHistory({
+                releaseId,
+                originState: { vksVersionHistoryFocus: releaseId ? `material-version-${releaseId}` : "studio-materials-history" },
+              })}
               onApplying={(active) =>
                 setApplyingMaterials((scopes) => {
                   const { [migrationScope]: count = 0, ...others } = scopes;

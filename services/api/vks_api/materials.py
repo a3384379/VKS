@@ -533,9 +533,13 @@ class MaterialService:
                     Release.change_note,
                     Release.release_no,
                     Release.created_at,
+                    Release.storage_format,
                 )
             )
-            .where(Release.project_id == pid, normal_release())
+            .where(
+                Release.project_id == pid,
+                or_(normal_release(), Release.storage_format == "state_root") if complete else normal_release(),
+            )
             .order_by(Release.created_at.desc())
         )
         for release in s.scalars(query):
@@ -557,6 +561,7 @@ class MaterialService:
                 "version": release.release_no,
                 "created_at": release.created_at,
                 "analysis_set_id": release.analysis_set_id,
+                "storage_format": release.storage_format,
             }
             if ("version", release.id) in trash:
                 removed.append({**row, "kind": "version", "deleted_at": trash[("version", release.id)].deleted_at})

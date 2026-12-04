@@ -282,13 +282,14 @@ export function useStudioNavigation() {
     domain?: HistoryDomain;
     object?: string;
     label?: string;
+    releaseId?: string;
     originState?: object;
   } = {}) => {
     const from = getRoute();
     const target = {
       view: "versions", version_tab: "history",
       history_domain: options.domain || "", history_object: options.object || "",
-      selected_commit: "", selected_release: "", version_read: "",
+      selected_commit: "", selected_release: options.releaseId || "", version_read: "",
       from_commit: "", to_commit: "", from_release: "", to_release: "",
     };
     if (from.view === "versions") {

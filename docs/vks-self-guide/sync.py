@@ -10,7 +10,7 @@ from itertools import pairwise
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import monotonic, sleep
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from uuid import uuid4
 
 import httpx
@@ -501,19 +501,28 @@ def sync(studio, args):
         view["documents"] = readback["total"]
         assert readback["total"] > 0
     _, baseline_section = chapter(fixed_docs, "维护与回归.md", "回归测试基准")
-    hits = call(
-        "POST",
-        root + "/search",
-        {
-            "release_id": release["id"], "query": "回归测试基准", "reference_depth": 1,
-            "retrieval_mode": "keyword", "kinds": ["section"], "limit": 20,
-        },
-    )
-    if not any(
-        (locator := hit.get("locator") or hit["entity"].get("locator") or {}).get("release_id") == release["id"]
-        and locator.get("section_revision_id") == baseline_section["revision_id"]
-        for hit in hits
-    ):
+    if release.get("storage_format") == "state_root":
+        query = urlencode({"release_id": release["id"], "query": "回归测试基准"})
+        search = call("GET", f"/api/v5/projects/{pid}/search?{query}")
+        found = search["scope"]["release_id"] == release["id"] and any(
+            hit["kind"] == "section" and hit["revision_id"] == baseline_section["revision_id"]
+            for hit in search["items"]
+        )
+    else:
+        hits = call(
+            "POST",
+            root + "/search",
+            {
+                "release_id": release["id"], "query": "回归测试基准", "reference_depth": 1,
+                "retrieval_mode": "keyword", "kinds": ["section"], "limit": 20,
+            },
+        )
+        found = any(
+            (locator := hit.get("locator") or hit["entity"].get("locator") or {}).get("release_id") == release["id"]
+            and locator.get("section_revision_id") == baseline_section["revision_id"]
+            for hit in hits
+        )
+    if not found:
         raise RuntimeError("知识工作台未命中本保存版的基准原文章节")
     fixed_bindings = call("GET", inter + "/bindings" + fixed_scope)
     assert {row["point_revision_id"] for row in bindings} <= {

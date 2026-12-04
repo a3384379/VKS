@@ -50,7 +50,13 @@ type Library = {
   editable: boolean;
   primary_package_id: string | null;
   packages: Material[];
-  versions: { id: string; name: string; version: string; created_at: string }[];
+  versions: {
+    id: string;
+    name: string;
+    version: string;
+    created_at: string;
+    storage_format?: "state_root" | "legacy_manifest";
+  }[];
   trash: {
     id: string;
     name: string;
@@ -196,7 +202,7 @@ export function Materials({
   onChanged: (r: Result) => Promise<void>;
   onAI: () => void;
   onAssociations: () => void;
-  onVersions: () => void;
+  onVersions: (releaseId?: string) => void;
   onApplying: (active: boolean) => void;
   selectionVersion?: number;
 }) {
@@ -1155,7 +1161,7 @@ export function Materials({
             <p className="management-description">
               这里保存资料包组合。项目自动记录、命名版本与按对象查看的历史位于版本管理。
             </p>
-            <button type="button" id="studio-materials-history" className="workspace-history-action" onClick={onVersions}>
+            <button type="button" id="studio-materials-history" className="workspace-history-action" onClick={() => onVersions()}>
               <History size={15} aria-hidden="true" /> 查看项目版本
             </button>
             <form
@@ -1192,31 +1198,43 @@ export function Materials({
                       {v.version} · {date(v.created_at)}
                     </small>
                   </div>
-                  <button
-                    disabled={
-                      !!busy ||
-                      (!!exportJob &&
-                        ["queued", "running", "retry_wait"].includes(
-                          exportJob.state,
-                        ))
-                    }
-                    onClick={() => void exportVersion(v.id)}
-                  >
-                    导出 HTML
-                  </button>
-                  <button
-                    disabled={!!busy || !data?.editable}
-                    onClick={() => void restore(v.id)}
-                  >
-                    恢复
-                  </button>
-                  <button
-                    disabled={!!busy || !data?.editable}
-                    onClick={() => void trash("version", v.id)}
-                    aria-label={`删除完整版本 ${v.name}`}
-                  >
-                    <Trash2 size={15} /> 删除
-                  </button>
+                  {v.storage_format === "state_root" ? (
+                    <button
+                      id={`material-version-${v.id}`}
+                      onClick={() => onVersions(v.id)}
+                      aria-label={`在版本管理中查看 ${v.name}`}
+                    >
+                      查看版本
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        disabled={
+                          !!busy ||
+                          (!!exportJob &&
+                            ["queued", "running", "retry_wait"].includes(
+                              exportJob.state,
+                            ))
+                        }
+                        onClick={() => void exportVersion(v.id)}
+                      >
+                        导出 HTML
+                      </button>
+                      <button
+                        disabled={!!busy || !data?.editable}
+                        onClick={() => void restore(v.id)}
+                      >
+                        恢复
+                      </button>
+                      <button
+                        disabled={!!busy || !data?.editable}
+                        onClick={() => void trash("version", v.id)}
+                        aria-label={`删除完整版本 ${v.name}`}
+                      >
+                        <Trash2 size={15} /> 删除
+                      </button>
+                    </>
+                  )}
                 </article>
               ))}
               {!history && !historyError && (

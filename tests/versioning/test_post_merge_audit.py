@@ -41,6 +41,42 @@ def inventory(service, *models):
         return tuple(session.scalar(select(func.count()).select_from(model)) for model in models)
 
 
+def test_material_named_versions_list_and_read_their_saved_catalog(materials):
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    service.catalogue_writes = True
+    prototype, _ = test_materials.install(service, owner, manager, pid, aid)
+    test_materials.bind(service, owner, pid, aid, prototype)
+    links = InteractiveKnowledgeService(service)
+    draft = links.catalog(owner, pid, aid)
+    bindings = links.bindings(owner, pid, aid)
+
+    login = data(web.post("/api/v1/auth/login", json={"username": "owner", "password": "owner"}))
+    material = f"/api/v3/projects/{pid}/materials"
+    release = data(web.post(
+        material + "/versions",
+        json={"analysis_set_id": aid, "name": "材料固定版"},
+        headers={"X-CSRF-Token": login["csrf_token"], "Idempotency-Key": "material-history"},
+    ))
+    rid = release["release_id"]
+    assert release["storage_format"] == "state_root"
+    history = data(web.get(material + "/versions", params={"analysis_set_id": aid}))
+    assert [(item["id"], item["storage_format"]) for item in history["versions"]] == [(rid, "state_root")]
+    token = service.create_token(owner, pid, {"name": "restricted", "scopes": ["knowledge:read"]})
+    actor = service.authenticate(token["token"], "token")
+    assert manager.history(actor, pid, aid)["versions"] == []
+
+    different = test_materials.stage(service, owner, manager, pid, aid, "documents", "# Later", name="Later")
+    test_materials.activate(service, owner, manager, pid, aid, [different], entire=True)
+    interactive = f"/api/v3/projects/{pid}/interactive"
+    fixed = {"release_id": rid}
+    catalog = data(web.get(interactive + "/catalog", params=fixed))
+    assert catalog["documents"] == draft["documents"]
+    assert data(web.get(interactive + "/bindings", params=fixed)) == bindings
+    pages = data(web.get(interactive + "/previews/pages", params=fixed))
+    assert pages["total"] == 1 and pages["items"][0]["locator"]["release_id"] == rid
+
+
 def test_workspace_checkpoint_pins_private_view_and_selected_export_without_a_clone(materials):
     web, service, owner, manager, projects = materials
     pid, aid = projects[0]
