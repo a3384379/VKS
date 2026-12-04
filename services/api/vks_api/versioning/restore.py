@@ -168,13 +168,19 @@ def _current_endpoints(s, tree, pid, root, revision_ids, replaced_entities):
     }
 
 
-def _project_changes(tree, pid, current, target):
+def _project_changes(tree, pid, current, target, purged=()):
     for change in tree.compare(pid, current, target):
-        if change.collection == "properties" and change.stable_id == "definitions" and change.before and change.after:
-            if same_property_definitions(
-                change.collection, change.stable_id, tree.record(change.before), tree.record(change.after),
-            ):
+        if change.collection == "material_trash":
+            kind, identity = change.stable_id.split("/", 1)
+            if kind.startswith("purged_") or (kind, identity) in purged:
                 continue
+        if (
+            change.collection == "properties" and change.stable_id == "definitions"
+            and change.before and change.after and same_property_definitions(
+                change.collection, change.stable_id, tree.record(change.before), tree.record(change.after),
+            )
+        ):
+            continue
         yield change
 
 
@@ -294,11 +300,32 @@ def _guard_package_projection(updates, intended, tree, pid, root, old, wanted):
             raise _conflict("恢复后的资料成员无法与目标版本准确对应。")
 
 
-def _closure(service, s, tree, pid, current, source, kind, target_id):
+def _guard_purged_packages(s, tree, pid, source, scope, changes, purged):
+    packages = [identity for (kind, identity) in purged if kind == "package"]
+    active = tree.find_many(pid, source.root_hash, "entities", packages)
+    active = {identity: key for identity, key in active.items() if key}
+    if not active:
+        return
+    if scope != "project":
+        restored = {change.stable_id for change in changes if change.collection == "entities" and change.after}
+        if not restored.intersection(active):
+            members = {
+                rid for key in active.values()
+                for rid in tree.record(key)["metadata_json"].get(ROOT, {}).get("members", [])
+            }
+            if not any(
+                restored.intersection(s.scalars(select(Revision.entity_id).where(Revision.id.in_(batch))))
+                for batch in chunks(members)
+            ):
+                return
+    raise _conflict("此版本包含已永久清理的资料包，无法恢复所选范围。")
+
+
+def _closure(service, s, tree, pid, current, source, kind, target_id, purged):
     if kind == "document_package":
         return _document_package_changes(service, s, tree, pid, current, source, target_id)
     if kind == "project":
-        return list(_project_changes(tree, pid, current.root_hash, source.root_hash)), []
+        return list(_project_changes(tree, pid, current.root_hash, source.root_hash, purged)), []
     if kind == "document":
         old = _document_records(service, s, tree, pid, current.root_hash, target_id)
         wanted = _document_records(service, s, tree, pid, source.root_hash, target_id)
@@ -447,7 +474,14 @@ class RestoreService:
             if not source_analysis or source_analysis.project_id != pid or source_analysis.state != "draft":
                 raise _conflict("历史工作区投影不可编辑")
         tree = StateTree(self.service.objects, s)
-        changes, revalidate = _closure(self.service, s, tree, pid, current, source, scope, target)
+        purged = {
+            (kind.removeprefix("purged_"), target_id)
+            for kind, target_id in s.execute(select(MaterialTrash.kind, MaterialTrash.target_id).where(
+                MaterialTrash.project_id == pid, MaterialTrash.kind.in_(("purged_package", "purged_version")),
+            ))
+        }
+        changes, revalidate = _closure(self.service, s, tree, pid, current, source, scope, target, purged)
+        _guard_purged_packages(s, tree, pid, source, scope, changes, purged)
         _guard_private_view_identity(s, pid, actor, changes)
         fingerprint = hashlib.sha256(
             encode(
@@ -463,12 +497,12 @@ class RestoreService:
                 ]
             )
         ).hexdigest()
-        return tree, analysis, source_analysis, head, source, changes, revalidate, fingerprint
+        return tree, analysis, source_analysis, head, source, changes, revalidate, purged, fingerprint
 
     def prepare(self, actor, pid, source_id, scope, target, generation):
         with self.service.db() as s:
             self.versions._authorize(s, actor, pid, "knowledge:edit")
-            _, _, _, head, source, changes, revalidate, fingerprint = self._plan(
+            _, _, _, head, source, changes, revalidate, _, fingerprint = self._plan(
                 s, actor, pid, source_id, scope, target, generation
             )
             dependencies, dependency_bytes = _dependency_closure(s, changes)
@@ -723,7 +757,7 @@ class RestoreService:
         with protected_read(self.service, kind="version_restore"):
             with self.service.db() as s:
                 self.versions._authorize(s, actor, pid, "knowledge:edit")
-                _, (_, _, _, _, _, changes, _, _) = self._confirmed_plan(s, actor, pid, plan_id, fingerprint)
+                _, (_, _, _, _, _, changes, _, _, _) = self._confirmed_plan(s, actor, pid, plan_id, fingerprint)
             with ReadingService(self.service).db() as s:
                 _dependency_closure(s, changes, verify_store=self.service.objects, check_active=check_active)
             check_active()
@@ -739,7 +773,7 @@ class RestoreService:
 
             def execute():
                 plan, computed = self._confirmed_plan(s, actor, pid, plan_id, fingerprint)
-                tree, analysis, source_analysis, head, source, changes, revalidate, _ = computed
+                tree, analysis, source_analysis, head, source, changes, revalidate, purged, _ = computed
                 if plan.scope_kind == "document_package" and not changes:
                     return {**commit_dto(self.versions._commit(s, pid, head.head_commit_id)), "no_op": True}
                 if allow_background and changes and self._large_restore(s, changes):
@@ -765,7 +799,7 @@ class RestoreService:
                         # Reconcile its actual rows with the explicitly chosen root.
                         projection = WorkspaceProjection(self.service, s, source_analysis, None)
                         actual = tree.update(pid, None, projection.changes())
-                        changes = list(_project_changes(tree, pid, actual, source.root_hash))
+                        changes = list(_project_changes(tree, pid, actual, source.root_hash, purged))
                         _guard_private_view_identity(s, pid, actor, changes)
                         workspace = s.get(StudioWorkspace, pid)
                         workspace.analysis_set_id = source_analysis.id

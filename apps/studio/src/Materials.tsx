@@ -186,6 +186,8 @@ export function Materials(props: Props) {
   const upload = useRef<AbortController | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [foundPackage, setFoundPackage] = useState<string>();
+  const receiptFocus = useRef<HTMLDivElement>(null);
   const [receipt, setReceipt] = useState<Result>();
   const [taskOpen, setTaskOpen] = useState(false);
   const [selected, setSelected] = useState<Record<string, boolean>>({});
@@ -239,6 +241,19 @@ export function Materials(props: Props) {
     else window.scrollTo({ top: scroll });
   }, [current.pages.length]);
   useEffect(() => () => upload.current?.abort(), []);
+  useEffect(() => {
+    if (!foundPackage || !notice) return;
+    const focused = document.activeElement;
+    if (focused !== document.body && focused !== receiptFocus.current) return;
+    const row = document.getElementById("material-package-" + foundPackage);
+    if (row) {
+      row.focus();
+      setFoundPackage(undefined);
+    } else {
+      receiptFocus.current?.focus();
+    }
+  }, [current.pages, foundPackage, notice]);
+
 
   function selectTab(next: Tab) {
     setTab(next);
@@ -376,7 +391,7 @@ export function Materials(props: Props) {
     });
   }
 
-  async function setDeleted(id: string, deleted: boolean) {
+  async function setDeleted(id: string, deleted: boolean, name?: string) {
     if (!data) return;
     await work(deleted ? "正在移入回收站…" : "正在找回资料包…", async () => {
       await api(`${prefix}/trash`, mutation("POST", {
@@ -385,6 +400,15 @@ export function Materials(props: Props) {
       setChoice(undefined);
       setRefresh(value => value + 1);
       setNotice(deleted ? "资料包已移入回收站。" : "资料包已找回，当前为停用。");
+      if (!deleted) {
+        const searchName = (name || "").slice(0, 120);
+        setSearch(searchName);
+        setQuery(searchName);
+        setStatus("inactive");
+        setReturnPages(1);
+        selectTab("current");
+        setFoundPackage(id);
+      }
     });
   }
 
@@ -429,7 +453,7 @@ export function Materials(props: Props) {
         <p>导入、更新和组织当前项目的原型与文档。</p>
       </div>
       <div className="materials-actions">
-        <FixedLibraryExport project={project} disabled={!data || !(data.can_export ?? editable)} label="导出当前成品库" />
+        <FixedLibraryExport account={accountId} project={project} disabled={!data || !(data.can_export ?? editable)} label="导出当前成品库" />
         <button type="button" className="primary" disabled={!!busy || !canImport} onClick={() => openImport("new")}>
           <Plus size={17} aria-hidden="true" />导入资料
         </button>
@@ -453,7 +477,7 @@ export function Materials(props: Props) {
     </div>}
     {error && !choice && !importTarget && <p className="banner error" role="alert">{error}</p>}
     {busy && !choice && !importTarget && <p className="materials-progress" role="status"><LoaderCircle size={17} className="spin" />{busy}</p>}
-    {notice && <div className="banner success materials-receipt" role="status">
+    {notice && <div className="banner success materials-receipt" role="status" ref={receiptFocus} tabIndex={-1}>
       <Check size={17} aria-hidden="true" /><span>{notice}</span>
       {canHistory && receipt?.commit_id && !receipt.no_change && <button id="material-change-receipt" type="button" onClick={() => props.onCommit(receipt.commit_id!, origin())}>
         查看本次变更 <ArrowUpRight size={14} aria-hidden="true" />
@@ -484,7 +508,7 @@ export function Materials(props: Props) {
               const active = !!item.active_revision_id;
               const primary = data.primary_package_id === item.id;
               return <tr key={item.id}>
-                <th scope="row"><div className="materials-name"><PackageIcon kind={item.kind} />
+                <th scope="row" id={"material-package-" + item.id} tabIndex={-1}><div className="materials-name"><PackageIcon kind={item.kind} />
                   <div><strong>{item.name}</strong><small>{item.kind === "prototype" ? "交互原型" : "知识文档"}
                     {item.kind === "documents" && item.revision ? ` · ${item.revision.documents} 篇文档` : ""}
                   </small></div>
@@ -596,7 +620,7 @@ export function Materials(props: Props) {
           empty={!trash.pages.some(page => page.items.length) ? "资料回收站为空。" : undefined} />
         {trash.pages.flatMap(page => page.items).map(item => <article key={item.id} className="materials-trash-item">
           <div><strong>{item.name}</strong><small>移入时间 {date(item.deleted_at)}</small></div>
-          <button type="button" disabled={!!busy || !canImport} aria-label={`找回资料包 ${item.name}`} onClick={() => void setDeleted(item.id, false)}>
+          <button type="button" disabled={!!busy || !canImport} aria-label={`找回资料包 ${item.name}`} onClick={() => void setDeleted(item.id, false, item.name)}>
             <RotateCcw size={15} aria-hidden="true" />找回资料包
           </button>
         </article>)}

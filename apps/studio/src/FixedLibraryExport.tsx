@@ -1,11 +1,12 @@
 import { Download } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import { api, date, mutation } from "../../web/src/api";
+import { ApiError, api, date, mutation } from "../../web/src/api";
 import { TaskTiming, type Timing } from "./TaskTiming";
 import { keepModalFocus } from "./dialogFocus";
 import "./fixedLibraryExport.css";
 
 type Props = {
+  account: string;
   project: string;
   commitId?: string;
   releaseId?: string;
@@ -49,12 +50,15 @@ const stages: Record<string, string> = {
   EXPORT_VERIFY: "校验成品库",
 };
 
+type ExportRequest = { key: string; body: string; source: string };
+
 export function FixedLibraryExport(props: Props) {
-  const { project, commitId, releaseId } = props;
-  return <ExportControl key={JSON.stringify([project, commitId, releaseId])} {...props} />;
+  const { account, project, commitId, releaseId } = props;
+  return <ExportControl key={JSON.stringify([account, project, commitId, releaseId])} {...props} />;
 }
 
 function ExportControl({
+  account,
   project,
   commitId,
   releaseId,
@@ -66,7 +70,17 @@ function ExportControl({
   const trigger = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const sourceRequest = useRef<AbortController>(null);
-  const request = useRef<{ body: string; init: RequestInit }>(null);
+  const storage = "vks.fixed-library." + JSON.stringify([account, project, releaseId || commitId || "current"]);
+  const requestStorage = storage + ".request";
+  const [pending, setPending] = useState<ExportRequest | null>(() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(requestStorage) || "null");
+      return saved && typeof saved.key === "string" && typeof saved.body === "string"
+        && typeof saved.source === "string" ? saved : null;
+    } catch {
+      return null;
+    }
+  });
   const lock = useRef(false);
   const [source, setSource] = useState<Source>();
   const [sourceLoading, setSourceLoading] = useState(false);
@@ -79,7 +93,7 @@ function ExportControl({
   const [job, setJob] = useState<Job | null>(() => {
     // Keep the progress link on reload without persisting names, permissions or files.
     try {
-      const id = sessionStorage.getItem(storageKey(project, commitId, releaseId));
+      const id = sessionStorage.getItem(storage);
       return id ? { id, state: "queued" } : null;
     } catch {
       return null;
@@ -121,7 +135,7 @@ function ExportControl({
 
   function remember(id?: string) {
     try {
-      const key = storageKey(project, commitId, releaseId);
+      const key = storage;
       if (id) sessionStorage.setItem(key, id);
       else sessionStorage.removeItem(key);
     } catch {
@@ -155,32 +169,57 @@ function ExportControl({
   function open() {
     dialog.current?.showModal();
     closeButton.current?.focus();
-    if (!inProgress) void loadSource();
+    if (!inProgress && !pending) void loadSource();
+  }
+
+  function rememberRequest(next: ExportRequest | null) {
+    setPending(next);
+    try {
+      if (next) sessionStorage.setItem(requestStorage, JSON.stringify(next));
+      else sessionStorage.removeItem(requestStorage);
+    } catch {
+      // Same-page retries remain available if storage is disabled.
+    }
   }
 
   async function submit() {
-    if (!source || lock.current || inProgress) return;
-    const payload = {
-      ...(source.release_id ? { release_id: source.release_id } : { commit_id: source.commit_id }),
-      document_mode: documentMode,
-      local_vectors: localVectors,
-      include_source: source.can_include_source && includeSource,
-    };
-    const body = JSON.stringify(payload);
-    if (request.current?.body !== body) {
-      request.current = { body, init: mutation("POST", payload) };
+    if (lock.current || inProgress) return;
+    let request = pending;
+    if (!request) {
+      const identity = source?.release_id || source?.commit_id;
+      if (!source || !identity) return;
+      request = {
+        key: crypto.randomUUID(),
+        source: identity,
+        body: JSON.stringify({
+          ...(source.release_id ? { release_id: source.release_id } : { commit_id: source.commit_id }),
+          document_mode: documentMode,
+          local_vectors: localVectors,
+          include_source: source.can_include_source && includeSource,
+        }),
+      };
+      rememberRequest(request);
     }
     lock.current = true;
     setBusy(true);
     setError("");
     setPollError("");
     try {
-      const next = await api<Job>(base, request.current.init);
+      const next = await api<Job>(base, {
+        method: "POST", body: request.body, headers: { "Idempotency-Key": request.key },
+      });
       setJob(next);
       remember(next.id);
-      request.current = null;
+      rememberRequest(null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "无法创建导出任务。");
+      if (cause instanceof ApiError && cause.status >= 400 && cause.status < 500
+          && ![408, 429].includes(cause.status)) {
+        rememberRequest(null);
+        if (!source) void loadSource();
+        setError(cause.message);
+      } else {
+        setError("导出结果待确认。请重试原请求以取回任务。");
+      }
     } finally {
       lock.current = false;
       setBusy(false);
@@ -236,7 +275,14 @@ function ExportControl({
         <dt>记录时间</dt><dd>{date(identity.created_at)}</dd>
         <dt>版本标识</dt><dd><code>{identity.release_id || identity.commit_id}</code></dd>
       </dl>}
-      {!inProgress && source && <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+      {pending && <div className="fixed-library-export-task">
+        <p role="status">上次导出结果待确认。</p>
+        <p>版本标识 <code>{pending.source}</code></p>
+        <button type="button" disabled={busy || inProgress} onClick={() => void submit()}>
+          {busy ? "正在确认…" : "确认上次导出"}
+        </button>
+      </div>}
+      {!pending && !inProgress && source && <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         {compatibility && <p>此次导出使用所示保存版中的内容。</p>}
         {source.current && <p>导出使用打开此窗口时显示的提交。开始前可以刷新到最新提交。</p>}
         <label>文档呈现
@@ -248,13 +294,13 @@ function ExportControl({
         <label className="fixed-library-export-check">
           <input type="checkbox" checked={includeSource} disabled={busy || !source.can_include_source}
             onChange={(event) => setIncludeSource(event.target.checked)} />
-          包含获授权的原始资料
+          <span>包含获授权的原始资料</span>
         </label>
         {!source.can_include_source && <p>当前账号没有原始资料读取权限。</p>}
         <label className="fixed-library-export-check">
           <input type="checkbox" checked={localVectors} disabled={busy}
             onChange={(event) => setLocalVectors(event.target.checked)} />
-          生成离线语义检索向量
+          <span>生成离线语义检索向量</span>
         </label>
         {source.warnings.map((warning) => <p key={warning}>{warning}</p>)}
         <div className="fixed-library-export-actions">
@@ -262,7 +308,7 @@ function ExportControl({
           <button type="submit" className="primary" disabled={busy}>{busy ? "正在创建任务…" : "开始导出"}</button>
         </div>
       </form>}
-      {!sourceLoading && !source && !inProgress && !job && <button type="button" onClick={() => void loadSource()}>重新读取</button>}
+      {!pending && !sourceLoading && !source && !inProgress && !job && <button type="button" onClick={() => void loadSource()}>重新读取</button>}
       {pollError && <p role="status">{pollError}</p>}
       {inProgress && <div className="fixed-library-export-task">
         <p role="status">
@@ -295,8 +341,4 @@ function ExportControl({
 
 function jobUrl(project: string, id: string, action?: string) {
   return `/jobs/${encodeURIComponent(id)}${action ? "/" + action : ""}?project_id=${encodeURIComponent(project)}`;
-}
-
-function storageKey(project: string, commitId?: string, releaseId?: string) {
-  return `vks.fixed-library.${project}.${releaseId || commitId || "current"}`;
 }

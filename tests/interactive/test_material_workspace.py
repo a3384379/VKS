@@ -11,7 +11,7 @@ from sqlalchemy import event, func, insert, select
 from vks_api.app import create_app
 from vks_api.material_workspace import MaterialPreparation
 from vks_api.materials import MaterialService, StudioWorkspace
-from vks_api.models import Analysis, Artifact, Release, Revision, uid
+from vks_api.models import Analysis, Artifact, Entity, Release, Revision, uid
 from vks_api.versioning.models import ProjectCommit
 from vks_api.versioning.service import VersionService
 
@@ -262,11 +262,11 @@ def test_current_pagination_does_not_load_historical_revisions_or_sensitive_labe
     def count(_conn, _cursor, statement, *_rest):
         sql.append(statement)
 
-    def measure():
+    def measure(headers=normal):
         sql.clear()
         event.listen(service.engine, "before_cursor_execute", count)
         try:
-            value = current(web, prefix, aid, normal, limit=1)
+            value = current(web, prefix, aid, headers, limit=1)
         finally:
             event.remove(service.engine, "before_cursor_execute", count)
         return value, list(sql)
@@ -290,6 +290,23 @@ def test_current_pagination_does_not_load_historical_revisions_or_sensitive_labe
     assert many_queries == few_queries and len(many_queries) < 18
     assert not any("knowledge_release" in sql for sql in many_queries)
 
+
+    with service.db() as db:
+        root = db.get(Revision, b["revision_id"])
+        db.get(Artifact, root.artifact_id).sensitivity = "confidential"
+        hidden = {**plain, "artifact_id": root.artifact_id, "metadata_json": root.metadata_json, "name": "Hidden"}
+    visible, few_queries = measure(anonymous)
+    with service.db() as db:
+        entities = [{"id": uid(), "project_id": pid, "type": "page", "stable_key": "material." + uid()}
+                    for _ in range(1000)]
+        db.execute(insert(Entity), entities)
+        db.execute(insert(Revision), [
+            {**hidden, "id": uid(), "entity_id": entity["id"], "content_sha256": "1" * 64}
+            for entity in entities
+        ])
+    page, many_queries = measure(anonymous)
+    assert page == visible
+    assert len(many_queries) == len(few_queries)
 
 def test_pending_input_remains_readable_during_gc(materials, monkeypatch):
     from vks_api.object_store import ObjectCatalog
@@ -440,3 +457,131 @@ def test_inactive_registered_package_can_be_updated_after_workspace_switch(mater
     updated = stage(web, service, owner, pid, other.id, headers, prefix, restored, "# Updated", "Guide",
                     target=original["package_id"])
     assert updated["package_id"] == original["package_id"] and updated["status"] == "ready"
+
+
+def test_preflight_receipts_recheck_visibility_after_reclassification(materials):
+    web, service, owner, _, projects = materials
+    pid, aid = projects[0]
+    service.catalogue_writes = True
+    prefix = f"/api/v3/projects/{pid}/materials"
+    headers = token(service, owner, pid, ["knowledge:read", "knowledge:edit", "source:import"])
+    actor = service.authenticate(headers["Authorization"].removeprefix("Bearer "), "token")
+    before = current(web, prefix, aid, headers)
+    upload = _upload(service, actor, pid, b"# Guide\n\nAn audit document.", "guide.md")
+    request = {"analysis_set_id": aid, "kind": "documents", "name": "Guide", "stage": True, "artifact_ids": [upload]}
+    item = data(post(web, prefix + "/prepare", headers, request, before["selection_version"], "receipt"))
+    with service.db() as db:
+        db.get(Artifact, item["artifact_id"]).sensitivity = "confidential"
+    assert current(web, prefix, aid, headers)["pending_count"] == 0
+    for key in ("receipt", "retry-with-new-key"):
+        data(post(web, prefix + "/prepare", headers, request, before["selection_version"], key), 404)
+    data(post(web, prefix + f'/pending/{item["item_id"]}/recheck', headers,
+              {"analysis_set_id": aid}, before["selection_version"]), 404)
+    data(run_apply(web, prefix, aid, headers, before, prepared_item_ids=[item["item_id"]]), 404)
+    assert current(web, prefix, aid, headers)["commit_id"] == before["commit_id"]
+
+
+def test_duplicate_upload_is_blocked_during_preflight_and_at_publication(materials, monkeypatch):
+    web, service, owner, _, projects = materials
+    pid, aid = projects[0]
+    service.catalogue_writes = True
+    prefix = f"/api/v3/projects/{pid}/materials"
+    headers = token(service, owner, pid)
+    before = current(web, prefix, aid, headers)
+    actor = service.authenticate(headers["Authorization"].removeprefix("Bearer "), "token")
+    upload = _upload(service, actor, pid, b"# One", "guide.md")
+    request = {"analysis_set_id": aid, "kind": "documents", "name": "First", "stage": True, "artifact_ids": [upload]}
+    first = data(post(web, prefix + "/prepare", headers, request, before["selection_version"]))
+    request["name"] = "Alias"
+    duplicate = data(post(web, prefix + "/prepare", headers, request, before["selection_version"]), 409)
+    assert duplicate["code"] == "VKS_DUPLICATE_MATERIAL"
+    # Preserve the state of preparations that can already exist from an older release.
+    with monkeypatch.context() as old:
+        old.setattr(MaterialService, "_repeat_preparation", lambda *args: None)
+        second = data(post(web, prefix + "/prepare", headers, request, before["selection_version"]))
+    failure = data(run_apply(web, prefix, aid, headers, before, prepared_item_ids=[
+        first["item_id"], second["item_id"],
+    ]), 409)
+    assert failure["code"] == "VKS_DUPLICATE_MATERIAL"
+    after = current(web, prefix, aid, headers)
+    assert not after["packages"] and after["pending_count"] == 2 and after["commit_id"] == before["commit_id"]
+
+
+def test_permanent_clear_survives_project_restore_and_blocks_package_resurrection(materials):
+    from vks_api.materials import PurgeMaterials, RestoreMaterialVersion, TrashMaterial
+    from vks_api.service import DomainError
+    from vks_api.versioning.restore import RestoreService
+
+    _, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    package = test_materials.stage(service, owner, manager, pid, aid, "documents", "# Discarded")
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    named = manager.checkpoint(owner, pid, aid, "Legacy before clear", uid())
+    retained = manager.checkpoint(owner, pid, aid, "Retained legacy version", uid())
+    service.catalogue_writes = True
+    versions = VersionService(service)
+    before = versions.save_workspace(owner, pid, {"analysis_set_id": aid, "name": "Before clear"}, uid())
+    test_materials.activate(service, owner, manager, pid, aid, remove=[package["package_id"]])
+    disabled = versions.context(owner, pid)
+    targets = [{"kind": "package", "target_id": package["package_id"]}, {"kind": "version", "target_id": named["id"]}]
+    for target in targets:
+        manager.trash(owner, pid, TrashMaterial(analysis_set_id=aid, **target),
+                      str(test_materials.selected(service, owner, pid, aid)["selection_version"]), uid())
+    expected = str(test_materials.selected(service, owner, pid, aid)["selection_version"])
+    manager.purge_trash(owner, pid, PurgeMaterials(analysis_set_id=aid, targets=targets), expected, uid())
+    cleared = versions.context(owner, pid)
+    restore = RestoreService(versions)
+    with pytest.raises(DomainError, match="永久清理"):
+        restore.prepare(owner, pid, before["commit_id"], "project", None, cleared["workspace_generation"])
+    with pytest.raises(DomainError) as denied:
+        manager.restore(owner, pid, RestoreMaterialVersion(analysis_set_id=aid, release_id=named["id"]), expected, uid())
+    assert denied.value.code == "VKS_NOT_FOUND"
+    with pytest.raises(DomainError, match="永久清理"):
+        manager.restore(owner, pid, RestoreMaterialVersion(analysis_set_id=aid, release_id=retained["id"]), expected, uid())
+    assert versions.context(owner, pid)["commit_id"] == cleared["commit_id"]
+    plan = restore.prepare(owner, pid, disabled["commit_id"], "project", None, cleared["workspace_generation"])
+    restore.apply(owner, pid, plan["plan_id"], plan["fingerprint"], uid())
+    with pytest.raises(DomainError):
+        versions.context(owner, pid, release_id=named["id"])
+    assert not manager.library(owner, pid, aid, False)["packages"]
+
+
+def test_storage_reclaims_cancelled_preflight_and_preserves_shared_input(materials, monkeypatch):
+    from vks_api.models import Upload
+    from vks_api.object_store import ObjectCatalog
+    from vks_api.versioning import storage
+
+    web, service, owner, _, projects = materials
+    pid, aid = projects[0]
+    service.catalogue_writes = True
+    prefix = f"/api/v3/projects/{pid}/materials"
+    headers = token(service, owner, pid)
+    before = current(web, prefix, aid, headers)
+    cancelled = stage(web, service, owner, pid, aid, headers, prefix, before, "# Unique cancelled", "Discard")
+    live = stage(web, service, owner, pid, aid, headers, prefix, before, "# Active preparation", "Keep")
+    with service.db() as db:
+        preparations = [db.get(MaterialPreparation, item["item_id"]) for item in (cancelled, live)]
+        uploads = [
+            db.scalar(select(Upload).where(Upload.artifact_id == row.input_json["artifact_ids"][0]))
+            for row in preparations
+        ]
+        discarded_hash, shared_hash = [row.sha256 for row in uploads]
+        for upload in uploads:
+            upload.expires_at = "2000-01-01T00:00:00Z"
+    # A separate owner's complete upload with the same hash protects its bytes.
+    other_pid = projects[1][0]
+    _upload(service, owner, other_pid, b"# Active preparation", "shared.md")
+    for item in (cancelled, live):
+        data(post(web, prefix + f'/pending/{item["item_id"]}/cancel', headers,
+                  {"analysis_set_id": aid}, before["selection_version"]))
+    monkeypatch.setattr(storage, "AGE", timedelta())
+    monkeypatch.setattr(storage, "QUARANTINE", timedelta())
+    service_storage = storage.StorageService(service)
+    plan = service_storage.prepare_gc(owner)
+    assert plan["objects"] > 0
+    service_storage.quarantine(owner, plan["plan_id"], plan["fingerprint"])
+    assert service_storage.sweep(owner)["objects"] > 0
+    with service.db() as db:
+        assert db.get(ObjectCatalog, discarded_hash) is None
+        assert service.objects.read(shared_hash, session=db) == b"# Active preparation"
+    assert current(web, prefix, aid, headers)["commit_id"] == before["commit_id"]

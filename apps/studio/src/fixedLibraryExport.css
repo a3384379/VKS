@@ -37,10 +37,19 @@
   display: grid;
   gap: .3rem;
 }
-.fixed-library-export .fixed-library-export-check {
+.fixed-library-export form label.fixed-library-export-check {
   display: flex;
+  flex-direction: row;
   align-items: center;
+  justify-content: flex-start;
+  min-height: 2.75rem;
   gap: .5rem;
+}
+
+.fixed-library-export label.fixed-library-export-check input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: auto;
+  margin: 0;
 }
 .fixed-library-export-source {
   display: grid;

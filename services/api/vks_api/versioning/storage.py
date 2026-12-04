@@ -15,7 +15,20 @@ from time import time
 from sqlalchemy import delete, func, select, text
 
 from ..jobs import Checkpoint
-from ..models import Artifact, Evidence, Job, KnowledgeEvidencePack, Release, Revision, Upload, now, uid
+from ..models import (
+    Artifact,
+    Entity,
+    Evidence,
+    Job,
+    KnowledgeEvidencePack,
+    Relation,
+    Release,
+    Revision,
+    Selection,
+    Upload,
+    now,
+    uid,
+)
 from ..object_store import GENERATIONS, HASH, ObjectCatalog, ObjectLimitExceeded
 from ..reading import ReadingService, chunks
 from ..service import DomainError, future
@@ -86,6 +99,123 @@ def reachable(s, roots):
     return reached
 
 
+def _referenced_ids(value, candidates):
+    """Find references in JSON payloads without parsing or executing source text."""
+    if isinstance(value, str):
+        if value in candidates:
+            yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _referenced_ids(item, candidates)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _referenced_ids(item, candidates)
+
+
+def _discarded_material_inputs(s):
+    from ..knowledge import AnalysisSource
+    from ..material_workspace import STAGED, MaterialEffective, MaterialPreparation
+    from ..materials import ROOT
+
+    stamp = now()
+    staged = select(
+        MaterialPreparation.project_id, MaterialPreparation.state, MaterialPreparation.expires_at,
+        MaterialPreparation.input_json, Artifact.snapshot_id,
+    ).join(Revision, Revision.id == MaterialPreparation.revision_id).join(
+        Artifact, Artifact.id == Revision.artifact_id,
+    ).where(Revision.metadata_json[ROOT][STAGED].as_boolean().is_(True))
+    candidates, live, uploads, live_uploads = set(), set(), set(), set()
+    projects = set()
+    for pid, state, expires, document, snapshot in s.execute(staged):
+        if state == "applied" or (state == "pending" and expires > stamp):
+            live.add(snapshot)
+            live_uploads.update(document.get("artifact_ids", []))
+        else:
+            projects.add(pid)
+            candidates.add(snapshot)
+            uploads.update(document.get("artifact_ids", []))
+    candidates -= live
+    uploads -= live_uploads
+    if not candidates and not uploads:
+        return set(), set(), set()
+
+    artifacts = {
+        aid: snapshot for pid_batch in chunks(projects)
+        for aid, snapshot in s.execute(select(Artifact.id, Artifact.snapshot_id).where(
+            Artifact.project_id.in_(pid_batch),
+        ))
+        if snapshot in candidates
+    }
+    revisions = {
+        rid: artifacts[aid] for batch in chunks(artifacts)
+        for rid, aid in s.execute(select(Revision.id, Revision.artifact_id).where(Revision.artifact_id.in_(batch)))
+    }
+    retained = set()
+    for batch in chunks(candidates):
+        retained.update(s.scalars(select(AnalysisSource.source_snapshot_id).where(
+            AnalysisSource.source_snapshot_id.in_(batch),
+        )))
+    for batch in chunks(revisions):
+        for column in (
+            Selection.entity_revision_id, MaterialEffective.revision_id,
+            Relation.from_revision_id, Relation.to_revision_id,
+        ):
+            retained.update(revisions[rid] for rid in s.scalars(select(column).where(column.in_(batch))))
+        # A non-staged package sharing this snapshot is durable even if currently inactive.
+        retained.update(revisions[rid] for rid in s.scalars(
+            select(Revision.id).join(Entity, Entity.id == Revision.entity_id).where(
+                Revision.id.in_(batch), Entity.type == "page", Entity.stable_key.startswith("material."),
+                Revision.metadata_json[ROOT][STAGED].as_boolean().is_not(True),
+            )
+        ))
+    for batch in chunks(artifacts):
+        retained.update(artifacts[aid] for aid in s.scalars(
+            select(Evidence.artifact_id).where(Evidence.artifact_id.in_(batch))
+        ))
+
+    # Pending rows may refer to prior candidate revisions even if their own
+    # roots have a different source snapshot.
+    for batch in chunks(revisions):
+        bases = s.scalars(select(MaterialPreparation.base_revision_id).where(
+            MaterialPreparation.base_revision_id.in_(batch),
+            MaterialPreparation.state == "pending", MaterialPreparation.expires_at > stamp,
+        ))
+        retained.update(revisions[rid] for rid in bases)
+    # Close over references from durable records and retryable jobs, including
+    # a surviving preflight based on a different snapshot. Protect by identity
+    # here. Shared bytes are also protected by every remaining root below.
+    owners = artifacts | revisions | {snapshot: snapshot for snapshot in candidates}
+    references = owners.keys() | uploads
+    dependencies = defaultdict(set)
+    for batch in chunks(projects):
+        for model, key, payloads in (
+            (Artifact, Artifact.id, (Artifact.metadata_json,)),
+            (Revision, Revision.id, (Revision.metadata_json,)),
+            (Release, Release.id, (Release.manifest_json,)),
+            (Job, Job.id, (Job.input_json, Job.result_json)),
+        ):
+            for identity, *values in s.execute(select(key, *payloads).where(model.project_id.in_(batch))).yield_per(100):
+                for value in values:
+                    dependencies[owners.get(identity)].update(_referenced_ids(value, references))
+    pending = [None, *retained]
+    visited = set()
+    while pending:
+        snapshot = pending.pop()
+        if snapshot in visited:
+            continue
+        visited.add(snapshot)
+        for identity in dependencies.get(snapshot, ()):
+            uploads.discard(identity)
+            if protected := owners.get(identity):
+                retained.add(protected)
+                pending.append(protected)
+    return (
+        {aid for aid, snapshot in artifacts.items() if snapshot not in retained},
+        {rid for rid, snapshot in revisions.items() if snapshot not in retained},
+        uploads,
+    )
+
+
 def _protected(service, s):
     from .library_exports import FIXED, protected_export_roots
 
@@ -101,17 +231,28 @@ def _protected(service, s):
     )
     roots.update(s.scalars(select(Release.root_hash).where(Release.storage_format == "state_root")))
     roots.update(s.scalars(select(GraphSelection.payload_hash)))
-    roots.update(s.scalars(select(Artifact.object_key)))
-    for column in (Revision.external_content_hash, Evidence.external_excerpt_hash, Evidence.external_claim_hash):
+    discarded_artifacts, discarded_revisions, discarded_uploads = _discarded_material_inputs(s)
+    roots.update(key for aid, key in s.execute(select(Artifact.id, Artifact.object_key)) if aid not in discarded_artifacts)
+    roots.update(
+        key for rid, key in s.execute(select(Revision.id, Revision.external_content_hash).where(
+            Revision.external_content_hash.is_not(None),
+        )) if rid not in discarded_revisions
+    )
+    for column in (Evidence.external_excerpt_hash, Evidence.external_claim_hash):
         roots.update(s.scalars(select(column).where(column.is_not(None))))
     manifest = Artifact.metadata_json[MANIFEST_FIELD].as_string()
     roots.update(
         value
-        for value in s.scalars(select(manifest).where(manifest.is_not(None)))
-        if isinstance(value, str) and HASH.fullmatch(value)
+        for aid, value in s.execute(select(Artifact.id, manifest).where(manifest.is_not(None)))
+        if aid not in discarded_artifacts and isinstance(value, str) and HASH.fullmatch(value)
     )
     roots.update(s.scalars(select(KnowledgeEvidencePack.object_key)))
-    roots.update(s.scalars(select(Upload.sha256).where(Upload.complete.is_(True))))
+    stamp = now()
+    roots.update(
+        key for aid, key, expires in s.execute(select(Upload.artifact_id, Upload.sha256, Upload.expires_at).where(
+            Upload.complete.is_(True),
+        )) if aid not in discarded_uploads or expires >= stamp
+    )
     roots.update(protected_export_roots(s))
     roots.update(s.scalars(select(Job.result_json["object_key"].as_string()).where(
         Job.result_json["object_key"].as_string().is_not(None),
