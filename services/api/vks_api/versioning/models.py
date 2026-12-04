@@ -55,6 +55,7 @@ class ProjectCommit(Identified, Base):
     kind: Mapped[str] = mapped_column(String(96))
     actor_id: Mapped[str] = mapped_column(String(36))
     restore_source_id: Mapped[str | None] = mapped_column(ForeignKey("project_commit.id"))
+    new_stored_bytes: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class ProjectHead(Base):
@@ -87,6 +88,14 @@ class RetentionRoot(Base):
     owner_id: Mapped[str] = mapped_column(String(36), primary_key=True)
     root_hash: Mapped[str] = mapped_column(ForeignKey("v5_object_catalog.hash"), index=True)
     expires_at: Mapped[str | None] = mapped_column(String(40), index=True)
+
+
+class FrozenVersionView(Base):
+    __tablename__ = "v5_frozen_view"
+
+    release_id: Mapped[str] = mapped_column(ForeignKey("knowledge_release.id", ondelete="CASCADE"), primary_key=True)
+    view_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    definition: Mapped[dict] = mapped_column(JSON)
 
 
 class LegacyReleaseRoot(Base):

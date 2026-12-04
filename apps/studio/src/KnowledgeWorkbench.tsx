@@ -27,7 +27,7 @@ export function KnowledgeWorkbench({ projectId, scope, tab, changeSetId, editabl
   blockedReason?: string;
   onOpenDraft: () => void;
   onTab: (value: KnowledgeTab) => void;
-  onOpen: (target: Target, scope: KnowledgeScope) => void;
+  onOpen: (target: Target, scope: KnowledgeScope, versioned?: boolean) => void;
   onOpenChangeSet: (id: string) => void;
   onSaved: () => void;
 }) {

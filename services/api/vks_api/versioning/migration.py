@@ -43,3 +43,11 @@ def migrate_sqlite_releases(connection):
     finally:
         connection.exec_driver_sql("PRAGMA foreign_keys=ON")
         connection.commit()
+
+
+def migrate_sqlite_restore_receipts(connection):
+    schema = inspect(connection)
+    if "new_stored_bytes" not in {row["name"] for row in schema.get_columns("project_commit")}:
+        connection.exec_driver_sql("ALTER TABLE project_commit ADD COLUMN new_stored_bytes BIGINT")
+    if any(row["constrained_columns"] == ["relation_id"] for row in schema.get_foreign_keys("relationship_feedback")):
+        _rebuild(connection, "relationship_feedback", {})

@@ -14,7 +14,7 @@ from ..models import Analysis, Artifact, Entity, Release, Revision
 from ..reading import artifact_policy, chunks
 from ..service import DomainError, sha
 from .commits import commit_dto
-from .prototype_files import MANIFEST_FIELD, manifest_from_record, read_file, render_manifest
+from .prototype_files import MANIFEST_FIELD, RUNTIME_FIELD, manifest_from_record, read_file, render_manifest
 from .service import _missing, _release_dto
 from .state_tree import StateTree
 from .storage import protected_read
@@ -73,7 +73,10 @@ class SnapshotReader:
         if root:
             reference = tree.find(pid, root, "artifacts", package_id)
             record = tree.record(reference) if reference else None
-            if not record or record["sha256"] != artifact.sha256:
+            if (not record or record["sha256"] != artifact.sha256
+                    or record["object_key"] != artifact.object_key
+                    or record["metadata_json"].get(MANIFEST_FIELD) != artifact.metadata_json.get(MANIFEST_FIELD)
+                    or record["metadata_json"].get(RUNTIME_FIELD) != artifact.metadata_json.get(RUNTIME_FIELD)):
                 raise DomainError("VKS_OBJECT_CORRUPT", "原型制品与固定版本不一致", 409)
             if key := record["metadata_json"].get(MANIFEST_FIELD):
                 manifest = manifest_from_record(tree, key)
@@ -82,9 +85,10 @@ class SnapshotReader:
     def prototype(self, actor, pid, commit, release, package_id):
         with self.scope(actor, pid, commit, release, filtered=True) as (s, tree, root, choices, _):
             artifact, manifest = self._prototype_artifact(s, tree, root, actor, pid, choices, package_id)
-            raw = render_manifest(self.service.objects, s, manifest) if manifest else None
+            exact_recipe = artifact.metadata_json.get(RUNTIME_FIELD) is True
+            raw = render_manifest(self.service.objects, s, manifest) if manifest and not exact_recipe else None
             if raw is None:
-                raw = self.service.objects.read(artifact.object_key, session=s, limit=artifact.size_bytes)
+                raw = self.service.read_artifact(artifact, session=s, limit=artifact.size_bytes)
             if len(raw) != artifact.size_bytes or sha(raw) != artifact.sha256:
                 raise DomainError("VKS_OBJECT_CORRUPT", "原型制品摘要无效", 409)
             return raw, artifact.sha256
@@ -125,7 +129,7 @@ class SnapshotReader:
                 reference = tree.find(pid, root, "artifacts", artifact.id)
                 if not reference or tree.record(reference)["sha256"] != artifact.sha256:
                     raise _missing()
-            raw = self.service.objects.read(artifact.object_key, session=s, limit=artifact.size_bytes)
+            raw = self.service.read_artifact(artifact, session=s, limit=artifact.size_bytes)
             if len(raw) != artifact.size_bytes or sha(raw) != artifact.sha256:
                 raise DomainError("VKS_OBJECT_CORRUPT", "历史附件摘要不一致", 409)
             import mimetypes

@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 
-from sqlalchemy import event, select
+from sqlalchemy import event, inspect, select
 
 from ..models import Analysis
 from .models import ProjectHead
@@ -50,7 +50,9 @@ def _collect(session, _context, _instances):
                         document.new_evidence.add(row.id)
                     else:
                         document.rewrote_evidence = True
-        elif table in PROJECT_SCOPED or table == "knowledge_saved_view" and row.visibility == "project":
+        elif table in PROJECT_SCOPED or table == "knowledge_saved_view" and (
+            row.visibility == "project" or "project" in inspect(row).attrs.visibility.history.deleted
+        ):
             candidates.add((row.project_id, None))
         elif table == "analysis_set":
             candidates.add((row.project_id, row.id))

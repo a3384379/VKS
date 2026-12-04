@@ -113,25 +113,57 @@ def _path(root, relative):
     return path
 
 
-def _catalog_sqlite(connection, names):
-    connection.row_factory = sqlite3.Row
-    if "v5_object_catalog" not in names:
+CATALOGUE_COLUMNS = (
+    "hash, codec, raw_size, stored_size, stored_sha256, location, state, storage_generation"
+)
+
+
+def _inline_payloads(query, keys):
+    if not keys:
         return {}
+    if any(not HASH.fullmatch(key) for key in keys):
+        raise _error("备份目录包含无效对象摘要")
+    literals = ", ".join("'" + key + "'" for key in keys)
     return {
-        row["hash"]: SimpleNamespace(**dict(row))
-        for row in connection.execute("SELECT * FROM v5_object_catalog WHERE state='available'")
+        row["hash"]: row["inline_data"]
+        for row in query(f"SELECT hash, inline_data FROM v5_object_catalog WHERE hash IN ({literals}) AND state='available'")
     }
 
 
-def _check_checkpoint_objects(store, keys, rows, catalog):
+def _catalogue_rows(catalog, keys, load_inline=None):
+    for group in batched(keys, 128):
+        inline = [key for key in group if (row := catalog.get(key)) and row.location == "inline"]
+        blobs = load_inline(inline) if load_inline and inline else {}
+        for key in group:
+            row = catalog.get(key)
+            if row and row.location == "inline" and load_inline:
+                if key not in blobs:
+                    raise _error("备份缺少目录记录中的内联对象")
+                row = SimpleNamespace(**vars(row), inline_data=blobs[key])
+            yield key, row
+
+
+def _catalog_sqlite(connection, names, *, include_inline=True):
+    connection.row_factory = sqlite3.Row
+    if "v5_object_catalog" not in names:
+        return {}
+    columns = CATALOGUE_COLUMNS + (", inline_data" if include_inline else "")
+    return {
+        row["hash"]: SimpleNamespace(**dict(row))
+        for row in connection.execute(f"SELECT {columns} FROM v5_object_catalog WHERE state='available'")
+    }
+
+
+def _check_checkpoint_objects(store, keys, rows, catalog, load_inline=None):
+    checkpoints = set()
     for record in rows.get("job_checkpoint", []):
         value = record.get("result_json") or {}
         value = json.loads(value) if isinstance(value, str) else value
-        key = value.get("object_key")
-        if not key:
-            continue
+        if key := value.get("object_key"):
+            checkpoints.add(key)
+    for key, entry in _catalogue_rows(catalog, checkpoints, load_inline):
         try:
-            packet = json.loads(b"".join(store.iter_bytes(key, limit=64 * 1024 * 1024, row=catalog.get(key))))
+            packet = json.loads(b"".join(store.iter_bytes(key, limit=64 * 1024 * 1024, row=entry)))
         except (UnicodeError, json.JSONDecodeError):
             continue
         if isinstance(packet, dict) and isinstance(packet.get("artifacts"), list):
@@ -155,7 +187,7 @@ def _backup_keys(rows):
     return keys
 
 
-def _check_sqlite(path, *, check_contents=True, discarded=None):
+def _check_sqlite(path, *, check_contents=True, discarded=None, include_inline=True):
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         if check_contents and db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise _error("SQLite 一致性检查失败")
@@ -163,7 +195,7 @@ def _check_sqlite(path, *, check_contents=True, discarded=None):
             raise _error("备份数据库包含断开的引用")
         rows = _sqlite_rows(db)
         names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        catalog = _catalog_sqlite(db, names)
+        catalog = _catalog_sqlite(db, names, include_inline=include_inline)
         _check_catalogue(db.execute, rows, catalog, names, discarded)
         return rows, catalog
 
@@ -220,38 +252,42 @@ def _check_catalogue(query, rows, catalog, names, discarded):
         incomplete = {parent for child in incomplete for parent in parents.pop(child, ())}
 
 
-def _check_postgres(connection, *, discarded=None):
+def _check_postgres(connection, *, discarded=None, include_inline=True):
     from sqlalchemy import inspect
 
     rows = _postgres_rows(connection)
     names = set(inspect(connection).get_table_names())
-    return rows, _postgres_catalogue(lambda sql: connection.execute(text(sql)).mappings(), rows, names, discarded)
+    return rows, _postgres_catalogue(
+        lambda sql: connection.execute(text(sql)).mappings(), rows, names, discarded, include_inline=include_inline,
+    )
 
 
-def _postgres_catalogue(query, rows, names, discarded):
+def _postgres_catalogue(query, rows, names, discarded, *, include_inline=True):
     catalog = {}
     if "v5_object_catalog" in names:
+        columns = CATALOGUE_COLUMNS + (", inline_data" if include_inline else "")
         catalog = {
             row["hash"]: SimpleNamespace(**row)
-            for row in query("SELECT * FROM v5_object_catalog WHERE state='available'")
+            for row in query(f"SELECT {columns} FROM v5_object_catalog WHERE state='available'")
         }
     _check_catalogue(lambda sql: (tuple(row.values()) for row in query(sql)), rows, catalog, names, discarded)
     return catalog
 
 
-def _required_objects(store, rows, catalog, discarded):
+def _required_objects(store, rows, catalog, discarded, load_inline=None):
     required = _backup_keys(rows)
-    _check_checkpoint_objects(store, required, rows, catalog)
+    _check_checkpoint_objects(store, required, rows, catalog, load_inline)
     if required & discarded:
         raise _error("备份缺少仍由业务数据引用的对象")
     return required | catalog.keys()
 
 
-def _verify_objects(view, rows, catalog, discarded, checkpoint):
+def _verify_objects(view, rows, catalog, discarded, checkpoint, load_inline):
     store = ObjectStore(view)
-    for key in sorted(_required_objects(store, rows, catalog, discarded)):
+    keys = _required_objects(store, rows, catalog, discarded, load_inline)
+    for key, entry in _catalogue_rows(catalog, sorted(keys), load_inline):
         checkpoint()
-        for _ in store.iter_bytes(key, row=catalog.get(key)):
+        for _ in store.iter_bytes(key, row=entry):
             pass
 
 
@@ -412,14 +448,14 @@ def prepare_view(service, view, *, checkpoint=lambda: None):
                 closing(sqlite3.connect(dest)) as copy,
             ):
                 live.backup(copy, pages=256, progress=lambda *_: budget())
-            rows, catalog = _check_sqlite(dest, check_contents=False, discarded=discarded)
+            rows, catalog = _check_sqlite(dest, check_contents=False, discarded=discarded, include_inline=False)
         else:
             snapshot = session.scalar(text("SELECT pg_export_snapshot()"))
             if not re.fullmatch(r"[0-9A-Fa-f-]{1,64}", snapshot):
                 raise _error("PostgreSQL 快照标识无效")
             with service.engine.connect().execution_options(isolation_level="REPEATABLE READ") as read:
                 read.exec_driver_sql(f"SET TRANSACTION SNAPSHOT '{snapshot}'")
-                rows, catalog = _check_postgres(read, discarded=discarded)
+                rows, catalog = _check_postgres(read, discarded=discarded, include_inline=False)
             command, environment = _pg_command(
                 "pg_dump",
                 service.engine.url.render_as_string(hide_password=False),
@@ -466,14 +502,20 @@ def prepare_view(service, view, *, checkpoint=lambda: None):
             source_paths[key] = path.relative_to(service.data_dir).as_posix()
         budget()
 
-    keys = _required_objects(store, rows, catalog, discarded)
-    for key in sorted(keys):
-        checkpoint()
-        for _ in store.iter_bytes(key, row=catalog.get(key)):
-            pass
-        if key in source_paths or key not in catalog:
-            relative = source_paths.get(key, f"objects/{key}")
-            _put_file(_path(service.data_dir, relative), _path(view, relative), use_link=True)
+    # The backup lease protects the immutable catalogue rows while each
+    # bounded batch is verified outside the write-fenced snapshot window.
+    with service.engine.connect() as read:
+        def load_inline(batch):
+            return _inline_payloads(lambda sql: read.execute(text(sql)).mappings(), batch)
+
+        keys = _required_objects(store, rows, catalog, discarded, load_inline)
+        for key, entry in _catalogue_rows(catalog, sorted(keys), load_inline):
+            checkpoint()
+            for _ in store.iter_bytes(key, row=entry):
+                pass
+            if key in source_paths or key not in catalog:
+                relative = source_paths.get(key, f"objects/{key}")
+                _put_file(_path(service.data_dir, relative), _path(view, relative), use_link=True)
     entries = [_entry(path, path.relative_to(view).as_posix()) for path in sorted(view.rglob("*")) if path.is_file()]
     manifest = {
         "format": FORMAT,
@@ -560,8 +602,8 @@ def _restore_postgres(view, destination, database_url, checkpoint):
                         columns[row["table_name"]].add(row["column_name"])
                     rows = _postgres_rows_from(transaction.query, columns)
                     discarded = set()
-                    catalog = _postgres_catalogue(transaction.query, rows, columns.keys(), discarded)
-                    _verify_objects(view, rows, catalog, discarded, checkpoint)
+                    catalog = _postgres_catalogue(transaction.query, rows, columns.keys(), discarded, include_inline=False)
+                    _verify_objects(view, rows, catalog, discarded, checkpoint, lambda keys: _inline_payloads(transaction.query, keys))
                     _remove_discarded_objects(transaction.execute, view, catalog, discarded, checkpoint)
                     _invalidate_postgres_credentials(transaction.execute, columns.keys())
                     transaction.execute("DELETE FROM v5_storage_lease", {})
@@ -630,9 +672,10 @@ def restore_new(restic, snapshot_id, target, expected_sha256, *, database_url=No
         (view / "rag-state.json").unlink()
         if kind == "sqlite":
             discarded = set()
-            rows, catalog = _check_sqlite(view / "vks.db", discarded=discarded)
-            _verify_objects(view, rows, catalog, discarded, checkpoint)
+            rows, catalog = _check_sqlite(view / "vks.db", discarded=discarded, include_inline=False)
             with closing(sqlite3.connect(view / "vks.db")) as connection, connection:
+                connection.row_factory = sqlite3.Row
+                _verify_objects(view, rows, catalog, discarded, checkpoint, lambda keys: _inline_payloads(connection.execute, keys))
                 connection.execute("PRAGMA foreign_keys=ON")
                 _remove_discarded_objects(connection.execute, view, catalog, discarded, checkpoint)
                 connection.execute("DELETE FROM v5_storage_lease")

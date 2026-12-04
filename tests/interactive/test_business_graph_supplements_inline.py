@@ -2,6 +2,8 @@
 
 from copy import deepcopy
 
+import pytest
+
 from sqlalchemy import func, select
 from vks_api.business_graph_supplements import GraphSupplements
 from vks_api.models import Analysis, Artifact, Release
@@ -51,7 +53,13 @@ def supplement(graph, gap_key, status):
     )
 
 
-def test_inline_markdown_updates_gap_and_reuses_committed_release(pilot):
+@pytest.mark.parametrize("catalogue_writes", [False, True])
+def test_inline_markdown_updates_gap_and_reuses_committed_release(pilot, catalogue_writes):
+    pilot["service"].catalogue_writes = catalogue_writes
+    pid = pilot["raw"]["project_id"]
+    counts_before = {}
+    with pilot["service"].db() as session:
+        counts_before["analyses"] = session.scalar(select(func.count()).select_from(Analysis).where(Analysis.project_id == pid))
     graph, pending = current_gap(pilot, "Visible question")
     auth = inline_token(pilot)
     before = workspace(pilot)
@@ -67,6 +75,12 @@ def test_inline_markdown_updates_gap_and_reuses_committed_release(pilot):
     assert receipt["linked_gaps"] == receipt["linked_files"] == 1
     assert link["gap_key"] == pending["key"] and link["status"] == "待验证"
     assert link["source_release_id"] == receipt["source_release_id"]
+    with pilot["service"].db() as session:
+        source = session.get(Release, receipt["source_release_id"])
+        assert source.storage_format == ("state_root" if catalogue_writes else "legacy_manifest")
+        assert session.scalar(select(func.count()).select_from(Analysis).where(Analysis.project_id == pid)) == (
+            counts_before["analyses"] + (0 if catalogue_writes else 1)
+        )
     assert [row["filename"] for row in receipt["unmatched"]] == ["notes.md"]
     _, updated = current_gap(pilot, pending["question"])
     assert updated["status"] == "待验证"

@@ -339,7 +339,14 @@ export default function BusinessGraphImport({
       setBusy("正在保存资料版本…");
       let snapshot: Snapshot;
       try {
-        snapshot = next.snapshot ?? await api<Snapshot>(`${materialEndpoint}/versions`, { ...checkpoint, signal });
+        if (next.snapshot) {
+          snapshot = next.snapshot;
+        } else {
+          const saved = await api<{ release_id: string; release_no: string }>(
+            `/api/v5/projects/${encodeURIComponent(project)}/versions/workspace`, { ...checkpoint, signal },
+          );
+          snapshot = { id: saved.release_id, release_no: saved.release_no };
+        }
       } catch (cause) {
         if (cause instanceof ApiError && cause.code === "VKS_VERSION_CONFLICT") {
           const query = new URLSearchParams({ analysis_set_id: activation.analysis_set_id, include_versions: "false" });

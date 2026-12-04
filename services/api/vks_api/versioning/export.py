@@ -2,17 +2,19 @@
 
 from types import SimpleNamespace
 
+from sqlalchemy import select
+
 from ..business_graph_generation import read_graph_object
 from ..document_references import RESOLVER_VERSION
-from ..models import Release, relation_payload
+from ..models import Evidence, Release, relation_payload
 from ..reading import FrozenIndex
 from ..readonly_export import MAX_FILE_BYTES, capabilities, html_library, projection
 from ..service import DomainError, sha
-from .models import ProjectCommit
+from .models import FrozenVersionView, ProjectCommit
 from .state_tree import encode
 
 
-def _compile(s, tree, pid, root, choices, scope, service):
+def _compile(s, tree, pid, root, choices, scope, service, *, include_graphs=True, actor=None):
     def records(collection):
         return [(stable_id, tree.record(key)) for stable_id, key in tree.items(pid, root, collection)]
 
@@ -46,6 +48,13 @@ def _compile(s, tree, pid, root, choices, scope, service):
                     "created_at": record["created_at"],
                 }
             )
+    if actor is not None and scope.get("release_id"):
+        views = [
+            row.definition
+            for row in s.scalars(select(FrozenVersionView).where(FrozenVersionView.release_id == identity))
+            if row.definition["visibility"] == "project" or row.definition["owner_id"] == actor.id
+        ]
+    relation_rows = dict(records("relations"))
     manifest = {
         "schema_version": "vks5.offline-projection.v1",
         "project_id": pid,
@@ -56,7 +65,7 @@ def _compile(s, tree, pid, root, choices, scope, service):
         "selections": [
             {"entity_id": stable_id, "entity_revision_id": rid} for stable_id, rid in sorted(choices.items())
         ],
-        "relations": [relation_payload(dict(row, row_version=1)) for _key, row in records("relations")],
+        "relations": [relation_payload(dict(row, row_version=1)) for row in relation_rows.values()],
         "reference_snapshot": reference_scope,
         "reference_snapshot_details": {item["reference"]["id"]: item["detail"] for item in references},
         "knowledge_property_schema": dict(records("properties")).get("definitions"),
@@ -80,12 +89,15 @@ def _compile(s, tree, pid, root, choices, scope, service):
         manifest_json=manifest,
         manifest_sha256=sha(encode(manifest)),
         storage_format="legacy_manifest",
-        release_no=scope.get("name") or f"记录 #{commit.sequence}",
+        release_no=scope.get("release_no") or f"记录 #{commit.sequence}",
         created_at=commit.created_at,
+        state_tree=tree,
+        state_root_hash=root,
+        frozen_relations=relation_rows,
     )
     s.info.setdefault("vks_export_snapshot_indexes", {})[identity] = FrozenIndex.build(manifest)
     graphs = {}
-    for _key, record in records("graphs"):
+    for _key, record in records("graphs") if include_graphs else ():
         origin = s.get(Release, record["release_id"])
         if origin is None or origin.project_id != pid:
             raise DomainError("VKS_OBJECT_CORRUPT", "图谱来源与固定版本范围不一致", 409)
@@ -93,6 +105,37 @@ def _compile(s, tree, pid, root, choices, scope, service):
             service.objects, s, origin, record["graph_key"], record["revision_id"], record["payload_hash"],
         )
     return compiled, graphs
+
+
+def release_projection(service, s, actor, pid, release, *, include_graphs=True, saved_views=False):
+    """Compile a pinned compatibility view inside the caller's transaction."""
+    from .service import VersionService, _release_dto
+    from .state_tree import StateTree
+
+    versions = VersionService(service)
+    versions.authorize_read_scope(s, actor, pid, release.id)
+    release = versions._named(s, pid, release.id)
+    commit = versions._commit(s, pid, release.commit_id)
+    tree = StateTree(service.objects, s)
+    choices = {eid: row["id"] for eid, row in tree.records(pid, commit.root_hash, "entities")}
+    compiled, graphs = _compile(
+        s, tree, pid, commit.root_hash, choices, _release_dto(release), service,
+        include_graphs=include_graphs, actor=actor if saved_views else None,
+    )
+    return compiled, choices, graphs
+
+
+def export_evidence(s, release, eid):
+    tree = getattr(release, "state_tree", None)
+    if tree is None:
+        return s.get(Evidence, eid)
+    ref = tree.find(release.project_id, release.state_root_hash, "evidence", eid)
+    return SimpleNamespace(**tree.record(ref)) if ref else None
+
+
+def export_relation(release, relation):
+    rows = getattr(release, "frozen_relations", None)
+    return SimpleNamespace(**rows[relation["id"]]) if rows is not None else relation
 
 
 def export_readonly(reader, actor, pid, commit_id, release_id, *, include_source=False):

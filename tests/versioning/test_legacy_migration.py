@@ -165,3 +165,63 @@ def test_migration_maps_only_graphs_anchored_to_each_release(pilot, tmp_path, mo
             assert not list(tree.records(pid, mapped[other_id]["root_hash"], "graphs"))
     finally:
         target.engine.dispose()
+
+
+def test_verified_migration_can_publish_with_no_room_for_initial_copy(tmp_path, monkeypatch):
+    from collections import namedtuple
+    from importlib import import_module
+
+    migration = import_module("vks_api.versioning.migrate")
+    source, target, scratch = (tmp_path / key for key in ("legacy", "target", "temporary"))
+    scratch.mkdir()
+    staging = tmp_path / "staging"
+    legacy = Service(source)
+    legacy.catalogue_writes = False
+    _, owner = legacy.login(legacy.bootstrap_token)
+    pid = legacy.create_project(owner, {"key": "budget", "name": "Budget test"}, "project")["id"]
+    materials = MaterialService(legacy)
+    aid = materials.open(owner, pid)["analysis_set_id"]
+    package = test_materials.stage(legacy, owner, materials, pid, aid, "documents", "# Budget test\n\nKeep these bytes.")
+    test_materials.activate(legacy, owner, materials, pid, aid, [package])
+    saved = materials.checkpoint(owner, pid, aid, "Legacy", "saved")
+    legacy.engine.dispose()
+    original_install = migration._install_directory
+
+    def interrupt(*_args):
+        raise RuntimeError("interrupted after verification")
+
+    options = {"snapshot_dir": scratch, "staging_dir": staging}
+    with monkeypatch.context() as patch:
+        patch.setattr(migration, "_install_directory", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted after verification"):
+            migrate(source, target, dry_run=False, **options)
+    assert not target.exists() and staging.is_dir()
+
+    usage = migration.shutil.disk_usage
+    usage_result = namedtuple("Usage", "total used free")
+
+    def limited(path):
+        if path == tmp_path:
+            return usage_result(1024, 1023, 1)
+        return usage(path)
+
+    monkeypatch.setattr(migration.shutil, "disk_usage", limited)
+    dry_run = migrate(source, target, dry_run=True, **options)
+    budget = dry_run["storage_budget"]
+    assert budget["target_free_bytes"] == 1 and budget["remaining_target_bytes"] == 0
+    assert budget["target_can_continue"] and budget["staged_bytes"] > 0
+    assert migration._install_directory is original_install
+    result = migrate(source, target, dry_run=False, **options)
+    assert result["verification"] == verify_directory(target)
+    compact = Service(target)
+    try:
+        from vks_api.versioning.storage import StorageService
+
+        _, owner = compact.login(compact.bootstrap_token)
+        storage = StorageService(compact)
+        project = storage.version_summary(owner, pid)
+        per_release = storage.version_summary(owner, pid, release_id=saved["id"])
+        assert project["objects"] == per_release["objects"] > 0
+        assert project["raw_bytes"] == per_release["raw_bytes"] > 0
+    finally:
+        compact.engine.dispose()

@@ -18,6 +18,8 @@ def main():
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--destination", type=Path, required=True)
     parser.add_argument("--graph-dir", type=Path)
+    parser.add_argument("--snapshot-dir", type=Path, help="建立源数据库快照的目录")
+    parser.add_argument("--staging-dir", type=Path, help="与目标同卷的独立暂存目录")
     parser.add_argument("--postgres", action="store_true", help="使用独立 PostgreSQL 源与目标")
     parser.add_argument("--pg-tools-container", help="可选 PostgreSQL 客户端容器")
     parser.add_argument("--apply", action="store_true", help="转换至独立目录，默认只读预检")
@@ -32,6 +34,8 @@ def main():
             args.destination,
             dry_run=not args.apply,
             graph_dir=args.graph_dir,
+            snapshot_dir=args.snapshot_dir,
+            staging_dir=args.staging_dir,
             source_database_url=source_url,
             target_database_url=target_url,
             pg_tools_container=args.pg_tools_container,

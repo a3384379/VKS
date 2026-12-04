@@ -40,6 +40,7 @@ def commit_dto(commit):
         "actor_id": commit.actor_id,
         "created_at": commit.created_at,
         "restore_source_id": commit.restore_source_id,
+        **({"new_stored_bytes": commit.new_stored_bytes} if commit.new_stored_bytes is not None else {}),
     }
 
 
@@ -89,6 +90,7 @@ def publish(
         actor_id=actor_id,
         kind=kind,
         restore_source_id=restore_source,
+        new_stored_bytes=session.info.pop("vks_catalogue_added_bytes", 0),
     )
     session.add(commit)
     session.flush()
@@ -130,7 +132,7 @@ def publish(
         head.head_commit_id = commit.id
         head.workspace_generation = commit.sequence
         head.projection_generation = commit.sequence
-    return {**commit_dto(commit), "no_op": False, "new_stored_bytes": tree.new_stored_bytes}
+    return {**commit_dto(commit), "no_op": False}
 
 
 def working_analysis(session, project_id):

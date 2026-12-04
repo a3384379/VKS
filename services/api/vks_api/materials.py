@@ -344,7 +344,7 @@ class MaterialService:
             s, entity, art, name, content, locator or {"kind": "file", "relative_path": art.relative_path}, meta
         )
 
-    def _artifact(self, s, pid, snapshot, path, raw, kind="fixture", metadata=None, media_type=None, *, prepared=None):
+    def _artifact(self, s, pid, snapshot, path, raw, kind="fixture", metadata=None, media_type=None, *, prepared=None, recipe=None):
         digest = prepared.hash if prepared is not None else sha(raw)
         old = s.scalar(
             select(Artifact).where(
@@ -366,8 +366,8 @@ class MaterialService:
             media_type=media_type or ("text/markdown" if kind == "markdown" else "text/html"),
             sensitivity="internal",
             object_key=(
-                self.service.objects.install(s, prepared).hash
-                if prepared is not None else self.service._put_object(raw)
+                recipe or (self.service.objects.install(s, prepared).hash
+                           if prepared is not None else self.service._put_object(raw))
             ),
             metadata_json=metadata or {},
         )
@@ -765,7 +765,7 @@ class MaterialService:
     def prepare(self, actor, pid, form, expected, key):
         from .material_parser import parse
         from .versioning.models import ProjectHead
-        from .versioning.prototype_files import MANIFEST_FIELD, manifest_from_record, prepare_files
+        from .versioning.prototype_files import MANIFEST_FIELD, RENDERERS, manifest_from_record, prepare_files
         from .versioning.state_tree import StateTree
 
         with self.service.db() as s:
@@ -799,7 +799,7 @@ class MaterialService:
             runtime = self._runtime_bytes(parsed, prepared_files)
             prepared_runtime = (
                 staging.enter_context(self.service.objects.prepare(BytesIO(runtime), limit=len(runtime)))
-                if versioned else None
+                if versioned and prepared_files[0].get("renderer") not in RENDERERS else None
             )
             s = staging.enter_context(self.service.db())
             analysis = self._draft(s, actor, pid, form.analysis_set_id)
@@ -942,15 +942,19 @@ class MaterialService:
             # current restrictions on every retained attachment. The individual
             # attachment still carries the original input provenance above.
             runtime_meta = {"prototype_input_artifact_ids": [a.id for a in [*inputs, *attachments]]}
+        recipe = None
         if prepared_files is not None:
-            from .versioning.prototype_files import MANIFEST_FIELD, install_manifest
+            from .versioning.prototype_files import MANIFEST_FIELD, RENDERERS, RUNTIME_FIELD, install_manifest
 
             runtime_meta[MANIFEST_FIELD] = install_manifest(self.service.objects, s, prepared_files)
+            if prepared_files[0].get("renderer") in RENDERERS:
+                recipe = runtime_meta[MANIFEST_FIELD]
+                runtime_meta[RUNTIME_FIELD] = True
         original = runtime if runtime is not None else self._runtime_bytes(parsed, prepared_files)
         runtime_digest = prepared_runtime.hash if prepared_runtime is not None else sha(original)
         runtime = self._artifact(
             s, pid, snapshot.id, "runtime/" + runtime_digest + ".html", original,
-            metadata=runtime_meta, prepared=prepared_runtime,
+            metadata=runtime_meta, prepared=prepared_runtime, recipe=recipe,
         )
         members, counts = [], {"added": 0, "updated": 0, "reused": 0, "removed": 0}
         from .reading import ReadingService

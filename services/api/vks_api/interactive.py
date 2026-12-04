@@ -565,7 +565,7 @@ class InteractiveKnowledgeService:
                 raise missing()
             artifact = s.get(Artifact, package_id)
             try:
-                raw = self.service.objects.read(artifact.object_key)
+                raw = self.service.read_artifact(artifact)
             except OSError as exc:
                 raise DomainError("VKS_INTEGRITY_ERROR", "原始资料完整性校验失败", 409) from exc
             if len(raw) != artifact.size_bytes or sha(raw) != artifact.sha256:
@@ -588,6 +588,7 @@ class InteractiveKnowledgeService:
                 for c in chapters
                 if choices.get(c.entity_id) == c.id and self.service._visible_revision(s, actor, pid, c)
             }
+            self.reader.reading.preload_document_bodies(s, [row, *(chapter for chapter in chapters if chapter.id in visible)])
             projection = readable_document(row, chapters, visible)
             href = STABLE_PREFIX + quote(entity.stable_key, safe="")
             section_keys = {

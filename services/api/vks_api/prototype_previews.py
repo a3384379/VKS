@@ -556,11 +556,13 @@ def _unavailable(result, reason):
 
 
 def _checked_object(service, artifact, limit):
-    # Object keys are content hashes. Bound the read independently of recorded size.
-    if artifact.object_key != artifact.sha256 or not 0 < artifact.size_bytes <= limit:
+    from .versioning.prototype_files import RUNTIME_FIELD
+
+    derived = artifact.metadata_json.get(RUNTIME_FIELD) is True
+    if (not derived and artifact.object_key != artifact.sha256) or not 0 < artifact.size_bytes <= limit:
         raise DomainError("VKS_INTEGRITY_ERROR", "预览来源制品校验失败", 409)
     try:
-        raw = service.objects.read(artifact.object_key, limit=artifact.size_bytes)
+        raw = service.read_artifact(artifact, limit=artifact.size_bytes)
     except FileNotFoundError:
         raise missing() from None
     except (OSError, ValueError) as exc:

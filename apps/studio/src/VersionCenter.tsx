@@ -1228,6 +1228,9 @@ function VersionComparison({
                   <h2>{comparisonItemTitle(active)}</h2>
                   <small data-change-kind={active.change_kind}>{changes[active.change_kind]}</small>
                 </div>
+                {isDocument && !!active.details?.changed_fields?.length && (
+                  <p className="version-muted">变更字段 · {active.details.changed_fields.join("、")}</p>
+                )}
                 {left?.error || right?.error ? (
                   <p role="alert">{left?.error || right?.error}</p>
                 ) : hasBodies ? (
@@ -1605,6 +1608,10 @@ function VersionReading({
           query
       : "",
   );
+  const linkScope = query + ":" + (active?.stable_id || "");
+  const [linkPage, setLinkPage] = useState({ scope: "", offset: 0 });
+  const linkOffset = linkPage.scope === linkScope ? linkPage.offset : 0;
+  const linkLimit = 50;
   const links = useRequest<{
     items: {
       id: string;
@@ -1626,7 +1633,7 @@ function VersionReading({
           "/documents/" +
           encodeURIComponent(active.stable_id) +
           "/links?" +
-          query
+          query + "&offset=" + linkOffset + "&limit=" + linkLimit
       : "",
   );
   const loading =
@@ -1922,7 +1929,7 @@ function VersionReading({
                               " · 待定位"}
                           </li>
                         ))}
-                        {links.value.embeds.map((embed) => (
+                        {linkOffset === 0 && links.value.embeds.map((embed) => (
                           <li key={embed.reference.id + "-embed"}>
                             {embed.declaration.mode === "pinned"
                               ? "固定历史嵌入"
@@ -1932,6 +1939,15 @@ function VersionReading({
                           </li>
                         ))}
                       </ul>
+                      {links.value.total > linkLimit && (
+                        <nav className="version-actions" aria-label="历史引用分页">
+                          <button type="button" disabled={!linkOffset}
+                            onClick={() => setLinkPage({ scope: linkScope, offset: linkOffset - linkLimit })}>上一页引用</button>
+                          <span>{linkOffset + 1}–{linkOffset + links.value.items.length} / {links.value.total}</span>
+                          <button type="button" disabled={linkOffset + linkLimit >= links.value.total}
+                            onClick={() => setLinkPage({ scope: linkScope, offset: linkOffset + linkLimit })}>下一页引用</button>
+                        </nav>
+                      )}
                     </>
                   )}
                 </section>
@@ -2836,7 +2852,7 @@ export default function VersionCenter({
               )}
               {focused.retained === false && <p className="version-callout">此记录的内容已清理，时间和操作记录仍可查看。</p>}
               {focused.new_stored_bytes !== undefined && (
-                <p className="version-muted">本次新增唯一内容 {bytes(focused.new_stored_bytes)}</p>
+                <p className="version-muted">本次新增唯一对象编码量 {bytes(focused.new_stored_bytes)}</p>
               )}
               <div className="version-actions">
                 <button

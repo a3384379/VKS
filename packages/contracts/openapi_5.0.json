@@ -400,6 +400,66 @@
         }
       }
     },
+    "/api/v5/projects/{pid}/versions/workspace": {
+      "post": {
+        "summary": "Name Workspace",
+        "operationId": "name_workspace_api_v5_projects__pid__versions_workspace_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 90,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveMaterialVersion"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_VersionInfo_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v5/projects/{pid}/comparisons": {
       "post": {
         "summary": "Compare",
@@ -2858,6 +2918,29 @@
         },
         "title": "DraftInput"
       },
+      "ExpectedDocumentRevision": {
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Document Id"
+          },
+          "revision_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Revision Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_id",
+          "revision_id"
+        ],
+        "title": "ExpectedDocumentRevision"
+      },
       "ExpectedReferenceTarget": {
         "properties": {
           "document_revision_id": {
@@ -3891,6 +3974,86 @@
           "commit_ids"
         ],
         "title": "RetentionInput"
+      },
+      "SaveMaterialVersion": {
+        "properties": {
+          "analysis_set_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Analysis Set Id"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "expected_selection_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Selection Version"
+          },
+          "expected_documents": {
+            "items": {
+              "$ref": "#/components/schemas/ExpectedDocumentRevision"
+            },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Expected Documents"
+          },
+          "saved_views": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SavedViewReference"
+                },
+                "type": "array",
+                "maxItems": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved Views"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id",
+          "name"
+        ],
+        "title": "SaveMaterialVersion"
+      },
+      "SavedViewReference": {
+        "properties": {
+          "view_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "View Id"
+          },
+          "row_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Row Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "view_id",
+          "row_version"
+        ],
+        "title": "SavedViewReference"
       },
       "ScheduleInput": {
         "properties": {

@@ -453,11 +453,22 @@ class VectorRag:
             return self._document_scope_rows(s, actor, pid, analysis_set_id, release_id, requested, permission)
 
     def _document_scope_rows(self, s, actor, pid, analysis_set_id, release_id, requested, permission):
-        from .models import Artifact
+        from .models import Analysis, Artifact, Release
         from .reading import artifact_policy
 
         self.service.require(s, actor, pid, permission)
-        analysis, release, choices, _ = self.assistant.links.reader.scope(s, actor, pid, analysis_set_id, release_id)
+        pinned = s.get(Release, release_id) if release_id and not analysis_set_id else None
+        if pinned and pinned.project_id == pid and pinned.storage_format == "state_root":
+            from .versioning.export import release_projection
+
+            release, choices, _ = release_projection(self.service, s, actor, pid, pinned, include_graphs=False)
+            analysis = s.get(Analysis, release.analysis_set_id)
+            scope_version = pinned.root_hash
+            scope_state = "frozen"
+        else:
+            analysis, release, choices, _ = self.assistant.links.reader.scope(s, actor, pid, analysis_set_id, release_id)
+            scope_version = analysis.selection_version if permission != "knowledge:edit" else None
+            scope_state = analysis.state
         from .corpus_cache import corpus_rows
 
         rows = corpus_rows(self.assistant, s, actor, pid, choices, analysis_id=analysis.id if not release else None)
@@ -498,11 +509,11 @@ class VectorRag:
             canonical(
                 {
                     "analysis": analysis.id,
-                    "state": analysis.state,
+                    "state": scope_state,
                     # Background association writes advance the draft
                     # counter without changing any document input. Exact
                     # export projections still bind that counter.
-                    "version": analysis.selection_version if permission != "knowledge:edit" else None,
+                    "version": scope_version,
                     "release": release.id if release else None,
                     "chapters": provenance,
                 }

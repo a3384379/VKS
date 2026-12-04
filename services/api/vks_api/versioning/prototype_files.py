@@ -6,8 +6,10 @@ import hashlib
 import mimetypes
 import posixpath
 import re
+from collections import OrderedDict
 from contextlib import ExitStack, contextmanager
 from io import BytesIO
+from threading import Lock
 from urllib.parse import unquote, urlsplit
 
 from bs4 import BeautifulSoup
@@ -17,6 +19,9 @@ from ..object_store import CorruptObject
 from .state_tree import StateTree
 
 MANIFEST_FIELD = "vks_prototype_files"
+RUNTIME_FIELD = "vks_prototype_runtime_recipe"
+RUNTIME_CACHE_BYTES = 32 * 1024 * 1024
+RENDERERS = {"vks.site.v1": material_site.site_html}
 FORMAT = "vks.prototype-files.v1"
 CSS_URLS = re.compile(r"""url\(\s*['"]?([^'")]+)|@import\s*['"]([^'"]+)""", re.IGNORECASE)
 
@@ -163,3 +168,42 @@ def render_manifest(store, session, manifest):
             media_types={item["path"]: item["media_type"] for item in files},
         )
     return read_file(store, session, next(item for item in manifest["files"] if item["path"] == manifest["entry"]))
+
+
+
+class PrototypeRuntimeCache:
+    def __init__(self):
+        self.entries = OrderedDict()
+        self.bytes = 0
+        self.lock = Lock()
+
+    def read(self, store, session, artifact, *, limit=None):
+        key = artifact.metadata_json.get(MANIFEST_FIELD)
+        if not key or artifact.object_key != key or (limit is not None and artifact.size_bytes > limit):
+            raise CorruptObject("Invalid prototype runtime recipe")
+        identity = (key, artifact.sha256, artifact.size_bytes)
+        with self.lock:
+            if identity in self.entries:
+                self.entries.move_to_end(identity)
+                return self.entries[identity]
+        manifest = manifest_from_record(StateTree(store, session), key)
+        renderer = RENDERERS.get(manifest.get("renderer"))
+        if manifest["layout"] != "static-site" or renderer is None:
+            raise CorruptObject("Unavailable prototype runtime renderer")
+        files = manifest["files"]
+        raw = renderer(
+            manifest["entry"],
+            [(item["path"], read_file(store, session, item)) for item in files],
+            media_types={item["path"]: item["media_type"] for item in files},
+        )
+        if len(raw) != artifact.size_bytes or hashlib.sha256(raw).hexdigest() != artifact.sha256:
+            raise CorruptObject("Generated prototype runtime does not match its retained digest")
+        if len(raw) <= RUNTIME_CACHE_BYTES:
+            with self.lock:
+                if identity not in self.entries:
+                    while self.bytes + len(raw) > RUNTIME_CACHE_BYTES:
+                        _, dropped = self.entries.popitem(last=False)
+                        self.bytes -= len(dropped)
+                    self.entries[identity] = raw
+                    self.bytes += len(raw)
+        return raw

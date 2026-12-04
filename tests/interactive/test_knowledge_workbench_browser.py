@@ -133,3 +133,84 @@ def test_library_and_evidence_usable_with_keyboard_and_mobile(materials, tmp_pat
             page.get_by_role("button", name="收集证据包").click()
             expect(pack.get_by_text("反向引用", exact=True)).to_be_visible()
             assert not errors
+
+
+def test_saved_history_keeps_context_and_pages_past_fifty_references(materials, tmp_path, monkeypatch):
+    from vks_api.versioning.service import VersionService
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    service.catalogue_writes = True
+    targets = {f"target-{i}.md": f"# 历史目标 {i}\n\n旧正文 {i}" for i in range(52)}
+    references = "\n".join(f"- [历史目标 {i}](target-{i}.md)" for i in range(52))
+    install((service, owner, pid, aid, manager), {"source.md": "# 历史来源\n\n" + references, **targets})
+    from tests.interactive.test_materials import selected as catalog
+
+    selected = next(row for row in catalog(service, owner, pid, aid)["documents"] if row["name"] == "历史来源")
+    versions = VersionService(service)
+    current = versions.context(owner, pid)
+    named = versions.save_named(owner, pid, {"name": "精确历史引用"}, current["workspace_generation"], "historical-links")
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as playwright,
+        playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        login(page, url, pid, aid)
+        page.goto(
+            f"{url}/#project={pid}&view=versions&version_tab=history&version_read=yes"
+            f"&selected_release={named['release_id']}&history_domain=documents&history_object={selected['id']}"
+        )
+        expect(page.get_by_text("历史版本（只读）", exact=True)).to_be_visible()
+        page.get_by_role("button", name="引用与嵌入", exact=True).click()
+        paging = page.get_by_role("navigation", name="历史引用分页")
+        expect(paging).to_be_visible()
+
+        def exact_page(response):
+            parts = urlsplit(response.url)
+            query = parse_qs(parts.query)
+            return parts.path.endswith("/links") and query.get("offset") == ["50"] and query.get("release_id") == [named["release_id"]]
+
+        with page.expect_response(exact_page) as pending:
+            paging.get_by_role("button", name="下一页引用").click()
+        assert pending.value.ok and len(pending.value.json()["data"]["items"]) == 2
+        expect(paging.get_by_role("button", name="下一页引用")).to_be_disabled()
+        page.get_by_role("button", name="原型", exact=True).first.click()
+        expect(page.get_by_text("历史版本（只读）", exact=True)).to_be_visible()
+        assert parse_qs(urlsplit(page.url).fragment)["selected_release"] == [named["release_id"]]
+        page.get_by_role("button", name="文档", exact=True).first.click()
+        assert parse_qs(urlsplit(page.url).fragment)["selected_release"] == [named["release_id"]]
+
+
+def test_saved_view_opens_the_original_from_its_pinned_version(materials, tmp_path, monkeypatch):
+    from vks_api.knowledge_views import ViewWrite, save_view
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    service.catalogue_writes = True
+    install((service, owner, pid, aid, manager), {"audit.md": "# 验收规则\n\n保存在准确版本中的正文。"})
+    save_view(
+        service, owner, pid, ViewWrite(name="原文筛选", visibility="private", definition={"query": "验收规则"}),
+        "save-browser-view",
+    )
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as playwright,
+        playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        login(page, url, pid, aid)
+        page.get_by_role("button", name="知识工作台", exact=True).click()
+        page.get_by_role("navigation", name="保存视图").get_by_role("button", name="原文筛选").click()
+        page.get_by_text("视图管理", exact=True).click()
+        page.get_by_role("button", name="将视图保存到新快照", exact=True).click()
+        dialog = page.get_by_role("dialog", name="保存快照")
+        with page.expect_response(lambda response: response.url.endswith("/versions/workspace")) as pending:
+            dialog.get_by_role("button", name="创建保存版", exact=True).click()
+        saved = pending.value.json()["data"]
+        assert saved["storage_format"] == "state_root"
+        page.get_by_role("button", name="查看保存的视图", exact=True).click()
+        page.get_by_role("region", name="资料库查询").get_by_role("button", name="验收规则").click()
+        page.get_by_role("button", name="打开原文", exact=True).click()
+        expect(page.get_by_text("保存在准确版本中的正文。", exact=True)).to_be_visible()
+        assert parse_qs(urlsplit(page.url).fragment)["selected_release"] == [saved["release_id"]]
