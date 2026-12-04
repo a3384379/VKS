@@ -709,8 +709,10 @@ def _execute_job(service, jid):
                     )
                 if kind == "export" and payload["format"] == "readonly_html":
                     from .readonly_export import prepare_job
+                    from .versioning.library_exports import FIXED
 
-                    readonly_output = prepare_job(service, jid, processing_cancelled, report=export_progress, staging=staging)
+                    export_options = {"staging": staging} if FIXED in payload else {}
+                    readonly_output = prepare_job(service, jid, processing_cancelled, report=export_progress, **export_options)
                 if kind == "knowledge_maintenance_run":
                     from .knowledge_maintenance_run import MaintenanceExecutor
 

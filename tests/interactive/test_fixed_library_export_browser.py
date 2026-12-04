@@ -43,6 +43,14 @@ def test_fixed_library_export_keyboard_narrow_screen_and_download(materials, tmp
                 expect(trigger).to_be_focused()
             trigger.click()
             expect(dialog.get_by_role("button", name="开始导出", exact=True)).to_be_enabled()
+            # The close event is dispatched later. Reopening in the same task
+            # must keep the new fixed-version request and its keyboard focus.
+            trigger.evaluate("""button => {
+                document.querySelector("dialog.fixed-library-export[open]").close();
+                button.click();
+            }""")
+            expect(dialog.get_by_role("button", name="关闭", exact=True)).to_be_focused()
+            expect(dialog.get_by_role("button", name="开始导出", exact=True)).to_be_enabled()
             pinned = dialog.locator("code").inner_text()
             dialog.get_by_label("生成离线语义检索向量").uncheck()
             staged = test_materials.stage(

@@ -141,6 +141,7 @@ function ExportControl({
     else if (commitId) search.set("commit_id", commitId);
     try {
       const fixed = await api<Source>(base + "/context?" + search.toString(), { signal: controller.signal });
+      if (controller.signal.aborted) return;
       setSource(fixed);
       setIncludeSource(fixed.can_include_source);
     } catch (cause) {
@@ -215,7 +216,9 @@ function ExportControl({
       className="fixed-library-export"
       aria-labelledby={titleId}
       onKeyDown={keepModalFocus}
-      onClose={() => {
+      onClose={(event) => {
+        // A queued close event can arrive after the user opens the dialog again.
+        if (event.currentTarget.open) return;
         sourceRequest.current?.abort();
         setSourceLoading(false);
         trigger.current?.focus();
