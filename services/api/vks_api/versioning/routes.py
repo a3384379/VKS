@@ -31,7 +31,9 @@ from .contracts import (
     VersionSearch,
     VersionTrash,
 )
-from .library_exports import LibraryExportContext, LibraryExportInput, LibraryExportJob
+from .library_exports import (
+    LibraryExportContext, LibraryExportHistory, LibraryExportInput, LibraryExportJob, LibraryExportRemoval,
+)
 from .material_history import DOCUMENT_PACKAGES, compare_package, package_documents, package_history
 from .models import BackupRecord
 from .reader import SnapshotReader
@@ -505,7 +507,22 @@ def install_versioning(app, service, actor, envelope):
 
     @app.post(base + "/exports", status_code=202, response_model=PrototypeEnvelope[LibraryExportJob])
     def queue_library_export(pid: str, body: LibraryExportInput, request: Request, a: ActorDep, key: Key):
-        return envelope(request, library_exports.enqueue(versions, a, pid, body.model_dump(exclude_none=True), key))
+        options = body.model_dump(exclude_none=True)
+        if "modules" not in body.model_fields_set:
+            options.pop("modules")
+        return envelope(request, library_exports.enqueue(versions, a, pid, options, key))
+
+    @app.get(base + "/exports", response_model=PrototypeEnvelope[LibraryExportHistory])
+    def library_export_history(
+        pid: str, request: Request, a: ActorDep,
+        limit: Annotated[int, Query(ge=1, le=50)] = 10,
+        before: Annotated[str | None, Query(max_length=36)] = None,
+    ):
+        return envelope(request, library_exports.history(versions, a, pid, limit, before))
+
+    @app.delete(base + "/exports/{jid}", response_model=PrototypeEnvelope[LibraryExportRemoval])
+    def remove_library_export(pid: str, jid: str, request: Request, a: ActorDep):
+        return envelope(request, library_exports.remove(versions, a, pid, jid))
 
     @app.get(base + "/exports/readonly", response_class=Response)
     def export_version(

@@ -1994,6 +1994,8 @@
     rebuildDocumentState();
     restoreChatHistory();
     window.addEventListener("pagehide", saveChatHistory);
+    const withPrototype = data.modules?.includes("prototype") ?? true;
+    const withDocuments = data.modules?.includes("documents") ?? true;
     state.prototype = data.prototypes[0]?.id || null;
     state.doc =
       data.reader_mode === "handbook"
@@ -2002,7 +2004,9 @@
           data.documents[0]?.id ||
           null;
     followDocument(state.doc);
-    state.view = state.prototype ? "prototype" : "documents";
+    const defaultView = state.prototype || (!withDocuments && withPrototype) ? "prototype" :
+      withDocuments ? "documents" : "graphs";
+    state.view = defaultView;
     state.semantic = !!data.rag?.chunks?.length;
     const defaults = data.ai || {};
     state.config.model = text(defaults.model || "");
@@ -2051,8 +2055,8 @@
       state.appliedConnection = connectionIdentity();
     document.title = data.project.name + " · 成品知识库";
     initializeGraphs();
-    ui.prototypeTab = button("交互原型", () => openReaderTab("prototype"));
-    ui.documentTab = button("知识文档", () => openReaderTab("documents"));
+    ui.prototypeTab = button("交互原型", () => openReaderTab("prototype"), "", { hidden: !withPrototype });
+    ui.documentTab = button("知识文档", () => openReaderTab("documents"), "", { hidden: !withDocuments });
     if (graphView) {
       ui.graphTab = button("关联图谱", () => graphView.open());
       ui.graphReturn = button("返回关联图谱", () => {
@@ -2082,10 +2086,10 @@
       ),
       ui.graphReturn,
       el("div", { class: "spacer" }),
-      button("搜索文档", openSearch, "search-toggle", {
+      withDocuments ? button("搜索文档", openSearch, "search-toggle", {
         "aria-label": "搜索文档",
         "aria-haspopup": "dialog",
-      }),
+      }) : null,
       button("ⓘ", showInfo, "icon-button", { "aria-label": "知识库信息" }),
     );
     ui.prototypeView = el(
@@ -2256,10 +2260,14 @@
         "div",
         { class: "shell" },
         ui.topbar,
-        el("main", { class: "main" }, ui.prototypeView, ui.docsView, graphView?.root),
+        el("main", { class: "main" }, ui.prototypeView, ui.docsView, graphView?.root,
+          !graphView && defaultView === "graphs"
+            ? empty("此版本没有可导出的关联图谱", "可以从 Studio 选择其他版本导出。") : null,
+        ),
       ),
       ui.launch,
     );
+    if (!withDocuments) ui.launch.hidden = true;
     loadAssistantLayout();
     placeAssistant("launcher");
     window.addEventListener("resize", () => {
@@ -2277,7 +2285,7 @@
       if (event.key === "Escape") {
         $(".context-menu")?.remove();
       }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      if (withDocuments && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         openSearch();
       }
@@ -2315,10 +2323,11 @@
           dialog.append(el("h3", {}, item.target_section_title || item.target_document_title), embedContent(item));
           dialog.showModal();
         }
-      } else if (graphView) {
+      } else {
         const view = params.get("view");
-        if (view === "prototype" || view === "documents") setView(view);
-        else if (!location.hash) setView(state.prototype ? "prototype" : "documents");
+        if ((view === "prototype" && withPrototype) || (view === "documents" && withDocuments)) setView(view);
+        else if (defaultView === "graphs" && graphView) graphView.open();
+        else if (!location.hash) setView(defaultView);
       }
     }
     applyLocation();

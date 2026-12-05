@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from vks_api import readonly_export
@@ -227,7 +228,8 @@ def test_running_export_rechecks_artifact_policy_before_installing_result(materi
     assert not list((service.objects.directory / ".staging").glob("object-*"))
 
 
-def test_fixed_export_uses_archived_graph_instead_of_mutable_side_file(pilot):
+@pytest.mark.parametrize("modules", [None, ["graphs"], ["documents"], ["prototype"]])
+def test_fixed_export_uses_archived_graph_instead_of_mutable_side_file(pilot, modules):
     raw = pilot["raw"]
     pid, aid = raw["project_id"], pilot["aid"]
     service, owner, web = pilot["service"], pilot["owner"], pilot["web"]
@@ -237,13 +239,76 @@ def test_fixed_export_uses_archived_graph_instead_of_mutable_side_file(pilot):
     )
     csrf = login(web)
     base = f"/api/v5/projects/{pid}/exports"
-    job = accepted(queue(web, base, {"release_id": named["release_id"]}, "graph-exact", csrf))
+    job = accepted(queue(web, base, {"release_id": named["release_id"]}, "graph-exact", csrf,
+                         **({"modules": modules} if modules else {})))
     test_business_graphs.private_json(pilot["path"], {**raw, "title": "A newer side file"})
     payload, _ = job_output(web, service, pid, job)
+    if modules:
+        assert payload["provenance"]["options"]["modules"] == modules
+        assert bool(payload["prototypes"]) == ("prototype" in modules)
+        assert bool(payload["documents"]) == ("documents" in modules)
+        assert not payload["bindings"]
+        assert not payload.get("local_rag")
+        if "documents" not in modules:
+            assert not payload["native_documents"]
+            assert not payload.get("document_embeds")
+            assert not payload.get("document_references")
+            assert not payload.get("knowledge_views")
+        if "graphs" not in modules:
+            assert not payload.get("business_graphs")
+            return
     [graph] = payload["business_graphs"]
     assert graph["title"] == raw["title"]
-    assert graph["menu"]["route"] == "/"
-    assert len(graph["scenarios"][0]["evidence"]) > 0
+    if modules:
+        assert set(graph["menu"]) == {"label"}
+        assert all(not scene["evidence"] for scene in graph["scenarios"])
+        assert all(not module["prototype_refs"] for scene in graph["scenarios"] for module in scene["modules"])
+    else:
+        assert graph["menu"]["route"] == "/"
+        assert len(graph["scenarios"][0]["evidence"]) > 0
+
+
+def test_export_history_paginates_and_removes_only_its_own_retention_reference(materials):
+    web, service, owner, manager, projects = materials
+    service.catalogue_writes = True
+    pid, aid = projects[0]
+    test_materials.install(service, owner, manager, pid, aid)
+    csrf = login(web)
+    base = f"/api/v5/projects/{pid}/exports"
+    selector = {"commit_id": data(web.get(base + "/context"))["commit_id"]}
+    assert queue(web, base, selector, "no-modules", csrf, modules=[]).status_code == 422
+    assert queue(web, base, selector, "dupes", csrf, modules=["documents", "documents"]).status_code == 422
+
+    outputs = []
+    for key in ("history-one", "history-two"):
+        receipt = accepted(queue(web, base, selector, key, csrf, modules=["documents"]))
+        outputs.append((receipt, job_output(web, service, pid, receipt)[1]))
+    (first, a), (second, b) = outputs
+    assert a["object_key"] == b["object_key"]
+    past = datetime(2000, 1, 1, tzinfo=UTC).isoformat()
+    with service.db() as s:
+        item = s.get(Job, first["id"])
+        # Simulate an existing successful readonly_html job from the older endpoint.
+        item.input_json = {key: value for key, value in item.input_json.items()
+                           if key not in {"_fixed_library", "modules"}}
+        item.result_json = {key: value for key, value in item.result_json.items() if key != "download_until"}
+        s.get(ObjectCatalog, a["object_key"]).created_at = past
+    history = data(web.get(base + "?limit=1"))
+    assert history["next_before"] == second["id"]
+    assert history["items"][0]["modules"] == ["documents"]
+    assert history["items"][0]["download_until"]
+    remove = web.delete(base + "/" + second["id"], headers={"X-CSRF-Token": csrf})
+    assert data(remove)["id"] == second["id"]
+    assert data(web.delete(base + "/" + second["id"], headers={"X-CSRF-Token": csrf})) == data(remove)
+    assert web.get(b["download_url"]).status_code == 410
+    assert web.get(a["download_url"]).status_code == 200
+    assert StorageService(service).prepare_gc(owner)["objects"] == 0
+    paged = data(web.get(base + "?before=" + second["id"]))
+    assert [(item["id"], item["modules"]) for item in paged["items"]] == [(first["id"], None)]
+    assert data(web.delete(base + "/" + first["id"], headers={"X-CSRF-Token": csrf}))["id"] == first["id"]
+    assert web.get(a["download_url"]).status_code == 410
+    assert data(web.get(base))["items"] == []
+    assert StorageService(service).prepare_gc(owner)["objects"] >= 1
 
 
 def test_download_does_not_hold_writer_lock_and_survives_expiry(materials, monkeypatch):

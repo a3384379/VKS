@@ -24,14 +24,16 @@ def _offline_page(label, page):
 
 def project_business_graphs(
     service, s, actor, pid, release, choices, documents, prototypes, bindings,
-    *, include_linked_graphs=False, frozen_graphs=None, dependencies=None,
+    *, include_linked_graphs=False, frozen_graphs=None, linked_graphs=None, dependencies=None,
+    include_documents=True, include_prototype=True,
 ):
-    if not prototypes or not documents or frozen_graphs == {}:
+    if not prototypes or not documents or (frozen_graphs == {} and not linked_graphs):
         return []
     graphs = BusinessGraphService(service)
     registry = graphs._registry(pid) if frozen_graphs is None else []
     if frozen_graphs is not None:
         exact_keys = {key for (_origin, key) in frozen_graphs}
+        exact_keys.update(key for _origin, key in linked_graphs or ())
     else:
         legacy = load_saved_graph(graphs.directory, pid, release)
         active = load_active_graph_revisions(graphs.directory, release.id, session=s)
@@ -176,6 +178,9 @@ def project_business_graphs(
         return visible
 
     selected_graphs = {}
+    frozen_candidates = {}
+    for rid, key in dict.fromkeys([*(frozen_graphs or ()), *(linked_graphs or ())]):
+        frozen_candidates.setdefault(key, []).append(rid)
 
     def load_candidate(rid, key, registration):
         saved, selected = source_scope(rid)
@@ -185,8 +190,14 @@ def project_business_graphs(
         def resolve_menu(menu):
             ref = str(menu.package_key), menu.page_ref
             # Page references pin the exact artifact and prototype revision.
+            source_page = pages(rid)[0].get(ref)
+            if not source_page:
+                return None
             page = pages(release.id)[0].get(ref)
-            if not page or ref not in pages(rid)[0]:
+            if not page and linked_graphs and (rid, key) in linked_graphs:
+                slot = ref[0], source_page.page["route"], tuple(source_page.page["frame_path"])
+                page = pages(release.id)[1].get(slot)
+            if not page:
                 return None
             if registration and rid != release.id:
                 registered_key = str(registration.menu.package_key)
@@ -200,7 +211,7 @@ def project_business_graphs(
             return page
 
         loaded = graphs._project_graph(
-            frozen_graphs.get((rid, key)) if frozen_graphs is not None else
+            (frozen_graphs.get((rid, key)) or (linked_graphs or {}).get((rid, key))) if frozen_graphs is not None else
             load_generated_graph(graphs.directory, pid, saved, key, session=s, objects=service.objects),
             lambda: load_saved_graph(graphs.directory, pid, saved, key) if frozen_graphs is None else None,
             lambda refs: evidence(rid, refs),
@@ -211,9 +222,7 @@ def project_business_graphs(
 
     for key in graph_keys:
         registration = registry_by_key.get(key)
-        candidates = [release.id] if frozen_graphs is None else [
-            rid for rid, graph_key in frozen_graphs if graph_key == key
-        ]
+        candidates = [release.id] if frozen_graphs is None else frozen_candidates[key]
         if registration and prior_releases:
             candidates.extend(graphs._linked_release_ids(prior_releases, registration, indexes=indexes))
         for rid in candidates:
@@ -275,9 +284,14 @@ def project_business_graphs(
             rendered["gaps"] = [
                 gaps[gap.key].model_dump(mode="json") for gap in scene.gaps if gaps[gap.key].status != "已核实"
             ]
+            if not include_documents:
+                rendered["evidence"] = []
+                for field in ("steps", "transitions", "effects", "impacts"):
+                    for item in rendered[field]:
+                        item["evidence_keys"] = []
             for module in rendered["modules"]:
                 refs = []
-                for ref in module["prototype_refs"]:
+                for ref in module["prototype_refs"] if include_prototype else ():
                     if ref["page_ref"]:
                         page = pages(release.id)[0][ref["package_key"], ref["page_ref"]]
                         refs.append(_offline_page(ref["label"], page))
@@ -299,7 +313,7 @@ def project_business_graphs(
             "release_no": saved.release_no,
             "default_scenario_key": graph.default_scenario_key if graph.default_scenario_key in scene_keys
             else scenarios[0].key,
-            "menu": _offline_page(graph.menu.label, source_page),
+            "menu": _offline_page(graph.menu.label, source_page) if include_prototype else {"label": graph.menu.label},
             "scenarios": rendered_scenes,
             **menu_position(source_page),
         })

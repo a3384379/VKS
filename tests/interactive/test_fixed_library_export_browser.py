@@ -57,6 +57,13 @@ def test_fixed_library_export_keyboard_narrow_screen_and_download(materials, tmp
             expect(dialog.get_by_role("button", name="关闭", exact=True)).to_be_focused()
             expect(dialog.get_by_role("button", name="开始导出", exact=True)).to_be_enabled()
             pinned = dialog.locator("code").inner_text()
+            for label in ("原型", "文档", "关联图谱"):
+                expect(dialog.get_by_role("checkbox", name=label, exact=True)).to_be_checked()
+            dialog.get_by_role("checkbox", name="原型", exact=True).uncheck()
+            dialog.get_by_role("checkbox", name="关联图谱", exact=True).uncheck()
+            dialog.get_by_role("checkbox", name="文档", exact=True).uncheck()
+            expect(dialog.get_by_role("button", name="开始导出", exact=True)).to_be_disabled()
+            dialog.get_by_role("checkbox", name="文档", exact=True).check()
             dialog.get_by_label("生成离线语义检索向量").uncheck()
             staged = test_materials.stage(
                 service, owner, manager, pid, aid, "documents",
@@ -89,10 +96,19 @@ def test_fixed_library_export_keyboard_narrow_screen_and_download(materials, tmp
                 dialog.get_by_role("link", name="下载只读 HTML", exact=True).click()
             payload = decode_envelope(download.value.path().read_bytes())[1]
             assert payload["snapshot"]["commit_id"] == pinned
+            assert payload["modules"] == ["documents"] and not payload["prototypes"]
             assert "删除前检查引用" in payload["documents"][0]["markdown"]
             page.reload()
             trigger.click()
             expect(page.get_by_role("link", name="下载只读 HTML", exact=True)).to_be_visible()
+            dialog.get_by_role("button", name="导出历史", exact=True).click()
+            with page.expect_download() as second_download:
+                dialog.get_by_role("link", name="重新下载", exact=True).click()
+            assert second_download.value.path().read_bytes() == download.value.path().read_bytes()
+            dialog.get_by_role("button", name="删除", exact=True).click()
+            expect(dialog.get_by_text("删除后无法重新下载此成品。", exact=True)).to_be_visible()
+            dialog.get_by_role("button", name="确认删除", exact=True).click()
+            expect(dialog.get_by_text("暂无成品库导出记录。", exact=True)).to_be_visible()
             assert not problems
         finally:
             browser_context.close()
