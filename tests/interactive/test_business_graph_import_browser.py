@@ -176,7 +176,9 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
             dialog.get_by_role("button", name="完成", exact=True).click()
             expect(overview_dialog).to_be_visible()
             finish_assessment.set()
-            expect(overview_dialog.get_by_text("2 处资料缺口", exact=True)).to_be_visible(timeout=15000)
+            expect(overview_dialog.get_by_role("region", name="图谱资料缺口筛选和导出").get_by_text(
+                "2 处资料缺口", exact=True,
+            )).to_be_visible(timeout=15000)
             expect(overview_dialog.get_by_text("Visible question", exact=True)).to_have_count(0)
             overview_dialog.get_by_text("查看补齐提示词", exact=True).click()
             assert pending["key"] not in overview_dialog.get_by_role("textbox", name="全部补齐提示词").input_value()

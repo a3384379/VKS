@@ -36,14 +36,18 @@ def test_graph_adoption_keeps_old_roots_and_restores_one_revision(pilot):
     assert adopted["adopted"] == 1
     assert data(web.post(base + "/graphs/adoption", json=request, headers=headers)) == adopted
     assert not data(web.get(base + "/graphs", params={"release_id": before["release_id"]}))["items"]
+    prefix = pilot["prefix"]
+    [draft_module] = data(web.get(prefix + "/gaps/overview", params={"analysis_set_id": aid}))["modules"]
+    assert "release_id" not in draft_module and "release_no" not in draft_module
+    assert draft_module["source_release_id"] == source
 
     saved = versions.save_workspace(owner, pid, {"name": "With graph", "analysis_set_id": aid}, "with-graph")
     assert saved["commit_id"] == adopted["commit_id"]
     graph_scope = {"release_id": saved["release_id"]}
     [frozen] = data(web.get(base + "/graphs", params=graph_scope))["items"]
-    prefix = pilot["prefix"]
     [module] = data(web.get(prefix + "/gaps/overview", params=graph_scope))["modules"]
-    assert module["has_graph"]
+    assert module["has_graph"] and module["release_id"] == saved["release_id"]
+    assert module["source_release_id"] == source
     assert frozen["title"] == raw["title"]
     assert data(web.get(prefix + "/example", params=graph_scope))["title"] == raw["title"]
     assert data(web.get(prefix + "/example/scenarios/normal", params=graph_scope))["steps"]
@@ -104,10 +108,14 @@ def test_graph_directory_adopts_and_keeps_working_scope(pilot, tmp_path, monkeyp
             region.get_by_role("button", name="预检并接入版本管理", exact=True).click()
             expect(region.get_by_text("可接入 1 张，待核对 0 张。", exact=True)).to_be_visible()
             region.get_by_role("button", name="接入并保存记录", exact=True).click()
-            expect(region.get_by_text("已保存", exact=True)).to_be_visible()
+            expect(region.get_by_role("button", name="预检并接入版本管理", exact=True)).to_have_count(0)
+            expect(region.locator(".graph-directory-results")).not_to_contain_text(raw["release_id"])
+            expect(region.get_by_role("combobox", name="图谱版本", exact=True)).to_have_count(0)
             region.get_by_role("button", name=f"查看{raw['menu']['label']}图谱", exact=True).click()
             expect(page.get_by_role("heading", name=raw["title"], exact=True)).to_be_visible()
             assert f"analysis={aid}" in page.url and "release=" not in page.url
+            expect(page.locator(".business-graph-title")).to_contain_text("当前工作区")
+            expect(page.locator("header.topbar")).not_to_contain_text("知识快照（只读）")
             for size in (390, 1440):
                 page.set_viewport_size({"width": size, "height": 844})
                 assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

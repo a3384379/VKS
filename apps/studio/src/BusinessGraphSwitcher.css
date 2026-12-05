@@ -36,10 +36,6 @@
   color: var(--switcher-accent);
 }
 
-.business-graph-switcher-controls {
-  margin-bottom: 10px;
-}
-
 .business-graph-switcher-disclosure {
   display: none;
 }
@@ -200,14 +196,6 @@
     border: 1px solid var(--switcher-line);
     background: white;
     color: #20372b;
-  }
-
-  .business-graph-switcher-controls {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: start;
-    gap: 6px 10px;
-    margin-bottom: 0;
   }
 
   .business-graph-switcher-disclosure[aria-expanded="true"] svg:last-child {

@@ -440,9 +440,9 @@ def list_issues(service, s, actor, pid, analysis_set_id, *, release_id=None, gra
     finally:
         READ_SESSION.reset(token)
     visible = (
-        (str(module.release_id), module.graph_key, gap)
+        (str(source), module.graph_key, gap)
         for module in overview.modules
-        if module.release_id and (not graph_key or module.graph_key == graph_key)
+        if (source := module.source_release_id or module.release_id) and (not graph_key or module.graph_key == graph_key)
         for gap in module.gaps
         if not gap_key or gap.key == gap_key
     )

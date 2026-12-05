@@ -243,6 +243,8 @@ class GraphGapOverviewModule(GraphRecord):
     has_graph: bool
     release_id: UUID | None = None
     release_no: GraphLabel | None = None
+    source_release_id: UUID | None = None
+    source_release_no: GraphLabel | None = None
     scenarios: list[GraphScenarioSummary]
     gaps: list[GraphGapOverviewItem]
     menu_group: GraphMenuGroup | None = None

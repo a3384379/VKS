@@ -56,7 +56,7 @@ function searchModules(modules: GraphGapModule[], mode: Mode, query: string) {
   return modules.flatMap((module) => {
     const scopedGaps = gapsInMode(module, mode);
     if (!scopedGaps) return [];
-    const moduleWords = [module.module_label, module.release_no || ""];
+    const moduleWords = [module.module_label];
     if (matches(moduleWords)) return [{ module, gaps: scopedGaps }];
     const gaps = scopedGaps.filter((gap) => matches([
       ...moduleWords, targetKinds[gap.target_kind], gap.target_label, gap.question, gap.missing_evidence,
@@ -90,7 +90,7 @@ function ModuleGaps({
   overview: GraphGapOverview;
   onNavigate: (destination: Partial<Route>, menu?: GraphMenu) => void;
 }) {
-  const release = module.release_id || overview.release_id || "";
+  const release = module.source_release_id || module.release_id || overview.release_id || "";
   const open = module.gaps.filter(({ status }) => status !== "已核实").length;
   return (
     <article className="graph-gap-overview-module">
@@ -98,7 +98,6 @@ function ModuleGaps({
         <div>
           <h3>{module.module_label}</h3>
           <p>
-            {module.release_no && <>{module.release_no} · </>}
             {module.has_graph ? (open ? `${open} 处资料缺口` : "暂无资料缺口") : "暂无可读图谱"}
           </p>
         </div>
@@ -243,7 +242,9 @@ export default function BusinessGraphGapsPanel({
       <header className="graph-gap-overview-heading">
         <div>
           <h2 id="graph-gap-overview-title">图谱资料缺口</h2>
-          <p>{projectName} · {overview?.release_no ? `知识版本 ${overview.release_no}` : "release_id" in scope ? "保存版本" : "当前资料"}</p>
+          <p>{projectName} · {"release_id" in scope
+            ? ["历史版本（只读）", overview?.release_no].filter(Boolean).join(" · ")
+            : "当前工作区"}</p>
         </div>
         <button type="button" aria-label="关闭图谱资料缺口" onClick={onClose}><X size={17} /></button>
       </header>

@@ -699,7 +699,10 @@ class GraphSupplements:
                 token = READ_SESSION.set((self.service, s))
                 try:
                     overview = gap_overview(self.graphs, actor, pid, None, str(analysis_set_id), include_supplement_status=False)
-                    scope = {(row.release_id, row.graph_key) for row in overview.modules if row.has_graph}
+                    scope = {
+                        (row.source_release_id or row.release_id, row.graph_key)
+                        for row in overview.modules if row.has_graph
+                    }
                 finally:
                     READ_SESSION.reset(token)
             refs = [

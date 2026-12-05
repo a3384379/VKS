@@ -4021,6 +4021,33 @@
                 "default": null,
                 "title": "Release No"
               },
+              "source_release_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Release Id"
+              },
+              "source_release_no": {
+                "anyOf": [
+                  {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Source Release No"
+              },
               "scenarios": {
                 "items": {
                   "$ref": "#/$defs/GraphScenarioSummary"

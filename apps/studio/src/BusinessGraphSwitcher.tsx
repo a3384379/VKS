@@ -10,16 +10,14 @@ import {
   type GraphScope,
 } from "./businessGraph";
 import type { Route } from "./studioNavigation";
-import BusinessGraphVersionSelect from "./BusinessGraphVersionSelect";
 import "./BusinessGraphSwitcher.css";
 
-export default function BusinessGraphSwitcher({ currentGraphKey, project, scope, refreshKey = 0, onSelect, onVersion }: {
+export default function BusinessGraphSwitcher({ currentGraphKey, project, scope, refreshKey = 0, onSelect }: {
   currentGraphKey: string;
   project: string;
   scope: GraphScope;
   refreshKey?: number;
   onSelect: (destination: Partial<Route>) => void;
-  onVersion: (release: string) => void;
 }) {
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState(false);
@@ -60,22 +58,18 @@ export default function BusinessGraphSwitcher({ currentGraphKey, project, scope,
         <Network size={16} aria-hidden="true" />
         <h2>图谱模块</h2>
       </div>
-      <div className="business-graph-switcher-controls">
-        <BusinessGraphVersionSelect project={project} release={"release_id" in scope ? scope.release_id : ""}
-          releaseLabel={overview?.release_no} refreshKey={refreshKey} onChange={onVersion} />
-        <button
-          type="button"
-          className="business-graph-switcher-disclosure"
-          ref={disclosure}
-          aria-expanded={expanded}
-          aria-controls={contentId}
-          onClick={() => setExpanded((value) => !value)}
-        >
-          <Network size={16} aria-hidden="true" />
-          切换图谱模块
-          <ChevronDown size={15} aria-hidden="true" />
-        </button>
-      </div>
+      <button
+        type="button"
+        className="business-graph-switcher-disclosure"
+        ref={disclosure}
+        aria-expanded={expanded}
+        aria-controls={contentId}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        <Network size={16} aria-hidden="true" />
+        切换图谱模块
+        <ChevronDown size={15} aria-hidden="true" />
+      </button>
       <div className="business-graph-switcher-content" id={contentId}>
         {response.phase === "loading" && <p role="status">正在读取模块…</p>}
         {response.phase === "unavailable" && <p role="status">此范围无法读取模块。</p>}
@@ -117,7 +111,7 @@ export default function BusinessGraphSwitcher({ currentGraphKey, project, scope,
                         }}
                       >
                         <span>{module.module_label}</span>
-                        <small>{module.has_graph ? module.release_no : "待生成"}</small>
+                        {!module.has_graph && <small>待生成</small>}
                         {module.graph_key === currentGraphKey && <Check size={14} aria-hidden="true" />}
                       </button>
                     </li>

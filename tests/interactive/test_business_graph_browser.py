@@ -388,7 +388,9 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
                 gap_button.click()
             assert parse_qs(urlsplit(current_gaps.value.url).query) == {"analysis_set_id": [aid]}
             expect(gap_dialog.get_by_text("2 个模块 · 1 张图谱", exact=True)).to_be_visible()
-            expect(gap_dialog.get_by_text("1 处资料缺口", exact=True)).to_be_visible()
+            expect(gap_dialog.get_by_role("region", name="图谱资料缺口筛选和导出").get_by_text(
+                "1 处资料缺口", exact=True,
+            )).to_be_visible()
             gap_dialog.get_by_role("button", name="打开另一菜单图谱入口", exact=True).click()
             expect(page.get_by_role("status").filter(has_text="该模块暂无可查看的图谱资料")).to_be_visible()
             assert parse_qs(urlsplit(page.url).fragment)["analysis"] == [aid]
@@ -408,7 +410,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(gap_dialog).to_have_count(0)
             gap_hash = parse_qs(urlsplit(page.url).fragment)
             assert gap_hash["scenario"] == ["second"] and gap_hash["step"] == ["check"]
-            expect(pilot_module).to_contain_text(published["release_no"])
+            expect(pilot_module).to_have_text("试点菜单")
             generation_button = page.get_by_role("button", name="AI 生成图谱", exact=True)
             dialog = page.get_by_role("dialog", name="AI 图谱生成", exact=True)
             generation_button.click()
@@ -446,7 +448,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(dialog).to_have_count(0)
             assert replacements == [{"analysis_set_id": aid, "preview_id": "preview-1", "replace_existing": True}]
             assert generated[1] == {"analysis_set_id": aid, "instruction": "核对退款条件", "operation": "replace"}
-            expect(pilot_module).to_contain_text(next_release["release_no"])
+            expect(pilot_module).to_have_text("试点菜单")
             scenarios = page.get_by_role("group", name="业务场景")
             other_scenario = scenarios.get_by_role("button", name="初始场景", exact=True)
             scan_scenario = scenarios.get_by_role("button", name="扫码收款", exact=True)
@@ -853,38 +855,31 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             assert parse_qs(urlsplit(page.url).fragment) == saved_directory_location
 
             page.goto(url + "/?version=saved#" + urlencode({**direct_saved_graph, "panel": "data"}))
-            detail_version = module_list.get_by_role("combobox", name="图谱版本", exact=True)
-            expect(mobile_switch).to_have_attribute("aria-expanded", "false")
-            expect(detail_version).to_be_visible()
-            expect(detail_version).to_have_value(release_id)
-            expect(detail_version.locator(f"option[value='{new_release_id}']")).to_have_text(next_release["release_no"])
-            detail_version.select_option(new_release_id)
-            expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
-            expect(detail_version).to_have_value(new_release_id)
+            expect(page.locator(".business-graph-title")).to_contain_text(
+                "历史版本（只读） · " + published["release_no"],
+            )
+            expect(module_list.get_by_role("combobox", name="图谱版本", exact=True)).to_have_count(0)
+            expect(page.locator("header.topbar")).not_to_contain_text("知识快照（只读）")
+            mobile_switch.click()
+            expect(pilot_module).to_have_text("试点菜单")
+            page.goto(url + "/?version=directory#" + urlencode(saved_directory_location, doseq=True))
+            expect(graph_directory).to_contain_text("历史版本（只读） · " + published["release_no"])
+            expect(graph_directory.get_by_role("combobox", name="图谱版本", exact=True)).to_have_count(0)
+            expect(graph_directory.locator(".graph-directory-results")).not_to_contain_text(published["release_no"])
+
+            # An explicit saved-version link still keeps its selected graph.
+            next_graph = {key: value for key, value in direct_saved_graph.items() if key != "step"}
+            page.goto(url + "/?version=next#" + urlencode({**next_graph, "release": new_release_id, "panel": "data"}))
+            expect(page.locator(".business-graph-title")).to_contain_text(
+                "历史版本（只读） · " + next_release["release_no"],
+            )
             switched = parse_qs(urlsplit(page.url).fragment)
             assert switched["view"] == ["business-graph"] and switched["release"] == [new_release_id]
             assert switched["graph"] == ["browser-pilot"] and switched["scenario"] == ["second"]
             assert switched["panel"] == ["data"] and "step" not in switched
-            detail_version.select_option("")
-            expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
-            expect(detail_version).to_have_value("")
-            page.get_by_role("button", name="返回图谱目录", exact=True).click()
-            expect(graph_directory.get_by_role("heading", name="关联图谱", exact=True)).to_be_visible()
-            directory_version = graph_directory.get_by_role("combobox", name="图谱版本", exact=True)
-            expect(directory_version).to_have_value("")
-            assert parse_qs(urlsplit(page.url).fragment) == directory_location
-
-            directory_version.select_option(release_id)
-            expect(graph_directory.get_by_role("button", name="查看试点菜单图谱", exact=True)).to_be_visible()
-            expect(directory_version).to_have_value(release_id)
-            assert parse_qs(urlsplit(page.url).fragment) == saved_directory_location
-            page.goto(url + "/?version=empty#" + urlencode({**direct_saved_graph, "graph": "another-menu"}))
-            expect(page.get_by_role("heading", name="另一菜单", exact=True)).to_be_visible()
-            detail_version.select_option(new_release_id)
-            expect(graph_directory.get_by_role("status")).to_have_text("所选版本暂无该模块的可读图谱。")
-            expect(directory_version).to_have_value(new_release_id)
-            assert parse_qs(urlsplit(page.url).fragment) == {**saved_directory_location, "release": [new_release_id]}
             assert page.evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth")
+            page.locator(".contextbar").get_by_role("button", name="返回工作草稿", exact=True).click()
+            expect(page).to_have_url(re.compile(rf"analysis={aid}(?:&|$)"))
 
             page.set_viewport_size({"width": 1330, "height": 840})
             page.goto(location(url, exact))
@@ -919,7 +914,8 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(entry).to_be_visible()
             studio_primary_action(page, "关联图谱目录").click()
             expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
-            expect(page.locator("header.topbar")).to_contain_text("知识快照（只读）")
+            expect(page.locator(".business-graph-title")).to_contain_text("当前工作区")
+            expect(page.locator("header.topbar")).not_to_contain_text("知识快照（只读）")
             assert parse_qs(urlsplit(page.url).fragment).get("release")
             page.reload()
             expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
