@@ -107,5 +107,11 @@ def test_sidebar_and_directory_follow_server_menu_groups(materials, tmp_path, mo
             directory.get_by_role("searchbox", name="搜索关联图谱", exact=True).fill("业务报表")
             expect(directory.get_by_role("heading", name="收费业务", exact=True)).to_have_count(0)
             expect(directory.get_by_role("list", name="业务报表", exact=True)).to_contain_text("收款汇总")
+
+            page.set_viewport_size({"width": 1320, "height": 880})
+            page.goto(url + "/#" + urlencode({**base, "view": "documents"}))
+            page.get_by_role("navigation", name="项目工作区").get_by_role("button", name="关联图谱目录").click()
+            expect(tree.get_by_role("button", name="收费规则", exact=True)).to_have_attribute("aria-current", "page")
+            assert parse_qs(urlsplit(page.url).fragment)["graph"] == ["rules"]
         finally:
             browser.close()

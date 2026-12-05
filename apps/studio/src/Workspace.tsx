@@ -321,7 +321,7 @@ const bindingForTarget = (
   );
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const missingLocation = "当前版本中无法读取该位置";
-const defaultWorkspaceView = hostedStudio ? "documents" : "prototypes";
+const defaultWorkspaceView = hostedStudio ? "documents" : "prototype";
 
 function materialsWorkspaceRoute(analysis = ""): Partial<Route> {
   return {
@@ -393,6 +393,7 @@ export default function Workspace({
   const inMaterials = route.view === "materials";
   const inStorage = route.view === "storage";
   const savedMaterials = inMaterials && !!route.release;
+  const openFirstGraph = inBusinessGraphDirectory && history.state?.vksOpenFirstGraph === true;
   const requestedGraphVersion = inBusinessGraphDirectory
     ? history.state?.vksRequestedGraphVersion as Pick<Route, "graph" | "scenario" | "panel"> | undefined
     : undefined;
@@ -522,7 +523,11 @@ export default function Workspace({
       (bindingId ? undefined : (prototypePackages.find(
         (pack) => (pack.package_key || pack.id) === catalog?.primary_package_id,
       ) || prototypePackages[0]));
-  const p = packageChoice &&
+  const openingFirstPrototype = inPrototype && !selectedPackage && !bindingId && !pageRef &&
+    packageChoice?.format === "charge-prototype";
+  const [prototypeEntryRetry, setPrototypeEntryRetry] = useState(0);
+  const [prototypeEntryError, setPrototypeEntryError] = useState<number>();
+  const p = !openingFirstPrototype && packageChoice &&
     (!bindingId || packageChoice.id === linkedBinding?.package_id) &&
     (!pageRef || packageChoice.id === page?.package_artifact_id)
     ? packageChoice : undefined;
@@ -539,7 +544,7 @@ export default function Workspace({
     ? packageChoice : undefined;
   const [mountedPrototypeId, setMountedPrototypeId] = useState("");
   const mountedPrototype = prototypePackages.find((pack) => pack.id === mountedPrototypeId);
-  const runtimePackage = inPrototypeDirectory ? mountedPrototype :
+  const runtimePackage = inPrototypeDirectory || openingFirstPrototype ? mountedPrototype :
     (!inPrototype && !selectedPackage && mountedPrototype) || p || retainedGraphPackage;
   const prototypeContentUrl = (pack: Catalog["packages"][number]) =>
     `${prefix}/packages/${pack.id}/content?${scope}`;
@@ -1242,6 +1247,35 @@ export default function Workspace({
     nativePackageModified,
     navigate,
   ]);
+  useEffect(() => {
+    if (!openingFirstPrototype || !packageChoice || !catalog) return;
+    const controller = new AbortController();
+    const packageKey = packageChoice.package_key || packageChoice.id;
+    const params = new URLSearchParams(scope);
+    params.set("package", packageKey);
+    params.set("directory", "true");
+    params.set("limit", "1");
+    setPrototypeEntryError(undefined);
+    void api<{ items: (RegisteredPage & { menu_group?: string })[] }>(`${prefix}/previews/pages?${params}`, {
+      signal: controller.signal,
+    }).then(({ items }) => {
+      if (controller.signal.aborted || !isCurrent(generation)) return;
+      const first = items[0];
+      // Without a declared menu, open the original package entry.
+      const requestedPage = first?.menu_group && first.package_artifact_id === packageChoice.id ? first.page_ref : "";
+      const instanceId = prototype.current?.instanceId;
+      const retain = requestedPage && instanceId && mountedPrototypeId === packageChoice.id &&
+        readyRuntime.current === instanceId
+        ? { vksGraphPageRuntime: { instanceId, packageId: packageChoice.id, scope: prefix + scope, pageRef: requestedPage } }
+        : {};
+      navigate({ view: "prototype", package: packageKey, page_ref: requestedPage }, true, {
+        vksDefaultPrototypePage: !!requestedPage, ...retain,
+      });
+    }).catch(() => {
+      if (!controller.signal.aborted && isCurrent(generation)) setPrototypeEntryError(generation);
+    });
+    return () => controller.abort();
+  }, [openingFirstPrototype, packageChoice?.id, catalog, prefix, scope, generation, prototypeEntryRetry, isCurrent, navigate]);
   useEffect(() => {
     if (!catalog || !pageRef || !packageChoice) return;
     const controller = new AbortController();
@@ -1958,6 +1992,7 @@ export default function Workspace({
       pending.requestId = runtime.send("target.reveal", {
         target: pending.target,
         page_only: pending.pageOnly,
+        select_menu: history.state?.vksDefaultPrototypePage === true,
       });
       reportNavigation(pending.generation, { phase: "locating", message: "正在定位原型…" });
     }
@@ -3042,16 +3077,16 @@ export default function Workspace({
       reference_problem: "",
       reader: hostedStudio ? "standard" : "",
       view: inStorage ? "storage" : inBusinessGraphDirectory || inBusinessGraph ? "business-graphs" : defaultWorkspaceView,
-    });
+    }, false, { vksOpenFirstGraph: inBusinessGraphDirectory || inBusinessGraph });
   }
-  function openWorkingDraft(view: string = currentView) {
-    const nextView = view === "business-graph" ? "business-graphs" : view === "prototype" ? "prototypes" : view;
+  function openWorkingDraft(view: string = currentView, enterFirstGraph = false) {
+    const nextView = view === "business-graph" ? "business-graphs" : view;
     navigate({
       ...materialsWorkspaceRoute(),
       view: nextView,
       knowledge_tab: nextView === "knowledge-workbench" ? route.knowledge_tab || "library" : "",
       reference_tab: "", reference_document: "", reference_problem: "",
-    }, false, { vksReturnKey: undefined });
+    }, false, { vksReturnKey: undefined, vksOpenFirstGraph: enterFirstGraph || undefined });
   }
   async function materialsChanged(result: { analysis_set_id: string }) {
     if (
@@ -3335,14 +3370,14 @@ export default function Workspace({
       return;
     }
     if (!graphOrigin && route.release && history.state?.vksDraftLinkedSnapshot === route.project) {
-      openWorkingDraft("business-graphs");
+      openWorkingDraft("business-graphs", true);
       return;
     }
     navigate({
       view: "business-graphs",
       ...(graphOrigin && { analysis: graphOrigin.analysis, release: "" }),
       ...(sourceGraph && { analysis: sourceGraph.analysis, release: sourceGraph.release }),
-    }, false, { vksReturnKey: undefined });
+    }, false, { vksReturnKey: undefined, vksOpenFirstGraph: !inBusinessGraph });
   }
   function openGraphGapLocation(location: Partial<Route>) {
     if (!isCurrent(generation)) return;
@@ -3493,7 +3528,7 @@ export default function Workspace({
   }
 
   function openDomainWorkspace(domain: "documents" | "prototypes" | "graphs", object = route.history_object) {
-    const view = { documents: "documents", prototypes: object ? "prototype" : "prototypes", graphs: "business-graphs" }[domain];
+    const view = { documents: "documents", prototypes: "prototype", graphs: "business-graphs" }[domain];
     void withActiveVersionWorkspace(false, async (workspace, signal, isStillViewing) => {
       const analysis = workspace.analysis_set_id;
       const sameDraft = !route.release && route.analysis === analysis;
@@ -3554,7 +3589,7 @@ export default function Workspace({
       if (currentView === "documents") rememberReadingPosition();
       openVersionHistory({
         originState: {
-          vksVersionHistoryFocus: "studio-version-management",
+          vksVersionHistoryFocus: "studio-project-management",
           vksHistoryPrototypeKey: currentView === "prototype" ? p?.package_key || p?.id : undefined,
           ...(inBusinessGraph && { vksBusinessGraphPosition: history.state?.vksBusinessGraphPosition }),
         },
@@ -3577,8 +3612,13 @@ export default function Workspace({
       return;
     }
     if (destination === "prototype") {
-      if (previousRoute?.view === "prototypes") returnToPrevious();
-      else if (!inPrototypeDirectory) navigate({ view: "prototypes" }, false, { vksReturnKey: undefined });
+      if (route.view !== "prototype") {
+        if (inDocuments) rememberReadingPosition();
+        navigate({
+          view: "prototype", package: "", page_ref: "", binding: "", doc: "", section: "",
+          book: "", reader: "", review: "", reference_tab: "", reference_document: "", reference_problem: "",
+        }, false, { vksReturnKey: undefined });
+      }
       return;
     }
     if (destination === "documents") {
@@ -3974,9 +4014,18 @@ export default function Workspace({
             : "")
         }
       >
+        {openingFirstPrototype && (
+          <div className="empty">
+            {prototypeEntryError === generation ? (
+              <button type="button" onClick={() => setPrototypeEntryRetry((retry) => retry + 1)}>重试打开原型</button>
+            ) : <p role="status">正在打开原型菜单…</p>}
+          </div>
+        )}
         <section
           className="prototype-space"
-          hidden={currentView !== "prototype" || !!retainedGraphPackage}
+          hidden={currentView !== "prototype" || !!retainedGraphPackage || openingFirstPrototype}
+          style={history.state?.vksDefaultPrototypePage && destinationFeedback?.phase !== "located" &&
+            destinationFeedback?.phase !== "failed" ? { visibility: "hidden" } : undefined}
         >
           {runtimePackage ? (
             <>
@@ -4202,7 +4251,7 @@ export default function Workspace({
               onOpenCurrent={() => navigate({ ...materialsWorkspaceRoute(), view: "business-graphs" }, false, {
                 vksReturnKey: undefined, vksDraftLinkedSnapshot: undefined,
               })}
-              onOpenDefault={requestedGraphVersion ? (destination) => {
+              onOpenDefault={openFirstGraph || requestedGraphVersion ? (destination) => {
                 if (isCurrent(generation)) switchDirectoryGraph(destination, {
                   analysis: route.analysis,
                   release: route.release,

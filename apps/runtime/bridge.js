@@ -799,7 +799,7 @@
     }
   }
   let openingPage = null;
-  async function reveal(t, request, pageOnly, highlight) {
+  async function reveal(t, request, pageOnly, highlight, selectMenu) {
     picking = false;
     const generation = ++navigation;
     const get = () => {
@@ -843,7 +843,10 @@
           if (frameIndex >= 0)
             openingPage = { route: t.route, key: JSON.stringify(t.frame_path.slice(0, frameIndex + 1)) };
           opened = true;
-          showPrototypePage(pack, t.route);
+          if (selectMenu && materialWrapper === "charge-prototype" &&
+              typeof pack.open === "function" && typeof pack.select === "function")
+            pack.open(t.route.slice(1));
+          else showPrototypePage(pack, t.route);
         }
         await new Promise((resolve) => setTimeout(resolve, 100));
         if (generation !== navigation) return;
@@ -1433,7 +1436,8 @@
         data.payload?.target
       )
         await reveal(data.payload.target, data.request_id,
-          data.payload.page_only === true, data.payload.highlight !== false);
+          data.payload.page_only === true, data.payload.highlight !== false,
+          data.payload.select_menu === true);
       else if (data.type === "target.observe" && !documentMode && data.payload?.target)
         observeTarget(data.payload.target, data.request_id, data.payload.page_only === true);
     };

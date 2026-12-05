@@ -204,9 +204,6 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             with page.expect_response(lambda response: "/gaps/overview?" in response.url) as directory_read:
                 studio_primary_action(page, "关联图谱目录").click()
             assert parse_qs(urlsplit(directory_read.value.url).query) == {"analysis_set_id": [aid]}
-            expect(graph_directory).to_be_visible()
-            assert parse_qs(urlsplit(page.url).fragment)["view"] == ["business-graphs"]
-            graph_directory.get_by_role("button", name="查看试点菜单图谱", exact=True).click()
             expect(pilot_module).to_have_attribute("aria-current", "page")
             expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
             assert module_list.bounding_box()["width"] >= 235
@@ -317,11 +314,10 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             page.go_back()
             expect(first_scene).to_have_attribute("aria-pressed", "true")
             page.go_back()
-            expect(graph_directory).to_be_visible()
-            page.go_back()
             expect(entry).to_be_visible()
             assert parse_qs(urlsplit(page.url).fragment) == prototype_location
             studio_primary_action(page, "关联图谱目录").click()
+            page.get_by_role("button", name="返回图谱目录", exact=True).click()
             directory_location = {"project": [pid], "analysis": [aid], "view": ["business-graphs"]}
             assert parse_qs(urlsplit(page.url).fragment) == directory_location
             directory_search = graph_directory.get_by_role("searchbox", name="搜索关联图谱", exact=True)
@@ -781,16 +777,11 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             with page.expect_response(lambda response: "/gaps/overview?" in response.url) as saved_first:
                 studio_primary_action(page, "关联图谱目录").click()
             assert parse_qs(urlsplit(saved_first.value.url).query) == {"release_id": [release_id]}
-            expect(graph_directory).to_be_visible()
-            assert parse_qs(urlsplit(page.url).fragment)["view"] == ["business-graphs"]
-            graph_directory.get_by_role("button", name="查看试点菜单图谱", exact=True).click()
             expect(pilot_module).to_have_attribute("aria-current", "page")
             expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
             saved_opened = parse_qs(urlsplit(page.url).fragment)
             assert saved_opened["view"] == ["business-graph"] and saved_opened["graph"] == ["browser-pilot"]
             assert saved_opened["release"] == [release_id] and "analysis" not in saved_opened
-            page.go_back()
-            expect(graph_directory).to_be_visible()
             page.go_back()
             expect(entry).to_be_visible()
             assert parse_qs(urlsplit(page.url).fragment) == saved_prototype_location
@@ -903,15 +894,9 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
 
             page.route(overview_pattern, pending_first_overview)
             studio_primary_action(page, "关联图谱目录").click()
-            pending_entry = graph_directory.get_by_role("button", name="打开另一菜单图谱入口", exact=True)
-            expect(pending_entry).to_be_visible()
-            assert parse_qs(urlsplit(page.url).fragment) == directory_location
-            pending_entry.click()
-            expect(pending_module).to_have_attribute("aria-current", "page")
-            expect(page.get_by_role("heading", name="另一菜单", exact=True)).to_be_visible()
-            assert parse_qs(urlsplit(page.url).fragment)["analysis"] == [aid]
-            page.go_back()
-            expect(graph_directory).to_be_visible()
+            expect(pilot_module).to_have_attribute("aria-current", "page")
+            expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
+            assert parse_qs(urlsplit(page.url).fragment)["graph"] == ["browser-pilot"]
             page.go_back()
             expect(entry).to_be_visible()
             page.unroute(overview_pattern, pending_first_overview)
@@ -928,18 +913,11 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             page.goto(location(url, exact))
             expect(entry).to_be_visible()
             studio_primary_action(page, "关联图谱目录").click()
-            graph_directory.get_by_role("button", name="查看试点菜单图谱", exact=True).click()
             expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
             expect(page.locator(".business-graph-title")).to_contain_text("当前工作区")
             expect(page.locator("header.topbar")).not_to_contain_text("知识快照（只读）")
             assert parse_qs(urlsplit(page.url).fragment).get("release")
             page.reload()
-            expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
-            studio_primary_action(page, "关联图谱目录").click()
-            expect(graph_directory).to_be_visible()
-            expect(page).to_have_url(re.compile(rf"analysis={aid}(?:&|$)"))
-            assert parse_qs(urlsplit(page.url).fragment) == directory_location
-            graph_directory.get_by_role("button", name="查看试点菜单图谱", exact=True).click()
             expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
             studio_menu_action(page, "知识工作台").click()
             expect(page.locator(".contextbar")).to_contain_text("当前工作草稿")
@@ -963,7 +941,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             working = parse_qs(urlsplit(page.url).fragment)
             assert working["analysis"] == [aid] and "release" not in working
             # A fresh directory shows the registered page before loading the runtime.
-            page.goto(url + "/?prototype=directory#" + urlencode({"project": pid, "analysis": aid}))
+            page.goto(url + "/?prototype=directory#" + urlencode({"project": pid, "analysis": aid, "view": "prototypes"}))
             prototype_directory = page.get_by_role("region", name="原型目录")
             expect(prototype_directory).to_be_visible()
             expect(page.locator('iframe[title="原 HTML 原型"]')).to_have_count(0)

@@ -6,7 +6,7 @@ const primary = [
   ["prototype", "原型"],
   ["documents", "文档"],
   ["business-graphs", "关联图谱"],
-  ["versions", "版本管理"],
+  ["links", "关联管理"],
 ] as const;
 
 const groups = [
@@ -16,7 +16,7 @@ const groups = [
     compact: "管理",
     items: [
       ["materials", "资料管理"],
-      ["links", "关联管理"],
+      ["versions", "版本管理"],
       ["knowledge-workbench", "知识工作台"],
     ],
   },
@@ -60,7 +60,7 @@ export function StudioProjectNav({
 
   function item(id: ProjectNavigationDestination, label: string) {
     return (
-      <button key={id} type="button" id={id === "versions" ? "studio-version-management" : undefined}
+      <button key={id} type="button"
         disabled={!hasProject}
         aria-label={id === "business-graphs" ? "关联图谱目录" : undefined}
         aria-current={current === id ? "page" : undefined}
@@ -96,7 +96,7 @@ export function StudioProjectNav({
               event.currentTarget.open = false;
               event.currentTarget.querySelector("summary")?.focus();
             }}>
-            <summary aria-label={title} data-current={items.some(([item]) => current === item) || undefined}>
+            <summary id={id === "management" ? "studio-project-management" : undefined} aria-label={title} data-current={items.some(([item]) => current === item) || undefined}>
               {title === compact ? title : <>
                 <span className="studio-menu-title">{title}</span>
                 <span className="studio-menu-compact">{compact}</span>
