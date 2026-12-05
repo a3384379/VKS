@@ -8,7 +8,7 @@ import json
 import os
 import secrets
 from fastapi import FastAPI, Request, Depends, Header, Query
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException
 from sqlalchemy import text
@@ -518,17 +518,26 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
             data.pop("local_vectors")
         return envelope(request, service.export(a, pid, data, idempotency_key))
 
+    def export_download_file(pid: str, jid: str, a: Actor = Depends(actor)):
+        with service.open_export_download(a, pid, jid) as download:
+            yield download
+
     @app.get(API + "/projects/{pid}/exports/{jid}/download")
-    def download_export(pid: str, jid: str, request: Request, a: Actor = Depends(actor)):
-        raw, name = service.download_export(a, pid, jid)
-        return Response(
-            raw,
+    def download_export(pid: str, jid: str, download=Depends(export_download_file)):
+        file, name = download
+        from .object_store import CHUNK
+
+        return StreamingResponse(
+            iter(lambda: file.read(CHUNK), b""),
             media_type="text/html"
             if name.endswith(".html")
             else "application/pdf"
             if name.endswith(".pdf")
             else "application/zip",
-            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"},
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}",
+                "Content-Length": str(os.fstat(file.fileno()).st_size),
+            },
         )
 
     @app.get(API + "/projects/{pid}/artifacts/{aid}/download")

@@ -218,35 +218,60 @@ class MaterialWorkspace:
     def _complete(self, s, actor, pid):
         return self.service._can(s, actor, pid, "source:read") and self.service._can(s, actor, pid, "trace:read")
 
-    def _package_visible(self, s, actor, pid, rid, complete, aid=None):
-        if complete:
-            return True
+    def _package_visible(self, s, actor, pid, rid, complete):
+        from .materials import readable
+
+        rev = s.get(Revision, rid) if not complete else None
+        return complete or bool(rev and readable(self.service, s, actor, pid, rev))
+
+    def _visible_page(self, s, actor, pid, aid, rows):
         from .documents import DocumentService
         from .materials import ROOT, readable
         from .reading import chunks
 
-        rev = s.get(Revision, rid)
-        if not rev or not readable(self.service, s, actor, pid, rev):
-            return False
-        if not aid or rev.metadata_json[ROOT]["kind"] != "documents":
-            return True
-        # Manual edits can change the effective artifact and introduce chapters
-        # outside the original input list. Apply visibility to the mounted content.
-        effective = []
-        for batch in chunks(rev.metadata_json[ROOT]["members"]):
-            docs = s.execute(
-                select(Entity, Selection.entity_revision_id)
-                .select_from(Revision).join(Entity, Entity.id == Revision.entity_id)
-                .join(Selection, and_(Selection.analysis_set_id == aid, Selection.entity_id == Entity.id))
-                .where(Revision.id.in_(batch), Revision.project_id == pid, Entity.project_id == pid, Entity.type == "document")
+        roots = {
+            rev.id: rev for rev in self.reading.revision_rows(s, [row.revision_id for row in rows])
+            if self.service._visible_revision(s, actor, pid, rev)
+        }
+        members = self.reading.revision_rows(
+            s, [rid for rev in roots.values() for rid in rev.metadata_json[ROOT].get("members", [])],
+        )
+        mounted = {
+            rid for row in rows
+            if row.active_revision_id and row.revision_id in roots and row.kind == "documents"
+            for rid in roots[row.revision_id].metadata_json[ROOT].get("members", [])
+        }
+        documents = {
+            rev.id: rev.entity_id for rev in members if rev.id in mounted
+            and (entity := s.get(Entity, rev.entity_id)) is not None and entity.type == "document"
+        }
+        selected_ids = {}
+        for batch in chunks(set(documents.values())):
+            selected_ids.update(s.execute(select(Selection.entity_id, Selection.entity_revision_id).where(
+                Selection.analysis_set_id == aid, Selection.entity_id.in_(batch),
+            )).all())
+        revisions = {rev.id: rev for rev in self.reading.revision_rows(s, selected_ids.values())}
+        self.reading.revision_rows(
+            s, [rid for rev in revisions.values() for rid in rev.metadata_json.get("section_revision_ids", [])],
+        )
+        effective = {}
+        for eid, rid in selected_ids.items():
+            document = revisions.get(rid)
+            effective[eid] = self.service._visible_revision(s, actor, pid, document) and all(
+                self.service._visible_revision(s, actor, pid, chapter)
+                for chapter in DocumentService(self.service)._sections(s, s.get(Entity, eid), document)
             )
-            for entity, selected_id in docs:
-                document = s.get(Revision, selected_id)
-                if not self.service._visible_revision(s, actor, pid, document):
-                    return False
-                effective.extend(DocumentService(self.service)._sections(s, entity, document))
-        self.reading.preload(s, effective)
-        return all(self.service._visible_revision(s, actor, pid, chapter) for chapter in effective)
+
+        for row in rows:
+            rev = roots.get(row.revision_id)
+            if not rev or not readable(self.service, s, actor, pid, rev):
+                continue
+            props = rev.metadata_json[ROOT]
+            if row.active_revision_id and props["kind"] == "documents" and any(
+                not effective.get(documents.get(rid), True) for rid in props.get("members", [])
+            ):
+                continue
+            yield row
 
     def _package_query(self, pid, aid):
         from .knowledge import SourceSnapshot
@@ -308,20 +333,21 @@ class MaterialWorkspace:
 
     def _page(self, s, actor, pid, aid, query, limit, cursor):
         complete = self._complete(s, actor, pid)
+        if not self.service._can(s, actor, pid, "source:read"):
+            query = query.where(Artifact.kind != "source", Artifact.sensitivity != "confidential")
+        if not self.service._can(s, actor, pid, "trace:read"):
+            query = query.where(Artifact.kind.not_in(("trace", "capture")))
         visible = []
         step = limit + 1
-        while len(visible) < step:
-            page = s.execute(
-                query.where(Entity.id > cursor).order_by(Entity.id).limit(step)
-            ).all()
-            for row in page:
-                if self._package_visible(s, actor, pid, row.revision_id, complete, aid if row.active_revision_id else None):
-                    visible.append(row)
-                    if len(visible) == step:
-                        return visible[:limit], visible[limit - 1].package_id
+        while True:
+            page = s.execute(query.where(Entity.id > cursor).order_by(Entity.id).limit(step)).all()
+            visible.extend(page if complete else self._visible_page(s, actor, pid, aid, page))
+            if len(visible) > limit:
+                return visible[:limit], visible[limit - 1].package_id
             if len(page) < step:
                 break
             cursor = page[-1].package_id
+            step = max(step, 100)
         return visible, None
 
     def current(self, actor, pid, aid, limit, cursor, status, q, kind):
@@ -417,7 +443,11 @@ class MaterialWorkspace:
                 "next_cursor": next_cursor,
             }
 
-    def _available(self, s, actor, pid, row, complete):
+    def preparation_visible(self, s, actor, pid, row, complete=None):
+        if row.project_id != pid or row.actor_id != actor.id:
+            return False
+        if complete is None:
+            complete = self._complete(s, actor, pid)
         return (
             self._package_visible(s, actor, pid, row.revision_id, complete)
             and (not row.base_revision_id or self._package_visible(s, actor, pid, row.base_revision_id, complete))
@@ -428,7 +458,7 @@ class MaterialWorkspace:
         complete = self._complete(s, actor, pid)
         if complete:
             return s.scalar(select(func.count()).select_from(query.with_only_columns(MaterialPreparation.id).subquery()))
-        return sum(self._available(s, actor, pid, row, complete) for row in s.scalars(query))
+        return sum(self.preparation_visible(s, actor, pid, row, complete) for row in s.scalars(query))
 
     def pending(self, actor, pid, aid, limit, cursor):
         with self.reading.db() as s:
@@ -439,7 +469,7 @@ class MaterialWorkspace:
             complete = self._complete(s, actor, pid)
             items = []
             for row in s.scalars(query.where(MaterialPreparation.id > cursor).order_by(MaterialPreparation.id)).yield_per(limit + 1):
-                if self._available(s, actor, pid, row, complete):
+                if self.preparation_visible(s, actor, pid, row, complete):
                     items.append(preparation_dto(row, analysis, generation))
                     if len(items) > limit:
                         return {"items": items[:limit], "next_cursor": items[limit - 1]["item_id"]}

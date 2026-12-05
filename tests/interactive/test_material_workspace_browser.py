@@ -147,8 +147,9 @@ def test_material_workspace_preflight_history_and_trash(materials, tmp_path, mon
         workspace.get_by_role("navigation", name="资料范围").get_by_role("button", name="回收站").click()
         expect(workspace.get_by_role("button", name="找回资料包 收费资料包")).to_be_visible()
         capture(page, "materials-trash-mobile")
-        workspace.get_by_role("button", name="找回资料包 收费资料包").click()
+        workspace.get_by_role("button", name="找回资料包 收费资料包").press("Enter")
         expect(workspace.get_by_text("资料包已找回，当前为停用。", exact=True)).to_be_visible()
-        workspace.get_by_role("navigation", name="资料范围").get_by_role("button", name="当前资料").click()
+        expect(workspace.get_by_role("button", name="当前资料")).to_have_attribute("aria-current", "page")
         expect(workspace.get_by_role("table").get_by_text("已停用", exact=True)).to_be_visible()
+        expect(workspace.get_by_role("rowheader", name="收费资料包", exact=False)).to_be_focused()
         assert not errors, errors

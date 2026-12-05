@@ -35,6 +35,11 @@ def test_fixed_library_export_keyboard_narrow_screen_and_download(materials, tmp
                 expect(dialog.get_by_role("button", name="关闭", exact=True)).to_be_focused()
                 expect(dialog.get_by_role("button", name="开始导出", exact=True)).to_be_enabled()
                 assert dialog.evaluate("(node) => node.scrollWidth <= node.clientWidth")
+                assert dialog.locator("label.fixed-library-export-check").first.evaluate("""label => {
+                    const box = label.querySelector("input").getBoundingClientRect();
+                    const text = label.querySelector("span").getBoundingClientRect();
+                    return box.right <= text.left && box.top < text.bottom && box.bottom > text.top;
+                }""")
                 for _ in range(10):
                     page.keyboard.press("Tab")
                     assert dialog.evaluate("(node) => node.contains(document.activeElement)")
@@ -58,10 +63,27 @@ def test_fixed_library_export_keyboard_narrow_screen_and_download(materials, tmp
                 "# 另一个工作区原文", package_id=document["package_id"],
             )
             test_materials.activate(service, owner, manager, pid, aid, [staged])
-            with page.expect_response(f"**/api/v5/projects/{pid}/exports") as response:
-                dialog.get_by_role("button", name="开始导出", exact=True).click()
+            sent = []
+
+            def lose_response(route):
+                response = route.fetch()
+                assert response.status == 202
+                sent.append((route.request.headers["idempotency-key"], response.json()["data"]["id"]))
+                route.abort("failed")
+
+            target = f"**/api/v5/projects/{pid}/exports"
+            page.route(target, lose_response)
+            dialog.get_by_role("button", name="开始导出", exact=True).click()
+            expect(dialog.get_by_text("导出结果待确认。请重试原请求以取回任务。", exact=True)).to_be_visible()
+            page.unroute(target, lose_response)
+            page.reload()
+            trigger.click()
+            expect(dialog.get_by_text("上次导出结果待确认。", exact=True)).to_be_visible()
+            with page.expect_response(target) as response:
+                dialog.get_by_role("button", name="确认上次导出", exact=True).click()
             assert response.value.request.post_data_json["commit_id"] == pinned
             job_id = response.value.json()["data"]["id"]
+            assert sent == [(response.value.request.headers["idempotency-key"], job_id)]
             service.process_job(job_id)
             with page.expect_download() as download:
                 dialog.get_by_role("link", name="下载只读 HTML", exact=True).click()

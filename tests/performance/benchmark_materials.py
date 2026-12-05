@@ -69,8 +69,8 @@ def add_archived_rows(service, project, starting, total, prepared):
             ])
 
 
-def run(directory, database, samples, legacy_samples):
-    app = create_app(directory, database_url=database, enable_worker=False)
+def run(directory, samples, legacy_samples):
+    app = create_app(directory, database_url=f"sqlite:///{Path(directory) / 'vks.db'}", enable_worker=False)
     service = app.state.service
     service.catalogue_writes = True
     try:
@@ -102,8 +102,7 @@ def run(directory, database, samples, legacy_samples):
             ).order_by(Entity.id).limit(51)
             with service.engine.connect() as connection:
                 sql = str(query.compile(dialect=connection.dialect, compile_kwargs={"literal_binds": True}))
-                prefix = "EXPLAIN QUERY PLAN" if connection.dialect.name == "sqlite" else "EXPLAIN (ANALYZE, BUFFERS)"
-                result["query_plan"] = [list(row) for row in connection.exec_driver_sql(f"{prefix} {sql}")]
+                result["query_plan"] = [list(row) for row in connection.exec_driver_sql(f"EXPLAIN QUERY PLAN {sql}")]
             return result
     finally:
         service.engine.dispose()
@@ -111,21 +110,14 @@ def run(directory, database, samples, legacy_samples):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--postgres", action="store_true", help="Use the isolated VKS_TEST_POSTGRES_URL database")
     parser.add_argument("--samples", type=int, default=50)
     parser.add_argument("--legacy-samples", type=int, default=3)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     if args.samples < 1 or args.legacy_samples < 1:
         parser.error("sample counts must be positive")
-    database = None
-    if args.postgres:
-        import os
-        database = os.environ.get("VKS_TEST_POSTGRES_URL")
-        if not database:
-            parser.error("--postgres needs VKS_TEST_POSTGRES_URL")
     with TemporaryDirectory(prefix="vks-materials-benchmark-") as directory:
-        result = run(directory, database, args.samples, args.legacy_samples)
+        result = run(directory, args.samples, args.legacy_samples)
     args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
 
 

@@ -85,6 +85,7 @@ type Result = {
 const encodedBytes = (value: number | undefined) =>
   value === undefined ? "未记录" : `${value.toLocaleString("zh-CN")} B`;
 export function LegacyMaterials({
+  accountId,
   project,
   analysis,
   onChanged,
@@ -94,6 +95,7 @@ export function LegacyMaterials({
   onApplying,
   selectionVersion,
 }: {
+  accountId: string;
   project: string;
   analysis: string;
   onChanged: (r: Result) => Promise<void>;
@@ -514,7 +516,7 @@ export function LegacyMaterials({
           将已保存版本的原型、文档、关联图谱、已有知识关联和本地向量打包为一个只读 HTML。
           可直接在 Codex 的 VKS 插件里按意思搜，无需配置 API Key。
         </p>
-        <FixedLibraryExport project={project} disabled={!!busy || !data?.editable} />
+        <FixedLibraryExport account={accountId} project={project} disabled={!!busy || !data?.editable} />
 
       </section>
       {error && (
@@ -975,7 +977,7 @@ export function LegacyMaterials({
                     </button>
                   ) : (
                     <>
-                      <FixedLibraryExport project={project} releaseId={v.id} label={`导出完整版本 ${v.name}`} disabled={!!busy} />
+                      <FixedLibraryExport account={accountId} project={project} releaseId={v.id} label={`导出完整版本 ${v.name}`} disabled={!!busy} />
                       <button
                         disabled={!!busy || !data?.editable}
                         onClick={() => void restore(v.id)}

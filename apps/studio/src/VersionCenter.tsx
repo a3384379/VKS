@@ -3061,7 +3061,7 @@ export default function VersionCenter({
                       setPinNamedCommit(true); setNameKey(crypto.randomUUID()); setName("");
                     }}>命名此版本</button>
                   )}
-                  <FixedLibraryExport project={route.project} label="导出此版" {...(focused.release_id
+                  <FixedLibraryExport account={account} project={route.project} label="导出此版" {...(focused.release_id
                     ? { releaseId: focused.release_id } : { commitId: focused.commit_id })} />
                   {focused.release_id && permissions?.includes("knowledge:edit") && (
                     <button type="button" onClick={() => { setError(""); setTrashTarget(focused); }}>移入版本回收站</button>

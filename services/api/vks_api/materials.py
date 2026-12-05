@@ -431,6 +431,14 @@ class MaterialService:
         if old:
             if old.sha256 != digest:
                 raise DomainError("VKS_INTEGRITY_ERROR", "不可变制品路径发生冲突", 409)
+            if not self.service.objects.exists(old.object_key, session=s):
+                if recipe is not None:
+                    if recipe != old.object_key:
+                        raise DomainError("VKS_INTEGRITY_ERROR", "原型对象不匹配", 409)
+                elif prepared is not None:
+                    self.service.objects.install(s, prepared)
+                else:
+                    self.service._put_object(raw)
             return old
         art = Artifact(
             id=uid(),
@@ -882,17 +890,8 @@ class MaterialService:
             if form.stage:
                 self._complete_access(s, actor, pid, analysis)
                 self.service._idempotency_lock(s, actor, pid, operation, key)
-                if previous := self._operation_receipt(s, actor, pid, operation, key):
-                    if previous.payload_hash != sha(canonical(payload)):
-                        raise DomainError("VKS_IDEMPOTENCY_CONFLICT", "相同幂等键对应不同内容", 409)
-                    revision = root(s, pid, previous.response_json["revision_id"])
-                    item = s.get(MaterialPreparation, previous.response_json.get("item_id") or "")
-                    if not readable(self.service, s, actor, pid, revision) or (
-                        item and item.base_revision_id and
-                        not readable(self.service, s, actor, pid, root(s, pid, item.base_revision_id))
-                    ):
-                        raise missing()
-                    return previous.response_json
+                if receipt := self._preparation_receipt(s, actor, pid, operation, key, payload):
+                    return receipt
                 generation = self._preparation_base(s, analysis, form.workspace_generation)
             else:
                 generation = None
@@ -903,8 +902,9 @@ class MaterialService:
             for artifact_id in form.artifact_ids:
                 raw, upload = self.service._upload_data(s, actor, pid, artifact_id)
                 files.append((upload.filename, raw))
+            input_keys = self._source_input_keys(form, files)
             input_hash = sha(canonical({"inputs": self._input_fingerprint(form, files), "name": form.name}))
-            cached = self._repeat_preparation(s, actor, pid, analysis, form, generation, input_hash) if (
+            cached = self._repeat_preparation(s, actor, pid, analysis, form, generation, input_hash, input_keys) if (
                 form.stage and not replace_item_id
             ) else None
             duplicate = cached or self._duplicate_input(s, actor, pid, analysis, form, files)
@@ -946,11 +946,17 @@ class MaterialService:
             replacing = self._pending_item(s, actor, pid, analysis.id, replace_item_id) if replace_item_id else None
             self._prepare_access(s, actor, pid, analysis, form, replacing=replacing)
             if form.stage:
+                self.service._idempotency_lock(s, actor, pid, operation, key)
+                if receipt := self._preparation_receipt(s, actor, pid, operation, key, payload):
+                    return receipt
                 self._preparation_base(s, analysis, generation)
 
             def prepare_package():
+                from .versioning.storage import write_fence
+
+                write_fence(s)
                 if form.stage and not replacing:
-                    cached = self._repeat_preparation(s, actor, pid, analysis, form, generation, input_hash)
+                    cached = self._repeat_preparation(s, actor, pid, analysis, form, generation, input_hash, input_keys)
                     if cached:
                         return cached
                 before = s.info.get("vks_catalogue_added_bytes", 0)
@@ -971,6 +977,25 @@ class MaterialService:
                 return row
 
             return self.service.idem(s, actor, pid, operation, key, payload, prepare_package)
+
+    def _preparation_receipt(self, s, actor, pid, operation, key, payload):
+        previous = self._operation_receipt(s, actor, pid, operation, key)
+        if previous is None:
+            return None
+        if previous.payload_hash != sha(canonical(payload)):
+            raise DomainError("VKS_IDEMPOTENCY_CONFLICT", "相同幂等键对应不同内容", 409)
+        result = previous.response_json
+        if item_id := result.get("item_id"):
+            item = s.get(MaterialPreparation, item_id)
+            if not item or not MaterialWorkspace(self.service).preparation_visible(s, actor, pid, item):
+                raise missing()
+            if item.state in {"cancelled", "superseded", "reclaimed"} or (
+                item.state == "pending" and item.expires_at <= now()
+            ):
+                raise DomainError("VKS_MATERIAL_PREPARATION_EXPIRED", "此预检已经处理或过期，请重新准备", 409)
+        elif not readable(self.service, s, actor, pid, root(s, pid, result["revision_id"])):
+            raise missing()
+        return result
 
     @staticmethod
     def _operation_receipt(s, actor, pid, operation, key):
@@ -996,13 +1021,26 @@ class MaterialService:
             raise DomainError("VKS_MATERIAL_PREPARATION_EXPIRED", "此预检已经处理或过期，请重新准备", 409)
         return record
 
-    def _repeat_preparation(self, s, actor, pid, analysis, form, generation, input_hash):
-        rows = active_preparations(pid, analysis.id, actor.id).where(
-            MaterialPreparation.input_hash == input_hash,
-        ).order_by(MaterialPreparation.created_at.desc(), MaterialPreparation.id.desc())
+    def _repeat_preparation(self, s, actor, pid, analysis, form, generation, input_hash, input_keys):
+        rows = active_preparations(pid, analysis.id, actor.id)
+        if form.package_id:
+            rows = rows.where(MaterialPreparation.input_hash == input_hash)
+        rows = rows.order_by(MaterialPreparation.created_at.desc(), MaterialPreparation.id.desc())
+        workspace = MaterialWorkspace(self.service)
         for record in s.scalars(rows):
-            if record.input_json.get("package_id") == form.package_id:
+            if record.input_json.get("package_id") != form.package_id:
+                continue
+            if record.input_hash == input_hash:
+                if not workspace.preparation_visible(s, actor, pid, record):
+                    raise missing()
                 return preparation_dto(record, analysis, generation)
+            candidate = root(s, pid, record.revision_id)
+            if input_keys & self._package_input_keys(s, candidate):
+                if not workspace.preparation_visible(s, actor, pid, record):
+                    raise missing()
+                raise DomainError(
+                    "VKS_DUPLICATE_MATERIAL", "同一份资料已在待应用列表，请确认已有预检。", 409,
+                )
         return None
 
     @staticmethod
@@ -1101,6 +1139,8 @@ class MaterialService:
             item = s.get(MaterialPreparation, item_id)
             if not item or (item.project_id, item.analysis_set_id, item.actor_id) != (pid, form.analysis_set_id, actor.id):
                 raise missing()
+            if not MaterialWorkspace(self.service).preparation_visible(s, actor, pid, item):
+                raise missing()
             payload = PrepareMaterial.model_validate({
                 **item.input_json, "package_id": item.package_id, "workspace_generation": None,
             })
@@ -1141,17 +1181,37 @@ class MaterialService:
             canonical({"kind": form.kind, "entry": form.entry, "files": [(name, sha(raw)) for name, raw in files]})
         )
 
-    def _duplicate_input(self, s, actor, pid, analysis, form, files):
-        fingerprint = self._input_fingerprint(form, files)
+    @staticmethod
+    def _input_keys(kind, entry, fingerprint, single_sha):
+        keys = set()
+        if fingerprint:
+            keys.add((kind, "files", fingerprint))
+        if single_sha:
+            keys.add((kind, "single", entry or "", single_sha))
+        return keys
+
+    def _package_input_keys(self, s, revision):
+        meta = revision.metadata_json[ROOT]
+        single = meta.get("single_input_sha256")
+        if not single and meta.get("legacy") and not meta.get("import_entry"):
+            artifact = s.get(Artifact, revision.artifact_id)
+            if artifact and artifact.media_type == "text/html":
+                single = artifact.sha256
+        return self._input_keys(meta["kind"], meta.get("import_entry"), meta.get("upload_fingerprint"), single)
+
+    def _source_input_keys(self, form, files):
         single_sha = (
             sha(files[0][1])
             if len(files) == 1 and files[0][0].lower().endswith((".html", ".htm", ".md", ".markdown", ".txt"))
             else None
         )
-        original_sha = (
-            sha(files[0][1])
-            if len(files) == 1 and files[0][0].lower().endswith((".html", ".htm")) and not form.entry
-            else None
+        return self._input_keys(form.kind, form.entry, self._input_fingerprint(form, files), single_sha)
+
+    def _duplicate_input(self, s, actor, pid, analysis, form, files):
+        keys = self._source_input_keys(form, files)
+        legacy_html_sha = (
+            sha(files[0][1]) if len(files) == 1 and not form.entry
+            and files[0][0].lower().endswith((".html", ".htm")) else None
         )
         for candidate in roots(s, pid, package_id=form.package_id):
             if s.get(MaterialTrash, (pid, "purged_package", candidate.entity_id)) or not self._registered(s, candidate):
@@ -1159,13 +1219,9 @@ class MaterialService:
             meta = candidate.metadata_json[ROOT]
             if meta["kind"] != form.kind or form.package_id and candidate.entity_id != form.package_id:
                 continue
-            same = meta.get("upload_fingerprint") == fingerprint or bool(
-                single_sha
-                and meta.get("single_input_sha256") == single_sha
-                and meta.get("import_entry", "") == form.entry
-            )
-            if not same and original_sha and (artifact := s.get(Artifact, candidate.artifact_id)):
-                same = artifact.sha256 == original_sha
+            same = bool(keys & self._package_input_keys(s, candidate))
+            if not same and legacy_html_sha and (artifact := s.get(Artifact, candidate.artifact_id)):
+                same = artifact.sha256 == legacy_html_sha
             if not same or not readable(self.service, s, actor, pid, candidate):
                 continue
             choice = s.get(Selection, (analysis.id, candidate.entity_id))
@@ -1643,7 +1699,10 @@ class MaterialService:
                 records = [self._pending_item(s, actor, pid, analysis.id, item_id) for item_id in form.prepared_item_ids]
                 revisions = list(form.revision_ids)
                 keys = list(form.preparation_keys)
+                workspace = MaterialWorkspace(self.service)
                 for record in records:
+                    if not workspace.preparation_visible(s, actor, pid, record):
+                        raise missing()
                     if record.base_selection_version != analysis.selection_version or record.base_generation != generation:
                         raise DomainError("VKS_VERSION_CONFLICT", "预检后工作区已变化，请重新核对待应用资料", 412)
                     if record.revision_id not in revisions:
@@ -1752,6 +1811,15 @@ class MaterialService:
             raise missing()
         desired = {} if form.replace_all else {k: r for k, r in old.items() if k not in form.remove_package_ids}
         desired.update({r.entity_id: r for r in incoming})
+        sources = defaultdict(list)
+        for eid, revision in desired.items():
+            for identity in self._package_input_keys(s, revision):
+                sources[identity].append(eid)
+        changed_packages = {eid for eid, revision in desired.items() if old.get(eid) != revision}
+        if any(len(ids) > 1 and changed_packages.intersection(ids) for ids in sources.values()):
+            raise DomainError(
+                "VKS_DUPLICATE_MATERIAL", "本次应用会重复启用同一份资料，请保留一个资料包。", 409,
+            )
         current_primary = self._primary_selection(s, pid, analysis.id)
         prototypes = sorted(r.entity_id for r in desired.values() if r.metadata_json[ROOT]["kind"] == "prototype")
         chosen = form.primary_package_id or current_primary
@@ -2048,9 +2116,27 @@ class MaterialService:
                     report["reused"] += 1
         return report, list({canonical(t): t for t in targets}.values()), issues
 
-    def restore(self, actor, pid, form, expected, key):
+    def _saved_restore_release(self, s, actor, pid, release_id):
         from .portable_embed_scope import RELEASE_PREFIX
 
+        release = s.get(Release, release_id)
+        if not release or release.project_id != pid or release.release_no.startswith(RELEASE_PREFIX) or any(
+            s.get(MaterialTrash, (pid, kind, release_id)) for kind in ("version", "purged_version")
+        ):
+            raise missing()
+        self.service._saved_snapshot(s, actor, release)
+        return release
+
+    @staticmethod
+    def _require_restorable_packages(s, pid, aid):
+        if s.scalar(select(MaterialTrash.target_id).join(
+            Selection, Selection.entity_id == MaterialTrash.target_id,
+        ).where(
+            MaterialTrash.project_id == pid, MaterialTrash.kind == "purged_package", Selection.analysis_set_id == aid,
+        ).limit(1)):
+            raise DomainError("VKS_DEPENDENCY_CONFLICT", "此版本包含已永久清理的资料包，无法恢复。", 409)
+
+    def restore(self, actor, pid, form, expected, key):
         request = {**form.model_dump(), "expected": expected}
         with self.service.db() as s:
             self.service.require(s, actor, pid, "knowledge:edit")
@@ -2066,28 +2152,22 @@ class MaterialService:
                 return self.service.idem(s, actor, pid, "material.restore", key, request, lambda: None)
             analysis = self._draft(s, actor, pid, form.analysis_set_id)
             version(analysis.selection_version, expected)
-            release = s.get(Release, form.release_id)
-            if not release or release.project_id != pid or release.release_no.startswith(RELEASE_PREFIX) or s.get(
-                MaterialTrash, (pid, "version", release.id),
-            ):
-                raise missing()
-            self.service._saved_snapshot(s, actor, release)
+            release = self._saved_restore_release(s, actor, pid, form.release_id)
             aid = release.analysis_set_id
+            self._require_restorable_packages(s, pid, aid)
             has_content = s.scalar(
                 select(Selection.entity_id).where(Selection.analysis_set_id == analysis.id).limit(1)
             ) is not None
-        if has_content:
-            self.checkpoint(actor, pid, form.analysis_set_id, "回退前自动保存", "restore-before." + key)
-        clone = KnowledgeService(self.service).clone(actor, pid, aid, "从版本恢复的工作区", "material-restore." + key)
-        with self.service.db() as s:
-            current = self._draft(s, actor, pid, form.analysis_set_id)
-            version(current.selection_version, expected)
-
             def restore_pointer():
+                if has_content:
+                    self.checkpoint(actor, pid, form.analysis_set_id, "回退前自动保存", "restore-before." + key, session=s)
+                clone = KnowledgeService(self.service).clone(
+                    actor, pid, aid, "从版本恢复的工作区", "material-restore." + key, session=s,
+                )
+                self._require_restorable_packages(s, pid, clone["id"])
                 for package in roots(s, pid, clone["id"]):
-                    for kind in ("package", "purged_package"):
-                        if removed := s.get(MaterialTrash, (pid, kind, package.entity_id)):
-                            s.delete(removed)
+                    if removed := s.get(MaterialTrash, (pid, "package", package.entity_id)):
+                        s.delete(removed)
                 state = s.get(StudioWorkspace, pid)
                 if state and state.analysis_set_id != form.analysis_set_id:
                     raise DomainError("VKS_VERSION_CONFLICT", "项目工作区已切换，请刷新后再回退", 409)

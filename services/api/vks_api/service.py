@@ -1137,6 +1137,11 @@ class Service:
         )
         if not u or u.created_by != actor.id:
             raise DomainError("VKS_NOT_FOUND", "未找到已完成的上传", 404)
+        from .versioning.storage import write_fence
+
+        write_fence(s)
+        if u.expires_at <= now() and not self.objects.exists(u.sha256, session=s):
+            raise DomainError("VKS_STATE_CONFLICT", "上传已过期并清理，请重新上传", 409)
         data = self.objects.read(u.sha256)
         if len(data) != u.size_bytes or sha(data) != u.sha256:
             raise DomainError("VKS_INVALID_INPUT", "上传对象完整性检查失败")
@@ -2217,57 +2222,77 @@ class Service:
 
         return perform_export(self, s, j)
 
-    def download_export(self, actor, pid, jid):
+    def _authorize_export_download(self, s, actor, pid, jid, *, check_expiry=True):
         from .exports import visible_export_sources
         from .versioning.library_exports import FIXED, validate
         from .versioning.service import VersionService
 
-        with self.db() as s:
-            self.require(s, actor, pid, "knowledge:export")
-            j = s.get(Job, jid)
-            if not j or j.project_id != pid or j.kind != "export" or j.state != "succeeded" or j.created_by != actor.id:
+        self.require(s, actor, pid, "knowledge:export")
+        j = s.get(Job, jid)
+        if not j or j.project_id != pid or j.kind != "export" or j.state != "succeeded" or j.created_by != actor.id:
+            raise DomainError("VKS_NOT_FOUND", "未找到导出结果", 404)
+        source = None
+        if FIXED in j.input_json:
+            if check_expiry and j.result_json.get("download_until", "") <= now():
+                raise DomainError("VKS_EXPORT_EXPIRED", "成品库下载已过期，请重新导出", 410)
+            source = validate(VersionService(self), s, actor, j)
+        if j.input_json["format"] == "readonly_html" and j.input_json.get("_export_navigation_scope_version") != 1:
+            if not self._can(s, actor, pid, "source:read") or not self._can(s, actor, pid, "trace:read"):
+                raise DomainError("VKS_FORBIDDEN", "旧成品库缺少完整目录来源范围，请重新导出", 403)
+        if j.input_json.get("allowed_source") or j.input_json.get("allowed_confidential"):
+            self.require(s, actor, pid, "source:read")
+        if j.input_json.get("allowed_trace"):
+            self.require(s, actor, pid, "trace:read")
+        snapshots = set(j.input_json.get("_export_source_snapshot_ids", []))
+        if j.input_json["format"] == "vksbundle" and "_export_source_snapshot_ids" not in j.input_json:
+            release = s.get(Release, j.input_json["release_id"])
+            if not release or release.project_id != pid:
                 raise DomainError("VKS_NOT_FOUND", "未找到导出结果", 404)
-            source = None
-            if FIXED in j.input_json:
-                from .versioning.storage import write_fence
+            snapshots = {
+                source["source_snapshot_id"]
+                for source in release.manifest_json.get("sources", [])
+                if source.get("source_snapshot_id")
+            }
+        if snapshots != visible_export_sources(s, pid, snapshots, j.input_json):
+            raise DomainError("VKS_FORBIDDEN", "导出内容的当前来源权限已变化，请重新导出", 403)
+        from .versioning.library_exports import validate_dependencies
 
-                s.scalar(select(Project.id).where(Project.id == pid).with_for_update())
-                write_fence(s)
-                if j.result_json.get("download_until", "") <= now():
-                    raise DomainError("VKS_EXPORT_EXPIRED", "成品库下载已过期，请重新导出", 410)
-                source = validate(VersionService(self), s, actor, j)
-            if j.input_json["format"] == "readonly_html" and j.input_json.get("_export_navigation_scope_version") != 1:
-                if not self._can(s, actor, pid, "source:read") or not self._can(s, actor, pid, "trace:read"):
-                    raise DomainError("VKS_FORBIDDEN", "旧成品库缺少完整目录来源范围，请重新导出", 403)
-            if j.input_json.get("allowed_source") or j.input_json.get("allowed_confidential"):
-                self.require(s, actor, pid, "source:read")
-            if j.input_json.get("allowed_trace"):
-                self.require(s, actor, pid, "trace:read")
-            snapshots = set(j.input_json.get("_export_source_snapshot_ids", []))
-            if j.input_json["format"] == "vksbundle" and "_export_source_snapshot_ids" not in j.input_json:
-                release = s.get(Release, j.input_json["release_id"])
-                if not release or release.project_id != pid:
-                    raise DomainError("VKS_NOT_FOUND", "未找到导出结果", 404)
-                snapshots = {
-                    source["source_snapshot_id"]
-                    for source in release.manifest_json.get("sources", [])
-                    if source.get("source_snapshot_id")
-                }
-            if snapshots != visible_export_sources(s, pid, snapshots, j.input_json):
-                raise DomainError("VKS_FORBIDDEN", "导出内容的当前来源权限已变化，请重新导出", 403)
-            from .versioning.library_exports import validate_dependencies
+        validate_dependencies(self, s, actor, pid, j.input_json, j.input_json, source)
+        if "_export_revision_ids" not in j.input_json and (
+            not self._can(s, actor, pid, "source:read") or not self._can(s, actor, pid, "trace:read")
+        ):
+            raise DomainError("VKS_FORBIDDEN", "旧导出缺少准确输入范围，请重新导出", 403)
+        return j.result_json["object_key"], j.result_json["filename"]
 
-            validate_dependencies(self, s, actor, pid, j.input_json, j.input_json, source)
-            if "_export_revision_ids" not in j.input_json and (
-                not self._can(s, actor, pid, "source:read") or not self._can(s, actor, pid, "trace:read")
-            ):
-                raise DomainError("VKS_FORBIDDEN", "旧导出缺少准确输入范围，请重新导出", 403)
-            self.audit(s, actor, pid, "export.download", jid)
-            try:
-                raw = self.objects.read(j.result_json["object_key"])
-            except OSError as exc:
-                raise DomainError("VKS_INTEGRITY_ERROR", "导出文件完整性校验失败", 409) from exc
-            return raw, j.result_json["filename"]
+    @contextmanager
+    def open_export_download(self, actor, pid, jid):
+        from tempfile import TemporaryFile
+
+        from .versioning.storage import protected_read
+
+        def authorize(s):
+            nonlocal key, name
+            key, name = self._authorize_export_download(s, actor, pid, jid)
+
+        key = name = None
+        with TemporaryFile(dir=self.data_dir) as file:
+            with protected_read(self, kind="export_download", authorize=authorize):
+                try:
+                    for chunk in self.objects.iter_bytes(key):
+                        file.write(chunk)
+                except OSError as exc:
+                    if storage_full_error(exc):
+                        raise
+                    raise DomainError("VKS_INTEGRITY_ERROR", "导出文件完整性校验失败", 409) from exc
+            with self.db() as s:
+                self._authorize_export_download(s, actor, pid, jid, check_expiry=False)
+                self.audit(s, actor, pid, "export.download", jid)
+            file.seek(0)
+            yield file, name
+
+    def download_export(self, actor, pid, jid):
+        with self.open_export_download(actor, pid, jid) as (file, name):
+            return file.read(), name
 
     def read_artifact(self, artifact, *, session=None, limit=None):
         from .versioning.prototype_files import RUNTIME_FIELD

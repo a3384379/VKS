@@ -37,7 +37,7 @@ macOS 26.6.2 arm64，10 核、16 GiB，应用与数据库同机。20 个启用�
 
 SQLite 小改写入另行测量。一个 82,683 B、含 40 章的 Markdown 连续修改单段 20 次，增加 20 条提交、3,630,847 B 编码对象和 11,153,408 B 数据库空间，采样时 WAL 最大 5,665,032 B。外置证据正文继续按现有规则保存，结构化修订和证据行的增长仍然明显。4 MiB 原型 ZIP 改一个 HTML 字符后，未变化的媒体对象复用，运行制品没有重复的长期副本。新增对象中，新整包原件占 4,194,622 B，其余占 7,507 B。新旧原型、媒体与原件均准确回读。原始测量见 `output/material-small-edit-storage.json`。
 
-完整测量及查询计划在工作树 `output/materials-sqlite*.json`、`output/materials-postgresql*.json`、`output/materials-browser-performance.json`、`output/fixed-library-export-performance.json` 和 `output/fixed-library-export-concurrency.json`。复测清单可运行下列命令。PostgreSQL 使用已迁移的空隔离数据库，经 `VKS_TEST_POSTGRES_URL` 传入后追加 `--postgres`。
+完整测量及查询计划在工作树 `output/materials-sqlite*.json`、`output/materials-postgresql*.json`、`output/materials-browser-performance.json`、`output/fixed-library-export-performance.json` 和 `output/fixed-library-export-concurrency.json`。以下命令使用隔离 SQLite 复测。表中的 PostgreSQL 数字是历史测量。
 
 ```sh
 PYTHONPATH=services/api:packages/vks-connect/src uv run --frozen python -m tests.performance.benchmark_materials --output output/materials-sqlite.json
@@ -61,3 +61,11 @@ REST 与 MCP 契约从运行时代码重新生成。验收包含旧 v3 调用、
 | UX-01–02、OPS-01–02 | Chromium 宽度、真实交互、冲突处理、双库接口和冻结契约检查。按项目当前工作区能力保留旧客户端访问。 | Safari、Firefox、Windows、私有 Sites 登录后和生产发行验证。 |
 
 以上结果分属合成测试、隔离资料回读和本机测量。日常 VKS、私有 Sites 和正式发行的验收单独记录。
+
+## 合并后复审修复
+
+- 预检回执按当前权限核对候选、基线和来源。项目恢复保留永久清理记录，旧版回退与整项目恢复都阻止重新挂载已清理的包。重复资料在预检或应用事务中返回冲突，待应用内容可继续调整。
+- 回收站找回后定位到停用资料。导出对话框在发送前保存幂等请求，重新载入页面后可确认原任务。Chromium 回归模拟服务端已建单而浏览器响应丢失，并核对键盘焦点和窄屏排版。
+- 受限列表先在 SQL 层过滤明确的来源和追踪限制，再分批核对成员、有效文档、章节和来源权限。新增 1,000 个根制品受限的资料包时，合成夹具的 SQL 数量与返回结果保持一致。
+- 固定导出使用短期读取租约，在写事务外验证成品，再分块返回。隔离测试在读取暂停期间完成另一项目写入和回收预检。
+- GC 按预检终态和引用判定可回收对象。合成夹具验证取消的独占对象可回收，同摘要的独立上传与待应用资料仍可读取。此轮空间验证使用隔离数据。

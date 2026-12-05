@@ -244,3 +244,56 @@ def test_fixed_export_uses_archived_graph_instead_of_mutable_side_file(pilot):
     assert graph["title"] == raw["title"]
     assert graph["menu"]["route"] == "/"
     assert len(graph["scenarios"][0]["evidence"]) > 0
+
+
+def test_download_does_not_hold_writer_lock_and_survives_expiry(materials, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from vks_api.service import Service
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    service.catalogue_writes = True
+    test_materials.install(service, owner, manager, pid, aid)
+    csrf = login(web)
+    base = f"/api/v5/projects/{pid}/exports"
+    context = data(web.get(base + "/context"))
+    job = accepted(queue(web, base, {"commit_id": context["commit_id"]}, "slow-file", csrf))
+    service.process_job(job["id"])
+    result = data(web.get(f"/api/v1/jobs/{job['id']}?project_id={pid}"))["result"]
+    started, proceed = Event(), Event()
+    read = service.objects.iter_bytes
+
+    def slow_read(key, **kwargs):
+        if key == result["object_key"] and not proceed.is_set():
+            started.set()
+            assert proceed.wait(10), "Download held the writer lock"
+        yield from read(key, **kwargs)
+
+    monkeypatch.setattr(service.objects, "iter_bytes", slow_read)
+    peer = Service(service.data_dir, service.engine.url.render_as_string(hide_password=False))
+
+    def modify_while_reading():
+        peer.create_project(owner, {"key": "concurrent-download", "name": "Concurrent"}, "concurrent-download")
+        with peer.db() as db:
+            row = db.get(Job, job["id"])
+            row.result_json = {**row.result_json, "download_until": "2000-01-01T00:00:00Z"}
+        assert StorageService(peer).prepare_gc(owner)["active_lease"]
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pending = pool.submit(web.get, result["download_url"])
+            try:
+                assert started.wait(10)
+                pool.submit(modify_while_reading).result(timeout=5)
+            finally:
+                proceed.set()
+            response = pending.result(timeout=10)
+        assert response.status_code == 200
+        assert int(response.headers["Content-Length"]) == len(response.content)
+        assert decode_envelope(response.content)[1]["snapshot"]["commit_id"] == context["commit_id"]
+        assert web.get(result["download_url"]).status_code == 410
+        assert not StorageService(peer).prepare_gc(owner)["active_lease"]
+    finally:
+        peer.engine.dispose()
