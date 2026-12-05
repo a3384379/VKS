@@ -120,6 +120,7 @@ class InteractiveCatalog(Input):
     editable: bool
     packages: list[RuntimePackage]
     documents: list[InteractiveDocumentInfo]
+    graph_documents: list[InteractiveDocumentInfo] = Field(default_factory=list)
     primary_package_id: str | None = None
     navigation: dict = Field(default_factory=lambda: {"packages": []})
     presentation: PresentationSettings = Field(default_factory=PresentationSettings)
@@ -496,9 +497,10 @@ class InteractiveKnowledgeService:
 
     def catalog(self, actor, pid, aid=None, release_id=None):
         with self.reader.reading.db() as s:
-            analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id, versioned=True)
+            analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id, snapshot=True)
             rows = self._rows(s, actor, pid, choices, types={"document"})
             from .document_navigation import build_navigation
+            from .graph_material import graph_evidence
             from .materials import primary
             from .native_documents import catalog_locations, index_modified
 
@@ -506,7 +508,9 @@ class InteractiveKnowledgeService:
             primary_id = primary(s, pid, choices)
             if not any((package.get("package_key") or package["id"]) == primary_id for package in packages):
                 primary_id = None
-            native_locations = catalog_locations(s, pid, choices, rows, packages)
+            normal = [(entity, revision) for entity, revision in rows if not graph_evidence(revision)]
+            evidence = [(entity, revision) for entity, revision in rows if graph_evidence(revision)]
+            native_locations = catalog_locations(s, pid, choices, normal, packages)
             modified = {e.id: index_modified(s, pid, r) for e, r in rows if e.id in native_locations}
             for package in packages:
                 package["native_index_modified"] = any(
@@ -518,6 +522,22 @@ class InteractiveKnowledgeService:
             storage_format = (
                 "state_root" if getattr(release, "state_root_hash", None) else getattr(release, "storage_format", None)
             )
+            def documents(selected):
+                return sorted([
+                    {
+                        "id": e.id,
+                        "revision_id": r.id,
+                        "name": r.name,
+                        "path": r.metadata_json.get("material_path") or s.get(Artifact, r.artifact_id).relative_path,
+                        "namespace": r.metadata_json.get("material_package_id") or r.metadata_json.get("logical_source_key")
+                        or s.get(Artifact, r.artifact_id).snapshot_id,
+                        "package_id": r.metadata_json.get("material_package_id"),
+                        "native_package_id": native_locations.get(e.id),
+                        "native_index_modified": modified.get(e.id, False),
+                    }
+                    for e, r in selected if e.type == "document"
+                ], key=lambda item: item["name"])
+
             return {
                 "analysis_set_id": analysis.id,
                 "presentation": presentation_for_release(s, release)
@@ -527,8 +547,8 @@ class InteractiveKnowledgeService:
                 "release_id": release.id if release else None,
                 "storage_format": storage_format,
                 "selection_version": (
-                    release.manifest_json["selection_version"]
-                    if storage_format == "state_root" else analysis.selection_version
+                    release.sequence
+                    if getattr(release, "graph_read", False) else analysis.selection_version
                 ),
                 "source_fingerprint": self._source_fingerprint(s, actor, pid, choices, rows, packages),
                 "editable": not release
@@ -536,28 +556,10 @@ class InteractiveKnowledgeService:
                 and self.service._can(s, actor, pid, "knowledge:edit"),
                 "packages": packages,
                 "navigation": build_navigation(
-                    self.service, s, actor, pid, choices, [r.id for e, r in rows if e.type == "document"]
+                    self.service, s, actor, pid, choices, [r.id for e, r in normal if e.type == "document"]
                 ),
-                "documents": sorted(
-                    [
-                        {
-                            "id": e.id,
-                            "revision_id": r.id,
-                            "name": r.name,
-                            "path": r.metadata_json.get("material_path")
-                            or s.get(Artifact, r.artifact_id).relative_path,
-                            "namespace": r.metadata_json.get("material_package_id")
-                            or r.metadata_json.get("logical_source_key")
-                            or s.get(Artifact, r.artifact_id).snapshot_id,
-                            "package_id": r.metadata_json.get("material_package_id"),
-                            "native_package_id": native_locations.get(e.id),
-                            "native_index_modified": modified.get(e.id, False),
-                        }
-                        for e, r in rows
-                        if e.type == "document"
-                    ],
-                    key=lambda x: x["name"],
-                ),
+                "documents": documents(normal),
+                "graph_documents": documents(evidence),
             }
 
     def content(self, actor, pid, package_id, aid=None, release_id=None):
@@ -695,7 +697,7 @@ class InteractiveKnowledgeService:
         ids = selected_targets(self.service, s, pid, choices, package_id, target, DOMTarget, normalize=normalize)
         return self._rows(s, actor, pid, choices, revision_ids=ids) if ids else []
 
-    def _binding_relations(self, s, analysis, release, action_ids=None):
+    def _binding_relations(self, s, analysis, release, action_ids=None, *, section_ids=None):
         kinds = {"has_business_point", "supported_by_section"}
         cached = s.info.get("vks_ready_edges", {})
         if not release and action_ids is not None and all((analysis.id, rid) in cached for rid in action_ids):
@@ -709,7 +711,13 @@ class InteractiveKnowledgeService:
                 return [self.service.relation_dto(edge)
                         for edge in sorted(edges.values(), key=Relation.citation_order)]
         if release:
-            relations = self.reader.reading.index(s, release).binding_edges
+            relations = (release.binding_edges if getattr(release, "graph_read", False)
+                         else self.reader.reading.index(s, release).binding_edges)
+            if section_ids is not None:
+                points = {r["from_revision_id"] for r in relations
+                          if r["relation_type"] == "supported_by_section" and r["to_revision_id"] in section_ids}
+                relations = [r for r in relations if r["from_revision_id"] in points
+                             or r["relation_type"] == "has_business_point" and r["to_revision_id"] in points]
             if action_ids is not None:
                 points = {
                     r["to_revision_id"]
@@ -719,6 +727,23 @@ class InteractiveKnowledgeService:
                 relations = [r for r in relations if r["from_revision_id"] in action_ids | points]
             return [dict(row, evidence_ids=list(row["evidence_ids"])) for row in relations]
         query = select(Relation).where(Relation.analysis_set_id == analysis.id, Relation.relation_type.in_(kinds))
+        if section_ids is not None:
+            from .reading import chunks
+
+            points = set()
+            for batch in chunks(section_ids):
+                points.update(s.scalars(select(Relation.from_revision_id).where(
+                    Relation.analysis_set_id == analysis.id, Relation.relation_type == "supported_by_section",
+                    Relation.to_revision_id.in_(batch),
+                )))
+            rows = {}
+            for batch in chunks(points):
+                rows.update((row.id, row) for row in s.scalars(query.where(
+                    Relation.from_revision_id.in_(batch) | (
+                        (Relation.relation_type == "has_business_point") & Relation.to_revision_id.in_(batch)
+                    ),
+                )))
+            return [self.service.relation_dto(row) for row in sorted(rows.values(), key=Relation.citation_order)]
         if action_ids is not None:
             points = select(Relation.to_revision_id).where(
                 Relation.analysis_set_id == analysis.id,
@@ -753,11 +778,23 @@ class InteractiveKnowledgeService:
                 None,
             )
 
-    def bindings(self, actor, pid, aid=None, release_id=None, *, session=None):
+    def bindings(self, actor, pid, aid=None, release_id=None, *, session=None, document_revision_id=None):
         with nullcontext(session) if session is not None else self.reader.reading.db() as s:
-            analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id, versioned=True)
-            relations = self._binding_relations(s, analysis, release)
-            return self._project_bindings(s, actor, pid, choices, relations)
+            analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id, snapshot=True)
+            section_ids = None
+            if document_revision_id:
+                documents = self._rows(s, actor, pid, choices, types={"document"}, revision_ids={document_revision_id})
+                if not documents:
+                    raise missing()
+                entity, revision = documents[0]
+                section_ids = {row.id for row in self.documents._sections(s, entity, revision, analysis.id)}
+            relations = self._binding_relations(s, analysis, release, section_ids=section_ids)
+            projected = self._project_bindings(s, actor, pid, choices, relations)
+            if document_revision_id:
+                projected = [row for row in projected if any(
+                    item["document_revision_id"] == document_revision_id for item in row["sections"]
+                )]
+            return projected
 
     def _project_bindings(self, s, actor, pid, choices, relations):
         from .reading import chunks, preload_relation_policies
@@ -1070,9 +1107,16 @@ def install_interactive(app, service, actor, envelope):
 
     @app.get(prefix + "/catalog", response_model=PrototypeEnvelope[InteractiveCatalog])
     def catalog(
-        pid: str, request: Request, a: ActorDep, analysis_set_id: str | None = None, release_id: str | None = None
+        pid: str, request: Request, a: ActorDep, analysis_set_id: str | None = None, release_id: str | None = None,
+        separate_graph_material: bool = False,
     ):
-        return envelope(request, shared.catalog(a, pid, analysis_set_id, release_id))
+        result = shared.catalog(a, pid, analysis_set_id, release_id)
+        if not separate_graph_material and result["graph_documents"]:
+            # Previously installed Studio bundles need the full exact-lookup list.
+            result["documents"] = sorted(
+                [*result["documents"], *result["graph_documents"]], key=lambda row: row["name"],
+            )
+        return envelope(request, result)
 
     @app.get(prefix + "/packages/{package_id}/content", response_class=Response)
     def content(
@@ -1120,9 +1164,13 @@ def install_interactive(app, service, actor, envelope):
 
     @app.get(prefix + "/bindings", response_model=PrototypeEnvelope[list[InteractiveBindingOutput]])
     def bindings(
-        pid: str, request: Request, a: ActorDep, analysis_set_id: str | None = None, release_id: str | None = None
+        pid: str, request: Request, a: ActorDep, analysis_set_id: str | None = None, release_id: str | None = None,
+        document_revision_id: UUID | None = None,
     ):
-        return envelope(request, shared.bindings(a, pid, analysis_set_id, release_id))
+        return envelope(request, shared.bindings(
+            a, pid, analysis_set_id, release_id,
+            document_revision_id=str(document_revision_id) if document_revision_id else None,
+        ))
 
     @app.post(prefix + "/bindings", response_model=PrototypeEnvelope[InteractiveSaved])
     def save(

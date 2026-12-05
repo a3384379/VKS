@@ -24,7 +24,7 @@ from .business_graphs import (
     missing,
 )
 from .materials import StudioWorkspace
-from .models import Release
+from .models import Release, Revision
 from .prototype_menu import menu_position_lookup
 from .prototype_previews import PreviewTarget
 
@@ -109,7 +109,9 @@ def project_gaps(projection, resolve_impact=None):
     return list(gaps.values())
 
 
-def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_status=True, session=None):
+def gap_overview(
+    graphs, actor, pid, release_id, aid, *, include_supplement_status=True, construction=False, session=None,
+):
     with nullcontext(session) if session is not None else graphs.reading.db() as s:
         analysis, release = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=release_id, graph=True)
         if aid:
@@ -251,6 +253,28 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 known.update(graphs._evidence(s, actor, pid, saved_scope(rid)[1], missing_refs))
             return known
 
+        def dependency_status(rid, plan, projection):
+            if not construction or projection is None:
+                return None
+            refs = projection.graph.evidence
+            if not refs or len(projected_evidence(rid, refs)) != len(refs):
+                return "unknown"
+            changed = plan.menu.page_ref != projection.graph.menu.page_ref
+            source_ids = {str(ref.document_revision_id) for ref in refs} | {str(ref.section_revision_id) for ref in refs}
+            for source_id in source_ids:
+                original = s.get(Revision, source_id)
+                candidate_id = choices.get(original.entity_id) if original else None
+                if not candidate_id:
+                    return "unknown"
+                if candidate_id != source_id:
+                    candidate = s.get(Revision, candidate_id)
+                    if not candidate or candidate.metadata_json.get("status") == "removed" or not (
+                        graphs.links.service._visible_revision(s, actor, pid, candidate, aid)
+                    ):
+                        return "unknown"
+                    changed = True
+            return "changed" if changed else "current"
+
         def resolve_page(rid, plan, menu):
             page = pages(rid, str(menu.package_key)).get(menu.page_ref)
             if not page:
@@ -317,6 +341,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                     for scene in projection.scenarios()
                 ] if projection else [],
                 gaps=gaps,
+                dependency_status=dependency_status(saved.id, plan, projection) if saved else None,
                 **menu_position(plan.page),
             ))
         if targets:

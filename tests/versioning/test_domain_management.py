@@ -116,7 +116,8 @@ def test_comparison_filter_survives_background_and_pages_across_domain_boundarie
     assert parent == expected
 
 
-def test_compare_describes_prototype_point_resource_evidence_and_relation(materials):
+def test_compare_describes_prototype_point_resource_evidence_and_relation(materials, monkeypatch):
+    monkeypatch.setattr(comparison_jobs, "FOREGROUND_SECONDS", float("inf"))
     web, service, owner, manager, projects = materials
     pid, aid = projects[0]
     document = test_materials.stage(

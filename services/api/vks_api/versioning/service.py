@@ -6,7 +6,7 @@ from contextlib import nullcontext
 from urllib.parse import urlencode
 
 from sqlalchemy import and_, case, func, literal, or_, select, union_all
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, load_only
 
 from ..documents import DocumentService
 from ..materials import ROOT, MaterialService, MaterialTrash, StudioWorkspace, TrashMaterial
@@ -361,7 +361,11 @@ class VersionService:
                         **_release_dto(release), "item_kind": "release",
                         **({"actor_id": release.published_by} if statistics else {}),
                     }
-                    for release in s.scalars(select(Release).where(Release.id.in_(releases)))
+                    for release in s.scalars(select(Release).options(load_only(
+                        Release.id, Release.release_no, Release.change_note, Release.created_at,
+                        Release.storage_format, Release.commit_id, Release.root_hash, Release.manifest_sha256,
+                        Release.published_by,
+                    )).where(Release.id.in_(releases)))
                 }
             )
             result = {
@@ -525,6 +529,9 @@ class VersionService:
                     for view in freeze_saved_views(self.service, s, actor, pid, rid, refs, schema):
                         s.add(FrozenVersionView(release_id=rid, view_id=view["view_id"], definition=view))
                 self.service.audit(s, actor, pid, "version.name", rid)
+                from ..integration_sync import record
+
+                record(s, pid, "release", rid, role="named", scope_id=commit.id)
                 return _release_dto(row)
 
             return self.service.idem(
@@ -700,14 +707,15 @@ class VersionService:
                 commit_id = release.commit_id
             commit = self._commit(s, pid, commit_id)
             tree = StateTree(self.service.objects, s)
-            documents = {
-                stable_id: row
-                for stable_id, row in tree.records(pid, commit.root_hash, "entities")
-                if (
-                    row["entity_type"] == "document"
-                    and row["metadata_json"].get("status") != "removed"
-                )
-            }
+            from .export import snapshot_fact
+
+            def document_records():
+                return {
+                    stable_id: row for stable_id, row in tree.records(pid, commit.root_hash, "entities")
+                    if row["entity_type"] == "document" and row["metadata_json"].get("status") != "removed"
+                }
+
+            documents = snapshot_fact(self.service, tree, pid, commit.root_hash, "documents", document_records)
             by_id = _revisions_without_body(s, (row["id"] for row in documents.values()))
             self.reading.preload(s, by_id.values())
             return sorted(

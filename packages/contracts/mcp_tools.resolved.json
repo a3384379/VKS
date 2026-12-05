@@ -1,5 +1,5 @@
 {
-  "schema_version": "5.0-dev",
+  "schema_version": "5.2-dev",
   "server_name": "visual-knowledge-studio",
   "description": "项目知识读写、采集、版本快照和导出；保存后直接可用。",
   "transports": [
@@ -4833,7 +4833,8 @@
                   "knowledge_change_batch_prepare",
                   "knowledge_maintenance_run",
                   "version_restore",
-                  "version_compare"
+                  "version_compare",
+                  "graph_generation_preview"
                 ]
               },
               "state": {
@@ -5087,7 +5088,8 @@
                   "knowledge_change_batch_prepare",
                   "knowledge_maintenance_run",
                   "version_restore",
-                  "version_compare"
+                  "version_compare",
+                  "graph_generation_preview"
                 ]
               },
               "state": {
@@ -5343,7 +5345,8 @@
                   "knowledge_change_batch_prepare",
                   "knowledge_maintenance_run",
                   "version_restore",
-                  "version_compare"
+                  "version_compare",
+                  "graph_generation_preview"
                 ]
               },
               "state": {
@@ -5595,7 +5598,8 @@
                   "knowledge_change_batch_prepare",
                   "knowledge_maintenance_run",
                   "version_restore",
-                  "version_compare"
+                  "version_compare",
+                  "graph_generation_preview"
                 ]
               },
               "state": {
@@ -6134,7 +6138,8 @@
                       "knowledge_change_batch_prepare",
                       "knowledge_maintenance_run",
                       "version_restore",
-                      "version_compare"
+                      "version_compare",
+                      "graph_generation_preview"
                     ]
                   },
                   "state": {
@@ -6346,7 +6351,8 @@
                   "knowledge_change_batch_prepare",
                   "knowledge_maintenance_run",
                   "version_restore",
-                  "version_compare"
+                  "version_compare",
+                  "graph_generation_preview"
                 ]
               },
               "state": {
@@ -6603,7 +6609,8 @@
                   "knowledge_change_batch_prepare",
                   "knowledge_maintenance_run",
                   "version_restore",
-                  "version_compare"
+                  "version_compare",
+                  "graph_generation_preview"
                 ]
               },
               "state": {
@@ -6851,7 +6858,8 @@
                   "knowledge_change_batch_prepare",
                   "knowledge_maintenance_run",
                   "version_restore",
-                  "version_compare"
+                  "version_compare",
+                  "graph_generation_preview"
                 ]
               },
               "state": {
@@ -7199,7 +7207,8 @@
                   "knowledge_change_batch_prepare",
                   "knowledge_maintenance_run",
                   "version_restore",
-                  "version_compare"
+                  "version_compare",
+                  "graph_generation_preview"
                 ]
               },
               "state": {
@@ -9262,7 +9271,8 @@
                   "knowledge_change_batch_prepare",
                   "knowledge_maintenance_run",
                   "version_restore",
-                  "version_compare"
+                  "version_compare",
+                  "graph_generation_preview"
                 ]
               },
               "state": {
@@ -9479,7 +9489,8 @@
                   "knowledge_change_batch_prepare",
                   "knowledge_maintenance_run",
                   "version_restore",
-                  "version_compare"
+                  "version_compare",
+                  "graph_generation_preview"
                 ]
               },
               "state": {
@@ -10050,7 +10061,8 @@
                   "knowledge_change_batch_prepare",
                   "knowledge_maintenance_run",
                   "version_restore",
-                  "version_compare"
+                  "version_compare",
+                  "graph_generation_preview"
                 ]
               },
               "state": {
@@ -12542,6 +12554,10 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128
+          },
+          "sync_session_id": {
+            "type": "string",
+            "format": "uuid"
           }
         },
         "required": [
@@ -14808,6 +14824,10 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 80
+          },
+          "sync_session_id": {
+            "type": "string",
+            "format": "uuid"
           }
         },
         "required": [
@@ -15418,6 +15438,23 @@
                       ],
                       "default": null,
                       "title": "Menu Order"
+                    },
+                    "dependency_status": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "current",
+                            "changed",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Dependency Status"
                     }
                   },
                   "required": [
@@ -17113,6 +17150,10 @@
           "graph_key": {
             "pattern": "^[a-z][a-z0-9_-]{0,95}$",
             "type": "string"
+          },
+          "sync_session_id": {
+            "type": "string",
+            "format": "uuid"
           }
         },
         "required": [
@@ -18038,6 +18079,10 @@
             "title": "Expected Selection Version"
           },
           "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sync_session_id": {
             "type": "string",
             "format": "uuid"
           }
@@ -35923,6 +35968,991 @@
       }
     },
     {
+      "name": "begin_sync_session",
+      "description": "使用获准编辑的项目凭据开启资料同步，首次使用自动识别客户端。重试使用原幂等键。",
+      "required_scopes": [
+        "knowledge:edit"
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 90
+          }
+        },
+        "required": [
+          "title",
+          "project_id",
+          "idempotency_key"
+        ],
+        "title": "SyncBegin",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "data": {
+            "properties": {
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "client_id": {
+                "title": "Client Id",
+                "type": "string"
+              },
+              "client_label": {
+                "title": "Client Label",
+                "type": "string"
+              },
+              "title": {
+                "title": "Title",
+                "type": "string"
+              },
+              "state": {
+                "title": "State",
+                "type": "string"
+              },
+              "row_version": {
+                "title": "Row Version",
+                "type": "integer"
+              },
+              "created_at": {
+                "title": "Created At",
+                "type": "string"
+              },
+              "last_activity_at": {
+                "title": "Last Activity At",
+                "type": "string"
+              },
+              "closed_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Closed At"
+              },
+              "events": {
+                "items": {
+                  "properties": {
+                    "id": {
+                      "title": "Id",
+                      "type": "string"
+                    },
+                    "phase": {
+                      "title": "Phase",
+                      "type": "string"
+                    },
+                    "sequence": {
+                      "title": "Sequence",
+                      "type": "integer"
+                    },
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    },
+                    "done": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Done"
+                    },
+                    "total": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Total"
+                    },
+                    "source": {
+                      "const": "client",
+                      "default": "client",
+                      "title": "Source",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "phase",
+                    "sequence",
+                    "created_at",
+                    "done",
+                    "total"
+                  ],
+                  "title": "EventView",
+                  "type": "object"
+                },
+                "title": "Events",
+                "type": "array"
+              },
+              "changes": {
+                "items": {
+                  "properties": {
+                    "kind": {
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "target_id": {
+                      "title": "Target Id",
+                      "type": "string"
+                    },
+                    "stable_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Stable Id"
+                    },
+                    "scope_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Scope Id"
+                    },
+                    "digest": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Digest"
+                    },
+                    "role": {
+                      "title": "Role",
+                      "type": "string"
+                    },
+                    "request_id": {
+                      "title": "Request Id",
+                      "type": "string"
+                    },
+                    "call_id": {
+                      "title": "Call Id",
+                      "type": "string"
+                    },
+                    "title": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Title"
+                    },
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "target_id",
+                    "stable_id",
+                    "scope_id",
+                    "digest",
+                    "role",
+                    "request_id",
+                    "call_id",
+                    "created_at"
+                  ],
+                  "title": "ChangeView",
+                  "type": "object"
+                },
+                "title": "Changes",
+                "type": "array"
+              },
+              "events_more": {
+                "default": false,
+                "title": "Events More",
+                "type": "boolean"
+              },
+              "changes_more": {
+                "default": false,
+                "title": "Changes More",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "client_id",
+              "client_label",
+              "title",
+              "state",
+              "row_version",
+              "created_at",
+              "last_activity_at",
+              "closed_at"
+            ],
+            "title": "SyncView",
+            "type": "object"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[SyncView]",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "report_sync_progress",
+      "description": "记录本机同步阶段；有明确分母时可提供完成数。",
+      "required_scopes": [
+        "knowledge:edit"
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "event_key": {
+            "maxLength": 90,
+            "minLength": 1,
+            "title": "Event Key",
+            "type": "string"
+          },
+          "phase": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Phase",
+            "type": "string"
+          },
+          "done": {
+            "anyOf": [
+              {
+                "maximum": 1000000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Done"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "maximum": 1000000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Total"
+          },
+          "sync_session_id": {
+            "format": "uuid",
+            "title": "Sync Session Id",
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "event_key",
+          "phase",
+          "sync_session_id",
+          "project_id"
+        ],
+        "title": "Progress",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "data": {
+            "properties": {
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "phase": {
+                "title": "Phase",
+                "type": "string"
+              },
+              "sequence": {
+                "title": "Sequence",
+                "type": "integer"
+              },
+              "created_at": {
+                "title": "Created At",
+                "type": "string"
+              },
+              "done": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Done"
+              },
+              "total": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Total"
+              },
+              "source": {
+                "const": "client",
+                "default": "client",
+                "title": "Source",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "phase",
+              "sequence",
+              "created_at",
+              "done",
+              "total"
+            ],
+            "title": "EventView",
+            "type": "object"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[EventView]",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "complete_sync_session",
+      "description": "封口同步，待已登记的后台任务结束后核实结果。",
+      "required_scopes": [
+        "knowledge:edit"
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "completion_key": {
+            "maxLength": 90,
+            "minLength": 1,
+            "title": "Completion Key",
+            "type": "string"
+          },
+          "outcome": {
+            "default": "completed",
+            "enum": [
+              "completed",
+              "failed",
+              "cancelled"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "sync_session_id": {
+            "format": "uuid",
+            "title": "Sync Session Id",
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "completion_key",
+          "sync_session_id",
+          "project_id"
+        ],
+        "title": "Complete",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "data": {
+            "properties": {
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "client_id": {
+                "title": "Client Id",
+                "type": "string"
+              },
+              "client_label": {
+                "title": "Client Label",
+                "type": "string"
+              },
+              "title": {
+                "title": "Title",
+                "type": "string"
+              },
+              "state": {
+                "title": "State",
+                "type": "string"
+              },
+              "row_version": {
+                "title": "Row Version",
+                "type": "integer"
+              },
+              "created_at": {
+                "title": "Created At",
+                "type": "string"
+              },
+              "last_activity_at": {
+                "title": "Last Activity At",
+                "type": "string"
+              },
+              "closed_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Closed At"
+              },
+              "events": {
+                "items": {
+                  "properties": {
+                    "id": {
+                      "title": "Id",
+                      "type": "string"
+                    },
+                    "phase": {
+                      "title": "Phase",
+                      "type": "string"
+                    },
+                    "sequence": {
+                      "title": "Sequence",
+                      "type": "integer"
+                    },
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    },
+                    "done": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Done"
+                    },
+                    "total": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Total"
+                    },
+                    "source": {
+                      "const": "client",
+                      "default": "client",
+                      "title": "Source",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "phase",
+                    "sequence",
+                    "created_at",
+                    "done",
+                    "total"
+                  ],
+                  "title": "EventView",
+                  "type": "object"
+                },
+                "title": "Events",
+                "type": "array"
+              },
+              "changes": {
+                "items": {
+                  "properties": {
+                    "kind": {
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "target_id": {
+                      "title": "Target Id",
+                      "type": "string"
+                    },
+                    "stable_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Stable Id"
+                    },
+                    "scope_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Scope Id"
+                    },
+                    "digest": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Digest"
+                    },
+                    "role": {
+                      "title": "Role",
+                      "type": "string"
+                    },
+                    "request_id": {
+                      "title": "Request Id",
+                      "type": "string"
+                    },
+                    "call_id": {
+                      "title": "Call Id",
+                      "type": "string"
+                    },
+                    "title": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Title"
+                    },
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "target_id",
+                    "stable_id",
+                    "scope_id",
+                    "digest",
+                    "role",
+                    "request_id",
+                    "call_id",
+                    "created_at"
+                  ],
+                  "title": "ChangeView",
+                  "type": "object"
+                },
+                "title": "Changes",
+                "type": "array"
+              },
+              "events_more": {
+                "default": false,
+                "title": "Events More",
+                "type": "boolean"
+              },
+              "changes_more": {
+                "default": false,
+                "title": "Changes More",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "client_id",
+              "client_label",
+              "title",
+              "state",
+              "row_version",
+              "created_at",
+              "last_activity_at",
+              "closed_at"
+            ],
+            "title": "SyncView",
+            "type": "object"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[SyncView]",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "get_sync_session",
+      "description": "读取本次同步的阶段和有权访问的实际回执。",
+      "required_scopes": [
+        "knowledge:read"
+      ],
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "sync_session_id": {
+            "format": "uuid",
+            "title": "Sync Session Id",
+            "type": "string"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 10000,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "sync_session_id",
+          "project_id"
+        ],
+        "title": "SyncReference",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "data": {
+            "properties": {
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "client_id": {
+                "title": "Client Id",
+                "type": "string"
+              },
+              "client_label": {
+                "title": "Client Label",
+                "type": "string"
+              },
+              "title": {
+                "title": "Title",
+                "type": "string"
+              },
+              "state": {
+                "title": "State",
+                "type": "string"
+              },
+              "row_version": {
+                "title": "Row Version",
+                "type": "integer"
+              },
+              "created_at": {
+                "title": "Created At",
+                "type": "string"
+              },
+              "last_activity_at": {
+                "title": "Last Activity At",
+                "type": "string"
+              },
+              "closed_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Closed At"
+              },
+              "events": {
+                "items": {
+                  "properties": {
+                    "id": {
+                      "title": "Id",
+                      "type": "string"
+                    },
+                    "phase": {
+                      "title": "Phase",
+                      "type": "string"
+                    },
+                    "sequence": {
+                      "title": "Sequence",
+                      "type": "integer"
+                    },
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    },
+                    "done": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Done"
+                    },
+                    "total": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Total"
+                    },
+                    "source": {
+                      "const": "client",
+                      "default": "client",
+                      "title": "Source",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "phase",
+                    "sequence",
+                    "created_at",
+                    "done",
+                    "total"
+                  ],
+                  "title": "EventView",
+                  "type": "object"
+                },
+                "title": "Events",
+                "type": "array"
+              },
+              "changes": {
+                "items": {
+                  "properties": {
+                    "kind": {
+                      "title": "Kind",
+                      "type": "string"
+                    },
+                    "target_id": {
+                      "title": "Target Id",
+                      "type": "string"
+                    },
+                    "stable_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Stable Id"
+                    },
+                    "scope_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Scope Id"
+                    },
+                    "digest": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Digest"
+                    },
+                    "role": {
+                      "title": "Role",
+                      "type": "string"
+                    },
+                    "request_id": {
+                      "title": "Request Id",
+                      "type": "string"
+                    },
+                    "call_id": {
+                      "title": "Call Id",
+                      "type": "string"
+                    },
+                    "title": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Title"
+                    },
+                    "created_at": {
+                      "title": "Created At",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "target_id",
+                    "stable_id",
+                    "scope_id",
+                    "digest",
+                    "role",
+                    "request_id",
+                    "call_id",
+                    "created_at"
+                  ],
+                  "title": "ChangeView",
+                  "type": "object"
+                },
+                "title": "Changes",
+                "type": "array"
+              },
+              "events_more": {
+                "default": false,
+                "title": "Events More",
+                "type": "boolean"
+              },
+              "changes_more": {
+                "default": false,
+                "title": "Changes More",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "client_id",
+              "client_label",
+              "title",
+              "state",
+              "row_version",
+              "created_at",
+              "last_activity_at",
+              "closed_at"
+            ],
+            "title": "SyncView",
+            "type": "object"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[SyncView]",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
       "name": "get_project_version_context",
       "description": "解析 5.0 命名或默认阅读版本，后续固定返回的版本身份。解析自动提交另需来源与追踪读取权限。",
       "required_scopes": [
@@ -40983,6 +42013,10 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 90
+          },
+          "sync_session_id": {
+            "type": "string",
+            "format": "uuid"
           }
         },
         "required": [

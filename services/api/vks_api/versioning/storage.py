@@ -231,6 +231,11 @@ def _protected(service, s):
     )
     roots.update(s.scalars(select(Release.root_hash).where(Release.storage_format == "state_root")))
     roots.update(s.scalars(select(GraphSelection.payload_hash)))
+    from ..integration_models import OperationLink
+
+    roots.update(s.scalars(select(OperationLink.digest).where(
+        OperationLink.target_kind == "graph", OperationLink.digest.is_not(None),
+    )))
     discarded_artifacts, discarded_revisions, discarded_uploads = _discarded_material_inputs(s)
     roots.update(key for aid, key in s.execute(select(Artifact.id, Artifact.object_key)) if aid not in discarded_artifacts)
     roots.update(

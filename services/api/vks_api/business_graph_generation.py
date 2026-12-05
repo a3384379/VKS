@@ -43,7 +43,7 @@ from .business_graph_contracts import (
     indexed,
 )
 from .chatgpt_plan import current_selection, studio_plan
-from .models import Analysis, Release, Revision
+from .models import Analysis, Project, Release, Revision, now
 from .prototype_contracts import PrototypeEnvelope
 from .service import Actor, DomainError, canonical, sha
 from .token_budget import request_input_tokens
@@ -123,6 +123,7 @@ class GraphGenerationState(GraphRecord):
     release_id: UUID | None = None
     release_no: str | None = None
     has_existing_graph: bool = False
+    execution_mode: Literal["background", "foreground"] = "foreground"
 
 
 class GraphPreviewScenario(GraphRecord):
@@ -142,12 +143,15 @@ class GraphGenerationPreview(GraphRecord):
     gaps: list[GraphGap]
     has_existing_graph: bool
     added_scenario_keys: list[GraphKey] | None = None
+    stale: bool = False
 
 
 class GraphGenerationSaved(GraphRecord):
     graph_key: GraphKey
     release_id: UUID
     release_no: str
+    revision_id: UUID | None = None
+    commit_id: UUID | None = None
 
 
 class ModelGraphModule(GraphRecord):
@@ -644,12 +648,16 @@ class GraphGenerator:
                 raise
             policy = s.scalar(select(ai_gateway.ModelPolicy).where(ai_gateway.ModelPolicy.project_id == pid))
             settings = policy.settings if policy else {}
-            configured = bool(current_selection(actor, pid) or (
+            from .graph_preview_jobs import enabled
+
+            local_selection = current_selection(actor, pid)
+            configured = bool(local_selection or (
                 settings.get("enabled") and settings.get("allow_external") and settings.get("model_id")
             ))
             return GraphGenerationState(
                 can_generate=configured, release_id=target.release.id, release_no=target.release.release_no,
                 has_existing_graph=target.has_existing_graph,
+                execution_mode="background" if enabled() and not local_selection and configured else "foreground",
                 reason=None if configured else "请在 AI 设置中启用文档关联使用的模型与资料范围",
             )
 
@@ -673,18 +681,25 @@ class GraphGenerator:
         )
         return base, active.inputs if active else base.evidence
 
-    def generate(self, actor, pid, key, form):
-        started = time.monotonic()
-        if form.operation == "append" and not form.release_id:
+    def _generation_target(self, s, actor, pid, key, form):
+        append = form.operation == "append"
+        if append and not form.release_id:
             raise DomainError("VKS_INVALID_INPUT", "请先打开要新增场景的已保存版本", 422)
+        target = self._read(s, actor, pid, key, form)
+        if append:
+            if not form.instruction.strip():
+                raise DomainError("VKS_INVALID_INPUT", "请填写要新增的业务场景或流程", 422)
+            self._append_base(s, actor, pid, key, target)
+        return target
+
+    def generate(self, actor, pid, key, form, *, execution=None):
+        started = time.monotonic()
         with self.graphs.reading.db() as s:
-            target = self._read(s, actor, pid, key, form)
+            target = self._generation_target(s, actor, pid, key, form)
             direction = form.instruction.strip()
-            if form.operation == "append":
-                if not direction:
-                    raise DomainError("VKS_INVALID_INPUT", "请填写要新增的业务场景或流程", 422)
-                self._append_base(s, actor, pid, key, target)
             query, config, chapters, corpus, fingerprint, supplements = self._prepare(s, actor, pid, key, target)
+            if execution:
+                execution.verify(target, config, fingerprint)
             config["max_output_tokens"] = min(config["max_output_tokens"], 16000)
             source_limit, excerpt_limit = (10, 1500) if direction else (18, 2200)
             context = query.context.model_copy(update={"section_title": direction[:160]})
@@ -733,6 +748,7 @@ class GraphGenerator:
                 raise DomainError("VKS_INVALID_EVIDENCE", "没有可供生成的相关章节，请补充资料或检查模型输入范围", 422)
         usage_id = self.assistant.ai.reserve(
             actor, pid, config, estimated_tokens, purpose="association",
+            on_reserved=execution.reserved if execution else None,
         )
         input_tokens = output_tokens = None
         sent = False
@@ -740,6 +756,8 @@ class GraphGenerator:
             with self.graphs.reading.db() as s:
                 fresh = self._read(s, actor, pid, key, form)
                 self._verify_current(s, actor, pid, key, fresh, fingerprint, target.existing_version)
+            if execution:
+                execution.sent()
             sent = True
             model_started = time.monotonic()
             response = ai_gateway.request_model({**config, "_request_timeout_seconds": 120}, body)
@@ -750,6 +768,8 @@ class GraphGenerator:
                 completion = usage.get("output_tokens", usage.get("completion_tokens"))
                 if all(type(n) is int and 0 <= n <= 1_000_000_000 for n in (tokens, completion)):
                     input_tokens, output_tokens = tokens, completion
+            if execution:
+                execution.stage("GRAPH_VALIDATE")
             try:
                 if config.get("_chatgpt_plan") and output_tokens is not None and output_tokens > config["max_output_tokens"]:
                     raise DomainError("VKS_LIMIT_EXCEEDED", "图谱生成结果超出输出预算，请缩小生成范围", 422)
@@ -768,9 +788,11 @@ class GraphGenerator:
                 )
                 raise
             with self._write_session(pid) as s:
+                if execution:
+                    _, actor = execution.active(s)
                 fresh = self._read(s, actor, pid, key, form)
                 self._verify_current(s, actor, pid, key, fresh, fingerprint, target.existing_version)
-                preview_id = uuid4()
+                preview_id = execution.preview_id if execution else uuid4()
                 added_keys = None
                 if form.operation == "append":
                     base, existing_inputs = self._append_base(s, actor, pid, key, fresh)
@@ -782,7 +804,10 @@ class GraphGenerator:
                     added_scenario_keys=added_keys,
                 )
                 result = self._project(s, actor, pid, fresh, proposal)
-                self._save_file(self._preview_path(proposal.preview_id), proposal, create_only=True)
+                if execution:
+                    execution.persist(s, proposal)
+                else:
+                    self._save_file(self._preview_path(proposal.preview_id), proposal, create_only=True)
             self.assistant.ai.settle(usage_id, config, input_tokens, output_tokens, "succeeded")
             return result
         except ai_gateway.ModelNotSent as error:
@@ -827,11 +852,17 @@ class GraphGenerator:
 
     def _publish(self, pid, target, proposals, *, session, actor):
         from .business_graphs import load_graph_file
+        from .integration_sync import record
 
         release, directory = target.release, self.graphs.directory
         from .versioning.models import GraphSelection, ProjectHead
 
-        if session.get(ProjectHead, pid):
+        versioned = session.get(ProjectHead, pid) is not None
+        synchronized = session.info.get("vks_sync_receipt") is not None
+        database_graph = session.scalar(select(GraphSelection.graph_key).where(
+            GraphSelection.project_id == pid, GraphSelection.release_id == release.id,
+        ).limit(1))
+        if versioned or synchronized or database_graph:
             from .business_graphs import MAX_GRAPH_BYTES
 
             established = load_active_graph_revisions(directory, release.id, session=session)
@@ -866,9 +897,9 @@ class GraphGenerator:
                     stored.payload_hash = content_hash
                 self.service.audit(session, str(proposal.created_by), pid, "graph.save", str(proposal.preview_id))
                 selections.append(graph_selection_record(pid, proposal, content_hash))
-            if selections:
-                update_graph_workspace(self.service, session, pid, str(proposals[0].created_by), selections)
-            return
+                record(session, pid, "graph", proposal.preview_id, stable_id=key, scope_id=release.id,
+                       role="created" if managed else "legacy_graph_saved", digest=content_hash)
+            return update_graph_workspace(self.service, session, pid, str(proposals[0].created_by), selections)
         index_path = active_graph_revisions_path(directory, release.id)
         current_index = load_active_graph_revisions(directory, release.id)
         if (index_path.exists() and current_index is None) or (
@@ -894,6 +925,7 @@ class GraphGenerator:
                 raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "无法读取已保留的图谱修订", 503)
         # Readers see the previous set until every immutable record is ready.
         self._save_file(index_path, next_index)
+        return None
 
     def _project(self, s, actor, pid, target, proposal):
         from .business_graphs import BusinessGraphProjection
@@ -933,17 +965,48 @@ class GraphGenerator:
     def _write_session(self, pid):
         with self.service.db() as s:
             if s.bind.dialect.name != "sqlite":
+                s.scalar(select(Project.id).where(Project.id == pid).with_for_update())
                 lock_key = int.from_bytes(bytes.fromhex(sha(f"business-graph:{pid}")[:16]), "big", signed=True)
                 s.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
                 s.scalar(select(ai_gateway.ModelPolicy).where(ai_gateway.ModelPolicy.project_id == pid).with_for_update())
             yield s
 
+    def resume_preview(self, actor, pid, key, preview_id):
+        from .business_graphs import missing
+        from .graph_preview_jobs import load_checkpoint
+
+        with self.graphs.reading.db() as s:
+            checkpoint = load_checkpoint(self, s, actor, pid, key, preview_id)
+            if checkpoint is None:
+                raise missing()
+            job, proposal = checkpoint
+            form = GraphGenerationRequest.model_validate(job.input_json["form"])
+            stale = False
+            try:
+                target = self._read(s, actor, pid, key, form)
+                if str(target.release.id) != str(proposal.graph.release_id):
+                    raise DomainError("VKS_VERSION_CONFLICT", "依据版本已变化", 412)
+                if not job.result_json.get("adopted_revision_id"):
+                    self._verify_current(s, actor, pid, key, target, proposal.input_fingerprint, proposal.existing_version)
+            except DomainError as error:
+                if error.status not in (409, 412):
+                    raise
+                stale = True
+                target = self._read(s, actor, pid, key, GraphGenerationScope(release_id=proposal.graph.release_id))
+            if len(self.graphs._evidence(s, actor, pid, target.choices, proposal.inputs)) != len(proposal.inputs):
+                raise DomainError("VKS_FORBIDDEN", "当前授权无法读取生成所用的资料", 403)
+            return self._project(s, actor, pid, target, proposal).model_copy(update={"stale": stale})
+
     def confirm(self, actor, pid, key, form):
         from .business_graphs import load_graph_file, missing
+        from .graph_preview_jobs import load_checkpoint
 
         with self._write_session(pid) as s:
             target = self._read(s, actor, pid, key, form)
-            proposal = load_graph_file(self._preview_path(form.preview_id), StoredGraphProposal)
+            checkpoint = load_checkpoint(self, s, actor, pid, key, form.preview_id)
+            job, proposal = checkpoint if checkpoint else (
+                None, load_graph_file(self._preview_path(form.preview_id), StoredGraphProposal),
+            )
             if not proposal or (
                 str(proposal.created_by), str(proposal.graph.project_id), proposal.graph.graph_key, proposal.analysis_set_id,
             ) != (actor.id, pid, key, form.analysis_set_id):
@@ -954,16 +1017,27 @@ class GraphGenerator:
             active = selected or load_generated_graph(
                 self.graphs.directory, pid, target.release, key, session=s, objects=self.service.objects,
             )
+            commit_id = job.result_json.get("adopted_commit_id") if job else None
             if active is None or active.preview_id != proposal.preview_id:
                 self._verify_current(s, actor, pid, key, target, proposal.input_fingerprint, proposal.existing_version)
                 if target.has_existing_graph and not proposal.added_scenario_keys and not form.replace_existing:
                     raise DomainError("VKS_STATE_CONFLICT", "请确认采用新图谱替换当前展示内容", 409)
                 self._project(s, actor, pid, target, proposal)
-                self._publish(pid, target, [proposal], session=s, actor=actor)
-            return GraphGenerationSaved(graph_key=key, release_id=target.release.id, release_no=target.release.release_no)
+                receipt = self._publish(pid, target, [proposal], session=s, actor=actor)
+                commit_id = receipt["commit_id"] if receipt and not receipt["no_op"] else None
+            if job:
+                job.result_json = dict(job.result_json, adopted_revision_id=str(proposal.preview_id),
+                                       adopted_commit_id=commit_id)
+                job.updated_at = now()
+            return GraphGenerationSaved(graph_key=key, release_id=target.release.id, release_no=target.release.release_no,
+                                        revision_id=proposal.preview_id, commit_id=commit_id)
 
 
 def install_graph_generation(app, graphs, actor, envelope):
+    from fastapi import Header
+
+    from .graph_preview_jobs import GraphJobView, queue
+
     generator = GraphGenerator(graphs)
     service = generator.service
     endpoint = "/api/v3/projects/{pid}/business-graphs/{graph_key}/generation"
@@ -988,9 +1062,23 @@ def install_graph_generation(app, graphs, actor, envelope):
         with studio_plan(service, request, a, str(pid)):
             return envelope(request, generator.generate(a, str(pid), graph_key, form))
 
-    @app.post(endpoint + "/confirm", response_model=PrototypeEnvelope[GraphGenerationSaved])
+    @app.post(endpoint + "/confirm", response_model=PrototypeEnvelope[GraphGenerationSaved], response_model_exclude_none=True)
     def confirm_graph_preview(
         pid: UUID, graph_key: GraphKey, form: GraphGenerationConfirm, request: Request, a: ActorDep,
     ):
         with studio_plan(service, request, a, str(pid)):
             return envelope(request, generator.confirm(a, str(pid), graph_key, form))
+
+    @app.post(endpoint + "/jobs", status_code=202, response_model=PrototypeEnvelope[GraphJobView])
+    def queue_graph_preview(
+        pid: UUID, graph_key: GraphKey, form: GraphGenerationRequest, request: Request, a: ActorDep,
+        idempotency_key: str = Header(..., min_length=1, max_length=128),
+    ):
+        with studio_plan(service, request, a, str(pid)):
+            return envelope(request, queue(generator, a, str(pid), graph_key, form, idempotency_key))
+
+    @app.get(endpoint + "/previews/{preview_id}", response_model=PrototypeEnvelope[GraphGenerationPreview])
+    def read_graph_preview(
+        pid: UUID, graph_key: GraphKey, preview_id: UUID, request: Request, a: ActorDep,
+    ):
+        return envelope(request, generator.resume_preview(a, str(pid), graph_key, preview_id))

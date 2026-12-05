@@ -317,7 +317,14 @@ class BusinessGraphService:
         root = graph_read_root(s, pid, release_id, aid)
         if not graph_workspace(tree, pid, root):
             return None
-        self.reading.baseline(s, actor, pid, release_id=release_id, analysis_set_id=aid, graph=True)
+        if release_id:
+            from .versioning.service import VersionService
+
+            versions = VersionService(self.links.service)
+            versions.authorize_read_scope(s, actor, pid, release_id)
+            versions._named(s, pid, release_id)
+        else:
+            self.reading.baseline(s, actor, pid, analysis_set_id=aid, graph=True)
         return tree, root
 
     def _load_selection(self, s, actor, pid, selection, graph_key, *, entry_target=None):
@@ -628,12 +635,52 @@ class BusinessGraphService:
             else (route, frames) == (page.page["route"], page.page["frame_path"])
         )
 
-    def summary(self, actor, pid, release_id, graph_key, *, aid=None):
+    def _exact_graph(self, session, actor, pid, release_id, graph_key, revision_id):
+        from .business_graph_generation import GraphGenerator
+        from .graph_preview_jobs import load_checkpoint
+        from .integration_models import OperationLink
+        from .integration_sync import graph_receipt
+
+        service = self.previews.service
+        service.require(session, actor, pid)
+        link = session.scalar(select(OperationLink).where(
+            OperationLink.project_id == pid, OperationLink.target_kind == "graph",
+            OperationLink.target_id == revision_id, OperationLink.stable_id == graph_key,
+            OperationLink.scope_id == release_id,
+        ).limit(1))
+        if link and all(service._can(session, actor, pid, scope) for scope in ("audit:read", "source:read", "trace:read")):
+            analysis, release, choices, proposal = graph_receipt(service, session, actor, pid, link)
+        else:
+            checkpoint = load_checkpoint(GraphGenerator(self), session, actor, pid, graph_key, revision_id)
+            if not checkpoint:
+                raise missing()
+            job, proposal = checkpoint
+            if str(proposal.graph.release_id) != release_id or job.result_json.get("adopted_revision_id") != revision_id:
+                raise missing()
+            self.reading.job_dto(session, actor, job)
+            analysis, release = self.reading.baseline(session, actor, pid, release_id=release_id, graph=True)
+            choices, _ = self.reading.selections(session, analysis, release)
+            if len(self._evidence(session, actor, pid, choices, proposal.inputs)) != len(proposal.inputs):
+                raise missing()
+        result = self._project_graph(
+            proposal, lambda: None, lambda refs: self._evidence(session, actor, pid, choices, refs),
+            lambda menu: self._menu_page(session, actor, pid, choices, menu),
+        )
+        if not result:
+            raise missing()
+        return analysis, release, choices, *result
+
+    def summary(self, actor, pid, release_id, graph_key, *, aid=None, revision_id=None):
         with self.reading.db() as s:
-            selection = self._selected_graphs(s, actor, pid, release_id, aid)
-            loaded = self._load_selection(s, actor, pid, selection, graph_key) if selection else (
-                self._load(s, actor, pid, release_id, graph_key, pinned=False) if not aid else None
-            )
+            selection = None if revision_id else self._selected_graphs(s, actor, pid, release_id, aid)
+            if revision_id:
+                loaded = self._exact_graph(s, actor, pid, release_id, graph_key, revision_id)
+            elif selection:
+                loaded = self._load_selection(s, actor, pid, selection, graph_key)
+            else:
+                loaded = (
+                    self._load(s, actor, pid, release_id, graph_key, pinned=False) if not aid else None
+                )
             if not loaded and aid:
                 row = self._workspace_menu(s, actor, pid, aid, graph_key=graph_key)
                 if not row:
@@ -673,14 +720,19 @@ class BusinessGraphService:
                 scenarios=[GraphScenarioSummary(key=scene.key, label=scene.label) for scene in scenarios],
             )
 
-    def scenario(self, actor, pid, release_id, graph_key, scenario_key, *, aid=None):
+    def scenario(self, actor, pid, release_id, graph_key, scenario_key, *, aid=None, revision_id=None):
         from .business_graph_supplements import GraphSupplements, GraphSupplementTarget
 
         with self.reading.db() as s:
-            selection = self._selected_graphs(s, actor, pid, release_id, aid)
-            loaded = self._load_selection(s, actor, pid, selection, graph_key) if selection else (
-                self._load(s, actor, pid, release_id, graph_key, include_impacts=True, pinned=False) if not aid else None
-            )
+            selection = None if revision_id else self._selected_graphs(s, actor, pid, release_id, aid)
+            if revision_id:
+                loaded = self._exact_graph(s, actor, pid, release_id, graph_key, revision_id)
+            elif selection:
+                loaded = self._load_selection(s, actor, pid, selection, graph_key)
+            else:
+                loaded = (
+                    self._load(s, actor, pid, release_id, graph_key, include_impacts=True, pinned=False) if not aid else None
+                )
             if not loaded:
                 raise missing()
             analysis, release, choices, _, projection = loaded
@@ -694,7 +746,7 @@ class BusinessGraphService:
                 record = tree.record(tree.find(pid, root, "graphs", graph_key))
                 for gap in result.gaps:
                     gap.status = record.get("gap_statuses", {}).get(gap.key, gap.status)
-            elif result.gaps:
+            elif result.gaps and not revision_id:
                 target = GraphSupplementTarget(
                     release, graph_key, projection.graph.menu.page_ref, result.gaps, projection.gap_evidence(),
                 )
@@ -777,9 +829,10 @@ def install_business_graphs(app, service, actor, envelope):
     @app.get(prefix + "/gaps/overview", response_model=PrototypeEnvelope[GraphGapOverview], response_model_exclude_none=True)
     def business_graph_gap_overview(
         pid: UUID, request: Request, a: ActorDep, release_id: UUID | None = None, analysis_set_id: UUID | None = None,
+        construction: bool = False,
     ):
         rid, aid = require_scope(release_id, analysis_set_id)
-        return envelope(request, gap_overview(graphs, a, str(pid), rid, aid))
+        return envelope(request, gap_overview(graphs, a, str(pid), rid, aid, construction=construction))
 
     @app.get(prefix + "/entry", response_model=PrototypeEnvelope[GraphEntryResult], response_model_exclude_none=True)
     def business_graph_entry(
@@ -807,9 +860,13 @@ def install_business_graphs(app, service, actor, envelope):
     def business_graph_summary(
         pid: UUID, graph_key: GraphKey, request: Request, a: ActorDep,
         release_id: UUID | None = None, analysis_set_id: UUID | None = None,
+        revision_id: UUID | None = None,
     ):
         rid, aid = require_scope(release_id, analysis_set_id)
-        return envelope(request, graphs.summary(a, str(pid), rid, graph_key, aid=aid))
+        if revision_id and not rid:
+            raise missing()
+        return envelope(request, graphs.summary(a, str(pid), rid, graph_key, aid=aid,
+                                                revision_id=str(revision_id) if revision_id else None))
 
     @app.get(
         prefix + "/{graph_key}/scenarios/{scenario_key}",
@@ -819,6 +876,10 @@ def install_business_graphs(app, service, actor, envelope):
     def business_graph_scenario(
         pid: UUID, graph_key: GraphKey, scenario_key: GraphKey, request: Request, a: ActorDep,
         release_id: UUID | None = None, analysis_set_id: UUID | None = None,
+        revision_id: UUID | None = None,
     ):
         rid, aid = require_scope(release_id, analysis_set_id)
-        return envelope(request, graphs.scenario(a, str(pid), rid, graph_key, scenario_key, aid=aid))
+        if revision_id and not rid:
+            raise missing()
+        return envelope(request, graphs.scenario(a, str(pid), rid, graph_key, scenario_key, aid=aid,
+                                                 revision_id=str(revision_id) if revision_id else None))

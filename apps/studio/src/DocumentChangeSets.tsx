@@ -522,7 +522,7 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
   function reread() {
     void perform("正在重新读取当前修订", async (signal) => {
       const fresh = await api<{ documents: DocumentChoice[]; selection_version: number }>(
-        `/api/v3/projects/${encodeURIComponent(project)}/interactive/catalog?analysis_set_id=${encodeURIComponent(analysis)}`,
+        `/api/v3/projects/${encodeURIComponent(project)}/interactive/catalog?analysis_set_id=${encodeURIComponent(analysis)}&separate_graph_material=true`,
         { signal },
       );
       const current = new Map(fresh.documents.map((row) => [row.id, row]));

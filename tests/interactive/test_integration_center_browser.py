@@ -1,0 +1,157 @@
+"""Exercise keyboard detail, project fences and reloadable catalog links in Studio."""
+
+from urllib.parse import urlencode
+
+from playwright.sync_api import expect, sync_playwright
+
+from tests.interactive import test_materials
+from tests.interactive.test_native_documents_browser import native_studio
+from tests.ui.test_frontend_browser import chromium_path
+
+materials = test_materials.materials
+
+
+def test_keyboard_and_reload_in_integration_center(materials, tmp_path, monkeypatch):
+    web, _, _, _, projects = materials
+    [pid, aid], [other, _] = projects
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chromium_path(playwright))
+        try:
+            page = browser.new_page(viewport={"width": 1020, "height": 800})
+            page.goto(url + "/#" + urlencode({"project": pid, "analysis": aid, "view": "integrations"}))
+            page.get_by_label("密码", exact=True).fill("owner")
+            page.get_by_role("button", name="打开交互工作台", exact=True).click()
+            expect(page.get_by_role("heading", name="接入中心", exact=True)).to_be_visible()
+            page.get_by_role("button", name="外部客户端", exact=True).click()
+            expect(page.get_by_text("暂无客户端活动", exact=True)).to_be_visible()
+            expect(page.get_by_text("登记客户端", exact=True)).to_have_count(0)
+            page.get_by_role("button", name="工具目录", exact=True).click()
+            entry = page.get_by_role("combobox", name="接入入口")
+            expect(entry).to_be_enabled(timeout=30000)
+            expect(entry).to_have_value("")
+            cards = page.locator(".integration-tool-card")
+            expect(cards).to_have_count(8)
+            expect(cards.first).to_contain_text("检索知识")
+            assert cards.nth(2).bounding_box()["y"] == cards.first.bounding_box()["y"]
+            page.get_by_role("button", name="下一页", exact=True).click()
+            expect(cards.first).not_to_contain_text("检索知识")
+            entry.select_option("requirements-readonly")
+            page.get_by_label("操作类型").select_option("read")
+            search = page.get_by_role("searchbox", name="搜索工具名或中文用途")
+            search.fill("读取文档")
+            tool = page.get_by_role("link", name="读取文档 · get_workspace_document", exact=True)
+            tool.focus()
+            tool.press("Enter")
+            detail = page.get_by_role("article", name="读取文档")
+            expect(detail.get_by_text("max_chars", exact=True)).to_be_visible()
+            heading = detail.get_by_role("heading", name="读取文档", exact=True)
+            expect(heading).to_be_focused()
+            heading.press("Escape")
+            expect(detail).to_have_count(0)
+            expect(search).to_have_value("读取文档")
+            expect(tool).to_be_focused()
+            tool.press("Enter")
+            page.reload()
+            expect(detail).to_be_visible()
+            detail.get_by_text("输入 JSON Schema", exact=True).click()
+            expect(detail.locator("details[open] pre")).to_contain_text('"release_id"')
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert detail.bounding_box()["width"] <= 390
+            detail.get_by_role("button", name="查看调用记录").click()
+            expect(page.get_by_role("searchbox", name="搜索工具名或请求编号")).to_have_value("get_workspace_document")
+            page.get_by_role("button", name="返回工具详情").click()
+            expect(detail).to_be_visible()
+            page.get_by_role("button", name="返回工具目录").click()
+            page.get_by_label("当前项目").select_option(other)
+            expect(detail).to_have_count(0)
+            assert "integration_tool=" not in page.url and other in page.url
+        finally:
+            browser.close()
+
+
+def test_sync_receipt_navigation_keeps_exact_revision_and_request_filter(materials, tmp_path, monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    from uuid import uuid4
+
+    web, _, _, _, [(pid, aid), _] = materials
+    sync_id, call_id, document_id, revision_id, graph_id, release_id = (str(uuid4()) for _ in range(6))
+    stamp = "2026-12-05T06:05:21Z"
+    operation = "save_workspace_document"
+    request = {
+        "id": call_id, "operation": operation, "origin": "site", "state": "succeeded",
+        "created_at": stamp, "duration_ms": 281, "http_status": 200, "sync_id": sync_id,
+    }
+    sync = {
+        "id": sync_id, "title": "开票同步验收", "client_label": "合成客户端", "state": "completed",
+        "created_at": stamp, "closed_at": stamp, "last_activity_at": stamp,
+        "events": [{"id": "progress", "phase": "对照开票", "created_at": stamp, "source": "client"}],
+        "changes": [
+            {"kind": "document", "stable_id": document_id, "target_id": revision_id,
+             "role": "created", "title": "开票说明", "created_at": stamp},
+            {"kind": "graph", "stable_id": "invoice", "target_id": graph_id,
+             "scope_id": release_id, "role": "created", "title": "开票图谱", "created_at": stamp},
+        ],
+    }
+
+    def fixture_response(route):
+        path, query = urlsplit(route.request.url).path, parse_qs(urlsplit(route.request.url).query)
+        if path.endswith("/requests"):
+            data = [request] if query.get("search", [""])[0] in operation else []
+        elif path.endswith("/requests/" + call_id):
+            data = request
+        elif path.endswith("/sync-sessions/" + sync_id):
+            data = sync
+        elif path.endswith("/document-revisions/" + revision_id):
+            data = {"document_id": document_id, "entity_revision_id": revision_id,
+                    "title": "开票说明", "markdown": "这是本次同步写入的原文。"}
+        else:
+            return route.continue_()
+        return route.fulfill(json={"data": data, "meta": {}})
+
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chromium_path(playwright))
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.route("**/integrations/**", fixture_response)
+            page.goto(url + "/#" + urlencode({
+                "project": pid, "analysis": aid, "view": "integrations", "integration_tab": "catalog",
+            }))
+            page.get_by_label("密码", exact=True).fill("owner")
+            page.get_by_role("button", name="打开交互工作台", exact=True).click()
+            page.get_by_role("link", name="保存文档 · save_workspace_document", exact=True).click()
+            page.get_by_role("button", name="查看调用记录").click()
+            search = page.get_by_role("searchbox", name="搜索工具名或请求编号")
+            expect(search).to_have_value(operation)
+            partial = "save_workspace"
+            search.fill(partial)
+            page.get_by_role("button", name="筛选", exact=True).click()
+            page.get_by_role("button", name=operation, exact=True).click()
+            page.get_by_role("button", name="查看关联同步").click()
+
+            heading = page.get_by_role("heading", name=sync["title"], exact=True)
+            expect(heading).to_be_visible()
+            expect(page.get_by_text("客户端上报", exact=True)).to_be_visible()
+            assert page.get_by_text("VKS 记录", exact=True).count() > 0
+            expect(page.get_by_role("heading", name="关联工具调用")).to_be_visible()
+            graph_link = page.get_by_role("link", name="打开图谱修订")
+            params = parse_qs(urlsplit(graph_link.get_attribute("href")).fragment)
+            assert params["graph_revision"] == [graph_id] and params["release"] == [release_id]
+            page.get_by_role("link", name="打开原文修订").click()
+            expect(page.get_by_text("这是本次同步写入的原文。")).to_be_visible()
+            assert revision_id in page.url
+            page.reload()
+            expect(page.get_by_text("这是本次同步写入的原文。")).to_be_visible()
+            page.get_by_role("button", name="返回同步详情").click()
+            expect(heading).to_be_visible()
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert page.evaluate("document.documentElement.scrollWidth") == 390
+            page.go_back()
+            detail = page.get_by_role("article", name="保存文档")
+            expect(detail).to_be_visible()
+            detail.get_by_role("button", name="返回请求列表").click()
+            expect(search).to_have_value(partial)
+            expect(page.get_by_role("button", name=operation, exact=True)).to_be_focused()
+            page.get_by_role("button", name="返回工具详情").click()
+            expect(page.get_by_role("article", name="保存文档")).to_be_visible()
+        finally:
+            browser.close()

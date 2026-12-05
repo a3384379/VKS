@@ -36,7 +36,7 @@ def test_native_reading_does_not_wait_for_links_or_download_unvisited_prototype(
             login(page, url, pid, aid)
             native = source_frame(page)
             expect(native.get_by_text("Original entry home", exact=True)).to_be_visible(timeout=15000)
-            assert held, "Links must still be in flight while the original document is usable"
+            assert not held, "The original handbook home does not need the project binding list"
             prototype_path = f"/packages/{prototype['artifact_id']}/content"
             document_path = f"/packages/{documents['artifact_id']}/content"
             assert not any(prototype_path in request for request in requests)
@@ -54,6 +54,7 @@ def test_native_reading_does_not_wait_for_links_or_download_unvisited_prototype(
             expect(manual).to_be_disabled()
             expect(page.get_by_label("知识标题", exact=True)).to_have_count(0)
             expect(native.get_by_label("Original note", exact=True)).to_have_value("Preserved native state")
+            assert len(held) == 1
             for route in held:
                 route.fulfill(response=route.fetch())
             page.unroute("**/interactive/bindings?*")

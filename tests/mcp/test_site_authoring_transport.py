@@ -20,6 +20,7 @@ SITE_TOOLS = {
     "list_projects", "open_workspace", "list_workspace_documents", "get_workspace_document",
     "save_workspace_document", "save_workspace_snapshot", "list_business_graphs",
     "get_business_graph_authoring", "save_business_graph", "import_business_graph_supplements",
+    "begin_sync_session", "report_sync_progress", "complete_sync_session", "get_sync_session",
 }
 
 

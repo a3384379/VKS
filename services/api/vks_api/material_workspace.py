@@ -6,7 +6,7 @@ from os import environ
 from typing import Literal
 
 from pydantic import BaseModel
-from sqlalchemy import JSON, ForeignKey, Index, String, and_, func, select
+from sqlalchemy import JSON, ForeignKey, Index, String, and_, func, or_, select
 from sqlalchemy.orm import Mapped, aliased, mapped_column
 
 from .models import Analysis, Artifact, Base, Entity, Identified, Job, Revision, Selection, now
@@ -15,6 +15,7 @@ from .reading import ReadingService
 
 CurrentStatus = Literal["all", "active", "inactive"]
 MaterialKind = Literal["prototype", "documents"]
+MaterialCategory = Literal["prototype", "documents", "graph"]
 STAGED = "studio_prepared"
 
 
@@ -350,7 +351,8 @@ class MaterialWorkspace:
             step = max(step, 100)
         return visible, None
 
-    def current(self, actor, pid, aid, limit, cursor, status, q, kind):
+    def current(self, actor, pid, aid, limit, cursor, status, q, kind, category=None):
+        from .graph_material import GRAPH_MATERIAL, graph_package_ids
         from .materials import ROOT, MaterialService
 
         with self.reading.db() as s:
@@ -369,6 +371,16 @@ class MaterialWorkspace:
                 query = query.where(Revision.name.icontains(q, autoescape=True))
             if kind:
                 query = query.where(Revision.metadata_json[ROOT]["kind"].as_string() == kind)
+            if category:
+                meta = Revision.metadata_json[ROOT]
+                if category == "prototype":
+                    query = query.where(meta["kind"].as_string() == "prototype")
+                else:
+                    graph = or_(
+                        func.coalesce(meta["purpose"].as_string(), "") == GRAPH_MATERIAL,
+                        Entity.id.in_(graph_package_ids(s, pid)),
+                    )
+                    query = query.where(meta["kind"].as_string() == "documents", graph if category == "graph" else ~graph)
             rows, next_cursor = self._page(s, actor, pid, aid, query, limit, cursor)
             primary = MaterialService._primary_selection(s, pid, aid)
             if primary:

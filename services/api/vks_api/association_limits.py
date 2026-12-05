@@ -11,6 +11,7 @@ if not 1 <= GLOBAL_REQUEST_LIMIT <= MAX_REQUEST_LIMIT:
     raise ValueError("VKS_AI_CONCURRENCY must be between 1 and 128")
 CLAIM_LOCK = 851392741
 FULL_MODEL_JOBS = ("associate_all", "reassociation_preview", "explanation_batch")
+SINGLE_MODEL_JOBS = ("graph_generation_preview",)
 
 
 def request_concurrency(lanes):
@@ -48,13 +49,14 @@ def active_request_slots(s):
     from .models import Job, now
 
     return sum(
-        1 if pipeline else request_concurrency(lanes)
-        for pipeline, lanes in s.execute(
+        1 if pipeline or kind in SINGLE_MODEL_JOBS else request_concurrency(lanes)
+        for kind, pipeline, lanes in s.execute(
             select(
+                Job.kind,
                 Job.input_json["scan_pipeline"].as_boolean(),
                 Job.input_json["concurrency"].as_integer(),
             ).where(
-                Job.kind.in_(FULL_MODEL_JOBS),
+                Job.kind.in_((*FULL_MODEL_JOBS, *SINGLE_MODEL_JOBS)),
                 Job.state.in_(("running", "cancelling")),
                 Job.lease_until > now(),
             )
@@ -73,7 +75,7 @@ def claim_full_association(service, s, job):
 
     if service.engine.dialect.name == "postgresql":
         s.execute(text(f"SELECT pg_advisory_xact_lock({CLAIM_LOCK})"))
-    required = request_concurrency(job.input_json.get("concurrency", 3))
+    required = 1 if job.kind in SINGLE_MODEL_JOBS else request_concurrency(job.input_json.get("concurrency", 3))
     if active_request_slots(s) + required > GLOBAL_REQUEST_LIMIT:
         defer_request_job(s, job)
         return False

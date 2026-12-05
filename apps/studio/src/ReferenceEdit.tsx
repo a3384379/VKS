@@ -351,7 +351,7 @@ export function DraftDocumentEditor({
     if (!choosing || presentation !== "pinned" || !releaseId) return;
     const controller = new AbortController();
     void api<Omit<NonNullable<typeof pinCatalog>, "id">>(
-      `/api/v3/projects/${context.project}/interactive/catalog?release_id=${releaseId}`,
+      `/api/v3/projects/${context.project}/interactive/catalog?release_id=${releaseId}&separate_graph_material=true`,
       { signal: controller.signal },
     ).then(
       (catalog) => { if (!controller.signal.aborted) setPinCatalog({ ...catalog, id: releaseId }); },

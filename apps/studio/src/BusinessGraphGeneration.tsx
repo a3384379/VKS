@@ -13,6 +13,9 @@ import {
 import { TaskTiming } from "./TaskTiming";
 import { exactLocationUrl, type Route } from "./studioNavigation";
 
+const graphJobStages: Record<string, string> = {
+  GRAPH_EVIDENCE: "正在检索证据", GRAPH_MODEL: "模型生成中", GRAPH_VALIDATE: "正在校验图谱及证据",
+};
 const operations = { read: "读取", create: "新建", update: "更新", derive: "衍生" };
 const BusinessGraphCanvas = lazy(() => import("./BusinessGraphCanvas"));
 
@@ -173,6 +176,7 @@ export default function BusinessGraphGeneration({
   appendRelease,
   appendStatus,
   appendFailed,
+  initialJob,
   readReleaseNo,
   onClose,
   onSaved,
@@ -184,6 +188,7 @@ export default function BusinessGraphGeneration({
   appendRelease?: string;
   appendStatus?: GraphGenerationAvailability;
   appendFailed: boolean;
+  initialJob?: string;
   readReleaseNo?: string;
   onClose: () => void;
   onSaved: (saved: SavedGraph) => void;
@@ -191,6 +196,10 @@ export default function BusinessGraphGeneration({
   const modal = useRef<HTMLDialogElement>(null);
   const result = useRef<HTMLElement>(null);
   const pending = useRef<AbortController | null>(null);
+  const retry = useRef<{ input: string; key: string } | null>(null);
+  const [jobId, setJobId] = useState(initialJob || "");
+  const [jobStage, setJobStage] = useState("");
+  const [jobScope, setJobScope] = useState<GraphScope>();
   const [operation, setOperation] = useState<"append" | "replace">(appendRelease ? "append" : "replace");
   const [instruction, setInstruction] = useState("");
   const [preview, setPreview] = useState<GraphGenerationPreview>();
@@ -201,14 +210,16 @@ export default function BusinessGraphGeneration({
   const isAppend = operation === "append";
   const currentStatus = isAppend ? appendStatus : status;
   const canGenerate = currentStatus?.can_generate && (!isAppend || currentStatus.has_existing_graph);
-  const currentScope = isAppend && appendRelease ? { release_id: appendRelease } : scope;
+  const currentScope = jobScope || (isAppend && appendRelease ? { release_id: appendRelease } : scope);
+  const background = currentStatus?.execution_mode === "background";
   const needsReplacement = !!preview && !isAppend && (!!appendRelease || preview.has_existing_graph);
   const addedCount = preview?.added_scenario_keys?.length ?? 0;
   const sourceReleaseNo = preview?.release_no || (isAppend ? readReleaseNo : status?.release_no);
 
   function changeOperation(next: typeof operation) {
-    if (operation === next || pending.current) return;
+    if (operation === next || pending.current || jobId) return;
     setOperation(next);
+    setJobScope(undefined);
     setPreview(undefined);
     setReplacement(false);
     setError(undefined);
@@ -227,9 +238,65 @@ export default function BusinessGraphGeneration({
     if (preview) result.current?.focus();
   }, [preview]);
 
+  useEffect(() => {
+    if (!jobId) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let loading = false;
+
+    async function check() {
+      if (document.hidden || controller.signal.aborted || loading) return;
+      loading = true;
+      try {
+        const job = await api<{
+          state: string; stage: string; timing?: { started_at?: string };
+          result?: { preview_id: string; source_release_id: string; analysis_set_id?: string; operation: "append" | "replace" };
+          error?: { message: string };
+        }>(`/jobs/${jobId}?project_id=${route.project}`, { signal: controller.signal });
+        setJobStage(job.stage);
+        if (job.timing?.started_at) setRunningSince(job.timing.started_at);
+        if (job.state === "succeeded" && job.result) {
+          const info = job.result;
+          const generated = await api<GraphGenerationPreview>(`${endpoint}/previews/${info.preview_id}`,
+            { signal: controller.signal });
+          setOperation(info.operation);
+          setJobScope(info.analysis_set_id ? { analysis_set_id: info.analysis_set_id } : { release_id: info.source_release_id });
+          setPreview(generated);
+          setJobId("");
+          setError(undefined);
+        } else if (!["queued", "running", "retry_wait", "cancelling"].includes(job.state)) {
+          setError({ phase: "preview", message: job.error?.message || "任务已取消或暂停。" });
+          setJobId("");
+        } else {
+          setError(undefined);
+          timer = setTimeout(check, 2200);
+        }
+      } catch (cause) {
+        if (!controller.signal.aborted) {
+          setError({ phase: "preview", message: cause instanceof Error ? cause.message : "暂时无法读取任务。" });
+          timer = setTimeout(check, 10000);
+        }
+      } finally {
+        loading = false;
+      }
+    }
+
+    function visibility() {
+      clearTimeout(timer);
+      if (!document.hidden) void check();
+    }
+    void check();
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, [endpoint, jobId, route.project]);
+
   async function run(phase: "preview" | "save") {
-    if (pending.current || !canGenerate || (phase === "preview" && isAppend && !instruction.trim())) return;
-    if (phase === "save" && (!preview || (needsReplacement && !replacement))) return;
+    if (pending.current || jobId || (phase === "preview" && (!canGenerate || (isAppend && !instruction.trim())))) return;
+    if (phase === "save" && (!preview || preview.stale || (needsReplacement && !replacement))) return;
     const controller = new AbortController();
     pending.current = controller;
     setBusy(phase);
@@ -246,6 +313,16 @@ export default function BusinessGraphGeneration({
           signal: controller.signal,
         });
         if (!controller.signal.aborted) onSaved({ ...saved, scenario_key: preview.added_scenario_keys?.[0] });
+      } else if (background) {
+        const input = JSON.stringify({ ...(isAppend && appendRelease ? { release_id: appendRelease } : scope),
+          operation, instruction: instruction.trim() });
+        if (!retry.current || retry.current.input !== input) retry.current = { input, key: crypto.randomUUID() };
+        const queued = await api<{ job_id: string }>(`${endpoint}/jobs`, {
+          method: "POST", body: input, headers: { "Idempotency-Key": retry.current.key }, signal: controller.signal,
+        });
+        retry.current = null;
+        setJobStage("");
+        setJobId(queued.job_id);
       } else {
         const generated = await api<GraphGenerationPreview>(endpoint, {
           ...mutation("POST", { ...currentScope, operation, instruction: instruction.trim() }),
@@ -291,6 +368,8 @@ export default function BusinessGraphGeneration({
               {!isAppend && readReleaseNo && sourceReleaseNo !== readReleaseNo && <> · 当前查看 <b>{readReleaseNo}</b></>}
             </p>
           )}
+          {!initialJob && currentStatus?.can_generate &&
+            <p>{background ? "后台生成" : "当前窗口生成"}</p>}
           <p>{isAppend ? "在当前知识版本中保留原有场景，添加新的业务流程。" : appendRelease
             ? "采用新图谱后，目标版本只会显示本次生成的场景。" : "查看预览后保存为模块图谱。"}</p>
         </div>
@@ -303,34 +382,39 @@ export default function BusinessGraphGeneration({
           void run("preview");
         }}
       >
-        {appendRelease && (
+        {!initialJob && appendRelease && (
           <div className="business-graph-generation-scenarios business-graph-generation-modes" role="group" aria-label="图谱生成方式">
-            <button type="button" disabled={!!busy} aria-pressed={isAppend} onClick={() => changeOperation("append")}>新增场景</button>
-            <button type="button" disabled={!!busy} aria-pressed={!isAppend} onClick={() => changeOperation("replace")}>替换整张图谱</button>
+            <button type="button" disabled={!!busy || !!jobId} aria-pressed={isAppend} onClick={() => changeOperation("append")}>新增场景</button>
+            <button type="button" disabled={!!busy || !!jobId} aria-pressed={!isAppend} onClick={() => changeOperation("replace")}>替换整张图谱</button>
           </div>
         )}
-        {!canGenerate && <p role="status">{currentStatus?.reason ?? (isAppend
+        {!initialJob && !canGenerate && <p role="status">{currentStatus?.reason ?? (isAppend
           ? appendFailed ? "无法读取当前版本的生成状态，请关闭后重试。" : currentStatus
             ? "此版本暂无可追加的图谱。" : "正在检查当前版本是否可新增场景。"
           : "无法获取生成版本的可用状态。")}</p>}
-        <label className="business-graph-generation-instruction">
+        {!initialJob && <label className="business-graph-generation-instruction">
           {isAppend ? "要新增的业务场景" : "生成方向（可选）"}
           <textarea
             autoFocus
             required={isAppend}
-            disabled={!!busy}
+            disabled={!!busy || !!jobId}
             value={instruction}
             onChange={(event) => setInstruction(event.target.value)}
             rows={3}
             maxLength={2000}
             placeholder={isAppend ? "填写要补充的流程或业务场景。" : "可指定业务规则、流程或异常分支。"}
           />
-        </label>
+        </label>}
         <div className="business-graph-generation-actions">
-          <button className={preview ? undefined : "primary"} disabled={!!busy || !canGenerate || (isAppend && !instruction.trim())}>
+          {!initialJob && <button className={preview ? undefined : "primary"} disabled={!!busy || !!jobId || !canGenerate || (isAppend && !instruction.trim())}>
             <Sparkles size={15} aria-hidden="true" />
             {preview ? "重新生成预览" : "生成图谱预览"}
-          </button>
+          </button>}
+          {jobId && <span role="status">
+            {graphJobStages[jobStage] || "任务排队中"} · 可收起后从项目任务找回
+            <small><code>{jobId}</code></small>
+            {runningSince && <TaskTiming timing={{ started_at: runningSince }} state="running" elapsedOnly />}
+          </span>}
           {busy === "preview" && (
             <span role="status">
               正在等待图谱预览，完整结果生成后一次性显示。
@@ -343,6 +427,7 @@ export default function BusinessGraphGeneration({
       {preview && (
         <section ref={result} tabIndex={-1} className="business-graph-generation-preview" aria-label="图谱预览">
           <h3>{preview.title}</h3>
+          {preview.stale && <p role="status">生成依据已变化。此预览可回读，请以当前版本重新生成后采用。</p>}
           <p>{preview.release_no} · {isAppend
             ? `保留原有 ${preview.scenarios.length - addedCount} 个场景 · 新增 ${addedCount} 个场景`
             : `${preview.scenarios.length} 个业务场景`} · {preview.step_count} 个步骤</p>
@@ -373,7 +458,7 @@ export default function BusinessGraphGeneration({
         <div className="business-graph-generation-actions">
           <button type="button" onClick={onClose} disabled={busy === "save"}>关闭</button>
           {preview && (
-            <button type="button" className="primary" disabled={!!busy || !canGenerate || (needsReplacement && !replacement)}
+            <button type="button" className="primary" disabled={!!busy || preview.stale || (needsReplacement && !replacement)}
               onClick={() => void run("save")}>
               {busy === "save" ? "正在保存…" : isAppend ? "保存新增场景" : preview.has_existing_graph ? "替换图谱" : "保存图谱"}
             </button>

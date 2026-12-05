@@ -7,6 +7,7 @@ and session/token plaintext never enter identity DTOs or audit metadata.
 from __future__ import annotations
 
 import base64
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 import hashlib
 import re
@@ -612,10 +613,10 @@ def set_member_permissions(service, actor, project_id, payload, version):
         return {"user_id": member.user_id, "permissions": sorted(permissions), "row_version": project.row_version}
 
 
-def create_token(service, actor, project_id, payload):
+def create_token(service, actor, project_id, payload, *, session=None):
     from .service import MACHINE_SCOPES, READ
 
-    with service.db() as session:
+    with nullcontext(session) if session is not None else service.db() as session:
         service.require(session, actor, project_id, "project:manage")
         if not actor.human:
             raise _error("VKS_FORBIDDEN", "需要人员管理员会话", 403)

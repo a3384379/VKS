@@ -231,3 +231,44 @@ def test_real_parser_cooperatively_stops_before_new_work_after_cancel_or_revocat
     assert service.workspace(owner, project["id"])["analysis_sets"] == []
     with service.db() as session:
         assert session.scalar(select(Checkpoint).where(Checkpoint.job_id == job["id"])) is None
+
+
+def test_graph_preview_recovery_will_not_repeat_an_uncertain_model_request(setup):
+    from vks_api.ai_gateway import AiService, ModelLedger, ModelUsage
+    from vks_api.graph_preview_jobs import KIND, Execution
+    from vks_api.integration_models import GraphPreviewCheckpoint
+
+    service, owner, project = setup
+    pid = project["id"]
+    with service.db() as session:
+        jobs = {}
+        for name in ("not-sent", "unknown", "saved"):
+            job = service._new_job(session, owner, pid, KIND, {"graph_key": name})
+            job.state, job.stage, job.attempt, job.lease_until = "running", "GRAPH_MODEL", 1, past()
+            jobs[name] = job.id
+            if name == "saved":
+                session.add(GraphPreviewCheckpoint(job_id=job.id, proposal={}))
+    cfg = {
+        "model_id": "fixture", "max_output_tokens": 100, "input_rate_micro_per_million": 1000000,
+        "output_rate_micro_per_million": 1000000, "timezone": "UTC",
+    }
+    reservations = {name: AiService(service).reserve(owner, pid, cfg, 200) for name in jobs}
+    with service.db() as session:
+        for name, job_id in jobs.items():
+            row = session.get(Job, job_id)
+            row.input_json = dict(row.input_json, _graph_sent=name != "not-sent", _graph_usage_id=reservations[name])
+    reconcile(service)
+    reconcile(service)
+    with service.db() as session:
+        assert session.get(Job, jobs["not-sent"]).state == "queued"
+        assert session.get(Job, jobs["saved"]).state == "queued"
+        unknown = session.get(Job, jobs["unknown"])
+        assert unknown.state == "failed" and unknown.stage == "GRAPH_MODEL_UNKNOWN" and unknown.attempt == 1
+        assert session.get(ModelUsage, reservations["unknown"]).state == "uncertain"
+        assert session.get(ModelUsage, reservations["not-sent"]).state == "not_sent"
+        ledger = session.scalar(select(ModelLedger).where(ModelLedger.project_id == pid))
+        assert (ledger.reserved_tokens, ledger.spent_tokens) == (0, 600)
+        with pytest.raises(DomainError, match="租约失效"):
+            Execution(service, jobs["saved"], 1, pid, {}).active(session)
+    with pytest.raises(DomainError, match="模型请求已发出"):
+        service.retry_job(owner, jobs["unknown"])

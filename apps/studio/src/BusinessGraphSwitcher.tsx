@@ -2,33 +2,28 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import { Check, ChevronDown, ChevronRight, Network, Search } from "lucide-react";
 import {
   graphDestination,
-  graphOverviewPath,
   groupGraphModules,
   matchGraphModules,
-  useGraphResource,
   type GraphGapOverview,
-  type GraphScope,
+  type GraphResult,
 } from "./businessGraph";
 import type { Route } from "./studioNavigation";
 import "./BusinessGraphSwitcher.css";
 
-export default function BusinessGraphSwitcher({ currentGraphKey, project, scope, refreshKey = 0, onSelect }: {
+export default function BusinessGraphSwitcher({ currentGraphKey, response, onRetry, onSelect }: {
   currentGraphKey: string;
-  project: string;
-  scope: GraphScope;
-  refreshKey?: number;
+  response: GraphResult<GraphGapOverview>;
+  onRetry: () => void;
   onSelect: (destination: Partial<Route>) => void;
 }) {
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState(false);
-  const [retry, setRetry] = useState(0);
   const [groupOpen, setGroupOpen] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const [searchCollapsed, setSearchCollapsed] = useState<ReadonlySet<string>>(() => new Set());
   const contentId = useId();
   const disclosure = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const selected = useRef<HTMLButtonElement>(null);
-  const response = useGraphResource<GraphGapOverview>(graphOverviewPath(project, scope), `${refreshKey}:${retry}`);
   const overview = response.phase === "ready" ? response.data : undefined;
   const groups = useMemo(() => groupGraphModules(matchGraphModules(overview?.modules || [], query)), [overview, query]);
   const selectedGroup = overview?.modules.find((module) => module.graph_key === currentGraphKey)?.menu_group?.key;
@@ -76,7 +71,7 @@ export default function BusinessGraphSwitcher({ currentGraphKey, project, scope,
         {response.phase === "failed" && (
           <div className="business-graph-switcher-error" role="alert">
             <span>暂时无法读取模块</span>
-            <button type="button" onClick={() => setRetry((attempt) => attempt + 1)}>重试</button>
+            <button type="button" onClick={onRetry}>重试</button>
           </div>
         )}
         {overview && (

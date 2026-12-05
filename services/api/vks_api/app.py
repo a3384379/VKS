@@ -10,6 +10,7 @@ import secrets
 from fastapi import FastAPI, Request, Depends, Header, Query
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.exceptions import RequestValidationError
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from sqlalchemy import text
 from .service import Service, DomainError, Actor, storage_full_error
@@ -23,11 +24,14 @@ MAX_UPLOAD = 128 * 1024 * 1024
 
 def create_app(data_dir=None, database_url=None, enable_worker=True):
     service = Service(data_dir, database_url)
+    from .integration_requests import REQUEST, RequestCollector, RequestContext, code_or_none, identify, observe_rest
+
     checkpoints = service.checkpoints = SQLiteCheckpoints.for_service(service)
+    collector = RequestCollector(service)
 
     @asynccontextmanager
     async def lifespan(app):
-        with checkpoints.running() if checkpoints else nullcontext():
+        with (checkpoints.running() if checkpoints else nullcontext()), collector.running():
             try:
                 if enable_worker:
                     service.start_worker()
@@ -37,6 +41,7 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
 
     app = FastAPI(title="知境 VKS · Project Knowledge API", version=VERSION, lifespan=lifespan)
     app.state.service = service
+    app.state.integration_requests = collector
     instance_id = hashlib.sha256(
         service._private_setting("connector-instance-id", lambda: secrets.token_hex(32)).encode()
     ).hexdigest()
@@ -45,6 +50,8 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
         return {"data": data, "meta": {"request_id": getattr(request.state, "request_id", str(uuid4())), **meta}}
 
     def error(request, e):
+        if context := REQUEST.get():
+            context.error_code = code_or_none(e.code)
         return JSONResponse(
             {
                 "error": {"code": e.code, "message": e.message, "retryable": e.retryable, "details": e.details},
@@ -69,10 +76,20 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
             length = request.headers.get("content-length")
             if length and (not length.isdigit() or int(length) > MAX_UPLOAD):
                 return error(request, DomainError("VKS_LIMIT_EXCEEDED", "请求超过 128 MiB 上限", 413))
+        context = RequestContext(request.state.request_id)
+        token = REQUEST.set(context)
         try:
-            r = await call_next(request)
-        except DomainError as e:
-            r = error(request, e)
+            try:
+                r = await call_next(request)
+            except DomainError as e:
+                r = error(request, e)
+            if collector.enabled and context.actor and not context.actor.human and context.project:
+                if context.authorized:
+                    observe_rest(collector, request, context, r.status_code)
+                else:
+                    await run_in_threadpool(observe_rest, collector, request, context, r.status_code)
+        finally:
+            REQUEST.reset(token)
         r.headers["X-Request-ID"] = request.state.request_id
         r.headers["X-Content-Type-Options"] = "nosniff"
         r.headers["Referrer-Policy"] = "no-referrer"
@@ -134,6 +151,7 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
                 request.headers.get("x-csrf-token", ""), a.csrf_token
             ):
                 raise DomainError("VKS_FORBIDDEN", "CSRF 校验失败，请重新登录", 403)
+        identify(request, a)
         return a
 
     @app.get("/api/v3/document-templates/handbook/download", response_class=HTMLResponse)
@@ -661,6 +679,18 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
 
     install_business_graphs(app, service, actor, envelope)
     install_site_mcp(app)
+    from .integration_catalog import install_integration_catalog
+    from .integration_clients import install_client_routes
+    from .integration_sync import install_sync_routes
+
+    install_integration_catalog(app, service, actor, envelope)
+    install_client_routes(app, service, actor, envelope, collector)
+    install_sync_routes(app, service, actor, envelope)
+    from .integration_requests import install_gateway_observation
+    from .project_jobs import install_project_jobs
+
+    install_project_jobs(app, service, actor, envelope)
+    install_gateway_observation(app, service, actor, envelope, collector)
     from .materials import install_materials
 
     install_materials(app, service, actor, envelope)

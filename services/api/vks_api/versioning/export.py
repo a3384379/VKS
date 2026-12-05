@@ -1,11 +1,14 @@
 """Package a verified project state as a self-contained offline library."""
 
+from collections import OrderedDict
+from functools import cached_property
+from threading import RLock
 from types import SimpleNamespace
 
 from sqlalchemy import select
 
 from ..document_references import RESOLVER_VERSION
-from ..models import Evidence, Release, relation_payload
+from ..models import Evidence, relation_payload
 from ..reading import FrozenIndex
 from ..readonly_export import MAX_FILE_BYTES, capabilities, html_library, projection
 from ..service import DomainError, sha
@@ -15,7 +18,7 @@ from .state_tree import encode
 
 def _compile(s, tree, pid, root, choices, scope, service, *, include_graphs=True, actor=None):
     def records(collection):
-        return [(stable_id, tree.record(key)) for stable_id, key in tree.items(pid, root, collection)]
+        return list(tree.records(pid, root, collection))
 
     state = dict(records("workspace"))
     source = state["settings"]
@@ -131,6 +134,104 @@ def release_projection(service, s, actor, pid, release, *, include_graphs=True, 
         service, s, actor if saved_views else None, pid, {**_release_dto(release), "root_hash": commit.root_hash},
         include_graphs=include_graphs,
     )
+
+
+def snapshot_fact(service, tree, pid, root, name, read, *, cacheable=None):
+    """Reuse verified state-root facts within a bounded process-local cache."""
+    if not tree.session.info.get("vks_read_only"):
+        return read()
+    lock = service.__dict__.setdefault("_snapshot_fact_lock", RLock())
+    key = (pid, root, name)
+    with lock:
+        cache = service.__dict__.setdefault("_snapshot_facts", OrderedDict())
+        if key in cache:
+            cache.move_to_end(key)
+            return cache[key]
+    # Do not serialize unrelated snapshots while loading from the object store.
+    value = read()
+    if cacheable is not None and not cacheable(value):
+        return value
+    with lock:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > 8:
+            cache.popitem(last=False)
+    return value
+
+
+def selected_entities(service, tree, pid, root):
+    return snapshot_fact(service, tree, pid, root, "entities", lambda: {
+        eid: (row["id"], row["entity_type"], row["name"], row["payload_hash"])
+        for eid, row in tree.records(pid, root, "entities")
+    })
+
+
+class _GraphRelease(SimpleNamespace):
+    def _snapshot_fact(self, name, read):
+        return snapshot_fact(self.service, self.state_tree, self.project_id, self.state_root_hash, name, read)
+
+    def _records(self, name):
+        return self.state_tree.records(self.project_id, self.state_root_hash, name)
+
+    @cached_property
+    def selections(self):
+        return {eid: row[0] for eid, row in selected_entities(
+            self.service, self.state_tree, self.project_id, self.state_root_hash,
+        ).items()}
+
+    @cached_property
+    def binding_edges(self):
+        return self._snapshot_fact("bindings", lambda: tuple(
+            relation_payload(dict(row, row_version=1)) for _, row in self._records("relations")
+            if row["relation_type"] in {"has_business_point", "supported_by_section"}
+        ))
+
+    @cached_property
+    def presentation_settings(self):
+        key = self.state_tree.find(self.project_id, self.state_root_hash, "workspace", "presentation")
+        return self.state_tree.record(key)["settings"] if key else {}
+
+    @cached_property
+    def frozen_relations(self):
+        return self._snapshot_fact("relations", lambda: dict(self._records("relations")))
+
+    @cached_property
+    def manifest_json(self):
+        return {
+            "project_id": self.project_id,
+            "analysis_set_id": self.analysis_set_id,
+            "selection_version": self.sequence,
+            "selections": [{"entity_id": eid, "entity_revision_id": rid} for eid, rid in self.selections.items()],
+            "relations": [relation_payload(dict(row, row_version=1)) for row in self.frozen_relations.values()],
+        }
+
+    @cached_property
+    def index(self):
+        return self._snapshot_fact("index", lambda: FrozenIndex.build(self.manifest_json))
+
+
+def graph_release_projection(service, s, actor, pid, release):
+    """Read the selected entities and bindings needed for a saved business graph."""
+    from .service import VersionService
+    from .state_tree import StateTree
+
+    cached = s.info.setdefault("vks_graph_release_projections", {})
+    versions = VersionService(service)
+    versions.authorize_read_scope(s, actor, pid, release.id)
+    release = versions._named(s, pid, release.id)
+    if release.id in cached:
+        return cached[release.id]
+    commit = versions._commit(s, pid, release.commit_id)
+    root = commit.root_hash
+    compiled = _GraphRelease(
+        service=service, sequence=commit.sequence,
+        id=release.id, project_id=pid, analysis_set_id=commit.analysis_set_id,
+        published_by=commit.actor_id, manifest_sha256=root,
+        storage_format="legacy_manifest", release_no=release.release_no, created_at=release.created_at,
+        state_tree=StateTree(service.objects, s), state_root_hash=root, graph_read=True,
+    )
+    cached[release.id] = compiled
+    return compiled
 
 
 def dependency_scope(service, s, pid, root, relation_ids):

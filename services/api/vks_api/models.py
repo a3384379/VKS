@@ -263,6 +263,7 @@ class Relation(Identified, Base):
 
 class Job(Identified, Base):
     __tablename__ = "job"
+    __table_args__ = (Index("ix_job_project_creator_time", "project_id", "created_by", "created_at", "id"),)
     project_id: Mapped[str] = mapped_column(ForeignKey("project.id"), index=True)
     kind: Mapped[str] = mapped_column(String(30))
     state: Mapped[str] = mapped_column(String(20), default="queued", index=True)

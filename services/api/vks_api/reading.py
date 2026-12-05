@@ -668,12 +668,15 @@ class ReadingService:
             if not release:
                 raise DomainError("VKS_NOT_FOUND", "未找到发布版", 404)
             if release.storage_format == "state_root":
-                if versioned or graph:
+                if graph:
+                    from .versioning.export import graph_release_projection
+
+                    compiled = graph_release_projection(self.service, s, actor, pid, release)
+                    return s.get(Analysis, compiled.analysis_set_id), compiled
+                if versioned:
                     from .versioning.export import release_projection
 
                     compiled, _, _ = release_projection(self.service, s, actor, pid, release, include_graphs=False)
-                    if graph:
-                        compiled.manifest_sha256 = compiled.state_root_hash
                     return s.get(Analysis, compiled.analysis_set_id), compiled
                 raise DomainError("VKS_VERSION_FORMAT_UNSUPPORTED", "请使用支持 5.0 状态根的读取入口", 409)
             return s.get(Analysis, release.analysis_set_id), release
@@ -705,6 +708,8 @@ class ReadingService:
         return None, None
 
     def index(self, s, release):
+        if getattr(release, "graph_read", False):
+            return release.index
         if scoped := s.info.get("vks_export_snapshot_indexes", {}).get(release.id):
             return scoped
         if release.storage_format == "state_root":
@@ -735,6 +740,8 @@ class ReadingService:
     def selections(self, s, analysis, release):
         if not analysis:
             return {}, None
+        if getattr(release, "graph_read", False):
+            return dict(release.selections), None
         if release:
             index = self.index(s, release)
             return index.selections, index
@@ -1643,7 +1650,10 @@ class ReadingService:
     @staticmethod
     def _search_match(query, name, stable_key, path, content, metadata, locator, canonical):
         direct = (name, stable_key, path)
-        exact = any(query in value.casefold() for value in direct)
+        if any(query in value.casefold() for value in direct):
+            return "exact"
+        if query in content.casefold():
+            return "fulltext"
         private_sidecars = {
             "reference_sidecar", "reference_sidecar_sha256", "document_embeds", "document_embeds_sha256",
             "knowledge_properties",
@@ -1661,20 +1671,15 @@ class ReadingService:
                     ],
                 },
             }
-        if (
-            not exact
-            and query not in content.casefold()
-            and query not in canonical(searchable).casefold()
-            and query not in canonical(locator).casefold()
-        ):
-            return None
-        return "exact" if exact else "fulltext"
+        if query in canonical(searchable).casefold() or query in canonical(locator).casefold():
+            return "fulltext"
+        return None
 
     def search(self, actor, pid, payload, *, metadata=None, control=None):
         from .documents import DocumentService
-        from .service import DomainError, canonical
-
+        from .graph_material import graph_evidence_fields
         from .knowledge_search import enhanced_request, search
+        from .service import DomainError, canonical
 
         if enhanced_request(payload):
             return search(self, actor, pid, payload, metadata=metadata, control=control)
@@ -1687,6 +1692,8 @@ class ReadingService:
             for (
                 rid, eid, name, content, content_hash, semantic_hash, schema, row_metadata, locator, stable_key, kind, path
             ) in self._search_rows(s, pid, visible, payload, query):
+                if kind in {"section", "document"} and graph_evidence_fields(row_metadata, locator):
+                    continue
                 if release and kind == "document":
                     document = s.get(Revision, rid)
                     try:
@@ -1784,6 +1791,19 @@ class ReadingService:
 
     def job_dto(self, s, actor, job):
         dto = self.service.job_dto(job)
+        if job.kind == "graph_generation_preview":
+            ceiling = set(job.input_json.get("_authorization", {}).get("scopes", ()))
+            if actor.id != job.created_by or not self.service._can(s, actor, job.project_id, "knowledge:edit") or any(
+                scope in ceiling and not self.service._can(s, actor, job.project_id, scope)
+                for scope in ("source:read", "trace:read")
+            ):
+                from .service import DomainError
+
+                raise DomainError("VKS_NOT_FOUND", "未找到任务", 404)
+            if "error" in dto:
+                dto["error"] = {key: val for key, val in dto["error"].items() if key != "details"}
+            dto["progress_mode"] = "stage_only"
+            return dto
         version_job_scope = {
             "historical_vector_index": "project:manage",
             "version_restore": "knowledge:edit",

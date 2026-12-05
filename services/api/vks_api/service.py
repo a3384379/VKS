@@ -87,6 +87,7 @@ JOB_SCOPES = {
     "historical_vector_index": "project:manage",
     "version_restore": "knowledge:edit",
     "version_compare": "knowledge:read",
+    "graph_generation_preview": "knowledge:edit",
 }
 RELATION_TYPES = {
     "contains",
@@ -152,6 +153,7 @@ class Service:
     def __init__(self, data_dir=None, database_url=None):
         from .knowledge_locator import studio_base_url
         from .object_store import ObjectStore
+        from . import integration_models  # noqa: F401 - register tables
         from .versioning import models as versioning_models  # noqa: F401 - register tables
 
         self.studio_base_url = studio_base_url(os.getenv("VKS_STUDIO_BASE_URL", ""))
@@ -332,6 +334,9 @@ class Service:
 
                     tracking.start(s)
                     with self.objects.bound(s):
+                        from .integration_sync import attach_transaction
+
+                        attach_transaction(self, s)
                         yield s
                         self._check_data_volume()
                         tracking.finish(self, s)
@@ -433,7 +438,12 @@ class Service:
             if project is None:
                 raise DomainError("VKS_NOT_FOUND", "未找到对象", 404)
             return project
-        return team_identity.authorize_project(self, s, actor, pid, scope)
+        project = team_identity.authorize_project(self, s, actor, pid, scope)
+        from .integration_requests import REQUEST
+
+        if (context := REQUEST.get()) and context.project == pid and context.actor == actor:
+            context.authorized = True
+        return project
 
     def _can(self, s, actor, pid, scope):
         transaction = s.get_transaction()
@@ -1198,13 +1208,17 @@ class Service:
             "kind": kind,
             "scopes": sorted(scope for scope in actor.scopes if self._can(s, actor, pid, scope)),
         }
+        job_input = dict(payload, _authorization=authorization)
+        job_input.pop("_integration_sync_id", None)
+        if (receipt := s.info.get("vks_sync_receipt")) and receipt[0].project_id == pid:
+            job_input["_integration_sync_id"] = receipt[0].id
         j = Job(
             id=uid(),
             project_id=pid,
             kind=kind,
             state="queued",
             created_by=actor.id,
-            input_json=dict(payload, _authorization=authorization),
+            input_json=job_input,
             attempt=0,
             stage="VALIDATE",
             progress=0,
@@ -1214,6 +1228,9 @@ class Service:
         s.flush()
         s.add(Outbox(job_id=j.id, dispatched=False))
         self.audit(s, actor, pid, "job.create", j.id, metadata={"kind": kind})
+        from .integration_sync import record
+
+        record(s, pid, "job", j.id)
         return j
 
     def import_bundle(self, actor, pid, payload, key):
@@ -1363,7 +1380,7 @@ class Service:
                 j.state = "cancelling"
                 j.cancel_requested = True
             self.audit(s, actor, j.project_id, "job.cancel", jid, metadata={"reason": reason[:500]})
-            if j.kind in ("import_preview", "reassociation_preview", "explanation_batch", "historical_vector_index", "version_restore", "version_compare") or j.input_json.get("_prototype_batch"):
+            if j.kind in ("import_preview", "reassociation_preview", "explanation_batch", "historical_vector_index", "version_restore", "version_compare", "graph_generation_preview") or j.input_json.get("_prototype_batch"):
                 from .reading import ReadingService
 
                 return ReadingService(self).job_dto(s, actor, j)
@@ -1391,6 +1408,8 @@ class Service:
                 raise DomainError("VKS_FORBIDDEN", "只能重试自己发起的任务", 403)
             if j.state not in ("cancelled", "failed"):
                 raise DomainError("VKS_STATE_CONFLICT", "只有失败或取消的任务可重试", 409)
+            if j.kind == "graph_generation_preview" and j.input_json.get("_graph_sent"):
+                raise DomainError("VKS_STATE_CONFLICT", "模型请求已发出，请核对结果后创建新的生成任务", 409)
             if j.kind == "prototype_preview":
                 require_idle_preview(s, j.project_id)
             if fixed_export:
@@ -1405,6 +1424,16 @@ class Service:
             j.progress = 0
             j.stage = "VALIDATE"
             j.updated_at = now()
+            if j.kind == "graph_generation_preview":
+                outbox = s.scalar(select(Outbox).where(Outbox.job_id == j.id))
+                if outbox:
+                    outbox.dispatched = False
+                from .jobs import DispatchState
+
+                dispatch = s.scalar(select(DispatchState).where(DispatchState.job_id == j.id))
+                if dispatch:
+                    dispatch.state = "pending"
+                    dispatch.next_attempt_at = now()
             if j.kind == "associate_all":
                 j.result_json = {**j.result_json, "processing_epoch": j.attempt + 1}
             self.audit(s, actor, j.project_id, "job.retry", jid)
@@ -2165,6 +2194,9 @@ class Service:
                 s.add(result)
                 s.flush()
                 self.audit(s, actor, pid, "snapshot.save", result.id)
+                from .integration_sync import record
+
+                record(s, pid, "release", result.id)
                 return dict(self.release_dto(result), manifest=manifest)
 
             return self.idem(s, actor, pid, "snapshot.save", key, payload, save)

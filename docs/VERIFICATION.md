@@ -1,5 +1,7 @@
 # VKS 1.0 候选版验证记录
 
+2026-12-05，5.2 开发预览的接入中心、同步回执、后台图谱及证据范围见 [5.2 验证记录](upgrades/v5.2/VERIFICATION.md)。
+
 2026-12-04 起，5.0 开发预览的容量、兼容和灾备结果见 [5.0 验证记录](upgrades/v5/VERIFICATION.md)。 资料管理改造的双库、浏览器和导出测量见 [Studio 资料管理审计](upgrades/v5/MATERIALS_AUDIT.md)。
 
 VKS 4.1 候选版的分项验收、二次审计、性能对比与本机日用升级见 [4.1 开发与验收进度](upgrades/v4.1/PROGRESS.md)。

@@ -37,6 +37,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from .config import is_loopback, validate_url
+from .observation import CALL_HEADER, HOSTED_CALL, HostedCall, secret
 from .sidebar import (
     IMAGE_MAX_BYTES,
     IMAGE_TOOL,
@@ -48,9 +49,11 @@ from .sidebar import (
     sidebar_actions,
     sidebar_tool,
 )
+from .sync import SYNC_TOOLS, SYNC_WRITE_TOOLS, merge_context
 
-VERSION = "5.0.0-alpha.1"
+VERSION = "5.2.0"
 HTTP_TOKEN: ContextVar[str | None] = ContextVar("vks_mcp_http_token", default=None)
+SYNC_CONTEXT: ContextVar[str | None] = ContextVar("vks_sync_context", default=None)
 CATALOG: dict = {}
 TOOLS: dict = {}
 
@@ -217,6 +220,11 @@ class APIBridge:
                 {"code": "VKS_UNAUTHENTICATED", "message": "配置专用 VKS_TOKEN 后重连", "retryable": False}
             )
         headers = {"Authorization": f"Bearer {token}"}
+        observation = HOSTED_CALL.get()
+        if observation and (pairing := secret()):
+            headers[CALL_HEADER] = observation.header(pairing, token)
+        if reference := SYNC_CONTEXT.get():
+            headers["X-VKS-Sync-Session"] = reference
         if key:
             headers["Idempotency-Key"] = key
         if if_match is not None:
@@ -249,6 +257,8 @@ class APIBridge:
                 ) from None
         if response.is_redirect:
             raise tool_error("VKS_REDIRECT_REJECTED", "VKS API 重定向被拒绝，请修正连接地址")
+        if observation and response.status_code == 202:
+            observation.accepted = True
         return response, raw
 
     async def document_image(self, release_id, document_id, document_revision_id, path, project_id=None):
@@ -269,13 +279,30 @@ class APIBridge:
         )])
 
     async def dispatch(self, name: str, arguments: dict):
-        a = dict(arguments)
+        payload = dict(arguments)
+        reference = payload.pop("sync_session_id", None) if name in SYNC_WRITE_TOOLS else None
+        token = SYNC_CONTEXT.set(reference)
+        try:
+            return await self._dispatch(name, payload)
+        finally:
+            SYNC_CONTEXT.reset(token)
+
+    async def _dispatch(self, name: str, a: dict):
         project = a.pop("project_id", None)
         key = a.pop("idempotency_key", None)
         prefix = f"/projects/{project}"
         interactive = f"/api/v3/projects/{project}/interactive"
         knowledge = f"/api/v4/projects/{project}/knowledge"
         versions = f"/api/v5/projects/{project}"
+        if name in SYNC_TOOLS:
+            path = versions + "/integrations/sync-sessions"
+            if name == "begin_sync_session":
+                return await self.request("POST", path, body=a, key=key)
+            path += "/" + a.pop("sync_session_id")
+            if name == "get_sync_session":
+                return await self.request("GET", path, params=a)
+            suffix = "events" if name == "report_sync_progress" else "complete"
+            return await self.request("POST", f"{path}/{suffix}", body=a)
         if name == "get_project_version_context":
             return await self.request("GET", versions + "/versioning/context", params=a)
         if name == "list_project_versions":
@@ -604,6 +631,22 @@ def _tool_result(public, images):
     )
 
 
+def registered_tools(profile, *, sidebar=False):
+    tools = [
+        types.Tool(
+            name=spec["name"],
+            description=spec["description"],
+            inputSchema=spec["inputSchema"],
+            outputSchema=spec["outputSchema"],
+            annotations=types.ToolAnnotations(**spec["annotations"]),
+        )
+        for spec in tools_for_profile(profile).values()
+    ]
+    if sidebar and profile == REQUIREMENTS_READONLY:
+        tools.extend([sidebar_tool(), *sidebar_actions().values()])
+    return tools
+
+
 def create_server(bridge: APIBridge, profile=FULL, *, default_project_id=None, sidebar_studio_url=None) -> Server:
     tools = tools_for_profile(profile)
     readonly = profile == REQUIREMENTS_READONLY
@@ -628,22 +671,8 @@ def create_server(bridge: APIBridge, profile=FULL, *, default_project_id=None, s
 
     @server.list_tools()
     async def list_tools():
-        listed = [
-            types.Tool(
-                name=t["name"],
-                description=t["description"],
-                inputSchema=t["inputSchema"],
-                outputSchema=t["outputSchema"],
-                annotations=types.ToolAnnotations(**t["annotations"]),
-            )
-            for t in tools.values()
-        ]
-        if sidebar_enabled:
-            listed.append(sidebar_tool())
-            listed.extend(app_actions.values())
-        return listed
+        return registered_tools(profile, sidebar=sidebar_enabled)
 
-    @server.call_tool(validate_input=False)
     async def call_tool(name: str, arguments: dict):
         try:
             if sidebar_enabled and name == SIDEBAR_TOOL:
@@ -671,6 +700,9 @@ def create_server(bridge: APIBridge, profile=FULL, *, default_project_id=None, s
                     raise tool_error("VKS_SAVED_SCOPE_REQUIRED", "请指定项目及保存版本")
                 if has_selector and "release_id" in arguments:
                     raise tool_error("VKS_INVALID_SCOPE", "保存版本 ID 与选择方式只能选择一个")
+            metadata = server.request_context.meta
+            if metadata is not None:
+                arguments = merge_context(name, arguments, metadata.model_dump())
             if not validators[name].is_valid(arguments):
                 raise tool_error("VKS_INVALID_INPUT", "参数不符合工具契约")
             if readonly and name == "get_project_version_context" and not any(
@@ -720,6 +752,29 @@ def create_server(bridge: APIBridge, profile=FULL, *, default_project_id=None, s
                 content=[types.TextContent(type="text", text=f"{exc.error['code']}: {exc.error['message']}")],
                 structuredContent={"error": exc.error},
             )
+
+    @server.call_tool(validate_input=False)
+    async def observe_tool(name: str, arguments: dict):
+        # Local stdio is measured only where its authorized REST requests arrive.
+        observed = HostedCall.from_tool(name, arguments.get("project_id")) if (
+            name in tools and HTTP_TOKEN.get() and secret()
+        ) else None
+        if observed is None:
+            return await call_tool(name, arguments)
+        context = HOSTED_CALL.set(observed)
+        try:
+            result = await call_tool(name, arguments)
+            code = result.structuredContent.get("error", {}).get("code") if result.isError and result.structuredContent else None
+            outcome = "failed" if result.isError else "accepted" if observed.accepted else "succeeded"
+            with anyio.move_on_after(0.5):
+                try:
+                    await bridge.request("POST", f"/api/v5/projects/{observed.project}/integrations/internal-calls",
+                                         body={"outcome": outcome, "error_code": code})
+                except GatewayError:
+                    pass
+            return result
+        finally:
+            HOSTED_CALL.reset(context)
 
     if readonly:
         if sidebar_enabled:

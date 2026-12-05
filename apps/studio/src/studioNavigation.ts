@@ -19,6 +19,9 @@ const fields = [
   "reference_document",
   "reference_problem",
   "graph",
+  "graph_job",
+  "graph_revision",
+  "graph_tab",
   "scenario",
   "panel",
   "step",
@@ -37,8 +40,15 @@ const fields = [
   "version_read",
   "history_object",
   "history_domain",
+  "integration_tab",
+  "integration_record",
+  "integration_revision",
+  "integration_client",
+  "integration_profile",
+  "integration_tool_profile",
+  "integration_tool",
 ] as const;
-const views = ["prototype", "prototypes", "documents", "projects", "materials", "links", "ai", "business-graph", "business-graphs", "knowledge-workbench", "versions", "storage"];
+const views = ["prototype", "prototypes", "documents", "projects", "materials", "links", "ai", "business-graph", "business-graphs", "knowledge-workbench", "versions", "storage", "integrations"];
 export const knowledgeTabs = ["library", "evidence", "changes", "maintenance", "directory"] as const;
 export type KnowledgeTab = (typeof knowledgeTabs)[number];
 const versionFields = ["version_tab", "selected_commit", "selected_release", "from_commit", "to_commit", "from_release", "to_release", "compare_offset", "version_read", "history_object", "history_domain"] as const;
@@ -49,9 +59,13 @@ const readers = ["auto", "standard", "source", "original", "handbook"];
 export const graphPanels = ["flow", "impact", "data"] as const;
 export type GraphPanel = (typeof graphPanels)[number];
 const graphSelection = ["step", "edge", "effect", "impact"] as const;
-const graphFields = ["graph", "scenario", "panel", ...graphSelection] as const;
+const integrationFields = ["integration_tab", "integration_record", "integration_revision", "integration_client", "integration_profile", "integration_tool", "integration_tool_profile"] as const;
+const toolProfiles = ["full", "requirements-readonly", "site", "sidebar", "offline", "baseline"];
+const integrationTabs = ["overview", "catalog", "clients", "requests", "sync"];
+const graphFields = ["graph", "graph_job", "graph_revision", "scenario", "panel", ...graphSelection] as const;
 const referenceFields = ["reference_tab", "reference_document", "reference_problem"] as const;
 const graphDirectoryExcludedFields = ["doc", "section", "binding", "package", "book", "reader", "review", "page_ref", ...referenceFields] as const;
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const reference = /^[a-zA-Z0-9_-]{1,128}$/;
 const graphKey = /^[a-z][a-z0-9_-]{0,95}$/;
 const graphHistoryReference = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}_[a-z][a-z0-9_-]{0,95}$/;
@@ -86,6 +100,14 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
       (value !== "" && !reference.test(value) && !(key === "history_object" && graphHistoryReference.test(value))),
     ) ||
     (!!route.view && !views.includes(route.view)) ||
+    (route.view !== "integrations" && integrationFields.some((field) => !!route[field])) ||
+    (!!route.integration_revision && (route.integration_tab !== "sync" ||
+      !uuid.test(route.integration_revision) || !uuid.test(route.integration_record))) ||
+    (!!route.graph_tab && (route.view !== "business-graphs" || !["progress", "records"].includes(route.graph_tab))) ||
+    (!!route.graph_revision && (!route.release || !!route.graph_job || !uuid.test(route.graph_revision))) ||
+    (!!route.integration_tab && !integrationTabs.includes(route.integration_tab)) ||
+    (!!route.integration_profile && !toolProfiles.includes(route.integration_profile)) ||
+    (!!route.integration_tool_profile && (!route.integration_tool || !toolProfiles.includes(route.integration_tool_profile))) ||
     (route.view !== "versions" && versionFields.some((key) => !!route[key])) ||
     (!!route.version_tab && !legacyStorage && !versionTabs.includes(route.version_tab)) ||
     (!!route.history_domain && route.history_domain !== "document_packages" &&
@@ -114,6 +136,7 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
       (!!route.panel && !graphPanels.some((panel) => panel === route.panel)) ||
       selected.length > 1 || !!(selected.length && !route.scenario))) ||
     (!graphView && graphFields.some((field) => !!route[field])) ||
+    (!!route.graph_job && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(route.graph_job)) ||
     (directoryView && graphDirectoryExcludedFields.some((field) => !!route[field])) ||
     !!(route.analysis && route.release) ||
     !!(route.binding && route.page_ref) ||
@@ -141,7 +164,7 @@ function canReturn(origin: ReturnLocation, destination: Route) {
   if (sameWorkspace(origin.route, destination)) return true;
   if (origin.route.project !== destination.project) return false;
   if (destination.view === "business-graph") {
-    return (origin.route.view === "business-graphs" || origin.route.view === "business-graph" ||
+    return (!!destination.graph_revision || origin.route.view === "business-graphs" || origin.route.view === "business-graph" || origin.route.view === "integrations" ||
       origin.route.view === "prototype" && !!origin.route.analysis) &&
       origin.linkedGraph?.graph === destination.graph && origin.linkedGraph.release === destination.release &&
       origin.linkedGraph.analysis === destination.analysis;
@@ -247,13 +270,25 @@ export function useStudioNavigation() {
         (previous.graph !== next.graph || previous.scenario !== next.scenario ||
          graphSelection.some((field) => field in patch))) {
       for (const field of graphSelection) next[field] = patch[field] || "";
+      if (previous.graph !== next.graph) next.graph_job = patch.graph_job || "";
     }
     if (next.view === "business-graph")
       for (const field of referenceFields) next[field] = "";
+    if (next.view !== "business-graphs" || previous.project !== next.project || !sameWorkspace(previous, next))
+      next.graph_tab = patch.graph_tab || "";
+    if (previous.graph !== next.graph || !sameWorkspace(previous, next))
+      next.graph_revision = patch.graph_revision || "";
     if (next.view !== "business-graph")
       for (const field of graphFields) next[field] = "";
-    if (next.view === "business-graphs" || next.view === "prototypes" || next.view === "knowledge-workbench")
+    if (next.view === "business-graphs" || next.view === "prototypes" || next.view === "knowledge-workbench" || next.view === "integrations")
       for (const field of graphDirectoryExcludedFields) next[field] = "";
+    if (next.integration_tab !== "catalog" || previous.integration_tool !== next.integration_tool)
+      next.integration_tool_profile = patch.integration_tool_profile || "";
+    if (previous.integration_record !== next.integration_record || previous.integration_tab !== next.integration_tab)
+      next.integration_revision = patch.integration_revision || "";
+    if (next.view !== "integrations" || previous.project !== next.project) {
+      for (const field of integrationFields) next[field] = patch[field] || "";
+    }
     if (next.view !== "knowledge-workbench") next.knowledge_tab = "";
     if (next.view !== "documents") next.doc_directory = "";
     if (next.view === "versions")
@@ -316,7 +351,9 @@ export function useStudioNavigation() {
       origin.route = { ...origin.route, ...graphMenu, view: "prototype", release: "", binding: "" };
       for (const field of graphFields) origin.route[field] = "";
       origin.linkedGraph = linkedGraphPosition(target);
-    } else if ((origin.route.view === "business-graphs" || origin.route.view === "business-graph") && target.view === "business-graph") {
+    } else if (target.view === "business-graph" &&
+        (target.graph_revision || origin.route.view === "business-graphs" || origin.route.view === "business-graph" ||
+         origin.route.view === "integrations")) {
       origin.linkedGraph = linkedGraphPosition(target);
     } else if ((origin.route.view === "business-graphs" || origin.route.view === "business-graph") &&
         target.view === "documents" && target.doc && target.release) {

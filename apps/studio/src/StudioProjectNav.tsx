@@ -16,6 +16,7 @@ const groups = [
     compact: "管理",
     items: [
       ["materials", "资料管理"],
+      ["integrations", "接入中心"],
       ["versions", "版本管理"],
       ["knowledge-workbench", "知识工作台"],
     ],

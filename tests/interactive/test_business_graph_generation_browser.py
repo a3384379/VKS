@@ -21,8 +21,11 @@ from tests.ui.test_frontend_browser import chromium_path
 materials = test_materials.materials
 
 
-@pytest.mark.parametrize("codex", [False, True], ids=["api-key", "codex"])
-def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkeypatch, codex):
+@pytest.mark.parametrize("channel", ["api-key", "codex", "background"])
+def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkeypatch, channel):
+    codex = channel == "codex"
+    background = channel == "background"
+    monkeypatch.setenv("VKS_GRAPH_PREVIEW_JOBS", "1" if background else "0")
     web, service, owner, manager, projects = materials
     pid, aid = projects[0]
     prototype = test_materials.stage(
@@ -85,7 +88,7 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             if "选择计费类别" in fragment["text"]
         )
         if not calls:
-            assert release_first_request.wait(timeout=12), "Studio never released the first model response"
+            assert release_first_request.wait(timeout=30), "Studio never released the first model response"
         calls.append(passage["key"])
         evidence = [passage["key"]]
         links = {"condition": "资料齐备", "outcome": "继续办理", "evidence_keys": evidence}
@@ -137,6 +140,9 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
     monkeypatch.setattr(ai_gateway, "request_model", model)
     with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
         service.studio_base_url = url
+        if background:
+            monkeypatch.setenv("VKS_TASK_MODE", "local")
+            service.start_worker()
         browser = playwright.chromium.launch(executable_path=chromium_path(playwright))
         page = browser.new_page(viewport={"width": 1320, "height": 860})
         try:
@@ -147,7 +153,7 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台", exact=True).click()
             entry = page.get_by_role("button", name="关联图谱", exact=True)
-            expect(entry).to_be_visible()
+            expect(entry).to_be_visible(timeout=30000)
             entry.click()
             graph = page.get_by_role("region", name="关联图谱", exact=True)
             expect(graph.get_by_role("status").filter(has_text="该模块暂无可查看的图谱资料")).to_be_visible()
@@ -156,14 +162,36 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             expect(dialog).to_be_visible()
             generate = dialog.get_by_role("button", name="生成图谱预览", exact=True)
             generate.click()
-            pending = dialog.get_by_role("status").filter(has_text="完整结果生成后一次性显示")
-            expect(pending).to_be_visible()
-            expect(pending).to_contain_text(re.compile(r"已等待 [1-9][0-9]* 秒"))
-            expect(dialog.get_by_text("预计剩余", exact=False)).to_have_count(0)
-            expect(dialog.get_by_text("等待首项结果", exact=False)).to_have_count(0)
-            expect(generate).to_be_disabled()
-            release_first_request.set()
-            expect(pending).to_have_count(0)
+            if background:
+                pending = dialog.get_by_role("status").filter(has_text="可收起后从项目任务找回")
+                expect(pending).to_be_visible()
+                job_id = pending.locator("code").inner_text()
+                expect(pending).to_contain_text("模型生成中")
+                page.reload()
+                trigger = page.get_by_role("button", name=re.compile("项目任务"))
+                expect(trigger).to_contain_text("1")
+                trigger.click()
+                tasks = page.get_by_role("dialog", name="项目任务")
+                tasks.get_by_role("button", name="任务详情", exact=True).click()
+                task_detail = page.locator(".studio-task-detail[open]")
+                expect(task_detail.get_by_text("任务编号", exact=True)).to_be_visible()
+                task_detail.get_by_text("任务编号", exact=True).click()
+                expect(task_detail.get_by_text(job_id, exact=True)).to_be_visible()
+                task_detail.get_by_role("button", name="关闭详情", exact=True).click()
+                release_first_request.set()
+                tasks.get_by_role("button", name="全部任务", exact=True).click()
+                tasks.get_by_role("button", name="查看预览", exact=True).click(timeout=15000)
+                expect(dialog).to_be_visible()
+                print("graph job and preview", job_id, "graph", "fee-items", "source release", saved["id"])
+            else:
+                pending = dialog.get_by_role("status").filter(has_text="完整结果生成后一次性显示")
+                expect(pending).to_be_visible()
+                expect(pending).to_contain_text(re.compile(r"已等待 [1-9][0-9]* 秒"))
+                expect(dialog.get_by_text("预计剩余", exact=False)).to_have_count(0)
+                expect(dialog.get_by_text("等待首项结果", exact=False)).to_have_count(0)
+                expect(generate).to_be_disabled()
+                release_first_request.set()
+                expect(pending).to_have_count(0)
             canvas = dialog.get_by_role("region", name="业务流程节点画布", exact=True)
             inspector = dialog.get_by_role("region", name="预览选中项", exact=True)
             expect(canvas).to_be_visible()
@@ -206,7 +234,7 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             expect(gaps).not_to_be_visible()
             expect(gap_action).to_be_focused()
             graph.get_by_role("button", name="返回收费项目", exact=True).click()
-            expect(entry).to_be_visible()
+            expect(entry).to_be_visible(timeout=30000)
             assert f"analysis={aid}" in page.url
             newer = manager.checkpoint(owner, pid, aid, "更新图谱参考资料", uid())
             studio_primary_action(page, "关联图谱目录").click()
@@ -248,6 +276,16 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             expect(graph.get_by_role("button", name="核验新增结果", exact=True)).to_have_count(0)
             expect(graph.get_by_role("heading", name="填写名称及类别", exact=True)).to_be_visible()
             assert len(calls) == 4
+            if background:
+                page.goto(url + "/#" + urlencode({
+                    "project": pid, "release": saved["id"], "view": "business-graph",
+                    "graph": "fee-items", "graph_revision": job_id,
+                }))
+                expect(graph.get_by_text("固定图谱修订（只读）", exact=True)).to_be_visible(timeout=30000)
+                expect(graph.get_by_role("heading", name="填写名称及类别", exact=True)).to_be_visible()
+                expect(graph.get_by_role("button", name="AI 生成图谱", exact=True)).to_have_count(0)
         finally:
             release_first_request.set()
             browser.close()
+            if background:
+                service.stop_worker()

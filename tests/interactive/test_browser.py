@@ -247,10 +247,22 @@ def test_original_interaction_links_refresh_and_runtime_isolation(interactive, w
                         page.locator(".knowledge-window .related-results .source-disclosure summary").first.click()
                         expect(page.locator(".knowledge-window .citation").first).to_be_visible()
                         expect(page.get_by_role("tab", name="文档", exact=True)).to_be_enabled()
-                        with page.expect_response(lambda response: response.url.endswith("/assist")):
-                            model_release.set()
-                        page.get_by_role("tab", name="AI 讲解", exact=True).click()
-                        expect(page.get_by_role("region", name="AI 功能讲解")).to_contain_text("自动生成的模块说明")
+                        entry_lookups = []
+
+                        def track_entry_lookup(request):
+                            if "/interactive/previews/pages?" in request.url and "directory=true" in request.url:
+                                entry_lookups.append(request.url)
+
+                        page.on("request", track_entry_lookup)
+                        try:
+                            with page.expect_response(lambda response: "/interactive/catalog?" in response.url):
+                                with page.expect_response(lambda response: response.url.endswith("/assist")):
+                                    model_release.set()
+                            page.get_by_role("tab", name="AI 讲解", exact=True).click()
+                            expect(page.get_by_role("region", name="AI 功能讲解")).to_contain_text("自动生成的模块说明")
+                            assert not entry_lookups, "Refreshing an association must keep the open prototype in place"
+                        finally:
+                            page.remove_listener("request", track_entry_lookup)
                         page.locator(".knowledge-window .assistant-answer .source-disclosure summary").first.click()
                         page.locator(".knowledge-window .citation").first.click()
                         page.get_by_role("dialog", name="引用原文预览", exact=True).get_by_role("button", name="打开文档原文", exact=True).click()

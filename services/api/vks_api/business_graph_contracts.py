@@ -249,6 +249,7 @@ class GraphGapOverviewModule(GraphRecord):
     gaps: list[GraphGapOverviewItem]
     menu_group: GraphMenuGroup | None = None
     menu_order: int | None = Field(default=None, ge=0)
+    dependency_status: Literal["current", "changed", "unknown"] | None = None
 
 
 class GraphGapOverview(GraphRecord):

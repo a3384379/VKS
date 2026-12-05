@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import json
+import sys
 from pathlib import Path
 
 import yaml
@@ -61,7 +62,13 @@ def build() -> dict:
         catalog["tools"].extend(extension["tools"])
     if len({tool["name"] for tool in catalog["tools"]}) != len(catalog["tools"]):
         raise ValueError("Duplicate MCP tool name")
-    catalog["schema_version"] = "5.0-dev"
+    sys.path.insert(0, str(ROOT / "packages/vks-connect/src"))
+    from vks_connect.sync import SYNC_WRITE_TOOLS
+
+    catalog["schema_version"] = extension["schema_version"]
+    for tool in catalog["tools"]:
+        if tool["name"] in SYNC_WRITE_TOOLS:
+            tool["inputSchema"]["properties"]["sync_session_id"] = {"type": "string", "format": "uuid"}
     search = next(item for item in catalog["tools"] if item["name"] == "search_knowledge")
     additions = json.loads((CONTRACTS / "mcp_tools.v4.json").read_text())["search_properties"]
     search["inputSchema"]["properties"].update(resolve_schema(additions["properties"], additions))
@@ -81,7 +88,7 @@ def build() -> dict:
             if "generate_documents" in enum and "suggest_links" in enum:
                 enum.extend(kind for kind in (
                     "document_reference_rebuild", "knowledge_change_prepare", "knowledge_change_batch_prepare",
-                    "knowledge_maintenance_run", "version_restore", "version_compare",
+                    "knowledge_maintenance_run", "version_restore", "version_compare", "graph_generation_preview",
                 ) if kind not in enum)
             if all(state in enum for state in ("queued", "running", "succeeded", "failed")) and "paused" not in enum:
                 enum.append("paused")

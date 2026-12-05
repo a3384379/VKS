@@ -58,7 +58,8 @@ class PresentationSearchResult(Input):
 def presentation_for_release(s, release):
     # Immutable snapshots carry their own choice. Legacy releases use auto,
     # without consulting mutable preferences from a newer working copy.
-    return PresentationSettings.model_validate(release.manifest_json.get(KEY, {})).model_dump()
+    settings = release.presentation_settings if getattr(release, "graph_read", False) else release.manifest_json.get(KEY, {})
+    return PresentationSettings.model_validate(settings).model_dump()
 
 
 def presentation_for_analysis(s, analysis):
@@ -105,6 +106,7 @@ class PresentationService:
     def overview(self, actor, pid, aid=None, release_id=None):
         from .diagram_statistics import count_diagrams
         from .document_projection import readable_document
+        from .graph_material import graph_evidence
         from .interactive import InteractiveKnowledgeService
         from .service import DomainError
 
@@ -113,10 +115,11 @@ class PresentationService:
             analysis, _, choices, _ = links.reader.scope(s, actor, pid, aid, release_id)
             rows = links._rows(s, actor, pid, choices, types={"document", "section"})
             visible = {row.id for _, row in rows}
+            documents = [(entity, row) for entity, row in rows if entity.type == "document" and not graph_evidence(row)]
+            links.documents.prefetch_section_members(s, documents)
+            links.reader.reading.preload_document_bodies(s, [row for _, row in rows if not graph_evidence(row)])
             count = 0
-            for entity, row in rows:
-                if entity.type != "document":
-                    continue
+            for entity, row in documents:
                 try:
                     chapters = links.documents._sections(s, entity, row)
                 except DomainError as error:

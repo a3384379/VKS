@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from contextlib import contextmanager
+from sys import getsizeof
 
 from sqlalchemy import select
 
 from ..attachments import find_attachment, mounted_attachments, raster_media
+from ..documents import DocumentService
 from ..exports import allow_artifact
 from ..interactive import InteractiveKnowledgeService
-from ..documents import DocumentService
 from ..models import Analysis, Artifact, Entity, Release, Revision
 from ..reading import artifact_policy, chunks
 from ..service import DomainError, sha
 from .commits import commit_dto
+from .export import selected_entities, snapshot_fact
 from .prototype_files import MANIFEST_FIELD, RUNTIME_FIELD, manifest_from_record, read_file, render_manifest
 from .service import _missing, _release_dto
 from .state_tree import StateTree
@@ -49,11 +52,13 @@ class SnapshotReader:
                 commit = self.versions._commit(s, pid, release.commit_id if release else commit_id)
                 facts = _release_dto(release) if release else {**commit_dto(commit), "storage_format": "state_root"}
                 root = commit.root_hash
-                choices = {}
-                for eid, record in tree.records(pid, root, "entities"):
-                    choices[eid] = record["id"]
-                    if document_records is not None and record["entity_type"] in {"document", "section"}:
-                        document_records[eid] = (record["name"], record["payload_hash"])
+                records = selected_entities(self.service, tree, pid, root)
+                choices = {eid: record[0] for eid, record in records.items()}
+                if document_records is not None:
+                    document_records.update({
+                        eid: (name, digest) for eid, (_, kind, name, digest) in records.items()
+                        if kind in {"document", "section"}
+                    })
             facts = self.versions.describe_scope(pid, {**facts, "read_only": True})
             yield s, tree, root, choices, facts
 
@@ -141,25 +146,49 @@ class SnapshotReader:
                 media = raster_media(raw, media)
             return raw, media
 
-    def search_corpus(self, actor, pid, commit, release):
+    def search_corpus(self, actor, pid, commit, release, *, keyword=None):
+        from ..graph_material import graph_evidence
+
         records = {}
         links = InteractiveKnowledgeService(self.service)
-        with self.scope(actor, pid, commit, release, filtered=True, document_records=records) as (s, _, root, choices, facts):
-            rows = [
-                (entity, revision)
-                for revision, entity in (
-                    item
-                    for batch in chunks(choices.values())
-                    for item in s.execute(
-                        select(Revision, Entity)
-                        .join(Entity, Entity.id == Revision.entity_id)
-                        .where(
-                            Revision.id.in_(batch), Entity.type.in_(("document", "section")), Entity.project_id == pid
-                        )
-                    )
+        with self.scope(actor, pid, commit, release, filtered=True, document_records=records) as (s, tree, root, choices, facts):
+            def selected_rows(revisions):
+                return [(entity, revision) for batch in chunks(revisions) for revision, entity in s.execute(
+                    select(Revision, Entity)
+                    .join(Entity, Entity.id == Revision.entity_id)
+                    .where(Revision.id.in_(batch), Entity.type.in_(("document", "section")), Entity.project_id == pid)
+                ) if choices.get(entity.id) == revision.id and not graph_evidence(revision)]
+
+            # Index only immutable text from the exact state root. Apply the
+            # current visibility and citation checks to candidates on every read.
+            candidates = None
+            if root and keyword:
+                def keyword_text():
+                    rows = selected_rows(choices.values())
+                    self.versions.reading.preload_document_bodies(s, [row for _, row in rows])
+                    result = {}
+                    for entity, row in rows:
+                        if records.get(entity.id) != (row.name, sha(row.content.encode())):
+                            raise DomainError("VKS_OBJECT_CORRUPT", "检索原文与固定版本摘要不一致", 409)
+                        result[row.id] = (row.name.casefold(), row.content.casefold())
+                    return result
+
+                texts = snapshot_fact(
+                    self.service, tree, pid, root, "search-text", keyword_text,
+                    cacheable=lambda rows: sum(getsizeof(title) + getsizeof(body) for title, body in rows.values())
+                    <= 16 * 1024 * 1024,
                 )
-                if choices.get(entity.id) == revision.id and self.service._visible_revision(s, actor, pid, revision)
-            ]
+                words, phrase = keyword
+                candidates = {rid for rid, (title, body) in texts.items()
+                              if any(word in title or word in body for word in words) or phrase in title or phrase in body}
+            rows = selected_rows(choices.values() if candidates is None else candidates)
+            if candidates is not None:
+                section_documents = {r.metadata_json.get("document_key") for e, r in rows if e.type == "section"}
+                extra = links._document_selections(s, pid, choices, {key for key in section_documents if key})
+                rows.extend(selected_rows(extra - candidates))
+            self.versions.reading.preload(s, [row for _, row in rows])
+            rows = [(entity, row) for entity, row in rows if self.service._visible_revision(s, actor, pid, row)]
+            self.versions.reading.preload_document_bodies(s, [row for _, row in rows])
             section_keys = {
                 revision.id: revision.metadata_json.get("document_key")
                 for entity, revision in rows
@@ -169,6 +198,8 @@ class SnapshotReader:
             policies = {}
             results = {}
             for entity, revision in rows:
+                if candidates is not None and revision.id not in candidates:
+                    continue
                 if root and records.get(entity.id) != (revision.name, sha(revision.content.encode())):
                     raise DomainError("VKS_OBJECT_CORRUPT", "检索原文与固定版本摘要不一致", 409)
                 row = {
@@ -212,7 +243,9 @@ class SnapshotReader:
         if not phrase:
             raise DomainError("VKS_INVALID_INPUT", "请填写检索关键词")
         words = set(tokens(phrase)) or {phrase}
-        facts, corpus = self.search_corpus(actor, pid, commit, release)
+        facts, corpus = self.search_corpus(
+            actor, pid, commit, release, keyword=(words, phrase) if retrieval_mode == "keyword" else None,
+        )
         rows = corpus
         if allow_model_sources is not None:
             rows = {rid: row for rid, row in rows.items() if HistoricalVectors.eligible(row, allow_model_sources)}
@@ -277,11 +310,21 @@ class SnapshotReader:
 
             if root:
                 references, details = [], {}
-                for _, key in tree.items(pid, root, "references"):
+                def reference_ids():
+                    by_document = defaultdict(list)
+                    for identity, record in tree.records(pid, root, "references"):
+                        ref = record["payload"]["reference"]
+                        for endpoint in {ref[name]["document_revision_id"] for name in ("source", "target")} - {None}:
+                            by_document[endpoint].append(identity)
+                    return by_document
+
+                grouped = snapshot_fact(self.service, tree, pid, root, "references-by-document", reference_ids)
+                keys = tree.find_many(pid, root, "references", grouped.get(rid, ()))
+                for key in keys.values():
                     record = tree.record(key)["payload"]
-                    if concerns_document(ref := record["reference"]):
-                        references.append(ref)
-                        details[ref["id"]] = record["detail"]
+                    ref = record["reference"]
+                    references.append(ref)
+                    details[ref["id"]] = record["detail"]
                 embed_ref = tree.find(pid, root, "embeds", rid)
                 embeds = tree.record(embed_ref) if embed_ref else []
             else:

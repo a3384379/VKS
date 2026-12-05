@@ -6,7 +6,7 @@ import pytest
 
 from sqlalchemy import func, select
 from vks_api.business_graph_supplements import GraphSupplements
-from vks_api.models import Analysis, Artifact, Release
+from vks_api.models import Analysis, Artifact, Entity, Release, Revision
 from vks_api.service import DomainError
 
 from tests.interactive import test_business_graphs
@@ -89,13 +89,32 @@ def test_inline_markdown_updates_gap_and_reuses_committed_release(pilot, catalog
     assert after[0] > before[0] and after[1:] == (before[1] + 1, before[2] + 1)
     assert submit(pilot, data, auth).json()["data"] == receipt
     assert workspace(pilot) == after
+    repeated = submit(pilot, body(pilot, {"renamed-input.md": markdown}, key="same-content", version=after[-1]), auth)
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json()["data"]["links"] == [link]
+    assert workspace(pilot) == after
     changed = body(pilot, {"example.md": supplement(graph, pending["key"], "已核实")}, version=before[-1])
     assert submit(pilot, changed, auth).json()["error"]["code"] == "VKS_IDEMPOTENCY_CONFLICT"
     assert workspace(pilot) == after
 
     newer = submit(pilot, {**changed, "idempotency_key": "second", "expected_selection_version": after[-1]}, auth)
     assert newer.status_code == 200, newer.text
-    assert newer.json()["data"]["links"][0]["status"] == "待补资料"
+    current, = newer.json()["data"]["links"]
+    assert current["status"] == "待补资料"
+    assert current["document_id"] == link["document_id"]
+    assert current["document_revision_id"] != link["document_revision_id"]
+    with pilot["service"].db() as session:
+        assert session.get(Revision, current["section_revision_id"]).entity_id == session.get(
+            Revision, link["section_revision_id"],
+        ).entity_id
+        assert session.scalar(select(func.count()).select_from(Entity).where(
+            Entity.project_id == pid, Entity.stable_key == "material.graph-supplements",
+        )) == 1
+    catalog = pilot["web"].get(f"/api/v3/projects/{pid}/interactive/catalog", headers=auth, params={
+        "analysis_set_id": pilot["aid"], "separate_graph_material": True,
+    }).json()["data"]
+    assert current["document_id"] not in {row["id"] for row in catalog["documents"]}
+    assert [row["revision_id"] for row in catalog["graph_documents"]] == [current["document_revision_id"]]
     assert submit(pilot, data, auth).json()["data"]["linked_gaps"] == 0
     assert current_gap(pilot, pending["question"])[1]["status"] == "待补资料"
 
@@ -126,7 +145,7 @@ def test_retry_resumes_published_material_after_binding_failure(pilot, monkeypat
     before = workspace(pilot)
     data = body(pilot, {"resume.md": supplement(graph, pending["key"], "已核实")})
 
-    def unavailable(self, actor, pid, payload):
+    def unavailable(self, actor, pid, payload, **_):
         raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "暂时无法保存关联", 503)
 
     with monkeypatch.context() as patch:

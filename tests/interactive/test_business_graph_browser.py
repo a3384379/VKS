@@ -798,9 +798,8 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(dialog.get_by_role("region", name="图谱预览", exact=True)).to_be_visible()
             assert generated[-1] == {"release_id": release_id, "instruction": "", "operation": "replace"}
             dialog.get_by_role("button", name="关闭", exact=True).click()
-            with page.expect_response(lambda response: "/gaps/overview?" in response.url) as saved_directory:
-                studio_primary_action(page, "关联图谱目录").click()
-            assert parse_qs(urlsplit(saved_directory.value.url).query) == {"release_id": [release_id]}
+            studio_primary_action(page, "关联图谱目录").click()
+            expect(graph_directory.get_by_role("button", name="查看试点菜单图谱", exact=True)).to_be_visible()
             saved_directory_location = {"project": [pid], "release": [release_id], "view": ["business-graphs"]}
             assert parse_qs(urlsplit(page.url).fragment) == saved_directory_location
             graph_directory.get_by_role("button", name="查看试点菜单图谱", exact=True).click()

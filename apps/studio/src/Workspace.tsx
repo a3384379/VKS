@@ -13,6 +13,7 @@ import {
 import { DetachedPortal, useDetachedAssistant } from "./DetachedAssistant";
 import { ChapterActions } from "./ChapterActions";
 import { DocumentAdvancedTools } from "./DocumentAdvancedTools";
+import { ProjectTasks, taskDestination } from "./ProjectTasks";
 import { StudioProjectNav, type ProjectNavigationDestination } from "./StudioProjectNav";
 import {
   BookOpen,
@@ -85,7 +86,10 @@ import { DocumentAssistant } from "./DocumentAssistant";
 import { AssistantFailure, assistantProblem, type AssistantProblem } from "./AssistantFailure";
 import { chatSourceFingerprint } from "./chatSourceFingerprint";
 import { PrototypePreviewAction } from "./PrototypePreviewAction";
-import { useBusinessGraphEntry, type GraphEvidence, type GraphMenu, type GraphPrototype, type GraphReadPosition, type GraphScope, type SavedGraph } from "./businessGraph";
+import {
+  graphOverviewPath, useBusinessGraphEntry, useGraphResource, type GraphEvidence, type GraphGapOverview,
+  type GraphMenu, type GraphPrototype, type GraphReadPosition, type GraphScope, type SavedGraph,
+} from "./businessGraph";
 import type { GraphLocation } from "./BusinessGraphView";
 import type { ReviewTarget } from "./AssociationReview";
 import type { AssociationChapter } from "./DocumentAssociation";
@@ -148,6 +152,7 @@ function AssistantBody({
   );
 }
 
+const IntegrationCenter = lazy(() => import("./IntegrationCenter"));
 const VersionCenter = lazy(() => import("./VersionCenter"));
 const StorageSettings = lazy(() => import("./StorageSettings"));
 
@@ -268,6 +273,7 @@ type Catalog = {
   }[];
   primary_package_id?: string;
   documents: DocRef[];
+  graph_documents?: DocRef[];
 };
 type PreparedCatalog = {
   scope: string;
@@ -389,11 +395,12 @@ export default function Workspace({
   const inPrototypeDirectory = route.view === "prototypes";
   const inDocuments = route.view === "documents";
   const inBusinessGraph = route.view === "business-graph";
+  const [projectTasksOpen, setProjectTasksOpen] = useState(0);
   const inBusinessGraphDirectory = route.view === "business-graphs";
   const inMaterials = route.view === "materials";
   const inStorage = route.view === "storage";
   const savedMaterials = inMaterials && !!route.release;
-  const openFirstGraph = inBusinessGraphDirectory && history.state?.vksOpenFirstGraph === true;
+  const openFirstGraph = inBusinessGraphDirectory && !route.graph_tab && history.state?.vksOpenFirstGraph === true;
   const requestedGraphVersion = inBusinessGraphDirectory
     ? history.state?.vksRequestedGraphVersion as Pick<Route, "graph" | "scenario" | "panel"> | undefined
     : undefined;
@@ -408,6 +415,7 @@ export default function Workspace({
   const [graphGapsAt, setGraphGapsAt] = useState<number>();
   const [graphImport, setGraphImport] = useState<{ at: number; mode: "graphs" | "materials"; returnToGaps: boolean }>();
   const [graphCatalogRevision, setGraphCatalogRevision] = useState(0);
+  const [graphNavigationRetry, setGraphNavigationRetry] = useState(0);
   const [graphAssessmentRevision, setGraphAssessmentRevision] = useState(0);
   const [graphAssessmentRetry, setGraphAssessmentRetry] = useState(0);
   const [graphAssessmentError, setGraphAssessmentError] = useState<{ scope: string; message: string }>();
@@ -425,7 +433,7 @@ export default function Workspace({
     authorizedGeneration = useRef(-1),
     authorizingGeneration = useRef(-1),
     [loadedBindings, setBindings] = useState<Binding[]>([]),
-    [bindingsReady, setBindingsReady] = useState(false),
+    [loadedBindingPath, setLoadedBindingPath] = useState(""),
     [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
   const versionWorkspaceRequest = useRef<AbortController | null>(null);
   useEffect(() => () => versionWorkspaceRequest.current?.abort(), [route.project]);
@@ -445,7 +453,46 @@ export default function Workspace({
       : !!route.analysis && loadedCatalog.analysis_set_id === route.analysis)
       ? loadedCatalog
       : null;
-  const bindings = catalog ? loadedBindings : [];
+  const bindingNeedsAll = inPrototype || route.view === "links" ||
+    (inDocuments && route.doc_directory === "all") ||
+    !!(activeGraphPreview && "binding_id" in activeGraphPreview.source && activeGraphPreview.source.binding_id);
+  const bindingTarget = bindingNeedsAll ? "" : inDocuments ? route.doc : "";
+  const bindingPath = bindingNeedsAll || bindingTarget
+    ? `${prefix}/bindings?${scope}${bindingTarget ? "&document_revision_id=" + encodeURIComponent(bindingTarget) : ""}`
+    : "";
+  const desiredBindings = useRef(bindingPath);
+  desiredBindings.current = bindingPath;
+  const bindingRequest = useRef<{ path: string; controller: AbortController; result: Promise<Binding[]> } | undefined>(undefined);
+  const bindingsReady = !!bindingPath && loadedBindingPath === bindingPath;
+  const bindingScopeLoaded = useRef("");
+  if (bindingsReady) bindingScopeLoaded.current = bindingPath;
+  const bindings = catalog && bindingPath && bindingScopeLoaded.current === bindingPath ? loadedBindings : [];
+  const readBindings = useCallback((path: string) => {
+    if (!path) return Promise.resolve([] as Binding[]);
+    if (bindingRequest.current?.path === path) return bindingRequest.current.result;
+    bindingRequest.current?.controller.abort();
+    const controller = new AbortController();
+    const result = api<Binding[]>(path, { signal: controller.signal }).then((items) => {
+      if (!controller.signal.aborted && desiredBindings.current === path) {
+        setBindings(items);
+        setLoadedBindingPath(path);
+      }
+      return items;
+    }).finally(() => {
+      if (bindingRequest.current?.controller === controller) bindingRequest.current = undefined;
+    });
+    bindingRequest.current = { path, controller, result };
+    return result;
+  }, []);
+  useEffect(() => () => bindingRequest.current?.controller.abort(), []);
+  useEffect(() => {
+    if (bindingRequest.current && bindingRequest.current.path !== bindingPath)
+      bindingRequest.current.controller.abort();
+    if (!catalog || !bindingPath || bindingsReady || bindingTarget &&
+        !catalog.documents.some((doc) => doc.revision_id === bindingTarget) &&
+        !catalog.graph_documents?.some((doc) => doc.revision_id === bindingTarget)) return;
+    void readBindings(bindingPath).catch(() => {});
+  }, [catalog, bindingPath, bindingTarget, bindingsReady, readBindings]);
   const migrationScope = route.project && route.analysis && !route.release
     ? `${route.project}:${route.analysis}`
     : "";
@@ -479,9 +526,8 @@ export default function Workspace({
       clearTimeout(timer);
     };
   }, [catalog?.editable, catalog?.selection_version, migrationScope, route.project, route.analysis]);
-  const documentRef = catalog?.documents.find(
-    (doc) => doc.revision_id === route.doc,
-  );
+  const graphDocument = catalog?.graph_documents?.find((doc) => doc.revision_id === route.doc);
+  const documentRef = catalog?.documents.find((doc) => doc.revision_id === route.doc) || graphDocument;
   const presentation =
     catalog?.presentation ||
     ({
@@ -532,7 +578,9 @@ export default function Workspace({
     : undefined;
   const resumingPrototype = resumablePrototype && selectedPackage === resumablePrototype.packageKey &&
     history.state?.vksPrototypeInstance === resumablePrototype.instanceId;
-  const prototypeEntryKey = packageChoice ? `${prefix}${scope}:${catalog?.selection_version}:${packageChoice.id}` : "";
+  // Resolve the default menu once per navigation and prototype revision.
+  // Writing an association can refresh the catalog while the prototype is in use.
+  const prototypeEntryKey = packageChoice ? `${prefix}${scope}:${generation}:${packageChoice.id}` : "";
   const [prototypeWithoutMenu, setPrototypeWithoutMenu] = useState("");
   const openingFirstPrototype = inPrototype && !bindingId && !pageRef && !resumingPrototype &&
     packageChoice?.format === "charge-prototype" && prototypeWithoutMenu !== prototypeEntryKey;
@@ -630,8 +678,7 @@ export default function Workspace({
     [documentRetry, setDocumentRetry] = useState(0),
     [docQuery, setDocQuery] = useState("");
   const viewDoc =
-    catalog &&
-    catalog.documents.some((document) => document.revision_id === route.doc)
+    documentRef
       ? documentCache.peek(route.doc, nativeRead) ||
         (loadedDocument?.cacheId === documentCache.id &&
         loadedDocument.native === nativeRead &&
@@ -924,8 +971,8 @@ export default function Workspace({
     chatSources,
     async (operations) => {
       const [c, b] = await Promise.all([
-        api<Catalog>(`${prefix}/catalog?${scope}`),
-        api<Binding[]>(`${prefix}/bindings?${scope}`),
+        api<Catalog>(`${prefix}/catalog?${scope}&separate_graph_material=true`),
+        bindingPath ? api<Binding[]>(bindingPath) : Promise.resolve([] as Binding[]),
       ]);
       const changed = operations.find(
         (operation) => operation.kind === "document",
@@ -951,7 +998,7 @@ export default function Workspace({
       );
       setCatalog(c);
       setBindings(b);
-      setBindingsReady(true);
+      setLoadedBindingPath(bindingPath);
       if (operations.some((operation) => operation.kind === "binding")) {
         if (assistant) setExplanationStale(true);
         setRelated(null);
@@ -980,47 +1027,46 @@ export default function Workspace({
       history_domain: documentId ? "documents" : "",
     }, true);
   }, [navigate]);
-  const reload = useCallback(async (destinationGeneration?: number, prepared?: PreparedCatalog) => {
+  const reload = useCallback(async ({
+    destinationGeneration, prepared, waitForDocumentBindings = false,
+  }: {
+    destinationGeneration?: number;
+    prepared?: PreparedCatalog;
+    waitForDocumentBindings?: boolean;
+  } = {}) => {
     if (currentScope.current !== prefix + scope) return;
     const epoch = ++loadEpoch.current;
     if (destinationGeneration !== undefined)
       authorizingGeneration.current = destinationGeneration;
-    setBindingsReady(false);
-    const readCatalog = () => api<Catalog>(`${prefix}/catalog?${scope}`);
-    const catalogRequest = prepared?.scope === prefix + scope
+    bindingRequest.current?.controller.abort();
+    bindingRequest.current = undefined;
+    setLoadedBindingPath("");
+    const readCatalog = () => api<Catalog>(`${prefix}/catalog?${scope}&separate_graph_material=true`);
+    const c = await (prepared?.scope === prefix + scope
       ? prepared.result.then((catalog) =>
           catalog?.selection_version === prepared.selection ? catalog : readCatalog(),
         )
-      : readCatalog();
-    const [c, b] = await Promise.all([
-      catalogRequest.then((catalog) => {
-        if (epoch === loadEpoch.current) {
-          const current = getRoute();
-          if (
-            catalog.storage_format === "state_root" && catalog.release_id && catalog.release_id === current.release &&
-            (current.view === "documents" || !current.view)
-          ) {
-            loadEpoch.current++;
-            openFixedVersion(current.release, current.doc);
-            return catalog;
-          }
-          // The catalog can paint before links on initial load. During a
-          // refresh retain the current links until their replacement arrives,
-          // so a binding-only bookmark keeps the same mounted package.
-          loadedScope.current = prefix + scope;
-          setCatalog(catalog);
-        }
-        return catalog;
-      }),
-      api<Binding[]>(`${prefix}/bindings?${scope}`),
-    ]);
+      : readCatalog());
     if (epoch !== loadEpoch.current) return;
+    const current = getRoute();
+    if (c.storage_format === "state_root" && c.release_id === current.release &&
+        (current.view === "documents" || !current.view)) {
+      loadEpoch.current++;
+      openFixedVersion(current.release, current.doc);
+      return;
+    }
     if (destinationGeneration !== undefined)
       authorizedGeneration.current = destinationGeneration;
-    setBindings(b);
-    setBindingsReady(true);
-    return { c, b };
-  }, [prefix, scope, openFixedVersion]);
+    loadedScope.current = prefix + scope;
+    setCatalog(c);
+    const path = desiredBindings.current;
+    const readInBackground = !waitForDocumentBindings && path.includes("document_revision_id=");
+    const b = readInBackground ? [] : await readBindings(path).catch((error) => {
+      if (desiredBindings.current !== path || epoch !== loadEpoch.current) return [];
+      throw error;
+    });
+    if (epoch === loadEpoch.current) return { c, b };
+  }, [prefix, scope, openFixedVersion, readBindings]);
   useEffect(() => {
     if (invalid) return;
     if (savedMaterials) {
@@ -1044,7 +1090,7 @@ export default function Workspace({
       // An explicit draft can be read concurrently. Opening may adopt legacy
       // material, so only use the catalog if it matches the resulting selection.
       const candidate = hostedStudio && route.analysis
-        ? api<Catalog>(`${prefix}/catalog?${scope}`, { signal: requests.signal }).catch(() => null)
+        ? api<Catalog>(`${prefix}/catalog?${scope}&separate_graph_material=true`, { signal: requests.signal }).catch(() => null)
         : null;
       const workspace = await api<{ analysis_set_id: string; selection_version: number; editable: boolean }>(
         `/api/v3/projects/${route.project}/materials/open`,
@@ -1141,7 +1187,7 @@ export default function Workspace({
     setAssistantOptions(false);
     setCatalog(null);
     setBindings([]);
-    setBindingsReady(false);
+    setLoadedBindingPath("");
     setActive(null);
     setTarget(null);
     setEditSession(null);
@@ -1159,7 +1205,7 @@ export default function Workspace({
     let cancelled = false;
     const prepared = preparedCatalog.current;
     preparedCatalog.current = null;
-    void reload(generation, prepared || undefined).catch((e) => {
+    void reload({ destinationGeneration: generation, prepared: prepared || undefined }).catch((e) => {
       if (cancelled) return;
       if (
         e instanceof ApiError && e.code === "VKS_VERSION_FORMAT_UNSUPPORTED" &&
@@ -1191,7 +1237,7 @@ export default function Workspace({
         !loadedCatalog || authorizingGeneration.current === generation ||
         authorizedGeneration.current === generation) return;
     setFailedScope("");
-    void reload(generation).catch(() => {
+    void reload({ destinationGeneration: generation }).catch(() => {
       if (isCurrent(generation)) setFailedScope(prefix + scope);
     });
   }, [invalid, generation, needsFreshCatalog, loadedCatalog, prefix, scope, reload]);
@@ -1389,7 +1435,8 @@ export default function Workspace({
       { signal: controller.signal },
     ).then(({ document_revision_id: doc, section_revision_id: section }) => {
       if (controller.signal.aborted || !isCurrent(generation)) return;
-      if (!catalog.documents.some((candidate) => candidate.revision_id === doc)) return finish();
+      if (![...catalog.documents, ...(catalog.graph_documents ?? [])].some((candidate) => candidate.revision_id === doc))
+        return finish();
       if (route.section && !section) return finish(doc);
       if (route.doc === doc && route.section === (section || "")) return finish();
       navigate({ doc, section: section || "" }, true, history.state || {});
@@ -1902,7 +1949,7 @@ export default function Workspace({
         // or temporarily replacing it with the pre-request binding.
         ++loadEpoch.current;
         const [c, b] = await Promise.all([
-          api<Catalog>(`${prefix}/catalog?${scope}`),
+          api<Catalog>(`${prefix}/catalog?${scope}&separate_graph_material=true`),
           api<Binding[]>(`${prefix}/bindings?${scope}`),
         ]);
         if (epoch !== assistEpoch.current) return;
@@ -1911,7 +1958,7 @@ export default function Workspace({
         );
         setCatalog(c);
         setBindings(b);
-        setBindingsReady(true);
+        setLoadedBindingPath(bindingPath);
         setActive(savedBinding || existing || null);
       } catch (e) {
         if (epoch === assistEpoch.current && !controller.signal.aborted)
@@ -1955,7 +2002,7 @@ export default function Workspace({
   }
   async function associationSaved() {
     const selected = associationReviewTarget;
-    const loaded = await reload();
+    const loaded = await reload({ waitForDocumentBindings: true });
     if (!loaded)
       throw new Error("关联已保存，但最新内容尚未读回，请重新读取。");
     const item = selected?.items?.length === 1 ? selected.items[0] : null;
@@ -2473,7 +2520,7 @@ export default function Workspace({
         ),
       );
       if (!sameWorkspace(getRoute(), route)) return;
-      const updated = await reload();
+      const updated = await reload({ waitForDocumentBindings: true });
       const b = updated?.b.find((b) => b.id === result.binding_id);
       setActive(b || null);
       setEditSession(null);
@@ -2611,7 +2658,8 @@ export default function Workspace({
   }, [viewDoc, referenceContext, referencePreview.resolve]);
   const openEmbedLocation = useCallback((location: ReferenceLocation, release?: string) => {
     const foreignRelease = release && release !== route.release;
-    if (!foreignRelease && !catalog?.documents.some((doc) => doc.revision_id === location.document_revision_id)) return;
+    if (!foreignRelease && !catalog?.documents.some((doc) => doc.revision_id === location.document_revision_id)
+      && !catalog?.graph_documents?.some((doc) => doc.revision_id === location.document_revision_id)) return;
     const replacePreview = !!history.state?.vksReferencePreview;
     referencePreview.depart();
     setReferenceSearch(null);
@@ -2622,7 +2670,7 @@ export default function Workspace({
       section: location.section_revision_id || "",
       reader: handbookReader ? "handbook" : "standard", book: "",
     }, replacePreview, { vksReferenceOrigin: true });
-  }, [catalog?.documents, handbookReader, navigate, referencePreview.depart, rememberReadingPosition, route.release]);
+  }, [catalog?.documents, catalog?.graph_documents, handbookReader, navigate, referencePreview.depart, rememberReadingPosition, route.release]);
   const openReferenceLocation = useCallback((location: ReferenceLocation) => openEmbedLocation(location), [openEmbedLocation]);
   const { projection: embedProjection, embedError, refresh: refreshEmbeds } = useDocumentEmbeds(
     route.view === "documents" && !originalBook ? referenceContext : null, viewDoc,
@@ -3199,12 +3247,21 @@ export default function Workspace({
   const graphGapsScope: GraphScope = graphGapsAnalysis
     ? { analysis_set_id: graphGapsAnalysis }
     : { release_id: route.release };
+  const graphDirectoryScope: GraphScope = route.release ? { release_id: route.release } : { analysis_set_id: route.analysis };
+  // Both navigation surfaces read the same directory while browsing a scope.
+  const graphNavigation = useGraphResource<GraphGapOverview>(
+    !checkingSession && (inBusinessGraphDirectory || inBusinessGraph)
+      ? graphOverviewPath(route.project, inBusinessGraphDirectory ? graphDirectoryScope : graphGapsScope)
+      : "",
+    `${accountId}:${graphCatalogRevision}:${graphNavigationRetry}`,
+    graphAssessmentRevision,
+  );
+  const retryGraphNavigation = () => setGraphNavigationRetry((attempt) => attempt + 1);
   const assessmentSource = importedGraphSource?.project === route.project ? importedGraphSource.release : "";
   const assessmentAnalysis = graphGapsAt === generation ? graphGapsAnalysis : route.analysis;
   const assessmentRelease = graphGapsAt === generation && assessmentAnalysis ? "" : route.release;
-  const assessGraph = inBusinessGraph || inBusinessGraphDirectory || graphGapsAt === generation;
   const assessmentScopeKey = assessmentSource ? "source_release_id" : assessmentRelease ? "release_id" : "analysis_set_id";
-  const assessmentScope = assessmentSource || (assessGraph ? assessmentRelease || assessmentAnalysis : "");
+  const assessmentScope = assessmentSource || (graphGapsAt === generation ? assessmentRelease || assessmentAnalysis : "");
   const assessmentIdentity = assessmentScope ? `${route.project}:${assessmentScopeKey}:${assessmentScope}` : "";
   useEffect(() => {
     if (checkingSession || !route.project || !assessmentIdentity) return;
@@ -3316,7 +3373,8 @@ export default function Workspace({
       : {};
   }
   function returnToGraphMenu(menu?: GraphMenu) {
-    if (previousRoute?.view === "business-graphs" || previousRoute?.view === "business-graph") {
+    if (previousRoute && (route.graph_revision || previousRoute.view === "business-graphs" ||
+      previousRoute.view === "business-graph" || previousRoute.view === "integrations")) {
       returnToPrevious();
       return;
     }
@@ -3415,7 +3473,7 @@ export default function Workspace({
       saved.scenario_key ? `已向 ${saved.release_no} 新增场景` : `图谱已保存到 ${saved.release_no}`;
     setGraphCatalogRevision((revision) => revision + 1);
     const destination = {
-      view: "business-graph", graph: saved.graph_key,
+      view: "business-graph", graph: saved.graph_key, graph_job: "",
       release: saved.analysis_set_id ? "" : saved.release_id, analysis: saved.analysis_set_id || "",
       scenario: saved.scenario_key || "", panel: "", step: "", edge: "", page_ref: "", binding: "",
     };
@@ -3547,7 +3605,7 @@ export default function Workspace({
       const sameDraft = !route.release && route.analysis === analysis;
       const requestedScope = prefix + "analysis_set_id=" + encodeURIComponent(analysis);
       const filteredCatalog = object && domain !== "graphs"
-        ? await api<Catalog>(`${prefix}/catalog?analysis_set_id=${encodeURIComponent(analysis)}`, { signal })
+        ? await api<Catalog>(`${prefix}/catalog?analysis_set_id=${encodeURIComponent(analysis)}&separate_graph_material=true`, { signal })
         : undefined;
       if (!isStillViewing()) return;
 
@@ -3555,7 +3613,7 @@ export default function Workspace({
         scope: requestedScope, selection: workspace.selection_version, result: Promise.resolve(filteredCatalog),
       } : undefined;
       if (sameDraft) {
-        if (prepared || catalog?.selection_version !== workspace.selection_version) await reload(undefined, prepared);
+        if (prepared || catalog?.selection_version !== workspace.selection_version) await reload({ prepared });
       } else {
         preparedCatalog.current = prepared || null;
       }
@@ -3587,6 +3645,11 @@ export default function Workspace({
     }
     if (inPrototype && destination !== "prototype" && resumablePrototype) {
       history.replaceState({ ...history.state, vksPrototypeInstance: resumablePrototype.instanceId }, "");
+    }
+    if (destination === "integrations") {
+      if (inDocuments) rememberReadingPosition();
+      navigate({ view: "integrations" });
+      return;
     }
     if (destination === "storage") {
       if (!inStorage) {
@@ -3691,6 +3754,12 @@ export default function Workspace({
           hasProject={!!route.project}
           onNavigate={openProjectDestination} />
         <div className="top-actions">
+          {route.project && <ProjectTasks key={accountId + ":" + route.project} project={route.project} openRequest={projectTasksOpen}
+            onOpen={(task) => {
+              if (editing) { setNotice("请先保存或取消当前编辑"); return; }
+              if (inDocuments) rememberReadingPosition();
+              jump(taskDestination(task));
+            }} onNavigate={(target) => jump(target)} />}
           {!inStorage && !inBusinessGraph && !inBusinessGraphDirectory && <span className="draft">
             <i />
             <span title={route.release || undefined}>
@@ -3707,7 +3776,7 @@ export default function Workspace({
           </button>
         </div>
       </header>
-      <div className="contextbar" style={inStorage || currentView === "versions" ? { display: "none" } : undefined}>
+      <div className="contextbar" style={inStorage || currentView === "versions" || currentView === "integrations" ? { display: "none" } : undefined}>
         <div>
           {currentView === "documents" && history.state?.vksReferenceOrigin && (
             <button type="button" className="reference-context-return" onClick={returnFromReference}>{history.state?.vksKnowledgeReturn || "返回引用"}</button>
@@ -3748,7 +3817,7 @@ export default function Workspace({
             {currentView === "prototype"
               ? target?.label || "在原页面操作，即可查看相关知识"
               : inPrototypeDirectory ? "目录" : inKnowledgeWorkbench ? route.release ? "固定保存版" : "当前工作草稿"
-              : inBusinessGraph || inBusinessGraphDirectory ? inBusinessGraphDirectory ? "目录" : "业务知识" : currentView === "documents"
+              : inBusinessGraph || inBusinessGraphDirectory ? inBusinessGraphDirectory ? route.graph_tab === "progress" ? "构建进度" : route.graph_tab === "records" ? "构建记录" : "目录" : "业务知识" : currentView === "documents"
                 ? viewDoc?.name ||
                   (originalBook ? nativePackage?.name : "独立阅读与章节关联")
                 : currentView === "ai"
@@ -4257,11 +4326,19 @@ export default function Workspace({
               accountId={accountId}
               project={route.project}
               projectName={projects.find((project) => project.id === route.project)?.name || "当前项目"}
-              scope={route.release ? { release_id: route.release } : { analysis_set_id: route.analysis }}
+              scope={graphDirectoryScope}
               refreshKey={graphCatalogRevision}
-              assessmentRevision={graphAssessmentRevision}
+              response={graphNavigation}
+              onRetry={retryGraphNavigation}
               requestedGraph={requestedGraphVersion}
               onImport={() => openGraphImport()}
+              tab={route.graph_tab === "progress" || route.graph_tab === "records" ? route.graph_tab : ""}
+              onTab={(tab, position) => {
+                history.replaceState({ ...history.state, ...position }, "");
+                navigate({ graph_tab: tab });
+              }}
+              onNavigate={(target) => jump(target)}
+              onTask={(task, position) => jump(taskDestination(task), position)}
               canAdopt={!!catalog?.editable}
               onAdopted={() => setGraphCatalogRevision((revision) => revision + 1)}
               onOpenCurrent={() => navigate({ ...materialsWorkspaceRoute(), view: "business-graphs" }, false, {
@@ -4287,19 +4364,18 @@ export default function Workspace({
           )}
           {inBusinessGraph && (
             <div className="business-graph-workspace">
-              <BusinessGraphSwitcher
+              {!route.graph_revision && <BusinessGraphSwitcher
                 key={`${accountId}:${route.project}:${graphGapsAnalysis || route.release}`}
-                project={route.project}
-                scope={graphGapsScope}
                 currentGraphKey={route.graph}
-                refreshKey={graphCatalogRevision}
+                response={graphNavigation}
+                onRetry={retryGraphNavigation}
                 onSelect={(destination) => {
                   if (isCurrent(generation)) switchDirectoryGraph(destination, {
                     analysis: graphGapsAnalysis,
                     release: graphGapsAnalysis ? "" : route.release,
                   });
                 }}
-              />
+              />}
               <BusinessGraphView
                 key={`${accountId}:${route.project}`}
                 route={route}
@@ -4321,7 +4397,8 @@ export default function Workspace({
                 onBack={returnToGraphMenu}
                 onHistory={(title, position) =>
                   openObjectHistory("graphs", route.graph, title, "studio-graph-history", { vksBusinessGraphPosition: position })}
-                backLabel={graphDirectoryOrigin ? "返回图谱目录" : previousRoute?.view === "business-graph" ? "返回来源图谱" : undefined}
+                backLabel={graphDirectoryOrigin ? "返回图谱目录" : previousRoute?.view === "business-graph" ? "返回来源图谱" : previousRoute?.view === "integrations"
+                  ? previousRoute.integration_tab === "requests" ? "返回请求详情" : "返回同步详情" : undefined}
                 onSaved={openSavedBusinessGraph}
                 onOpen={openGraphLocation}
                 onPreview={previewGraphLocation}
@@ -4344,6 +4421,19 @@ export default function Workspace({
               />
             </Panel>
           )}
+          {currentView === "integrations" && route.project && (
+            <Suspense fallback={<div className="splash">正在打开接入中心…</div>}>
+              <IntegrationCenter key={accountId + ":" + route.project} route={route} navigate={navigate}
+                projectName={projects.find((project) => project.id === route.project)?.name}
+                showTasks={() => setProjectTasksOpen((count) => count + 1)}
+                follow={(target) => {
+                  if (target.view === "versions") navigate(target, false, {
+                    vksVersionHistoryOrigin: { hash: location.hash, label: route.integration_tab === "requests" ? "返回请求详情" : "返回同步详情", state: history.state },
+                  });
+                  else jump(target);
+                }} />
+            </Suspense>
+          )}
           {inStorage && route.project && (
             <Suspense fallback={<div className="splash">正在打开存储与备份…</div>}>
               <StorageSettings key={route.project} project={route.project} />
@@ -4358,6 +4448,11 @@ export default function Workspace({
               project={route.project}
               analysis={route.analysis}
               accountId={accountId}
+              graphDocuments={catalog?.graph_documents}
+              onReadGraphDocument={(doc, position) => jump(
+                { view: "documents", doc, reader: "standard", section: "", book: "" },
+                { vksMaterialsPosition: position },
+              )}
               onChanged={materialsChanged}
               onAI={() => navigate({ view: "ai" })}
               onAssociations={() => navigate({ view: "links" })}
@@ -4728,7 +4823,7 @@ export default function Workspace({
           onIndex={() => navigate({ view: "ai" })}
           onCitation={openDoc}
           onUpdated={async (operations) => {
-            const c = await api<Catalog>(`${prefix}/catalog?${scope}`);
+            const c = await api<Catalog>(`${prefix}/catalog?${scope}&separate_graph_material=true`);
             const changed = operations.find(
               (operation) => operation.kind === "document",
             );

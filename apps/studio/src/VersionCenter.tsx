@@ -2273,9 +2273,14 @@ export default function VersionCenter({
       : "";
   const refreshed = (url: string) =>
     url + (url.includes("?") ? "&" : "?") + "refresh=" + revision;
-  const history = useRequest<History>(
-    !reading && !objectHistoryKey && (tab === "history" || tab === "compare") ? refreshed(projectHistoryKey) : "",
+  const showProjectHistory = !reading && !objectHistoryKey && (tab === "history" || tab === "compare");
+  const firstPage = useRequest<History>(
+    showProjectHistory ? refreshed(URLfor("/history/page", historyFilters)) : "",
   );
+  const historyWithStatistics = useRequest<History>(
+    showProjectHistory && tab === "history" && firstPage?.value ? refreshed(projectHistoryKey) : "",
+  );
+  const history = historyWithStatistics?.value ? historyWithStatistics : firstPage;
   const objectHistory = useRequest<History>(
     objectHistoryKey ? refreshed(objectHistoryKey) : "",
   );

@@ -23,6 +23,7 @@ import { useTransientNotice } from "./useTransientNotice";
 import { TaskTiming } from "./TaskTiming";
 import { MigrationRecord, migrating, type MaterialJob } from "./MaterialMigrationRecord";
 import { LocalDirectorySync } from "./LocalDirectorySync";
+import { GraphMaterialPanel } from "./GraphMaterialPanel";
 
 
 type PackageVersion = {
@@ -44,6 +45,7 @@ type Material = {
   id: string;
   name: string;
   kind: string;
+  graph_material?: boolean;
   active_revision_id: string | null;
   versions: PackageVersion[];
 };
@@ -95,6 +97,8 @@ export function LegacyMaterials({
   onVersions,
   onApplying,
   selectionVersion,
+  graphDocuments,
+  onReadGraphDocument,
 }: {
   accountId: string;
   project: string;
@@ -105,9 +109,13 @@ export function LegacyMaterials({
   onVersions: (releaseId?: string) => void;
   onApplying: (active: boolean) => void;
   selectionVersion?: number;
+  graphDocuments?: { id: string; revision_id: string; name: string; path: string; package_id?: string | null }[];
+  onReadGraphDocument: (revision: string, position: { search: string; status: "all"; tab: "current"; pages: number;
+    scroll: number; category: "graph" }) => void;
 }) {
   const prefix = `/api/v3/projects/${project}/materials`;
   const [notice, setNotice] = useTransientNotice();
+  const [category, setCategory] = useState<"documents" | "prototype" | "graph">("documents");
   const [data, setData] = useState<Library | null>(null),
     [error, setError] = useState("");
   const [kind, setKind] = useState("prototype"),
@@ -547,7 +555,19 @@ export function LegacyMaterials({
       )}
       <div className="materials-columns">
         <div>
-          <section className="management-panel">
+          <nav className="materials-categories" aria-label="资料分类">
+            {([["documents", "文档"], ["prototype", "模型"], ["graph", "图谱资料"]] as const).map(([key, label]) =>
+              <button key={key} type="button" aria-pressed={category === key} onClick={() => setCategory(key)}>{label}</button>)}
+          </nav>
+          {category === "graph" ? <GraphMaterialPanel
+            documents={graphDocuments || []}
+            packages={(data?.packages || []).filter((item) => item.graph_material).map((item) => ({
+              ...item, revision: item.versions[0],
+            }))}
+            onOpen={(revision) => onReadGraphDocument(revision, {
+              search: "", status: "all", tab: "current", pages: 1, scroll: 0, category: "graph",
+            })}
+          /> : <><section className="management-panel">
             <div className="management-panel-title">
               <UploadCloud size={19} />
               <h2>{updateTarget ? `上传「${updateTarget.name}」的新版本` : "导入资料包"}</h2>
@@ -801,7 +821,7 @@ export function LegacyMaterials({
                 这个项目还没有资料，先导入一份原型或文档。
               </p>
             )}
-            {data?.packages.map((p) => (
+            {data?.packages.filter((item) => !item.graph_material && item.kind === category).map((p) => (
               <article className="material-card" key={p.id}>
                 <div className="material-card-heading">
                   <span className="material-kind">
@@ -899,7 +919,7 @@ export function LegacyMaterials({
                 )}
               </article>
             ))}
-          </section>
+          </section></>}
         </div>
         <div>
           {!!history?.updates?.length && (
