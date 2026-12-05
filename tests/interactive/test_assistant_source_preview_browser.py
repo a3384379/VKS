@@ -27,7 +27,7 @@ def test_numbered_and_card_sources_preview_before_navigation(assistant, tmp_path
     binding["point"] = {
         "title": "Saved Add binding",
         "summary": (
-            f"## 核对依据\n\n[1]《办理规则》（revision ID：`{revision}`）\n\n"
+            f"## 核对依据\n\n[1]《办理规则》（revision ID：`{revision}`）\n"
             f"[1]《适用条件》 (revision ID: {revision})\n\n"
             "适用于业务规则 V2.1。代码中的 `[1]` 保持原样。\n\n"
             f"```text\n示例（revision ID：{revision}）\n```"
@@ -78,8 +78,11 @@ def test_numbered_and_card_sources_preview_before_navigation(assistant, tmp_path
             expect(content.locator(".markdown-reference")).to_have_count(2)
             expect(content.locator("p > code")).to_have_text("[1]")
             if tab == "文档":
-                expect(content.get_by_text("[1]《办理规则》", exact=True)).to_be_visible()
-                expect(content.get_by_text("[1]《适用条件》", exact=True)).to_be_visible()
+                sources = content.locator("p", has_text="《办理规则》")
+                expect(sources).to_contain_text("《适用条件》")
+                expect(sources.locator("br")).to_have_count(1)
+                source_buttons = sources.locator(".markdown-reference")
+                assert source_buttons.nth(0).bounding_box()["y"] < source_buttons.nth(1).bounding_box()["y"]
                 expect(content.get_by_text("适用于业务规则 V2.1。", exact=False)).to_be_visible()
                 expect(content.locator("p", has_text="revision ID")).to_have_count(0)
                 expect(content.locator("pre")).to_contain_text(f"示例（revision ID：{revision}）")

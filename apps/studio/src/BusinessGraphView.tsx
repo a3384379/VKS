@@ -756,6 +756,7 @@ export default function BusinessGraphView({
   route,
   generationAnalysis,
   refreshKey = 0,
+  assessmentRevision,
   onNavigate,
   onRememberPosition,
   onGaps,
@@ -771,6 +772,7 @@ export default function BusinessGraphView({
   route: Route;
   generationAnalysis: string;
   refreshKey?: number;
+  assessmentRevision?: number;
   onNavigate: (patch: Partial<Route>, position: GraphReadPosition) => void;
   onRememberPosition: (position: GraphReadPosition) => void;
   onGaps: (position: GraphReadPosition) => void;
@@ -843,6 +845,7 @@ export default function BusinessGraphView({
       ? `${base}/scenarios/${encodeURIComponent(scenarioKey)}?${query}`
       : "",
     requestKey,
+    assessmentRevision,
   );
   const scene =
     scenarioRequest.phase === "ready" &&

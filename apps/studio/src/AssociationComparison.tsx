@@ -175,7 +175,7 @@ export function AssociationComparison({
           <RichMarkdown
             references={sections}
             onReference={onReference}
-            hideCitationRevisionIds
+            associationDocument
           >
             {explanation}
           </RichMarkdown>

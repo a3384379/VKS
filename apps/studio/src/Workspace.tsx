@@ -408,6 +408,7 @@ export default function Workspace({
   const [graphGapsAt, setGraphGapsAt] = useState<number>();
   const [graphImport, setGraphImport] = useState<{ at: number; mode: "graphs" | "materials"; returnToGaps: boolean }>();
   const [graphCatalogRevision, setGraphCatalogRevision] = useState(0);
+  const [graphAssessmentRevision, setGraphAssessmentRevision] = useState(0);
   const [graphAssessmentRetry, setGraphAssessmentRetry] = useState(0);
   const [graphAssessmentError, setGraphAssessmentError] = useState<{ scope: string; message: string }>();
   const [importedGraphSource, setImportedGraphSource] = useState<{ project: string; release: string }>();
@@ -3227,7 +3228,7 @@ export default function Workspace({
             continue;
           }
           // A different request may have saved coverage while this one waited.
-          if (result.assessed || busyAttempts) setGraphCatalogRevision((revision) => revision + 1);
+          if (result.assessed || busyAttempts) setGraphAssessmentRevision((revision) => revision + 1);
           busyAttempts = 0;
           if (!result.more) {
             if (assessmentScopeKey === "source_release_id") setImportedGraphSource((active) =>
@@ -4258,6 +4259,7 @@ export default function Workspace({
               projectName={projects.find((project) => project.id === route.project)?.name || "当前项目"}
               scope={route.release ? { release_id: route.release } : { analysis_set_id: route.analysis }}
               refreshKey={graphCatalogRevision}
+              assessmentRevision={graphAssessmentRevision}
               requestedGraph={requestedGraphVersion}
               onImport={() => openGraphImport()}
               canAdopt={!!catalog?.editable}
@@ -4303,6 +4305,7 @@ export default function Workspace({
                 route={route}
                 generationAnalysis={graphGapsAnalysis}
                 refreshKey={graphCatalogRevision}
+                assessmentRevision={graphAssessmentRevision}
                 onNavigate={(patch, position) => {
                   if (!isCurrent(generation)) return;
                   rememberGraphPosition(position);
@@ -4490,7 +4493,7 @@ export default function Workspace({
                 onToggle={(b) => void exclude(b)}
                 onSource={(b, i) => openDoc(b.sections[i], b)}
                 renderSummary={(b) => (
-                  <Markdown references={b.sections} hideCitationRevisionIds>{b.summary}</Markdown>
+                  <Markdown references={b.sections} associationDocument>{b.summary}</Markdown>
                 )}
               />
             )}
@@ -5054,7 +5057,7 @@ export default function Workspace({
                               <span className="eyebrow">关联说明</span>
                               <Markdown
                                 references={active.sections}
-                                hideCitationRevisionIds
+                                associationDocument
                                 onReference={(reference) =>
                                   previewSource(reference, active)
                                 }
@@ -5369,7 +5372,7 @@ export default function Workspace({
                         {assistantMode === "documents" && (
                           <Markdown
                             references={active.sections}
-                            hideCitationRevisionIds
+                            associationDocument
                             onReference={(reference) =>
                               previewSource(reference, active)
                             }
@@ -5680,6 +5683,7 @@ export default function Workspace({
             projectName={projects.find((project) => project.id === route.project)?.name || "当前项目"}
             scope={graphGapsScope}
             refreshKey={graphCatalogRevision}
+            assessmentRevision={graphAssessmentRevision}
             assessmentNotice={graphAssessmentError?.scope === assessmentIdentity ? graphAssessmentError.message : undefined}
             onAssess={() => setGraphAssessmentRetry((value) => value + 1)}
             onClose={() => setGraphGapsAt(undefined)}
