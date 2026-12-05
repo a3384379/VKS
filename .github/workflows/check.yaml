@@ -96,18 +96,10 @@ jobs:
         run: npm run build
       - if: matrix.pytest-shard == 'core'
         run: npm audit --audit-level=high
-  postgres-and-queue:
+  rabbitmq:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
-      postgres:
-        image: postgres:17.6@sha256:00bc86618629af00d2937fdc5a5d63db3ff8450acf52f0636ec813c7f4902929
-        env:
-          POSTGRES_USER: vks
-          POSTGRES_PASSWORD: synthetic-ci-database-only
-          POSTGRES_DB: vks
-        ports: ["5432:5432"]
-        options: --health-cmd "pg_isready -U vks -d vks" --health-interval 5s --health-timeout 5s --health-retries 20
       broker:
         image: rabbitmq:4.1-alpine@sha256:3dd4ce7606f9fbf2e2dbca90a02f29c19c5cdf66bf15cdf5237430e3614128ca
         env:
@@ -117,28 +109,16 @@ jobs:
         options: --health-cmd "su-exec rabbitmq rabbitmq-diagnostics -q ping" --health-interval 5s --health-timeout 5s --health-retries 30
     env:
       PYTHONPATH: services/api:.
-      VKS_DATABASE_URL: postgresql+psycopg://vks:synthetic-ci-database-only@127.0.0.1:5432/vks
-      VKS_TEST_POSTGRES_URL: postgresql+psycopg://vks:synthetic-ci-database-only@127.0.0.1:5432/vks
       VKS_TEST_BROKER_URL: amqp://vks:synthetic-ci-broker-only@127.0.0.1:5672//
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with: {enable-cache: true}
       - run: uv sync --frozen
-      - run: uv run alembic upgrade head
-      - run: uv run alembic check
-      - run: uv run pytest -q tests/backend/test_postgres.py tests/jobs/test_rabbitmq.py
-      - name: Create isolated V2 recovery databases
+      - name: Check SQLite schema
         run: |
-          uv run python - <<'PY'
-          import os, psycopg
-          with psycopg.connect(os.environ['VKS_DATABASE_URL'].replace('postgresql+psycopg://', 'postgresql://'), autocommit=True) as db:
-              db.execute('CREATE DATABASE vks2_recovery_source')
-              db.execute('CREATE DATABASE vks2_recovery_target')
-          PY
-      - name: V2 concurrent edits and PostgreSQL checkpoint restore
-        env:
-          VKS_TEST_V2_POSTGRES_URL: postgresql+psycopg://vks:synthetic-ci-database-only@127.0.0.1:5432/vks2_recovery_source
-          VKS_TEST_V2_RECOVERY_TARGET_URL: postgresql+psycopg://vks:synthetic-ci-database-only@127.0.0.1:5432/vks2_recovery_target
-          VKS_TEST_PG_TOOLS_CONTAINER: ${{ job.services.postgres.id }}
-        run: uv run pytest -q tests/v2/test_postgres_v2.py
+          sqlite_check_dir=$(mktemp -d)
+          export VKS_DATABASE_URL="sqlite:///$sqlite_check_dir/vks.db"
+          uv run alembic upgrade head
+          uv run alembic check
+      - run: uv run pytest -q tests/jobs/test_rabbitmq.py

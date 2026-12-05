@@ -37,7 +37,7 @@ macOS 26.6.2 arm64，10 核、16 GiB，应用与数据库同机。20 个启用�
 
 SQLite 小改写入另行测量。一个 82,683 B、含 40 章的 Markdown 连续修改单段 20 次，增加 20 条提交、3,630,847 B 编码对象和 11,153,408 B 数据库空间，采样时 WAL 最大 5,665,032 B。外置证据正文继续按现有规则保存，结构化修订和证据行的增长仍然明显。4 MiB 原型 ZIP 改一个 HTML 字符后，未变化的媒体对象复用，运行制品没有重复的长期副本。新增对象中，新整包原件占 4,194,622 B，其余占 7,507 B。新旧原型、媒体与原件均准确回读。原始测量见 `output/material-small-edit-storage.json`。
 
-完整测量及查询计划在工作树 `output/materials-sqlite*.json`、`output/materials-postgresql*.json`、`output/materials-browser-performance.json`、`output/fixed-library-export-performance.json` 和 `output/fixed-library-export-concurrency.json`。复测清单可运行下列命令。PostgreSQL 使用已迁移的空隔离数据库，经 `VKS_TEST_POSTGRES_URL` 传入后追加 `--postgres`。
+完整测量及查询计划在工作树 `output/materials-sqlite*.json`、`output/materials-postgresql*.json`、`output/materials-browser-performance.json`、`output/fixed-library-export-performance.json` 和 `output/fixed-library-export-concurrency.json`。以下命令使用隔离 SQLite 复测。表中的 PostgreSQL 数字是历史测量。
 
 ```sh
 PYTHONPATH=services/api:packages/vks-connect/src uv run --frozen python -m tests.performance.benchmark_materials --output output/materials-sqlite.json

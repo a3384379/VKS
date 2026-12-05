@@ -158,15 +158,13 @@
 
 **未执行项及原因（适用于所有编号）：** 没有运行Maven、真实业务/客户资料、真实模型或IdP、生产/现有实例迁移、PG/RabbitMQ/SVN/Compose等环境专项、远端CI、提交/推送/PR或发布；本次仅授权本地合成验证，环境专项未启用。此前文档中的容器/试点/性能结果仍绑定原快照，不能充当本次通过证据。保留大型图表按需分块的既有构建告警，本次未重跑容量门禁。
 
-环境专项仅提供命令，不表示已执行：
+以下是仍可执行的可选环境检查。历史 PostgreSQL 测试结果保留在原验证记录中。
 
 ```bash
 # 使用另外建立的隔离测试资源，不能填写现有业务数据库或消息队列地址。
-VKS_TEST_POSTGRES_URL='<隔离PostgreSQL测试URL>' uv run pytest -q tests/backend/test_postgres.py
 VKS_TEST_BROKER_URL='<隔离RabbitMQ测试URL>' uv run pytest -q tests/jobs/test_rabbitmq.py
 VKS_TEST_SVN_DOCKER=1 uv run pytest -q tests/collector/test_svn_container.py
 VKS_TEST_COMPOSE=1 uv run pytest -q tests/deployment/test_compose.py
-VKS_TEST_RECOVERY_SOURCE_URL='<隔离恢复演练URL>' uv run pytest -q tests/recovery/test_postgres_backup.py
 ```
 
 **数据库与回滚：** 本次无新增DDL/Alembic迁移，也未连接/修改正在使用的实例数据库；自动回归仅在临时数据库检查已有迁移。不需数据库回滚脚本。授权快照、provenance、逻辑来源及场景绑定使用现有JSON字段。未来部署须同步更新API/Worker/Web；旧OAuth任务重新提交，未知provenance生成品只在受限读取下保留。回退到旧代码会重新引入本次权限缺陷，不能作为安全回滚方案；如需撤销功能，应停止新增生成/绑定入口并保留新读取边界，不自动删除历史修订。

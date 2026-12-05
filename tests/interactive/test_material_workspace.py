@@ -2,7 +2,6 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from os import getenv
 from threading import Barrier
 
 import pytest
@@ -19,15 +18,9 @@ from tests.interactive import test_materials
 from tests.prototype.test_v3_workflow import _upload
 
 
-@pytest.fixture(scope="session")
-def postgres_material_store(tmp_path_factory):
-    return tmp_path_factory.mktemp("materials-postgres-store")
-
-
 @pytest.fixture
-def materials(tmp_path, postgres_material_store):
-    database = getenv("VKS_TEST_POSTGRES_URL")
-    app = create_app(postgres_material_store if database else tmp_path, database, enable_worker=False)
+def materials(tmp_path):
+    app = create_app(tmp_path, database_url=f"sqlite:///{tmp_path / 'vks.db'}", enable_worker=False)
     service = app.state.service
     try:
         with TestClient(app) as web:

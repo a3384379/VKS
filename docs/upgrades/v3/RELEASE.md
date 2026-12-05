@@ -10,4 +10,4 @@
 
 含 Studio 侧车的 VKSBundle 应由支持该侧车契约的 VKS 版本回导。含 RAG 状态的新备份使用当前版本的恢复脚本。
 
-`make check` 运行工程门禁，`make contracts` 刷新运行契约。PostgreSQL 专项需要独立的 `VKS_TEST_POSTGRES_URL`。真实业务验收和发行以[验证记录](VERIFICATION.md)的实际范围为准。
+`make check` 运行工程门禁，`make contracts` 刷新运行契约。数据库回归使用隔离 SQLite。真实业务验收和发行以[验证记录](VERIFICATION.md)的实际范围为准。

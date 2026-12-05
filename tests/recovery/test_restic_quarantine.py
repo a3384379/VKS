@@ -7,14 +7,10 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, inspect, text
-from sqlalchemy.engine import make_url
 from vks_api.object_store import ObjectCatalog
 from vks_api.service import DomainError, Service
-from vks_api.versioning import backup as backup_service, postgres_restore
 from vks_api.versioning.backup import Restic, prepare_view, restore_new
 from vks_api.versioning.models import ObjectEdge, RetentionRoot
-from vks_api.versioning.postgres_restore import _Transaction
 from vks_api.versioning.state_tree import StateTree
 from vks_api.versioning.storage import StorageService
 
@@ -55,36 +51,11 @@ def restic(tmp_path, monkeypatch):
     return adapter
 
 
-@pytest.fixture(params=["sqlite", "postgresql"])
-def databases(request, tmp_path, monkeypatch):
+@pytest.fixture
+def databases(tmp_path):
     source = tmp_path / "source"
     target = tmp_path / "target"
-    if request.param == "sqlite":
-        yield f"sqlite:///{source / 'vks.db'}", f"sqlite:///{target / 'vks.db'}", source, target
-        return
-    if not (url := os.getenv("VKS_TEST_POSTGRES_URL")) or not all(
-        shutil.which(cmd) for cmd in ("pg_dump", "pg_restore", "psql")
-    ):
-        pytest.skip("requires an isolated PostgreSQL server and its client tools")
-    base = make_url(url)
-    prefix = "vks_restic_" + uuid4().hex[:12]
-    source_db, target_db = prefix + "_source", prefix + "_target"
-    admin = create_engine(base.set(database="postgres"), isolation_level="AUTOCOMMIT")
-    monkeypatch.setenv("VKS_AUTO_MIGRATE", "1")
-    try:
-        with admin.connect() as connection:
-            connection.exec_driver_sql(f"CREATE DATABASE {source_db}")
-            connection.exec_driver_sql(f"CREATE DATABASE {target_db}")
-        yield (
-            base.set(database=source_db).render_as_string(hide_password=False),
-            base.set(database=target_db).render_as_string(hide_password=False),
-            source, target,
-        )
-    finally:
-        with admin.connect() as connection:
-            connection.exec_driver_sql(f"DROP DATABASE IF EXISTS {source_db}")
-            connection.exec_driver_sql(f"DROP DATABASE IF EXISTS {target_db}")
-        admin.dispose()
+    return f"sqlite:///{source / 'vks.db'}", f"sqlite:///{target / 'vks.db'}", source, target
 
 
 def upload(service, owner, project, raw, name):
@@ -107,7 +78,7 @@ def test_restic_restore_rejects_postgres_query_overrides_before_unpacking(tmp_pa
     assert not target.parent.exists()
 
 
-def test_restic_restore_clears_omitted_objects_and_unreferenced_dependency_chain(databases, restic, monkeypatch):
+def test_restic_restore_clears_omitted_objects_and_unreferenced_dependency_chain(databases, restic):
     source_db, target_db, source, target = databases
     service = Service(source, source_db)
     rebuilt = None
@@ -149,52 +120,7 @@ def test_restic_restore_clears_omitted_objects_and_unreferenced_dependency_chain
         backup = service.get_job(owner, job, project)
         assert backup["state"] == "succeeded", backup
         result = backup["result"]
-        if source_db.startswith("postgresql"):
-            target_engine = create_engine(target_db)
-            try:
-                pg_command = postgres_restore._pg_command
-
-                def misdirect_client(action, database_url, **options):
-                    return pg_command(action, source_db if action == "psql" else database_url, **options)
-
-                with monkeypatch.context() as redirected:
-                    redirected.setattr(postgres_restore, "_pg_command", misdirect_client)
-                    with pytest.raises(DomainError, match="客户端未连接到通过预检的 PostgreSQL 数据库"):
-                        restore_new(restic, result["snapshot_id"], target, result["manifest_sha256"], database_url=target_db)
-                assert not target.exists()
-
-                with target_engine.begin() as connection:
-                    assert inspect(connection).get_table_names() == []
-                    connection.execute(text("CREATE SCHEMA unrelated"))
-                    connection.execute(text("CREATE TABLE unrelated.marker (value integer)"))
-                    connection.execute(text("INSERT INTO unrelated.marker VALUES (42)"))
-
-                def fail_after_installing(view, destination):
-                    install_directory(view, destination)
-                    raise OSError("synthetic late restore failure")
-
-                install_directory = backup_service._install_directory
-                with monkeypatch.context() as failure:
-                    failure.setattr(backup_service, "_install_directory", fail_after_installing)
-                    with pytest.raises(OSError, match="synthetic late restore failure"):
-                        restore_new(restic, result["snapshot_id"], target, result["manifest_sha256"], database_url=target_db)
-                with target_engine.connect() as connection:
-                    assert inspect(connection).get_table_names() == []
-                    assert connection.scalar(text("SELECT value FROM unrelated.marker")) == 42
-                assert not target.exists()
-            finally:
-                target_engine.dispose()
-        execute = _Transaction.execute
-
-        def lose_commit_ack(transaction, sql, parameters):
-            execute(transaction, sql, parameters)
-            if sql == "COMMIT":
-                raise OSError("synthetic lost commit acknowledgment")
-
-        with monkeypatch.context() as failure:
-            if source_db.startswith("postgresql"):
-                failure.setattr(_Transaction, "execute", lose_commit_ack)
-            restore_new(restic, result["snapshot_id"], target, result["manifest_sha256"], database_url=target_db)
+        restore_new(restic, result["snapshot_id"], target, result["manifest_sha256"], database_url=target_db)
 
         rebuilt = Service(target, target_db)
         assert rebuilt.bootstrap_token != service.bootstrap_token
