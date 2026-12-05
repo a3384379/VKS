@@ -288,12 +288,14 @@ export function graphDestination(
 export function useGraphResource<T>(
   path: string,
   retry: string | number = 0,
+  backgroundRevision = 0,
 ): GraphResult<T> {
   const [request, setRequest] = useState<{
     path: string;
     retry: string | number;
     result: GraphResult<T>;
   }>({ path, retry, result: { phase: "loading" } });
+  // A background revision revalidates the current resource without clearing it.
   const current = request.path === path && request.retry === retry;
   if (!current) setRequest({ path, retry, result: { phase: "loading" } });
   useEffect(() => {
@@ -315,7 +317,7 @@ export function useGraphResource<T>(
         resolve({ phase: unavailable ? "unavailable" : "failed" });
       });
     return () => controller.abort();
-  }, [path, retry]);
+  }, [path, retry, backgroundRevision]);
   return current ? request.result : { phase: "loading" };
 }
 

@@ -175,10 +175,39 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
             assert assessment_started.wait(10)
             dialog.get_by_role("button", name="完成", exact=True).click()
             expect(overview_dialog).to_be_visible()
-            finish_assessment.set()
-            expect(overview_dialog.get_by_role("region", name="图谱资料缺口筛选和导出").get_by_text(
-                "2 处资料缺口", exact=True,
-            )).to_be_visible(timeout=15000)
+            canvas = page.locator(".business-graph-canvas")
+            sidebar = page.locator(".business-graph-switcher-search input")
+            expect(canvas).to_be_visible()
+            expect(sidebar).to_be_visible()
+            original_canvas = canvas.element_handle()
+            original_sidebar = sidebar.element_handle()
+            scene_refreshes = []
+            other_graph_reads = []
+
+            def track_graph_read(request):
+                path = urlsplit(request.url).path
+                if request.method == "GET" and path.endswith((
+                    "/business-graphs/example", "/business-graphs/example/generation",
+                )):
+                    other_graph_reads.append(path)
+
+            page.on("request", track_graph_read)
+            scene_pattern = "**/business-graphs/example/scenarios/*"
+            page.route(scene_pattern, lambda route: scene_refreshes.append(route))
+            try:
+                with page.expect_request(lambda request: "/business-graphs/example/scenarios/" in request.url):
+                    finish_assessment.set()
+                expect(overview_dialog.get_by_role("region", name="图谱资料缺口筛选和导出").get_by_text(
+                    "2 处资料缺口", exact=True,
+                )).to_be_visible(timeout=15000)
+                assert scene_refreshes
+                assert canvas.evaluate("(node, original) => node === original", original_canvas, timeout=1500)
+                assert sidebar.evaluate("(node, original) => node === original", original_sidebar, timeout=1500)
+                assert not other_graph_reads
+            finally:
+                for request in scene_refreshes:
+                    request.continue_()
+                page.unroute(scene_pattern)
             expect(overview_dialog.get_by_text("Visible question", exact=True)).to_have_count(0)
             overview_dialog.get_by_text("查看补齐提示词", exact=True).click()
             assert pending["key"] not in overview_dialog.get_by_role("textbox", name="全部补齐提示词").input_value()

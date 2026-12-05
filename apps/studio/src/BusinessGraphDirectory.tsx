@@ -53,6 +53,7 @@ export default function BusinessGraphDirectory({
   projectName,
   scope,
   refreshKey = 0,
+  assessmentRevision,
   requestedGraph,
   onGaps,
   onImport,
@@ -68,6 +69,7 @@ export default function BusinessGraphDirectory({
   projectName: string;
   scope: GraphScope;
   refreshKey?: number;
+  assessmentRevision?: number;
   requestedGraph?: Pick<Route, "graph" | "scenario" | "panel">;
   onOpenDefault?: (destination: Partial<Route>) => void;
   onHistory?: (graph: string, label: string, fromState: DirectoryPositionState) => void;
@@ -95,7 +97,7 @@ export default function BusinessGraphDirectory({
   const restoreScroll = useRef<number | null>(position.scrollTop);
   const path = graphOverviewPath(project, scope);
   const ready = !!path;
-  const response = useGraphResource<GraphGapOverview>(path, `${refreshKey}:${retry}`);
+  const response = useGraphResource<GraphGapOverview>(path, `${refreshKey}:${retry}`, assessmentRevision);
   const overview = response.phase === "ready" ? response.data : undefined;
   const destinationModule = requestedGraph
     ? overview?.modules.find((module) => module.graph_key === requestedGraph.graph && module.has_graph)

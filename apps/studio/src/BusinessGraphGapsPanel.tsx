@@ -163,6 +163,7 @@ export default function BusinessGraphGapsPanel({
   projectName,
   scope,
   refreshKey = 0,
+  assessmentRevision,
   assessmentNotice,
   onAssess,
   onClose,
@@ -173,6 +174,7 @@ export default function BusinessGraphGapsPanel({
   projectName: string;
   scope: GraphScope;
   refreshKey?: number;
+  assessmentRevision?: number;
   assessmentNotice?: string;
   onAssess?: () => void;
   onClose: () => void;
@@ -188,6 +190,7 @@ export default function BusinessGraphGapsPanel({
   const response = useGraphResource<GraphGapOverview>(
     `${graphEndpoint(project)}/gaps/overview?${new URLSearchParams(scope)}`,
     `${refreshKey}:${retry}`,
+    assessmentRevision,
   );
   const overview = response.phase === "ready" ? response.data : undefined;
   const modules = overview ? searchModules(overview.modules, mode, query) : [];
