@@ -1,3 +1,4 @@
+import { FileDownloadLink } from "./FileDownloadLink";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -550,15 +551,14 @@ export function LegacyMaterials({
             <div className="management-panel-title">
               <UploadCloud size={19} />
               <h2>{updateTarget ? `上传「${updateTarget.name}」的新版本` : "导入资料包"}</h2>
-              <a
+              <FileDownloadLink
                 className="handbook-template-download"
                 href="/api/v3/document-templates/handbook/download"
-                download
                 title="本地整理 Markdown 后保存 HTML，再作为知识文档导入"
               >
                 <Download size={15} />
                 下载手册模板（可选）
-              </a>
+              </FileDownloadLink>
             </div>
             <form
               ref={importForm}

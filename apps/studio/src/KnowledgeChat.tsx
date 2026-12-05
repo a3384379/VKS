@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { api, apiResponse, mutation } from "../../web/src/api";
+import { FileDownloadLink } from "./FileDownloadLink";
 import { conversationAnswer } from "./chatStream";
 import { AssistantFailure, assistantProblem, type AssistantProblem } from "./AssistantFailure";
 import { useChatGPTPlan } from "./ChatGPTPlanSettings";
@@ -544,9 +545,7 @@ function OperationResult({
         </>
       ) : job?.state === "succeeded" &&
         job.result?.download_url === expected ? (
-        <a href={expected} download={job.result.filename}>
-          下载导出文件
-        </a>
+        <FileDownloadLink href={expected} filename={job.result.filename}>下载导出文件</FileDownloadLink>
       ) : job && ["failed", "cancelled"].includes(job.state) ? (
         <p>{job.error?.message || "导出未完成"}</p>
       ) : (

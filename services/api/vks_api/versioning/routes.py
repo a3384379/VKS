@@ -423,6 +423,7 @@ def install_versioning(app, service, actor, envelope):
             headers={
                 "ETag": f'W/"{digest}"',
                 "Content-Disposition": "attachment; filename*=UTF-8''" + quote(PurePosixPath(path).name, safe=""),
+                "X-VKS-File-Size": str(len(raw)),
                 "Content-Security-Policy": "default-src 'none'; sandbox",
             },
         )

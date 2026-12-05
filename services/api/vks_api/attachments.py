@@ -304,6 +304,7 @@ def install_attachments(app, service, actor, envelope, API="/api/v1"):
             media_type=media,
             headers={
                 "Content-Disposition": disposition + "; filename*=UTF-8''" + quote(name),
+                "X-VKS-File-Size": str(len(raw)),
                 "Cache-Control": "private, no-store",
                 "X-Content-Type-Options": "nosniff",
                 "Content-Security-Policy": "default-src 'none'; sandbox",

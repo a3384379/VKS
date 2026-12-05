@@ -100,8 +100,7 @@ def history(versions, actor, pid, limit, before):
         versions.service.require(s, actor, pid, "knowledge:export")
         scope = _history_scope(actor, pid)
         statement = select(
-            Job.id, Job.created_at, Job.input_json["modules"],
-            Job.input_json[FIXED]["exporter"].as_string(), Job.result_json["download_until"].as_string(),
+            Job.id, Job.created_at, Job.input_json["modules"], Job.result_json["download_until"].as_string(),
         ).where(*scope, Job.result_json["object_key"].as_string().is_not(None))
         if before is not None:
             cursor = s.execute(select(Job.created_at, Job.id).where(*scope, Job.id == before)).first()
@@ -111,10 +110,10 @@ def history(versions, actor, pid, limit, before):
         jobs = s.execute(statement.order_by(Job.created_at.desc(), Job.id.desc()).limit(limit + 1)).all()
         stamp = now()
         items = []
-        for jid, created_at, modules, exporter, expires in jobs[:limit]:
+        for jid, created_at, modules, expires in jobs[:limit]:
             items.append({
                 "id": jid, "created_at": created_at,
-                "modules": modules or (list(MODULES) if exporter else None),
+                "modules": modules,
                 "download_until": expires,
                 "download_url": f"/api/v1/projects/{pid}/exports/{jid}/download"
                 if expires is None or expires > stamp else None,

@@ -19,7 +19,11 @@ test("Mac gateway maps only the configured Site owner to a project credential", 
   const studio = createServer((request, response) => {
     received.push({ path: request.url, headers: request.headers });
     request.resume();
-    request.on("end", () => response.writeHead(200).end());
+    request.on("end", () => {
+      if (request.url.endsWith("/download")) {
+        response.writeHead(200, { "X-VKS-File-Size": "4", "Content-Disposition": 'attachment; filename="test"' }).end("data");
+      } else response.writeHead(200).end();
+    });
   }).listen(0, "127.0.0.1");
   await once(studio, "listening");
   await writeFile(tokenFile, studioToken, { mode: 0o600 });
@@ -56,7 +60,10 @@ test("Mac gateway maps only the configured Site owner to a project credential", 
     assert.equal((await call("/api/v5/projects/fixture/versions/workspace", {})).status, 200);
     assert.equal(received[4].path, "/api/v5/projects/fixture/versions/workspace");
     assert.equal((await call("/api/v5/projects/fixture/versions/other", {})).status, 404);
-    assert.equal(received.length, 5);
+    const file = await fetch(new URL("/api/v1/projects/fixture/exports/job/download", url), { headers });
+    assert.equal(file.headers.get("x-vks-file-size"), "4");
+    assert.equal(await file.text(), "data");
+    assert.equal(received.length, 6);
   } finally {
     lines.close();
     gateway.kill();

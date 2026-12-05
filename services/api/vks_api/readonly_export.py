@@ -804,7 +804,12 @@ def prepare_job(service, jid, validate_scope=None, report=lambda *_: None, stagi
         candidates = recent_local_exports(s, job) if local_vectors else []
     prepared = {"caps": caps, "projection_hash": before}
     if fixed:
-        prepared.update(deps=deps, snapshot=payload["snapshot"], warnings=payload["warnings"])
+        fields = {"prototype": "prototypes", "documents": "documents", "graphs": "business_graphs"}
+        composition = {
+            module: len(payload.get(fields[module], ()))
+            for module in job.input_json.get("modules", fields)
+        }
+        prepared.update(deps=deps, snapshot=payload["snapshot"], warnings=payload["warnings"], composition=composition)
     if validate_scope:
         validate_scope()
     index = None
@@ -897,5 +902,8 @@ def finalize(service, s, job, prepared):
         "format": "readonly_html",
     }
     if fixed:
-        result.update(source=fixed, warnings=prepared["warnings"], download_until=future(DOWNLOAD_SECONDS))
+        result.update(
+            source=fixed, warnings=prepared["warnings"], download_until=future(DOWNLOAD_SECONDS),
+            composition=prepared["composition"],
+        )
     return result

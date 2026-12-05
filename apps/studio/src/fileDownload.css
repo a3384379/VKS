@@ -1,0 +1,33 @@
+.studio-file-download {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem .75rem;
+  max-width: 100%;
+  min-width: 0;
+}
+.studio-file-download a[aria-disabled="true"] {
+  cursor: progress;
+}
+.studio-file-download-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3rem .65rem;
+  font-size: .875rem;
+  color: var(--muted, #455951);
+}
+.studio-file-download-status progress {
+  inline-size: 6rem;
+  max-inline-size: 100%;
+  accent-color: var(--accent, #286948);
+}
+.studio-file-download-status [role="alert"] {
+  color: #8d2424;
+}
+.studio-file-download-status button {
+  min-block-size: 2rem;
+}
+.studio-file-download-bytes {
+  font-variant-numeric: tabular-nums;
+}

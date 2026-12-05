@@ -51,6 +51,7 @@ def job_output(web, service, pid, job):
     assert status["state"] == "succeeded", status
     download = web.get(status["result"]["download_url"])
     assert download.status_code == 200, download.text
+    assert int(download.headers["x-vks-file-size"]) == len(download.content)
     payload = decode_envelope(download.content)[1]
     return payload, status["result"]
 
@@ -93,6 +94,8 @@ def test_fixed_current_export_survives_head_advance_and_reclaims_only_expired_ou
         "include_source": True, "document_mode": "project", "local_vectors": False,
     }
     assert result["source"]["commit_id"] == choice["commit_id"]
+    assert result["composition"] == {"prototype": 1, "documents": 1, "graphs": 0}
+    assert data(web.get(base))["items"][0]["modules"] is None
     assert storage.prepare_retention(owner, pid, [choice["commit_id"]])["protected_count"] == 1
     past = datetime(2000, 1, 1, tzinfo=UTC).isoformat()
     with service.db() as s:

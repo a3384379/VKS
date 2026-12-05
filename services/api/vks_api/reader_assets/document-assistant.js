@@ -312,6 +312,7 @@ const vksDocumentHost = (() => {
               send("operation", {
                 id: operation.job_id || operation.revision_id,
               });
+            if (operation.job_id) action.dataset.downloadJob = operation.job_id;
             last?.append(action);
           }
         }
@@ -375,6 +376,41 @@ const vksDocumentHost = (() => {
         send("hydrated");
         cacheView();
       })();
+      return;
+    }
+    if (type === "download_status") {
+      const action = [...document.querySelectorAll("[data-download-job]")].find(
+        (button) => button.dataset.downloadJob === payload.id,
+      );
+      if (!action) return;
+      let panel = action.nextElementSibling;
+      if (!panel?.classList.contains("fh-download-status")) {
+        panel = Re("div", "fh-download-status");
+        const text = Re("p", "", "");
+        text.setAttribute("role", "status");
+        const meter = document.createElement("progress");
+        meter.setAttribute("aria-label", "文件下载进度");
+        meter.style.maxWidth = "100%";
+        const size = Re("span", "", "");
+        const cancel = Re("button", "fh-ai-primary", "取消下载");
+        cancel.type = "button";
+        cancel.onclick = () => send("download_cancel", { id: payload.id });
+        panel.append(text, meter, size, cancel);
+        action.after(panel);
+      }
+      const [text, meter, size, cancel] = panel.children;
+      const busy = payload.phase === "preparing" || payload.phase === "receiving";
+      action.disabled = busy;
+      if (text.textContent !== payload.message) text.textContent = payload.message;
+      meter.hidden = cancel.hidden = !busy;
+      size.textContent = payload.size || "";
+      if (payload.total > 0) {
+        meter.max = payload.total;
+        meter.value = payload.received;
+      } else {
+        meter.removeAttribute("value");
+        meter.removeAttribute("max");
+      }
       return;
     }
     if (type === "resume") {
