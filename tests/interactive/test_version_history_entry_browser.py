@@ -155,15 +155,18 @@ def test_storage_keeps_its_own_location_and_controls_at_all_widths(materials, tm
         assert parse_qs(urlsplit(page.url).fragment) == {"project": [pid], "view": ["storage"]}
 
         navigation = page.get_by_role("navigation", name="项目工作区", exact=True)
-        direct_names = ["原型", "文档", "知识工作台", "版本管理"]
+        direct_names = ["原型", "文档", "关联图谱", "版本管理"]
         expect(navigation.get_by_role("button")).to_have_text(direct_names)
         for width in (1440, 1024, 736, 390, 320):
             page.set_viewport_size({"width": width, "height": 900})
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), width
+            expect(navigation.get_by_role("button", name="关联图谱目录", exact=True)).to_be_visible()
+            workbench = navigation.get_by_role("button", name="知识工作台", exact=True)
+            expect(workbench).to_have_count(0)
             management = navigation.get_by_label("项目管理", exact=True)
             management.press("Enter")
             expect(navigation.get_by_role("button", name="资料管理", exact=True)).to_be_visible()
-            expect(navigation.get_by_role("button", name="关联图谱目录", exact=True)).to_be_visible()
+            expect(workbench).to_be_visible()
             settings = navigation.get_by_label("设置", exact=True)
             settings.click()
             expect(navigation.get_by_role("button", name="资料管理", exact=True)).to_have_count(0)

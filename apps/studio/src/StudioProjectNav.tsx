@@ -5,7 +5,7 @@ import "./StudioProjectNav.css";
 const primary = [
   ["prototype", "原型"],
   ["documents", "文档"],
-  ["knowledge-workbench", "知识工作台"],
+  ["business-graphs", "关联图谱"],
   ["versions", "版本管理"],
 ] as const;
 
@@ -17,7 +17,7 @@ const groups = [
     items: [
       ["materials", "资料管理"],
       ["links", "关联管理"],
-      ["business-graphs", "关联图谱"],
+      ["knowledge-workbench", "知识工作台"],
     ],
   },
   {

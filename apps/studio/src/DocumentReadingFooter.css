@@ -14,14 +14,12 @@
   color: #245747;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   padding: 10px 12px;
-  text-align: left;
+  text-align: center;
 }
 .document-reading-footer .document-reading-next {
   grid-column: 2;
-  align-items: flex-end;
-  text-align: right;
 }
 .document-reading-footer small {
   display: flex;
