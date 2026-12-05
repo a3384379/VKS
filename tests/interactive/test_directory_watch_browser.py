@@ -66,7 +66,7 @@ def test_workbench_shows_setup_then_real_directory_sync_on_desktop_and_mobile(ma
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         login(page, url, pid, aid)
-        page.get_by_role("button", name="知识工作台", exact=True).click()
+        studio_menu_action(page, "知识工作台").click()
         page.get_by_role("navigation", name="知识工作台功能").get_by_role("button", name="目录同步").click()
         panel = page.get_by_role("region", name="本机目录同步")
         expect(panel.get_by_role("heading", name="目录同步", exact=True)).to_be_visible()

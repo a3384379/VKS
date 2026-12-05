@@ -164,7 +164,19 @@ def test_studio_previews_document_and_attachment_links_and_restores_reading_posi
         )
 
         footer = reader.get_by_role("navigation", name="文章翻页")
-        footer.get_by_role("button", name="下一篇 Beta").click()
+        next_page = footer.get_by_role("button", name="下一篇 Beta")
+        expect(next_page).to_be_visible()
+        for width in (1440, 390):
+            page.set_viewport_size({"width": width, "height": 900})
+            assert next_page.evaluate("""button => {
+                const { x, width } = button.getBoundingClientRect();
+                return [...button.children].every(child => {
+                    const bounds = child.getBoundingClientRect();
+                    return Math.abs(bounds.x + bounds.width / 2 - x - width / 2) <= 1;
+                });
+            }""")
+        page.set_viewport_size({"width": 1440, "height": 900})
+        next_page.click()
         expect(reader.get_by_role("heading", name="Beta", exact=True).first).to_be_visible()
 
         def check_back_to_top(scroll_root, selector):

@@ -9,7 +9,7 @@ from playwright.sync_api import expect, sync_playwright
 from vks_api import ai_gateway
 
 from tests.interactive import test_business_graph_supplements, test_business_graphs
-from tests.interactive.test_native_documents_browser import native_studio, studio_menu_action
+from tests.interactive.test_native_documents_browser import native_studio, studio_primary_action
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_business_graphs.materials
@@ -132,7 +132,7 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
                 "doc": link["document_revision_id"], "section": link["section_revision_id"], "reader": "standard",
             }))
             expect(page.get_by_role("heading", name=link["section_label"], exact=True)).to_be_visible()
-            studio_menu_action(page, "关联图谱目录").click()
+            studio_primary_action(page, "关联图谱目录").click()
             show_current = directory.get_by_role("button", name="查看当前资料的关联图谱", exact=True)
             expect(show_current).to_be_visible()
             expect(directory.get_by_text("1 个模块 · 0 张图谱", exact=False)).to_be_visible()

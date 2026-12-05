@@ -8,7 +8,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from tests.documents.test_reference_core import install
 from tests.interactive.test_materials import materials  # noqa: F401
-from tests.interactive.test_native_documents_browser import login, native_studio
+from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
 from tests.ui.test_frontend_browser import chromium_path
 
 
@@ -46,7 +46,7 @@ def test_library_and_evidence_usable_with_keyboard_and_mobile(materials, tmp_pat
                 content_type="image/png", body=png.getvalue(),
             ))
             login(page, url, pid, aid)
-            page.get_by_role("button", name="知识工作台", exact=True).click()
+            studio_menu_action(page, "知识工作台").click()
             library = page.get_by_role("region", name="资料库查询")
             expect(library.get_by_role("heading", name="资料库", exact=True)).to_be_visible()
             library.get_by_role("textbox", name="搜索资料").fill("开票申请")
@@ -200,7 +200,7 @@ def test_saved_view_opens_the_original_from_its_pinned_version(materials, tmp_pa
     ):
         page = browser.new_page(viewport={"width": 1440, "height": 900})
         login(page, url, pid, aid)
-        page.get_by_role("button", name="知识工作台", exact=True).click()
+        studio_menu_action(page, "知识工作台").click()
         page.get_by_role("navigation", name="保存视图").get_by_role("button", name="原文筛选").click()
         page.get_by_text("视图管理", exact=True).click()
         page.get_by_role("button", name="将视图保存到新快照", exact=True).click()
