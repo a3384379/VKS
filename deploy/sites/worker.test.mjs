@@ -318,3 +318,34 @@ test("routes VKS 5 version operations through the authenticated Site", async (co
   });
   assert.equal((await worker.fetch(request, env)).status, 200);
 });
+
+test("proxies Studio 5.2 integration records and tasks with Site identity", async (context) => {
+  const env = { VKS_MAC_GATEWAY: "https://gateway.example", VKS_SITES_GATEWAY_TOKEN: "fixture-token" };
+  const project = "/api/v5/projects/fixture";
+  const integrations = project + "/integrations";
+  const forwarded = context.mock.method(globalThis, "fetch", async (url, request) => {
+    assert.equal(request.headers.get("Cookie"), "vks_session=fixture-session");
+    return Response.json({ data: new URL(url).pathname });
+  });
+
+  for (const path of [
+    project + "/tasks", ...[
+      "/overview", "/catalog", "/catalog/tools/get_job", "/clients", "/requests", "/requests/record",
+      "/sync-sessions", "/sync-sessions/sync", "/sync-sessions/sync/document-revisions/rev",
+    ].map((path) => integrations + path),
+  ]) {
+    const response = await worker.fetch(new Request(site + path, {
+      headers: { ...user, Cookie: "vks_session=fixture-session" },
+    }), env);
+    assert.equal(response.status, 200, path);
+    assert.deepEqual(await response.json(), { data: path });
+  }
+
+  assert.equal(isStudioApi(integrations + "/clients/client", "PATCH"), true);
+  assert.equal(isStudioApi(integrations + "/clients", "POST"), false);
+  assert.equal(isStudioApi(integrations + "/internal-calls", "POST"), false);
+  assert.equal(isStudioApi(integrations + "/sync-sessions/sync/events", "POST"), false);
+  assert.equal(isStudioApi(integrations + "/sync-sessions/sync/events", "GET"), false);
+  assert.equal((await worker.fetch(new Request(site + integrations + "/requests"), env)).status, 401);
+  assert.equal(forwarded.mock.callCount(), 10);
+});

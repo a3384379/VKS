@@ -12,10 +12,14 @@ const KNOWLEDGE_PREFIX = /^\/api\/v4\/projects\/[A-Za-z0-9_-]+\/knowledge\/(.+)$
 const V4_MAP = /^\/api\/v4\/projects\/[A-Za-z0-9_-]+\/map-(?:context|entities)$/;
 const V5_PROJECT = /^\/api\/v5\/projects\/[A-Za-z0-9_-]+\/(.+)$/;
 const V5_PROJECT_ROUTES = new Map([
-  ["GET", /^(?:versioning\/context|history|versions\/trash|commits\/[A-Za-z0-9_-]+(?:\/changes)?|comparisons\/[A-Za-z0-9_-]+|objects\/[A-Za-z0-9_.-]+\/history|documents(?:\/[A-Za-z0-9_-]+(?:\/(?:excerpt|attachments|links))?)?|prototypes(?:\/[A-Za-z0-9_-]+\/(?:content|files|file))?|search|vector-index|graphs(?:\/adoption)?|exports(?:\/(?:context|readonly))?|storage\/summary)$/],
+  ["GET", /^(?:versioning\/context|history|versions\/trash|commits\/[A-Za-z0-9_-]+(?:\/changes)?|comparisons\/[A-Za-z0-9_-]+|objects\/[A-Za-z0-9_.-]+\/history|documents(?:\/[A-Za-z0-9_-]+(?:\/(?:excerpt|attachments|links))?)?|prototypes(?:\/[A-Za-z0-9_-]+\/(?:content|files|file))?|search|vector-index|graphs(?:\/adoption)?|exports(?:\/(?:context|readonly))?|storage\/summary|tasks)$/],
   ["POST", /^(?:versions(?:\/workspace|\/[A-Za-z0-9_-]+\/trash)?|exports|graphs\/adoption|comparisons|restore-plans(?:\/[A-Za-z0-9_-]+\/apply)?|answer|vector-index|retention-plans(?:\/[A-Za-z0-9_-]+\/apply)?)$/],
   ["DELETE", /^exports\/[A-Za-z0-9_-]+$/],
   ["PUT", /^(?:versioning\/default|documents\/[A-Za-z0-9_-]+\/draft)$/],
+]);
+const V5_INTEGRATION_ROUTES = new Map([
+  ["GET", /^(?:overview|catalog(?:\/tools\/[A-Za-z0-9_-]+)?|clients|requests(?:\/[A-Za-z0-9_-]+)?|sync-sessions(?:\/[A-Za-z0-9_-]+(?:\/document-revisions\/[A-Za-z0-9_-]+)?)?)$/],
+  ["PATCH", /^clients\/[A-Za-z0-9_-]+$/],
 ]);
 const V5_INSTANCE_ROUTES = new Map([
   ["GET", /^\/api\/v5\/(?:storage\/summary|backups(?:\/schedule)?)$/],
@@ -37,11 +41,14 @@ export const isPrototypeContent = (path) => PROTOTYPE_CONTENT.test(path) || V5_P
 export function isStudioApi(path, method) {
   const knowledge = path.match(KNOWLEDGE_PREFIX)?.[1];
   const v5 = path.match(V5_PROJECT)?.[1];
+  const integration = v5?.match(/^integrations\/(.+)$/)?.[1];
   return (
     (API.test(path) || (path === COLLECTOR_ARCHIVE && (method === "GET" || method === "HEAD")) ||
       (method === "POST" && V4_DOCUMENT_REFERENCE.test(path)) ||
       (method === "GET" && V4_MAP.test(path)) || !!(knowledge && V4_KNOWLEDGE.get(method)?.test(knowledge)) ||
-      !!(v5 && V5_PROJECT_ROUTES.get(method)?.test(v5)) || !!V5_INSTANCE_ROUTES.get(method)?.test(path)) &&
+      !!(v5 && V5_PROJECT_ROUTES.get(method)?.test(v5)) ||
+      !!(integration && V5_INTEGRATION_ROUTES.get(method)?.test(integration)) ||
+      !!V5_INSTANCE_ROUTES.get(method)?.test(path)) &&
     !path.includes("//") &&
     path.replace(/\/$/, "") !== internalMcpPath &&
     (method !== "POST" || path.replace(/\/$/, "") !== "/api/v1/auth/session")
