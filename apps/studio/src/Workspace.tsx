@@ -1025,7 +1025,13 @@ export default function Workspace({
       history_domain: documentId ? "documents" : "",
     }, true);
   }, [navigate]);
-  const reload = useCallback(async (destinationGeneration?: number, prepared?: PreparedCatalog) => {
+  const reload = useCallback(async ({
+    destinationGeneration, prepared, waitForDocumentBindings = false,
+  }: {
+    destinationGeneration?: number;
+    prepared?: PreparedCatalog;
+    waitForDocumentBindings?: boolean;
+  } = {}) => {
     if (currentScope.current !== prefix + scope) return;
     const epoch = ++loadEpoch.current;
     if (destinationGeneration !== undefined)
@@ -1052,7 +1058,7 @@ export default function Workspace({
     loadedScope.current = prefix + scope;
     setCatalog(c);
     const path = desiredBindings.current;
-    const readInBackground = destinationGeneration !== undefined && path.includes("document_revision_id=");
+    const readInBackground = !waitForDocumentBindings && path.includes("document_revision_id=");
     const b = readInBackground ? [] : await readBindings(path).catch((error) => {
       if (desiredBindings.current !== path || epoch !== loadEpoch.current) return [];
       throw error;
@@ -1197,7 +1203,7 @@ export default function Workspace({
     let cancelled = false;
     const prepared = preparedCatalog.current;
     preparedCatalog.current = null;
-    void reload(generation, prepared || undefined).catch((e) => {
+    void reload({ destinationGeneration: generation, prepared: prepared || undefined }).catch((e) => {
       if (cancelled) return;
       if (
         e instanceof ApiError && e.code === "VKS_VERSION_FORMAT_UNSUPPORTED" &&
@@ -1229,7 +1235,7 @@ export default function Workspace({
         !loadedCatalog || authorizingGeneration.current === generation ||
         authorizedGeneration.current === generation) return;
     setFailedScope("");
-    void reload(generation).catch(() => {
+    void reload({ destinationGeneration: generation }).catch(() => {
       if (isCurrent(generation)) setFailedScope(prefix + scope);
     });
   }, [invalid, generation, needsFreshCatalog, loadedCatalog, prefix, scope, reload]);
@@ -1994,7 +2000,7 @@ export default function Workspace({
   }
   async function associationSaved() {
     const selected = associationReviewTarget;
-    const loaded = await reload();
+    const loaded = await reload({ waitForDocumentBindings: true });
     if (!loaded)
       throw new Error("关联已保存，但最新内容尚未读回，请重新读取。");
     const item = selected?.items?.length === 1 ? selected.items[0] : null;
@@ -2512,7 +2518,7 @@ export default function Workspace({
         ),
       );
       if (!sameWorkspace(getRoute(), route)) return;
-      const updated = await reload();
+      const updated = await reload({ waitForDocumentBindings: true });
       const b = updated?.b.find((b) => b.id === result.binding_id);
       setActive(b || null);
       setEditSession(null);
@@ -3605,7 +3611,7 @@ export default function Workspace({
         scope: requestedScope, selection: workspace.selection_version, result: Promise.resolve(filteredCatalog),
       } : undefined;
       if (sameDraft) {
-        if (prepared || catalog?.selection_version !== workspace.selection_version) await reload(undefined, prepared);
+        if (prepared || catalog?.selection_version !== workspace.selection_version) await reload({ prepared });
       } else {
         preparedCatalog.current = prepared || null;
       }

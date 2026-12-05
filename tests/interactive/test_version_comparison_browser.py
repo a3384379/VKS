@@ -138,6 +138,7 @@ def test_comparison_filters_complete_domain_counts_and_keeps_each_side(pilot, tm
 
 
 def test_recent_changes_opens_exact_object_on_later_page(materials, tmp_path, monkeypatch):
+    monkeypatch.setattr(comparison_jobs, "FOREGROUND_SECONDS", float("inf"))
     web, service, owner, manager, projects = materials
     pid, aid = projects[0]
     service.catalogue_writes = True
