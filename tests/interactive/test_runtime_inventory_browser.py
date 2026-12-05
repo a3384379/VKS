@@ -445,8 +445,13 @@ def test_hosted_prototype_package_entry_and_exact_links_select_real_tabs(materia
 
         context.route(url + "/", hosted_entry)
         context.route("**/previews/pages?*", ordered_pages)
+        held_material = []
+        context.route("**/interactive/packages/*/content?*", lambda route: held_material.append(route))
         state = {"project": pid, "analysis": aid, "view": "prototype", "package": package}
         page = context.new_page()
+        requests = []
+        page.on("request", lambda request: requests.append(request.url))
+        page.clock.install()
         page.goto(url + "/#" + urlencode(state))
         page.get_by_label("密码", exact=True).fill("owner")
         page.get_by_role("button", name="打开交互工作台", exact=True).click()
@@ -457,6 +462,14 @@ def test_hosted_prototype_package_entry_and_exact_links_select_real_tabs(materia
             expect(portal.frame_locator("#actualPage").get_by_role("heading", name=label)).to_be_visible()
             return portal
 
+        expect(page.locator(".navigation-feedback")).to_have_attribute("data-phase", "runtime")
+        assert len(held_material) == 1
+        assert not any("page_ref=" in url for url in requests if "/previews/pages?" in url)
+        assert not any("/interactive/bindings?" in url for url in requests)
+        page.clock.fast_forward(16_000)
+        expect(page.locator(".navigation-feedback")).to_have_attribute("data-phase", "runtime")
+        held_material[0].continue_()
+        context.unroute("**/interactive/packages/*/content?*")
         portal = expect_tab(page, first)
         portal.get_by_role("button", name="Choose home").click()
         portal = expect_tab(page, initial)

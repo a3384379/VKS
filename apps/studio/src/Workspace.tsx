@@ -422,6 +422,7 @@ export default function Workspace({
   const [importedGraphSource, setImportedGraphSource] = useState<{ project: string; release: string }>();
   const bindingId = inPrototype ? route.binding || pageBinding : "";
   const pageRef = inPrototype ? route.page_ref : "";
+  const [runtimeProgress, setRuntimeProgress] = useState("");
   const hasDestination =
     (inPrototype && !!(bindingId || pageRef || route.package)) ||
     (inDocuments && !!route.doc);
@@ -453,13 +454,42 @@ export default function Workspace({
       : !!route.analysis && loadedCatalog.analysis_set_id === route.analysis)
       ? loadedCatalog
       : null;
-  const bindingNeedsAll = inPrototype || route.view === "links" ||
-    (inDocuments && route.doc_directory === "all") ||
-    !!(activeGraphPreview && "binding_id" in activeGraphPreview.source && activeGraphPreview.source.binding_id);
+  const [previewPosition, setPreviewPosition] = useState<
+    { instanceId: string; packageId: string; scope: string; position: PrototypePosition | null } | null
+  >(null);
+  const bindingNeedsAll = route.view === "links" || (inDocuments && route.doc_directory === "all");
   const bindingTarget = bindingNeedsAll ? "" : inDocuments ? route.doc : "";
-  const bindingPath = bindingNeedsAll || bindingTarget
-    ? `${prefix}/bindings?${scope}${bindingTarget ? "&document_revision_id=" + encodeURIComponent(bindingTarget) : ""}`
+  const graphPreviewBinding = activeGraphPreview && "binding_id" in activeGraphPreview.source
+    ? activeGraphPreview.source.binding_id : "";
+  const exactBindingId = bindingId || graphPreviewBinding || "";
+  const locatedPage = inPrototype && previewPosition?.scope === prefix + scope &&
+    (!(pageRef || bindingId) || ["located", "degraded", "failed"].includes(navigationStatus?.phase || "")) ? previewPosition : null;
+  const bindingQuery = new URLSearchParams(scope);
+  if (bindingTarget) bindingQuery.set("document_revision_id", bindingTarget);
+  if (!bindingNeedsAll && !bindingTarget && locatedPage?.position) {
+    bindingQuery.set("package_id", locatedPage.packageId);
+    bindingQuery.set("route", locatedPage.position.route);
+    bindingQuery.set("frame_path", JSON.stringify(locatedPage.position.frame_path));
+  } else if (!bindingNeedsAll && !bindingTarget && graphPreviewBinding) {
+    bindingQuery.set("binding_id", graphPreviewBinding);
+  }
+  const bindingPath = bindingNeedsAll || bindingTarget || bindingQuery.has("package_id") || graphPreviewBinding
+    ? `${prefix}/bindings?${bindingQuery}`
     : "";
+  const exactBindingPath = inPrototype && bindingId && catalog
+    ? `${prefix}/bindings?${scope}&binding_id=${encodeURIComponent(bindingId)}` : "";
+  const [exactLookup, setExactLookup] = useState<{ key: string; binding?: Binding }>();
+  const exactKey = exactBindingPath ? `${exactBindingPath}:${catalog?.selection_version}:${generation}` : "";
+  useEffect(() => {
+    if (!exactKey) return;
+    const controller = new AbortController();
+    void api<Binding[]>(exactBindingPath, { signal: controller.signal }).then((rows) => {
+      if (!controller.signal.aborted) setExactLookup({ key: exactKey, binding: rows.find((row) => row.id === exactBindingId) });
+    }).catch(() => {
+      if (!controller.signal.aborted) setExactLookup({ key: exactKey });
+    });
+    return () => controller.abort();
+  }, [exactKey, exactBindingPath, exactBindingId]);
   const desiredBindings = useRef(bindingPath);
   desiredBindings.current = bindingPath;
   const bindingRequest = useRef<{ path: string; controller: AbortController; result: Promise<Binding[]> } | undefined>(undefined);
@@ -546,14 +576,19 @@ export default function Workspace({
   const [resolvedPage, setResolvedPage] = useState<
     { generation: number; catalog: Catalog; page: RegisteredPage } | null
   >(null);
-  const page = resolvedPage && (
+  const preparedPage = useRef<typeof resolvedPage>(null);
+  const prepared = preparedPage.current;
+  const firstPage = prepared?.generation === generation && prepared.catalog === catalog &&
+    prepared.page.page_ref === pageRef ? prepared.page : undefined;
+  const page = firstPage || (resolvedPage && (
     resolvedPage.generation === generation ||
     history.state?.vksPrototypeInstance && resolvedPage.catalog === catalog &&
       resolvedPage.page.page_ref === pageRef
-  ) ? resolvedPage.page : null;
+  ) ? resolvedPage.page : null);
+  const currentExactBinding = exactLookup?.key === exactKey ? exactLookup?.binding : undefined;
   const linkedBinding = bindings.find(
     (binding) => binding.id === (route.binding || pageBinding) && !binding.excluded,
-  );
+  ) || (currentExactBinding?.excluded ? undefined : currentExactBinding);
   const prototype = useRef<RuntimeHandle | null>(null), readyRuntime = useRef("");
   const [mountedPrototypeId, setMountedPrototypeId] = useState("");
   const mountedPrototype = prototypePackages.find((pack) => pack.id === mountedPrototypeId);
@@ -602,7 +637,9 @@ export default function Workspace({
     ? packageChoice : undefined;
   // Other views can carry their own package in the route. Keep the last
   // authorized prototype running in the background until its own view changes it.
-  const runtimePackage = inPrototypeDirectory || openingFirstPrototype ? mountedPrototype :
+  const awaitingBinding = inPrototype && bindingId && !p && mountedPrototype &&
+    (!route.package || packageChoice?.id === mountedPrototype.id) && navigationStatus?.phase !== "failed";
+  const runtimePackage = inPrototypeDirectory || openingFirstPrototype || awaitingBinding ? mountedPrototype :
     (!inPrototype && mountedPrototype) || p || retainedGraphPackage;
   const prototypeContentUrl = (pack: Catalog["packages"][number]) =>
     `${prefix}/packages/${pack.id}/content?${scope}`;
@@ -616,7 +653,7 @@ export default function Workspace({
         binding.package_id === previewPackage.id)
     : undefined;
   const prototypeMaterials = useMemo(() => new Map<string, PrototypeMaterial>(),
-    [accountId, prefix, scope, catalog?.selection_version]);
+    [accountId, prefix, scope]);
   const materialFor = (pack: Catalog["packages"][number] | undefined) => {
     if (!pack?.sha256) return undefined;
     let content = prototypeMaterials.get(pack.id);
@@ -628,6 +665,10 @@ export default function Workspace({
   };
   const prototypeMaterial = materialFor(runtimePackage);
   const previewMaterial = materialFor(previewPackage);
+  const entryMaterial = materialFor(inPrototype && !runtimePackage ? packageChoice : undefined);
+  useEffect(() => {
+    if (entryMaterial) void entryMaterial.load().catch(() => {});
+  }, [entryMaterial]);
   useEffect(() => () => prototypeMaterials.forEach((content) => content.dispose()), [prototypeMaterials]);
   useEffect(() => {
     // Keep the material for a preview-to-original handoff while the target
@@ -790,7 +831,7 @@ export default function Workspace({
       pageOnly: boolean;
       instanceId?: string;
       requestId?: string;
-      timeout: ReturnType<typeof setTimeout>;
+      timeout?: ReturnType<typeof setTimeout>;
     } | null>(null),
     documentReveal = useRef(false),
     reader = useRef<HTMLElement>(null),
@@ -800,9 +841,6 @@ export default function Workspace({
     settledReveal = useRef(-1),
     initialBinding = useRef(route.binding),
     assistantTrigger = useRef<HTMLButtonElement>(null);
-  const [previewPosition, setPreviewPosition] = useState<
-    { instanceId: string; packageId: string; scope: string; position: PrototypePosition | null } | null
-  >(null);
   const [bindingPageFallback, setBindingPageFallback] = useState(-1);
   const [runtimeRestart, setRuntimeRestart] = useState(0);
   const bindingPageOnly = !!pageBinding || bindingPageFallback === generation;
@@ -1329,6 +1367,7 @@ export default function Workspace({
       const retain = instanceId && mountedPrototypeId === packageChoice.id && readyRuntime.current === instanceId
         ? { vksGraphPageRuntime: { instanceId, packageId: packageChoice.id, scope: prefix + scope, pageRef: first.page_ref } }
         : {};
+      preparedPage.current = { generation: generation + 1, catalog, page: first };
       navigate({ view: "prototype", package: packageKey, page_ref: first.page_ref }, true, retain);
     }).catch(() => {
       if (!controller.signal.aborted && isCurrent(generation)) setPrototypeEntryError(generation);
@@ -1338,6 +1377,10 @@ export default function Workspace({
     isCurrent, navigate]);
   useEffect(() => {
     if (!catalog || !pageRef || !packageChoice) return;
+    if (firstPage) {
+      setResolvedPage({ generation, catalog, page: firstPage });
+      return;
+    }
     const controller = new AbortController();
     const params = new URLSearchParams(scope);
     params.set("package", route.package);
@@ -1355,7 +1398,7 @@ export default function Workspace({
         reportNavigation(generation, { phase: "failed", message: missingLocation });
     });
     return () => controller.abort();
-  }, [catalog, pageRef, packageChoice?.id, route.package, prefix, scope, generation]);
+  }, [catalog, pageRef, packageChoice?.id, route.package, prefix, scope, generation, firstPage]);
   useEffect(() => {
     return () => {
       if (pendingReveal.current?.generation === generation) cancelPendingReveal();
@@ -1364,12 +1407,12 @@ export default function Workspace({
   useEffect(() => {
     if (!inPrototype || !catalog) return;
     if ((route.package && !packageChoice) ||
-        (bindingId && bindingsReady && (!linkedBinding || !p))) {
+        (bindingId && exactLookup?.key === exactKey && (!linkedBinding || !p))) {
       cancelPendingReveal();
       reportNavigation(generation, { phase: "failed", message: missingLocation });
       return;
     }
-    if (bindingId && !bindingsReady) return;
+    if (bindingId && !linkedBinding) return;
     if (pendingReveal.current || settledReveal.current === generation || !p) return;
     if (prototype.current && readyRuntime.current === prototype.current.instanceId &&
         history.state?.vksPrototypeInstance === prototype.current.instanceId) {
@@ -1389,7 +1432,8 @@ export default function Workspace({
     inPrototype, generation,
     bindingId, bindingPageOnly, route.package,
     catalog,
-    bindingsReady,
+    exactKey,
+    exactLookup?.key,
     linkedBinding,
     packageChoice?.id,
     p?.id,
@@ -2054,6 +2098,16 @@ export default function Workspace({
         target: pending.target,
         page_only: pending.pageOnly,
       });
+      if (pending.timeout === undefined) {
+        pending.timeout = setTimeout(() => {
+          if (pendingReveal.current !== pending || !isCurrent(pending.generation)) return;
+          settledReveal.current = pending.generation;
+          cancelPendingReveal();
+          reportNavigation(pending.generation, {
+            phase: "failed", message: "原型定位超时，请重试或打开原型包目录",
+          });
+        }, 15000);
+      }
       reportNavigation(pending.generation, { phase: "locating", message: "正在定位原型…" });
     }
   }
@@ -2379,14 +2433,6 @@ export default function Workspace({
       target,
       binding,
       pageOnly,
-      timeout: setTimeout(() => {
-        if (pendingReveal.current?.generation !== generation || !isCurrent(generation)) return;
-        settledReveal.current = generation;
-        cancelPendingReveal();
-        reportNavigation(generation, {
-          phase: "failed", message: "原型定位超时，请重试或打开原型包目录",
-        });
-      }, 15000),
     };
     sendPendingReveal();
   }
@@ -4029,7 +4075,7 @@ export default function Workspace({
           data-phase={destinationFeedback.phase}
           role={destinationFeedback.phase === "failed" ? "alert" : "status"}
         >
-          <span>{destinationFeedback.message}</span>
+          <span>{destinationFeedback.phase === "runtime" && runtimeProgress ? runtimeProgress : destinationFeedback.message}</span>
           {(destinationFeedback.phase === "failed" || destinationFeedback.phase === "degraded") && (
             <>
               {currentLinkedDocument && (
@@ -4126,6 +4172,7 @@ export default function Workspace({
                     packageId: runtimePackage.package_key || runtimePackage.id,
                   }}
                   handle={prototype}
+                  onStatus={setRuntimeProgress}
                   onEvent={onRuntime}
                   onFailure={(message) => {
                     setPreviewPosition(null);

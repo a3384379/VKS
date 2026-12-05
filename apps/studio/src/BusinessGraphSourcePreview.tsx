@@ -101,7 +101,7 @@ function prototypeLocator(project: string, release: string, pack: SourcePackage,
   return { ...scope, kind: "prototype_page", page_ref: source.page_ref, state: "default" };
 }
 
-function ReadOnlyPrototype({ contentUrl, digest, material, account, project, packageId, target, pageOnly, onLocated, onUnavailable }: {
+function ReadOnlyPrototype({ contentUrl, digest, material, account, project, packageId, target, pageOnly, onStatus, onLocated, onUnavailable }: {
   contentUrl: string;
   digest: string;
   material: PrototypeMaterial;
@@ -110,6 +110,7 @@ function ReadOnlyPrototype({ contentUrl, digest, material, account, project, pac
   packageId: string;
   target: Target;
   pageOnly: boolean;
+  onStatus: (message: string) => void;
   onLocated: () => void;
   onUnavailable: (message: string) => void;
 }) {
@@ -117,13 +118,8 @@ function ReadOnlyPrototype({ contentUrl, digest, material, account, project, pac
   const request = useRef("");
   const callbacks = useRef({ onLocated, onUnavailable });
   callbacks.current = { onLocated, onUnavailable };
-  const settled = useRef(false);
-  useEffect(() => {
-    const timeout = window.setTimeout(() => {
-      if (!settled.current) callbacks.current.onUnavailable("原型画面预览超时。");
-    }, 20000);
-    return () => window.clearTimeout(timeout);
-  }, [material, target.route, target.selector]);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
   return (
     <div className="business-graph-preview-runtime" inert aria-hidden="true">
       <OriginalRuntime
@@ -134,11 +130,14 @@ function ReadOnlyPrototype({ contentUrl, digest, material, account, project, pac
         prefetchedMaterial={material}
         storageScope={{ accountId: account, projectId: project, packageId }}
         handle={runtime}
+        onStatus={onStatus}
         onFailure={onUnavailable}
         onEvent={(event) => {
-          if (event.type === "material.loaded" && runtime.current && !request.current) {
+          if (event.type === "context.changed" && runtime.current && !request.current) {
             request.current = runtime.current.send("target.reveal", { target, page_only: pageOnly });
+            timer.current = window.setTimeout(() => callbacks.current.onUnavailable("原型画面定位超时。"), 15000);
           } else if (event.type === "command.result" && event.request_id === request.current) {
+            window.clearTimeout(timer.current);
             const result = event.payload as RevealResult;
             const same = result?.ok && result.route === target.route &&
               JSON.stringify(result.frame_path) === JSON.stringify(target.frame_path);
@@ -146,7 +145,6 @@ function ReadOnlyPrototype({ contentUrl, digest, material, account, project, pac
               result.target.selector === target.selector && result.target.label === target.label;
             if (same && (pageOnly || control && (!target.state ||
                 result.state_verified && result.observed_state === target.state))) {
-              settled.current = true;
               onLocated();
             } else {
               onUnavailable(result?.message || "无法在预览中定位准确的原型位置。");
@@ -173,6 +171,7 @@ export function GraphPrototypePreview({
 }) {
   const [visual, setVisual] = useState<PrototypeVisual>();
   const [located, setLocated] = useState(false);
+  const [runtimeStatus, setRuntimeStatus] = useState("");
   const release = "release_id" in scope ? scope.release_id : "";
   const analysis = "analysis_set_id" in scope ? scope.analysis_set_id : "";
   const base = `/api/v3/projects/${encodeURIComponent(project)}/interactive/previews`;
@@ -233,12 +232,13 @@ export function GraphPrototypePreview({
       {visual?.kind === "unavailable" && <p role={visual.canOpen ? "status" : "alert"}>{visual.message}</p>}
       {page && pack && material && target && (
         <>
-          {!located && <p role="status">正在定位原型画面…</p>}
+          {!located && <p role="status">{runtimeStatus || "正在定位原型画面…"}</p>}
           <div className="business-graph-preview-frame" data-located={located}>
             <ReadOnlyPrototype
               contentUrl={contentUrl} digest={pack.sha256} material={material}
               account={account} project={project} packageId={pack.package_key || pack.id}
               target={target} pageOnly={!binding}
+              onStatus={setRuntimeStatus}
               onLocated={() => setLocated(true)}
               onUnavailable={(message) => setVisual({ kind: "unavailable", message, canOpen: true })}
             />

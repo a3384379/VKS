@@ -5,13 +5,14 @@ P0 stores the immutable DOM locator in an Action revision, using the same knowle
 and citation records as the raster editor. No private material is served statically.
 """
 
+import json
 import re
 from contextlib import nullcontext
 from typing import Annotated, Literal
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import Depends, Header, Request
+from fastapi import Depends, Header, Query, Request
 from fastapi.responses import Response
 from pydantic import Field
 from sqlalchemy import or_, select
@@ -778,9 +779,14 @@ class InteractiveKnowledgeService:
                 None,
             )
 
-    def bindings(self, actor, pid, aid=None, release_id=None, *, session=None, document_revision_id=None):
+    def bindings(
+        self, actor, pid, aid=None, release_id=None, *, session=None,
+        document_revision_id=None, binding_id=None, prototype_page=None,
+    ):
         with nullcontext(session) if session is not None else self.reader.reading.db() as s:
             analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id, snapshot=True)
+            if binding_id or prototype_page:
+                return self._scoped_bindings(s, actor, pid, analysis, release, choices, binding_id, prototype_page)
             section_ids = None
             if document_revision_id:
                 documents = self._rows(s, actor, pid, choices, types={"document"}, revision_ids={document_revision_id})
@@ -795,6 +801,36 @@ class InteractiveKnowledgeService:
                     item["document_revision_id"] == document_revision_id for item in row["sections"]
                 )]
             return projected
+
+    def _scoped_bindings(self, s, actor, pid, analysis, release, choices, binding_id, prototype_page):
+        if binding_id and not release:
+            edge = s.get(Relation, binding_id)
+            if not edge or edge.analysis_set_id != analysis.id or edge.relation_type != "has_business_point":
+                return []
+            relations = self._binding_relations(s, analysis, release, {edge.from_revision_id})
+        else:
+            relations = self._binding_relations(s, analysis, release)
+        anchors = [r for r in relations if r["relation_type"] == "has_business_point"]
+        if binding_id:
+            anchors = [r for r in anchors if r["id"] == binding_id]
+        else:
+            from .reading import chunks
+
+            package, route, frames = prototype_page
+            anchor = Revision.metadata_json["interactive_anchor"]
+            candidates = set()
+            for batch in chunks({r["from_revision_id"] for r in anchors}):
+                for rid, metadata in s.execute(select(Revision.id, Revision.metadata_json).where(
+                    Revision.id.in_(batch), Revision.project_id == pid,
+                    anchor["package_id"].as_string() == package,
+                    anchor["target"]["route"].as_string() == route,
+                )):
+                    if metadata.get("interactive_anchor", {}).get("target", {}).get("frame_path", []) == frames:
+                        candidates.add(rid)
+            anchors = [r for r in anchors if r["from_revision_id"] in candidates]
+        points = {r["to_revision_id"] for r in anchors}
+        citations = [r for r in relations if r["relation_type"] == "supported_by_section" and r["from_revision_id"] in points]
+        return self._project_bindings(s, actor, pid, choices, [*anchors, *citations])
 
     def _project_bindings(self, s, actor, pid, choices, relations):
         from .reading import chunks, preload_relation_policies
@@ -1166,10 +1202,28 @@ def install_interactive(app, service, actor, envelope):
     def bindings(
         pid: str, request: Request, a: ActorDep, analysis_set_id: str | None = None, release_id: str | None = None,
         document_revision_id: UUID | None = None,
+        binding_id: UUID | None = None, package_id: UUID | None = None,
+        route: Annotated[str | None, Query(max_length=1000)] = None,
+        frame_path: Annotated[str | None, Query(max_length=8192)] = None,
     ):
+        page = None
+        if any(value is not None for value in (package_id, route, frame_path)):
+            if not package_id or binding_id or document_revision_id:
+                raise DomainError("VKS_INVALID_INPUT", "请选择一个关联或原型页面", 422)
+            try:
+                target = DOMTarget.model_validate({
+                    "route": route, "frame_path": json.loads(frame_path or ""),
+                    "selector": "body", "label": "页面",
+                })
+            except ValueError:
+                raise DomainError("VKS_INVALID_INPUT", "原型页面定位无效", 422) from None
+            page = (str(package_id), target.route, target.frame_path)
+        if binding_id and document_revision_id:
+            raise DomainError("VKS_INVALID_INPUT", "请选择一个关联范围", 422)
         return envelope(request, shared.bindings(
             a, pid, analysis_set_id, release_id,
             document_revision_id=str(document_revision_id) if document_revision_id else None,
+            binding_id=str(binding_id) if binding_id else None, prototype_page=page,
         ))
 
     @app.post(prefix + "/bindings", response_model=PrototypeEnvelope[InteractiveSaved])
