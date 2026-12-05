@@ -20,6 +20,9 @@ def ensure_sqlite_query_indexes(connection):
     from .models import Base
 
     tables = set(inspect(connection).get_table_names())
+    if "job" in tables:
+        task_index = next(index for index in Base.metadata.tables["job"].indexes if index.name == "ix_job_project_creator_time")
+        task_index.create(connection, checkfirst=True)
     created = False
     for table, (name, _columns) in INDEXES.items():
         if table not in tables:

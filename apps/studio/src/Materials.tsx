@@ -7,6 +7,7 @@ import { api, ApiError, date, mutation } from "../../web/src/api";
 import { keepModalFocus } from "./dialogFocus";
 import { FileDownloadLink } from "./FileDownloadLink";
 import { FixedLibraryExport } from "./FixedLibraryExport";
+import { GraphMaterialPanel } from "./GraphMaterialPanel";
 import { LocalDirectorySync } from "./LocalDirectorySync";
 import { MigrationRecord, migrating, type MaterialJob } from "./MaterialMigrationRecord";
 import { uploadMaterialFiles } from "./materialUpload";
@@ -16,6 +17,7 @@ import "./Materials.css";
 const LegacyMaterials = lazy(() => import("./LegacyMaterials").then(module => ({ default: module.LegacyMaterials })));
 
 type Kind = "prototype" | "documents";
+type Category = Kind | "graph";
 type Status = "all" | "active" | "inactive";
 type Tab = "current" | "pending" | "trash";
 type Revision = {
@@ -77,7 +79,7 @@ type Result = {
   migration?: Record<string, number>;
   job_id?: string;
 };
-type Position = { search: string; status: Status; tab: Tab; pages: number; scroll: number };
+type Position = { search: string; status: Status; tab: Tab; pages: number; scroll: number; category?: Category };
 type HistoryTarget = { id: string; kind: Kind; name: string; focus: string; position: Position };
 type Props = {
   project: string;
@@ -85,6 +87,8 @@ type Props = {
   accountId: string;
   selectionVersion?: number;
   position?: Position;
+  graphDocuments?: { id: string; revision_id: string; name: string; path: string; package_id?: string | null }[];
+  onReadGraphDocument: (revision: string, position: Position) => void;
   onChanged: (result: Result) => Promise<void>;
   onAI: () => void;
   onAssociations: () => void;
@@ -142,6 +146,9 @@ function ReadState({ error, loading, empty, retry }: {
 const states = [
   ["current", "当前资料"], ["pending", "待应用"], ["trash", "回收站"],
 ] as const;
+const materialCategories = [
+  ["documents", "文档"], ["prototype", "模型"], ["graph", "图谱资料"],
+] as const;
 
 const changeLabels: Record<string, string> = {
   added: "新增", updated: "修改", modified: "修改", changed: "修改", removed: "移出", unchanged: "复用",
@@ -176,6 +183,7 @@ export function Materials(props: Props) {
   const activationKey = `vks.materials.activation.${accountId}:${project}:${analysis}`;
   const [unconfirmed, setUnconfirmed] = useState(() => restoreActivation(activationKey, analysis));
   const [tab, setTab] = useState<Tab>(position?.tab || "current");
+  const [category, setCategory] = useState<Category>(position?.category || "documents");
   const [search, setSearch] = useState(position?.search || "");
   const [query, setQuery] = useState(search);
   const [status, setStatus] = useState<Status>(position?.status || "all");
@@ -201,7 +209,9 @@ export function Materials(props: Props) {
   const prefix = `/api/v3/projects/${project}/materials`;
   const params = new URLSearchParams({ analysis_set_id: analysis, limit: "50" });
   const currentPath = `${prefix}/current?${params}`;
-  const filteredPath = `${currentPath}&status=${status}&q=${encodeURIComponent(query)}`;
+  const filteredPath = `${currentPath}&category=${category}${
+    category === "graph" ? "" : `&status=${status}&q=${encodeURIComponent(query)}`
+  }`;
   const version = `${refresh}:${selectionVersion ?? ""}`;
   const current = useMaterialPages<Current>(filteredPath, version, returnPages);
   const data = current.pages[0] || current.last;
@@ -221,7 +231,7 @@ export function Materials(props: Props) {
   const canImport = editable && (data.can_import ?? true);
   const canHistory = data?.can_view_history ?? !!data?.commit_id;
   const origin = () => ({
-    tab, search, status, pages: current.pages.length || 1,
+    tab, category, search, status, pages: current.pages.length || 1,
     scroll: document.querySelector<HTMLElement>(".materials-workspace")?.scrollTop ?? 0,
   });
 
@@ -256,10 +266,12 @@ export function Materials(props: Props) {
   }, [current.pages, foundPackage, notice]);
 
 
-  function selectTab(next: Tab) {
+  function selectTab(next: Tab, nextCategory = category) {
     setTab(next);
     if (new URLSearchParams(location.hash.slice(1)).get("view") === "materials")
-      history.replaceState({ ...history.state, vksMaterialsPosition: { ...origin(), tab: next, scroll: 0 } }, "");
+      history.replaceState({ ...history.state, vksMaterialsPosition: {
+        ...origin(), tab: next, category: nextCategory, scroll: 0,
+      } }, "");
     setError("");
   }
 
@@ -451,7 +463,6 @@ export function Materials(props: Props) {
     <header className="materials-heading">
       <div>
         <h1 id="materials-title">资料管理</h1>
-        <p>导入、更新和组织当前项目的原型与文档。</p>
       </div>
       <div className="materials-actions">
         <FixedLibraryExport account={accountId} project={project} disabled={!data || !(data.can_export ?? editable)} label="导出当前成品库" />
@@ -461,12 +472,28 @@ export function Materials(props: Props) {
       </div>
     </header>
 
-    <nav className="materials-tabs" aria-label="资料范围">
-      {states.map(([key, label]) => <button key={key} type="button" aria-current={tab === key ? "page" : undefined}
-        onClick={() => selectTab(key)}>
-        {label}{key === "pending" && !!data?.pending_count && <small>{data.pending_count}</small>}
-      </button>)}
-    </nav>
+    <div className="materials-navigation">
+      <nav className="materials-tabs" aria-label="资料分类">
+        {materialCategories.map(([key, label]) => <button key={key} type="button"
+          aria-pressed={tab === "current" && category === key}
+          onClick={() => {
+            if (key !== category) {
+              setCategory(key);
+              setReturnPages(1);
+              setStatus("all");
+              setSearch("");
+              setQuery("");
+            }
+            selectTab("current", key);
+          }}>{label}</button>)}
+      </nav>
+      <nav className="materials-tabs materials-utility-tabs" aria-label="资料范围">
+        {states.filter(([key]) => key !== "current").map(([key, label]) => <button key={key} type="button"
+          aria-current={tab === key ? "page" : undefined} onClick={() => selectTab(key)}>
+          {label}{key === "pending" && !!data?.pending_count && <small>{data.pending_count}</small>}
+        </button>)}
+      </nav>
+    </div>
     {data && !scopeWritable && <div className="banner" role="status">
       <span>此资料范围可供查看。应用变更需要可编辑的当前工作区。</span>
       <button type="button" onClick={props.onOpenCurrent}>打开当前工作区</button>
@@ -487,9 +514,16 @@ export function Materials(props: Props) {
     </div>}
 
     {!data && <ReadState error={current.error} loading={!current.error} retry={current.retry} />}
-    {data && <div className="materials-dashboard">
-      {tab === "current" && <section className="materials-card" aria-labelledby="materials-list-title">
-        <div className="materials-card-heading"><h2 id="materials-list-title">资料包</h2></div>
+    {data && <div className={`materials-dashboard${tab === "current" && category === "graph" ? " graph-material-dashboard" : ""}`}>
+      {tab === "current" && category === "graph" && (
+        current.loading && !current.pages.length || current.error
+          ? <section className="materials-card"><ReadState error={current.error} loading={current.loading} retry={current.retry} /></section>
+          : <GraphMaterialPanel packages={packages} documents={props.graphDocuments || []}
+            onOpen={(revision) => props.onReadGraphDocument(revision, origin())}
+            onHistory={canHistory ? openHistory : undefined} more={current.more} onMore={current.next} />
+      )}
+      {tab === "current" && category !== "graph" && <section className="materials-card" aria-labelledby="materials-list-title">
+        <div className="materials-card-heading"><h2 id="materials-list-title">{category === "prototype" ? "模型资料" : "文档资料"}</h2></div>
         <div className="materials-filters">
           <label className="materials-search"><Search size={16} aria-hidden="true" />
             <input aria-label="搜索资料包" value={search} placeholder="搜索资料包" maxLength={120}
@@ -628,7 +662,7 @@ export function Materials(props: Props) {
         {trash.more && <div className="materials-page-actions"><button type="button" onClick={trash.next} disabled={trash.loading}>加载更多资料包</button></div>}
       </section>}
 
-      <aside className="materials-side" aria-label="资料操作">
+      {!(tab === "current" && category === "graph") && <aside className="materials-side" aria-label="资料操作">
         {tab === "current" && <>
           <section className="materials-card materials-side-card accented">
             <h2><Layers size={18} aria-hidden="true" />待应用</h2>
@@ -687,12 +721,13 @@ export function Materials(props: Props) {
           <button type="button" onClick={props.onStorage}>打开存储与备份 <ArrowUpRight size={15} aria-hidden="true" /></button>
           <button type="button" onClick={() => props.onVersions()}>打开版本管理 <ArrowUpRight size={15} aria-hidden="true" /></button>
         </section>}
-      </aside>
+      </aside>}
     </div>}
 
     {taskOpen && data && <MaterialTasks project={project} prefix={prefix} analysis={analysis} data={data}
       busy={busy} onAI={props.onAI} onAssociations={props.onAssociations} work={work} onChanged={onChanged} />}
-    {importTarget && <ImportForm target={importTarget} busy={busy} error={error} suggestion={updateSuggestion} onClose={() => {
+    {importTarget && <ImportForm target={importTarget} initialKind={category === "documents" ? "documents" : "prototype"}
+      busy={busy} error={error} suggestion={updateSuggestion} onClose={() => {
       setImportTarget(undefined); setError("");
     }} onSubmit={prepare} />}
     {choice && <Modal title={choice.title} busy={!!busy} onClose={() => { setChoice(undefined); setError(""); }}>
@@ -707,15 +742,16 @@ export function Materials(props: Props) {
   </section>;
 }
 
-function ImportForm({ target, busy, error, suggestion, onClose, onSubmit }: {
+function ImportForm({ target, initialKind, busy, error, suggestion, onClose, onSubmit }: {
   target: Material | "new";
+  initialKind: Kind;
   busy: string;
   error: string;
   suggestion?: { id: string; name: string };
   onClose: () => void;
   onSubmit: (fields: { kind: Kind; name: string; entry: string; files: File[]; target: string | null }) => Promise<void>;
 }) {
-  const [kind, setKind] = useState<Kind>(target === "new" ? "prototype" : target.kind);
+  const [kind, setKind] = useState<Kind>(target === "new" ? initialKind : target.kind);
   const [name, setName] = useState(target === "new" ? "" : target.name);
   const [targetId, setTargetId] = useState<string | null>(target === "new" ? null : target.id);
   const [entry, setEntry] = useState("");

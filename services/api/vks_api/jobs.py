@@ -14,7 +14,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from .models import Base, Credential, Identified, Job, Outbox, now, uid
 
 PERSONAL_TASK = ContextVar("vks_personal_task", default=None)
-TIMED_STUDIO_JOBS = {"material_migrate", "associate_all", "reassociation_preview", "explanation_batch", "export"}
+TIMED_STUDIO_JOBS = {"material_migrate", "associate_all", "reassociation_preview", "explanation_batch", "export", "graph_generation_preview"}
 
 
 def job_timing(job):
@@ -157,6 +157,10 @@ def reconcile(service):
             .where(Job.state.in_(["running", "cancelling", "retry_wait"]), Job.lease_until < now())
             .with_for_update(skip_locked=True)
         ):
+            if job.kind == "graph_generation_preview":
+                from .graph_preview_jobs import recover_usage
+
+                recover_usage(s, job)
             if job.cancel_requested:
                 job.state = "cancelled"
                 job.stage = "CANCELLED"
@@ -168,18 +172,36 @@ def reconcile(service):
                     "message": "采集进程中断，请重新启动录制；不会自动重复写操作",
                     "retryable": False,
                 }
+            elif job.kind == "graph_generation_preview" and job.input_json.get("_graph_sent"):
+                from .integration_models import GraphPreviewCheckpoint
+
+                if not s.get(GraphPreviewCheckpoint, job.id):
+                    job.state = "failed"
+                    job.stage = "GRAPH_MODEL_UNKNOWN"
+                    job.error_json = {
+                        "code": "VKS_GRAPH_MODEL_UNKNOWN", "message": "模型请求结果未知，请核对用量后重新生成",
+                        "retryable": False,
+                    }
+                    job.lease_until = None
+                    job.updated_at = now()
+                    continue
+                requeue(s, job)
             else:
-                job.state = "queued"
-                job.stage = "RECOVERED"
-                out = s.scalar(select(Outbox).where(Outbox.job_id == job.id))
-                if out:
-                    out.dispatched = False
-                dispatch = s.scalar(select(DispatchState).where(DispatchState.job_id == job.id))
-                if dispatch:
-                    dispatch.state = "pending"
-                    dispatch.next_attempt_at = now()
+                requeue(s, job)
             job.lease_until = None
             job.updated_at = now()
+
+
+def requeue(s, job):
+    job.state = "queued"
+    job.stage = "RECOVERED"
+    out = s.scalar(select(Outbox).where(Outbox.job_id == job.id))
+    if out:
+        out.dispatched = False
+    dispatch = s.scalar(select(DispatchState).where(DispatchState.job_id == job.id))
+    if dispatch:
+        dispatch.state = "pending"
+        dispatch.next_attempt_at = now()
 
 
 def run_pending(service, *, run_pipeline=True):
@@ -206,7 +228,7 @@ def run_pending(service, *, run_pipeline=True):
                 select(Job.id)
                 .where(
                     Job.state == "queued",
-                    Job.kind.not_in(("reassociation_preview", "explanation_batch", "knowledge_change_prepare")),
+                    Job.kind.not_in(("reassociation_preview", "explanation_batch", "knowledge_change_prepare", "graph_generation_preview")),
                     (Job.kind != "associate_all") | Job.input_json["scan_pipeline"].as_boolean().is_not(True),
                 )
                 .order_by(Job.created_at)
@@ -245,7 +267,7 @@ def run_local_pipeline(service):
                         .where(
                             Job.state == "queued",
                             ((Job.kind == "associate_all") & Job.input_json["scan_pipeline"].as_boolean().is_(True))
-                            | Job.kind.in_(("reassociation_preview", "explanation_batch", "knowledge_change_prepare")),
+                            | Job.kind.in_(("reassociation_preview", "explanation_batch", "knowledge_change_prepare", "graph_generation_preview")),
                             Job.id.not_in(list(service.pipeline_futures)),
                         )
                         .order_by(Job.created_at, Job.id)
@@ -273,7 +295,7 @@ def publish_job(job_id, kind):
         else "vks-model"
         if kind in (
             "generate_documents", "knowledge_task", "material_migrate", "associate_all", "reassociation_preview",
-            "explanation_batch", "knowledge_change_prepare",
+            "explanation_batch", "knowledge_change_prepare", "graph_generation_preview",
         )
         else "vks-index"
     )
@@ -512,7 +534,7 @@ def execute_job(service, jid):
 
 
 def _execute_job(service, jid):
-    from .association_limits import FULL_MODEL_JOBS
+    from .association_limits import FULL_MODEL_JOBS, SINGLE_MODEL_JOBS
     from .knowledge import ImportService, persist_bundle
     from .models import Outbox, Project, Upload
     from .prototype_import import finish_batch, finish_preview, prepare_batch
@@ -528,7 +550,7 @@ def _execute_job(service, jid):
 
             if not claim(service, s, job):
                 return
-        elif job.kind in FULL_MODEL_JOBS:
+        elif job.kind in (*FULL_MODEL_JOBS, *SINGLE_MODEL_JOBS):
             from .association_limits import claim_full_association
 
             if not claim_full_association(service, s, job):
@@ -677,6 +699,10 @@ def _execute_job(service, jid):
                     from .explanation_batches import run_explanation_batch
 
                     explanation_output = run_explanation_batch(service, jid)
+                if kind == "graph_generation_preview":
+                    from .graph_preview_jobs import Execution
+
+                    Execution(service, jid, attempt, pid, payload).prepare(principal)
                 if kind == "version_compare":
                     from .versioning.comparison_jobs import build_comparison
 
@@ -770,6 +796,9 @@ def _execute_job(service, jid):
                     return
                 principal = current_actor(service, owner, pid, s, job=job)
                 service.require(s, principal, pid, JOB_SCOPES[kind])
+                from .integration_sync import attach_job_receipt
+
+                attach_job_receipt(s, job)
                 if kind == "import_preview":
                     result = finish_preview(service, s, principal, pid, payload, prepared)
                 elif kind == "import" and payload.get("_prototype_batch"):
@@ -850,6 +879,10 @@ def _execute_job(service, jid):
                     s.add(BackupRecord(**result))
                 elif kind == "historical_vector_index":
                     result = history_index
+                elif kind == "graph_generation_preview":
+                    from .graph_preview_jobs import finish
+
+                    result = finish(service, s, principal, job)
                 elif kind == "version_compare":
                     from .versioning.comparison_jobs import complete_comparison
 
@@ -926,7 +959,8 @@ def _execute_job(service, jid):
         with service.db() as s:
             job = s.scalar(select(Job).where(Job.id == jid).with_for_update())
             if job and job.attempt == attempt and job.state in ("running", "cancelling"):
-                retry = error.retryable and kind != "capture" and attempt < 3 and dispatch_mode() == "celery"
+                unsafe_replay = kind == "graph_generation_preview" and job.input_json.get("_graph_sent")
+                retry = error.retryable and kind != "capture" and not unsafe_replay and attempt < 3 and dispatch_mode() == "celery"
                 job.state = "cancelled" if job.cancel_requested else "retry_wait" if retry else "failed"
                 if kind == "knowledge_task":
                     history = [dict(row) for row in job.input_json.get("_stage_history", [])]

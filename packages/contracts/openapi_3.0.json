@@ -2305,6 +2305,16 @@
               ],
               "title": "Release Id"
             }
+          },
+          {
+            "name": "separate_graph_material",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Separate Graph Material"
+            }
           }
         ],
         "responses": {
@@ -2614,6 +2624,23 @@
                 }
               ],
               "title": "Release Id"
+            }
+          },
+          {
+            "name": "document_revision_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Document Revision Id"
             }
           }
         ],
@@ -3317,6 +3344,137 @@
         }
       }
     },
+    "/api/v3/projects/{pid}/business-graphs/{graph_key}/generation/jobs": {
+      "post": {
+        "summary": "Queue Graph Preview",
+        "operationId": "queue_graph_preview_api_v3_projects__pid__business_graphs__graph_key__generation_jobs_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "graph_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+              "title": "Graph Key"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GraphGenerationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_GraphJobView_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/projects/{pid}/business-graphs/{graph_key}/generation/previews/{preview_id}": {
+      "get": {
+        "summary": "Read Graph Preview",
+        "operationId": "read_graph_preview_api_v3_projects__pid__business_graphs__graph_key__generation_previews__preview_id__get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "graph_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+              "title": "Graph Key"
+            }
+          },
+          {
+            "name": "preview_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Preview Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_GraphGenerationPreview_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v3/projects/{pid}/business-graphs/{graph_key}/authoring": {
       "get": {
         "summary": "Get Business Graph Authoring",
@@ -3833,6 +3991,16 @@
               ],
               "title": "Analysis Set Id"
             }
+          },
+          {
+            "name": "construction",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Construction"
+            }
           }
         ],
         "responses": {
@@ -4065,6 +4233,23 @@
               ],
               "title": "Analysis Set Id"
             }
+          },
+          {
+            "name": "revision_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Revision Id"
+            }
           }
         ],
         "responses": {
@@ -4158,6 +4343,23 @@
                 }
               ],
               "title": "Analysis Set Id"
+            }
+          },
+          {
+            "name": "revision_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Revision Id"
             }
           }
         ],
@@ -4382,6 +4584,27 @@
                 }
               ],
               "title": "Kind"
+            }
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "prototype",
+                    "documents",
+                    "graph"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category"
             }
           }
         ],
@@ -10858,6 +11081,22 @@
               }
             ],
             "title": "Menu Order"
+          },
+          "dependency_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "current",
+                  "changed",
+                  "unknown"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dependency Status"
           }
         },
         "additionalProperties": false,
@@ -11027,6 +11266,11 @@
               }
             ],
             "title": "Added Scenario Keys"
+          },
+          "stale": {
+            "type": "boolean",
+            "title": "Stale",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -11105,6 +11349,30 @@
           "release_no": {
             "type": "string",
             "title": "Release No"
+          },
+          "revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision Id"
+          },
+          "commit_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit Id"
           }
         },
         "additionalProperties": false,
@@ -11160,6 +11428,15 @@
             "type": "boolean",
             "title": "Has Existing Graph",
             "default": false
+          },
+          "execution_mode": {
+            "type": "string",
+            "enum": [
+              "background",
+              "foreground"
+            ],
+            "title": "Execution Mode",
+            "default": "foreground"
           }
         },
         "additionalProperties": false,
@@ -11452,6 +11729,41 @@
           "graph_keys"
         ],
         "title": "GraphImportSaved"
+      },
+      "GraphJobView": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Job Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind",
+            "default": "graph_generation_preview"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "graph_key": {
+            "type": "string",
+            "title": "Graph Key"
+          },
+          "source_release_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Source Release Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "state",
+          "graph_key",
+          "source_release_id"
+        ],
+        "title": "GraphJobView"
       },
       "GraphMenu": {
         "properties": {
@@ -12789,6 +13101,13 @@
             },
             "type": "array",
             "title": "Documents"
+          },
+          "graph_documents": {
+            "items": {
+              "$ref": "#/components/schemas/InteractiveDocumentInfo"
+            },
+            "type": "array",
+            "title": "Graph Documents"
           },
           "primary_package_id": {
             "anyOf": [
@@ -15689,6 +16008,24 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[GraphImportSaved]"
+      },
+      "PrototypeEnvelope_GraphJobView_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/GraphJobView"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[GraphJobView]"
       },
       "PrototypeEnvelope_GraphScenarioResult_": {
         "properties": {

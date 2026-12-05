@@ -18,15 +18,21 @@ from sqlalchemy import select
 from packages.private_files import write_private_file
 
 from .business_graph_contracts import (
-    GraphDigest, GraphEvidence, GraphGapState, GraphKey, GraphRecord, GraphSupplementStatus,
+    GraphDigest,
+    GraphEvidence,
+    GraphGapState,
+    GraphKey,
+    GraphRecord,
+    GraphSupplementStatus,
 )
 from .business_graph_generation import GraphGenerator
 from .business_graph_overview import gap_overview, project_gaps
 from .business_graphs import MAX_GRAPH_BYTES, load_graph_file, missing
 from .documents import parse_sections
+from .graph_material import GRAPH_MATERIAL, GRAPH_MATERIAL_KEY, GRAPH_MATERIAL_NAME
 from .inference_pipeline import READ_SESSION
 from .materials import ActivateMaterials, MaterialService, MaterialTrash
-from .models import Artifact, Entity, Release, Revision
+from .models import Artifact, Entity, Release, Revision, Selection
 from .prototype_contracts import PrototypeEnvelope
 from .reading import artifact_policy, chunks
 from .service import Actor, DomainError, canonical, sha
@@ -104,6 +110,7 @@ class GraphSupplementStore(GraphRecord):
 class GraphGapCoverage(GraphRecord):
     fingerprint: GraphDigest
     source_manifest_sha256: GraphDigest
+    source_root_hash: GraphDigest | None = None
     inputs: list[tuple[UUID, GraphDigest]] = Field(min_length=1, max_length=_COVERAGE_INPUTS)
     sufficient: bool
     reason: str = Field(min_length=1, max_length=600)
@@ -166,6 +173,7 @@ class GraphCoverageWork:
     excerpts: tuple[str, ...]
     inputs: tuple[tuple[str, str], ...]
     source_manifest_sha256: str
+    source_root_hash: str | None
 
     def model_input(self):
         return {"key": self.key, "question": self.question, "missing": self.missing, "excerpts": list(self.excerpts)}
@@ -264,6 +272,36 @@ def _inline_bytes(documents):
     return sorted(files)
 
 
+def _supplement_blocks(raw):
+    text = raw.decode("utf-8-sig")
+    lines = text.splitlines(keepends=True)
+    sections = parse_sections(text, "图谱补充资料")
+    manifest = parse_manifest(sections[0]["content"]) if sections else None
+    if manifest is None:
+        raise DomainError("VKS_INTEGRITY_ERROR", "图谱资料缺少有效的清单", 409)
+    starts = [
+        (section["startLine"] - 1, gap[0])
+        for section in sections[1:] if (gap := parse_gap(section["content"]))
+    ]
+    first = starts[0][0] if starts else len(lines)
+    blocks = {
+        key: "".join(lines[start : starts[index + 1][0] if index + 1 < len(starts) else len(lines)]).strip()
+        for index, (start, key) in enumerate(starts)
+    }
+    return manifest, "".join(lines[:first]).rstrip(), blocks
+
+
+def match_gap_sections(previous, sections, matched):
+    old = {gap[0]: revision for revision in previous if (gap := parse_gap(revision.content))}
+    old_ids = {row.entity_id for row in old.values()}
+    new = {index: gap[0] for index, row in enumerate(sections) if (gap := parse_gap(row["content"]))}
+    matched = {
+        index: row for index, row in matched.items() if index not in new and row.entity_id not in old_ids
+    }
+    matched.update({index: old[key] for index, key in new.items() if key in old})
+    return matched
+
+
 class GraphSupplements:
     def __init__(self, graphs):
         self.graphs = graphs
@@ -323,6 +361,8 @@ class GraphSupplements:
         return accepted, [{"filename": filename, "reason": reason} for filename, reason in skipped.items()]
 
     def bind_inline(self, actor, pid, form):
+        from .materials import ROOT, MaterialEffective, root
+
         materials = MaterialService(self.service)
         aid = str(form.analysis_set_id)
         with self.service.db() as s:
@@ -341,39 +381,90 @@ class GraphSupplements:
                 accepted, unmatched = self._inline_preflight(s, actor, pid, files)
                 if not accepted:
                     raise DomainError("VKS_INVALID_INPUT", "未找到可关联的补充资料", 422, {"unmatched": unmatched})
-                tag = sha(canonical([pid, actor.id, form.idempotency_key]))[:24]
-                name = f"图谱补充资料 · {tag[:8]}"
-                paths = [(f"graph-supplements/{tag}/{filename}", raw) for filename, raw in accepted]
-                staged = materials.stage_inline_documents(s, actor, pid, analysis, name, paths)
-                selection = materials._activate(s, actor, pid, analysis, ActivateMaterials(
-                    analysis_set_id=aid, revision_ids=[staged["revision_id"]], prepared=True, auto_migrate=False,
-                ), analysis.selection_version, None)
-                if self.service.catalogue_writes:
-                    from .versioning.service import VersionService
-
-                    named = VersionService(self.service).save_workspace(
-                        actor, pid, {"analysis_set_id": aid, "name": name,
-                                     "expected_selection_version": selection["selection_version"]},
-                        f"inline-graph.{tag}", session=s,
-                    )
-                    release = {"id": named["release_id"]}
+                package_id = s.scalar(select(Entity.id).where(
+                    Entity.project_id == pid, Entity.type == "page", Entity.stable_key == GRAPH_MATERIAL_KEY,
+                ))
+                current = s.get(Selection, (aid, package_id)) if package_id else None
+                effective = s.get(MaterialEffective, (aid, package_id)) if package_id and not current else None
+                base = root(s, pid, current.entity_revision_id if current else effective.revision_id) if current or effective else None
+                saved_files = {}
+                if base:
+                    for row in self.graphs.reading.revision_rows(s, base.metadata_json[ROOT]["members"]):
+                        path = row.metadata_json.get("material_path", "")
+                        if row.metadata_json.get("material_purpose") == GRAPH_MATERIAL and path:
+                            saved_files[path] = row.content.encode()
+                targets, retained = [], []
+                touched_paths = set()
+                for filename, raw in accepted:
+                    manifest, header, incoming = _supplement_blocks(raw)
+                    graph_key, baseline, _, _ = manifest
+                    path = f"graph-supplements/current/{baseline}/{graph_key}.md"
+                    touched_paths.add(path)
+                    blocks = {}
+                    if path in saved_files:
+                        previous, header, blocks = _supplement_blocks(saved_files[path])
+                        if previous != manifest:
+                            raise DomainError("VKS_STATE_CONFLICT", "补充资料的图谱范围已变化，请重新下载清单", 409)
+                    for gap_key, body in incoming.items():
+                        key = [str(baseline), graph_key, gap_key]
+                        targets.append([*key, filename])
+                        if blocks.get(gap_key) == body:
+                            retained.append(key)
+                    blocks.update(incoming)
+                    saved_files[path] = ("\n\n".join([header, *blocks.values()]) + "\n").encode()
+                staged = materials.stage_inline_documents(
+                    s, actor, pid, analysis, GRAPH_MATERIAL_NAME, sorted(saved_files.items()), package_id=package_id,
+                    original_files=accepted,
+                )
+                revision_id = staged["revision_id"]
+                release = None
+                name = f"{GRAPH_MATERIAL_NAME} · 修订 {revision_id}"
+                if staged.get("unchanged"):
+                    release = s.scalar(select(Release.id).where(
+                        Release.project_id == pid, Release.change_note == name,
+                        ~Release.id.in_(select(MaterialTrash.target_id).where(
+                            MaterialTrash.project_id == pid, MaterialTrash.kind.in_(("version", "purged_version")),
+                        )),
+                    ).order_by(Release.created_at.desc()).limit(1))
                 else:
-                    release = materials.checkpoint(
-                        actor, pid, aid, name, f"inline-graph.{tag}",
-                        expected_selection_version=selection["selection_version"], session=s,
-                    )
+                    materials._activate(s, actor, pid, analysis, ActivateMaterials(
+                        analysis_set_id=aid, revision_ids=[revision_id], prepared=True, auto_migrate=False,
+                    ), analysis.selection_version, None)
+                if release is None:
+                    key = f"graph-material.{revision_id}.{analysis.selection_version}"
+                    if self.service.catalogue_writes:
+                        from .versioning.service import VersionService
+
+                        named = VersionService(self.service).save_workspace(
+                            actor, pid, {"analysis_set_id": aid, "name": name,
+                                         "expected_selection_version": analysis.selection_version}, key, session=s,
+                        )
+                        release = named["release_id"]
+                    else:
+                        release = materials.checkpoint(
+                            actor, pid, aid, name, key, expected_selection_version=analysis.selection_version, session=s,
+                        )["id"]
+                documents = [
+                    row.entity_id for row in self.graphs.reading.revision_rows(s, root(s, pid, revision_id).metadata_json[ROOT]["members"])
+                    if row.metadata_json.get("material_path") in touched_paths
+                ]
                 return {
-                    "source_release_id": release["id"], "material_package_id": staged["package_id"],
-                    "filenames": [filename for filename, _ in accepted], "unmatched": unmatched,
+                    "source_release_id": release, "document_ids": documents, "targets": targets,
+                    "retained": retained, "unmatched": unmatched,
                 }
 
             staged = self.service.idem(s, actor, pid, "graph.supplements.inline", form.idempotency_key, payload, commit_materials)
 
         # The graph overlay reads a committed snapshot. A retry reuses that
         # snapshot and cannot supersede a newer supplement linked in the meantime.
-        result = self.bind(actor, pid, GraphSupplementImport.model_validate({
-            key: value for key, value in staged.items() if key != "unmatched"
-        }))
+        result = self.bind(
+            actor, pid, GraphSupplementImport.model_validate({
+                key: value for key, value in staged.items() if key not in {"unmatched", "targets", "retained"}
+            }),
+            targets={(UUID(rid), graph, gap): filename for rid, graph, gap, filename in staged["targets"]}
+            if "targets" in staged else None,
+            retained={(UUID(rid), graph, gap) for rid, graph, gap in staged.get("retained", [])},
+        )
         return result.model_copy(update={"unmatched": [
             *(GraphSupplementSkipped.model_validate(row) for row in staged["unmatched"]), *result.unmatched,
         ]})
@@ -480,6 +571,24 @@ class GraphSupplements:
         choices, _ = reading.selections(s, analysis, release)
         return release, choices
 
+    def _source_revision_choices(self, s, actor, pid, release_id, refs):
+        release = s.get(Release, release_id)
+        if not release or release.project_id != pid or release.storage_format != "state_root":
+            return self._source_choices(s, actor, pid, release_id)
+        from .versioning.service import VersionService
+        from .versioning.state_tree import StateTree
+
+        versions = VersionService(self.service)
+        versions.authorize_read_scope(s, actor, pid, release_id)
+        release = versions._named(s, pid, release_id)
+        revision_ids = {
+            str(revision) for ref in refs for revision in (ref.document_revision_id, ref.section_revision_id)
+        }
+        revisions = self.graphs.reading.revision_rows(s, revision_ids)
+        tree = StateTree(self.service.objects, s)
+        selected = tree.find_many(pid, release.root_hash, "entities", [row.entity_id for row in revisions])
+        return release, {entity: tree.record(key)["id"] for entity, key in selected.items() if key}
+
     def _visible_sources(self, s, actor, pid, references):
         by_release = defaultdict(list)
         for ref in references:
@@ -491,7 +600,7 @@ class GraphSupplements:
             if source_id in unavailable:
                 continue
             try:
-                release, choices = self._source_choices(s, actor, pid, source_id)
+                release, choices = self._source_revision_choices(s, actor, pid, source_id, refs)
             except DomainError as error:
                 if error.status in (403, 404) or error.code == "VKS_INTEGRITY_ERROR":
                     continue
@@ -538,15 +647,23 @@ class GraphSupplements:
         return self.graphs.directory / "supplement-coverage" / str(UUID(pid)) / f"{binding}.json"
 
     @staticmethod
-    def _coverage_fingerprint(ref, release, gap, evidence, inputs, excerpts):
+    def _coverage_fingerprint(ref, source_digest, gap, evidence, inputs, excerpts):
         return sha(canonical([
-            ref.model_dump(mode="json"), release.manifest_sha256, gap.question, gap.missing_evidence,
+            ref.model_dump(mode="json"), source_digest, gap.question, gap.missing_evidence,
             [row.model_dump(mode="json") for row in evidence], inputs, excerpts,
         ]))
 
     def _saved_coverage(self, pid, ref, release):
         result = load_graph_file(self._coverage_path(pid, ref), GraphGapCoverage)
-        return result if result and result.source_manifest_sha256 == release.manifest_sha256 else None
+        if not result:
+            return None
+        root = getattr(release, "root_hash", None)
+        if root:
+            # Legacy receipts used a digest of the compatibility manifest for
+            # this immutable release ID. Recheck their exact inputs and question
+            # below. New receipts also bind directly to the verified state root.
+            return result if result.source_root_hash in (None, root) else None
+        return result if result.source_manifest_sha256 == release.manifest_sha256 else None
 
     def _coverage(self, s, actor, pid, ref, source, gap, evidence, *, allowed_sections=None):
         release, doc, _ = source
@@ -575,7 +692,7 @@ class GraphSupplements:
             inputs.append((sid, digest))
             excerpts.append(excerpt)
             remaining -= len(excerpt)
-        fingerprint = self._coverage_fingerprint(ref, release, gap, evidence, inputs, excerpts)
+        fingerprint = self._coverage_fingerprint(ref, result.source_manifest_sha256, gap, evidence, inputs, excerpts)
         return result if result.fingerprint == fingerprint else None
 
     @staticmethod
@@ -654,8 +771,8 @@ class GraphSupplements:
                 continue
             document_key = (release.id, doc.id)
             if document_key not in documents:
-                analysis, _ = self.graphs.reading.baseline(s, actor, pid, release_id=release.id, versioned=True)
-                choices, _ = self.graphs.reading.selections(s, analysis, release)
+                analysis, compiled = self.graphs.reading.baseline(s, actor, pid, release_id=release.id, graph=True)
+                choices, _ = self.graphs.reading.selections(s, analysis, compiled)
                 try:
                     documents[document_key] = self._sections(s, actor, pid, choices, s.get(Entity, doc.entity_id), doc)
                 except DomainError as error:
@@ -675,15 +792,19 @@ class GraphSupplements:
                     if not remaining or len(inputs) >= _COVERAGE_INPUTS:
                         break
             if excerpts:
-                fingerprint = self._coverage_fingerprint(ref, release, gap, gap.evidence, inputs, excerpts)
                 saved = self._saved_coverage(pid, ref, release)
-                if saved and saved.fingerprint == fingerprint and [
+                if saved and saved.fingerprint == self._coverage_fingerprint(
+                    ref, saved.source_manifest_sha256, gap, gap.evidence, inputs, excerpts,
+                ) and [
                     (str(sid), digest) for sid, digest in saved.inputs
                 ] == inputs:
                     continue
+                root = getattr(release, "root_hash", None)
+                source_digest = root or release.manifest_sha256
+                fingerprint = self._coverage_fingerprint(ref, source_digest, gap, gap.evidence, inputs, excerpts)
                 yield GraphCoverageWork(
                     ref, fingerprint, gap.question, gap.missing_evidence, tuple(excerpts), tuple(inputs),
-                    release.manifest_sha256,
+                    source_digest, root,
                 )
 
     def coverage_work(
@@ -744,7 +865,7 @@ class GraphSupplements:
                     decision = decision.model_dump()
                 receipt = GraphGapCoverage(
                     **decision, fingerprint=item.key, inputs=list(item.inputs),
-                    source_manifest_sha256=item.source_manifest_sha256,
+                    source_manifest_sha256=item.source_manifest_sha256, source_root_hash=item.source_root_hash,
                 )
                 if receipt.sufficient and (not receipt.quote.strip() or not any(
                     receipt.quote in text for text in item.excerpts
@@ -862,7 +983,7 @@ class GraphSupplements:
             source_label=ref.source_label,
         )
 
-    def bind(self, actor, pid, form):
+    def bind(self, actor, pid, form, *, targets=None, retained=frozenset()):
         with GraphGenerator(self.graphs)._write_session(pid) as s:
             self.service.require(s, actor, pid, "knowledge:edit")
             # Binding outcomes depend on the current evidence, including private
@@ -916,6 +1037,9 @@ class GraphSupplements:
                         invalid += 1
                         continue
                     gap_key, status, basis = fields
+                    identity = (baseline, key, gap_key)
+                    if targets is not None and identity not in targets:
+                        continue
                     ref = GraphSupplementRef(
                         graph_key=key, gap_key=gap_key, release_id=baseline,
                         manifest_sha256=base_release.manifest_sha256, page_ref=expected_page,
@@ -924,7 +1048,8 @@ class GraphSupplements:
                         content_sha256=section.content_sha256,
                         status="待补资料" if status == "已核实" else status, source_label=basis,
                     )
-                    proposed.append((filename, ref, self._link(ref, source_release, doc, section, gaps[gap_key])))
+                    proposed.append((targets[identity] if targets else filename, ref,
+                                     self._link(ref, source_release, doc, section, gaps[gap_key])))
                     added += 1
                 if invalid:
                     skip(filename, f"{invalid} 个缺口章节缺少编号或与可读清单不匹配")
@@ -949,11 +1074,21 @@ class GraphSupplements:
                     Release.project_id == pid, Release.id.in_(ids),
                 ))
             }
+            unavailable = self._unavailable_versions(s, pid, previous_ids)
             accepted = []
             for filename, ref, dto in proposed:
                 identity = _key(ref)
                 previous = merged.get(identity)
                 active = previous_releases.get(str(previous.source_release_id)) if previous else None
+                if (identity in retained and previous and active and active.id not in unavailable
+                        and previous.document_id == ref.document_id
+                        and previous.content_sha256 == ref.content_sha256):
+                    accepted.append((filename, dto.model_copy(update={
+                        "source_release_id": previous.source_release_id, "source_release_no": active.release_no,
+                        "document_revision_id": previous.document_revision_id,
+                        "section_revision_id": previous.section_revision_id, "status": previous.status,
+                    })))
+                    continue
                 # Each saved source binds one exact section per gap. A later
                 # write must pin a strictly newer version, even after a retry.
                 newer = active is not None and _newer_version(source_release, active)

@@ -63,6 +63,12 @@ def test_exact_file_inventory_is_shared_and_read_by_version(materials, monkeypat
         }
 
     headers = token(["knowledge:read", "source:read", "trace:read"])
+    content_url = f"{base}/{old['artifact_id']}/content?commit_id={before['commit_id']}"
+    content = web.get(content_url, headers=headers)
+    assert content.status_code == 200
+    conditional = web.get(content_url, headers={**headers, "If-None-Match": content.headers["etag"]})
+    assert conditional.status_code == 304 and conditional.content == b""
+    assert web.get(content_url, headers={"If-None-Match": content.headers["etag"]}).status_code == 401
 
     def inventory(package, revision, then=headers):
         url = f"{base}/{package['artifact_id']}/files?commit_id={revision['commit_id']}"

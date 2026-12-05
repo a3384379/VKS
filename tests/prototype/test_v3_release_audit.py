@@ -47,7 +47,7 @@ async def test_official_stdio_preserves_draft_cas_and_exact_snapshot(workspace):
         )
         async with stdio_client(settings) as (reader, writer):
             async with ClientSession(reader, writer) as sdk:
-                assert (await sdk.initialize()).serverInfo.version == "5.0.0-alpha.1"
+                assert (await sdk.initialize()).serverInfo.version == "5.2.0"
                 arguments = {
                     **body,
                     "project_id": pid,

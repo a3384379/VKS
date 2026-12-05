@@ -801,6 +801,7 @@ export default function BusinessGraphView({
   const base = `${graphEndpoint(route.project)}/${encodeURIComponent(route.graph)}`;
   const scope: GraphScope = route.release ? { release_id: route.release } : { analysis_set_id: route.analysis };
   const query = new URLSearchParams(scope);
+  if (route.graph_revision) query.set("revision_id", route.graph_revision);
   const graphPath = `${base}?${query}`;
   const initialGraphPath = useRef(graphPath);
   const settledPosition = useRef("");
@@ -816,16 +817,17 @@ export default function BusinessGraphView({
   const generationScope: GraphScope = generationAnalysis
     ? { analysis_set_id: generationAnalysis }
     : scope;
+  const canCheckGeneration = !route.graph_revision && !!summary && !(route.release && summary.source_release_id);
   const generationRequest = useGraphResource<GraphGenerationAvailability>(
-    summary ? `${generationEndpoint}?${new URLSearchParams(generationScope)}` : "",
+    canCheckGeneration ? `${generationEndpoint}?${new URLSearchParams(generationScope)}` : "",
     requestKey,
   );
   const generation = generationRequest.phase === "ready" ? generationRequest.data : undefined;
   const appendRelease = summary?.scenarios.length ? summary.source_release_id || summary.release_id : undefined;
-  const generationOpen = generationGraph === graphPath;
+  const generationOpen = generationGraph === graphPath || !!route.graph_job;
   const sameGenerationRelease = !!appendRelease && "release_id" in generationScope && generationScope.release_id === appendRelease;
   const appendRequest = useGraphResource<GraphGenerationAvailability>(
-    appendRelease && (generationOpen || generation?.can_generate === false || generationRequest.phase === "failed")
+    canCheckGeneration && appendRelease && (generationOpen || generation?.can_generate === false || generationRequest.phase === "failed")
       && !sameGenerationRelease
       ? `${generationEndpoint}?${new URLSearchParams({ release_id: appendRelease })}`
       : "",
@@ -834,21 +836,20 @@ export default function BusinessGraphView({
   const appendStatus = !appendRelease ? undefined : sameGenerationRelease
     ? generation
     : appendRequest.phase === "ready" ? appendRequest.data : undefined;
-  const canGenerate = !(route.release && summary?.source_release_id) &&
-    (generation?.can_generate || appendStatus?.can_generate);
+  const canGenerate = canCheckGeneration && (generation?.can_generate || appendStatus?.can_generate);
   const scenarioKey = route.scenario || summary?.default_scenario_key || "";
   const scenarioKnown = summary?.scenarios.some(
     (row) => row.key === scenarioKey,
   );
   const scenarioRequest = useGraphResource<GraphScenario>(
-    scenarioKnown
+    (scenarioKnown || (!summary && !!route.scenario))
       ? `${base}/scenarios/${encodeURIComponent(scenarioKey)}?${query}`
       : "",
     requestKey,
     assessmentRevision,
   );
   const scene =
-    scenarioRequest.phase === "ready" &&
+    scenarioKnown && scenarioRequest.phase === "ready" &&
     scenarioRequest.data.key === scenarioKey
       ? scenarioRequest.data
       : undefined;
@@ -986,7 +987,7 @@ export default function BusinessGraphView({
                 <Network size={25} aria-hidden="true" />
                 {summary?.title || "关联图谱"}
               </h1>
-              {summary && <span>{route.release && !generationAnalysis
+              {summary && <span>{route.graph_revision ? "固定图谱修订（只读）" : route.release && !generationAnalysis
                 ? <>历史版本（只读）{summary.release_no && <> · <b>{summary.release_no}</b></>}</>
                 : "当前工作区"}</span>}
             </div>
@@ -1023,10 +1024,10 @@ export default function BusinessGraphView({
               >
                 <summary><Ellipsis size={16} aria-hidden="true" /> 更多</summary>
                 <div>
-                  <button type="button" onClick={() => { closeMore(); onImport(); }}>
+                  {!route.graph_revision && <button type="button" onClick={() => { closeMore(); onImport(); }}>
                     <Upload size={15} aria-hidden="true" />
                     导入图谱
-                  </button>
+                  </button>}
                   {!!summary.scenarios.length && (
                     <button type="button" onClick={() => { closeMore(); void exportImage(); }}
                       disabled={!scene || missingTarget || exportStatus === "loading"}>
@@ -1224,6 +1225,8 @@ export default function BusinessGraphView({
         </div>
         {generationOpen && summary && (
           <BusinessGraphGeneration
+            key={route.graph_job || graphPath}
+            initialJob={route.graph_job}
             route={route}
             endpoint={generationEndpoint}
             scope={generationScope}
@@ -1232,7 +1235,10 @@ export default function BusinessGraphView({
             appendStatus={appendStatus}
             appendFailed={appendRequest.phase === "failed" || (sameGenerationRelease && generationRequest.phase === "failed")}
             readReleaseNo={summary.release_no}
-            onClose={() => setGenerationGraph("")}
+            onClose={() => {
+              setGenerationGraph("");
+              if (route.graph_job) onNavigate({ graph_job: "" }, readingPosition());
+            }}
             onSaved={(saved) => {
               setGenerationGraph("");
               setRetry((value) => value + 1);

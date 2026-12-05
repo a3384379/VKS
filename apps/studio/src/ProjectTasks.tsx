@@ -1,0 +1,426 @@
+import { useEffect, useRef, useState } from "react";
+import { ArrowRight, ListChecks, RefreshCw } from "lucide-react";
+import { ApiError, api, apiPage, date, mutation } from "../../web/src/api";
+import { groupGraphModules, matchGraphModules, type GraphGapOverview, type GraphScope } from "./businessGraph";
+import type { Route } from "./studioNavigation";
+import { TaskTiming } from "./TaskTiming";
+import "./ProjectTasks.css";
+
+export type Task = {
+  id: string;
+  kind: string;
+  state: string;
+  stage: string;
+  created_at: string;
+  started_at: string | null;
+  updated_at: string;
+  progress: number | null;
+  can_cancel: boolean;
+  can_retry: boolean;
+  graph_key?: string;
+  source_release_id?: string;
+  analysis_set_id?: string;
+  preview_id?: string;
+  adopted_revision_id?: string;
+  adopted_commit_id?: string;
+};
+
+const stateLabels: Record<string, string> = {
+  queued: "已排队", running: "执行中", cancelling: "正在取消", retry_wait: "等待重试",
+  paused: "已暂停", succeeded: "已完成", cancelled: "已取消", failed: "失败",
+};
+const stageLabels: Record<string, string> = {
+  GRAPH_EVIDENCE: "正在检索证据", GRAPH_MODEL: "模型生成中", GRAPH_VALIDATE: "正在校验图谱及证据",
+  GRAPH_MODEL_UNKNOWN: "模型请求结果未知", AUTHORIZATION_FAILED: "任务授权已变化",
+};
+const kindLabels: Record<string, string> = {
+  graph_generation_preview: "AI 图谱生成", import: "资料导入", import_preview: "导入预检",
+  associate_all: "批量关联", reassociation_preview: "重新关联预览", explanation_batch: "批量讲解",
+  material_migrate: "资料迁移", version_compare: "版本对比", version_restore: "版本恢复", export: "导出",
+  index: "资料索引", knowledge_task: "知识任务", instance_backup: "实例备份",
+};
+const active = new Set(["queued", "running", "cancelling", "retry_wait"]);
+
+export function useTaskPage(project: string, query: string, enabled: boolean, poll: boolean, refresh: number) {
+  const key = `${project}/${query}`;
+  const [snapshot, setSnapshot] = useState<{ key: string; rows: Task[]; next: string; error?: string; latest?: Task[]; activeCount?: number }>();
+  useEffect(() => {
+    if (!project || !enabled) return;
+    let abort: AbortController | undefined;
+    let timer: ReturnType<typeof setTimeout>;
+    let stopped = false;
+
+    async function load() {
+      if (stopped || document.hidden || abort) return;
+      abort = new AbortController();
+      const signal = abort.signal;
+      let delay = 15000;
+      try {
+        const result = await apiPage<Task[]>(`/api/v5/projects/${project}/tasks?${query}`, { signal });
+        if (!signal.aborted) {
+          const latest = Array.isArray(result.meta.latest_builds) ? result.meta.latest_builds as Task[] : undefined;
+          const activeCount = typeof result.meta.active_count === "number" ? result.meta.active_count : undefined;
+          setSnapshot({ key, rows: result.data, latest, activeCount, next: result.meta.next_cursor || "" });
+          if (activeCount || result.data.some((row) => active.has(row.state))) delay = 2500;
+        }
+      } catch (error) {
+        if (!signal.aborted) {
+          const accessChanged = error instanceof ApiError && [401, 403, 404].includes(error.status);
+          setSnapshot((previous) => ({
+            key, rows: !accessChanged && previous?.key === key ? previous.rows : [],
+            next: !accessChanged && previous?.key === key ? previous.next : "",
+            latest: !accessChanged && previous?.key === key ? previous.latest : undefined,
+            activeCount: !accessChanged && previous?.key === key ? previous.activeCount : undefined,
+            error: error instanceof ApiError && error.status === 404 ? "当前服务未提供项目任务入口。"
+              : error instanceof Error ? error.message : "任务连接中断",
+          }));
+        }
+      } finally {
+        abort = undefined;
+        if (!stopped && !document.hidden && poll && !signal.aborted) timer = setTimeout(load, delay);
+      }
+    }
+
+    function visibility() {
+      clearTimeout(timer);
+      if (document.hidden) abort?.abort();
+      else if (abort) timer = setTimeout(load, 100);
+      else void load();
+    }
+    void load();
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      stopped = true;
+      abort?.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, [project, key, query, enabled, poll, refresh]);
+  return snapshot?.key === key ? snapshot : undefined;
+}
+
+export function taskDestination(task: Task): Partial<Route> {
+  const adopted = Boolean(task.adopted_revision_id && task.source_release_id);
+  return {
+    view: "business-graph", graph: task.graph_key || "",
+    release: adopted || !task.analysis_set_id ? task.source_release_id || "" : "",
+    analysis: adopted ? "" : task.analysis_set_id || "",
+    graph_job: adopted ? "" : task.id,
+    graph_revision: adopted ? task.adopted_revision_id : "",
+    scenario: "", panel: "",
+  };
+}
+
+type JobDetail = {
+  kind: string; state: string; stage: string; created_at: string; updated_at: string; progress: number;
+  timing?: { started_at?: string };
+  progress_mode?: string;
+  diagnostics_restricted?: boolean;
+  error?: { message?: string; code?: string };
+  result?: {
+    release_id?: string; commit_id?: string; adopted_commit_id?: string;
+    download_url?: string; download_until?: string;
+    from?: { commit_id?: string; release_id?: string };
+    to?: { commit_id?: string; release_id?: string };
+  };
+};
+
+export function TaskDetails({ project, id, navigate, onClose, subject }: {
+  project: string; id: string; navigate: (target: Partial<Route>) => void; onClose: () => void; subject?: string;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [result, setResult] = useState<{ job?: JobDetail; error?: string }>();
+  useEffect(() => {
+    const node = dialog.current;
+    node?.showModal();
+    return () => node?.close();
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    async function load() {
+      try {
+        const job = await api<JobDetail>(`/jobs/${id}?project_id=${project}`, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setResult({ job });
+        if (active.has(job.state)) timer = setTimeout(load, document.hidden ? 15000 : 2500);
+      } catch (error) {
+        if (!controller.signal.aborted) setResult({ error: error instanceof Error ? error.message : "任务详情无法读取。" });
+      }
+    }
+    void load();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [id, project]);
+
+  const job = result?.job;
+  const output = !job?.diagnostics_restricted && job?.state === "succeeded" ? job.result : undefined;
+  const download = `/api/v1/projects/${project}/exports/${id}/download`;
+  const commit = output?.adopted_commit_id || output?.commit_id;
+  const from = output?.from;
+  const to = output?.to;
+  const hasComparison = job?.kind === "version_compare" &&
+    !!(from?.release_id || from?.commit_id) && !!(to?.release_id || to?.commit_id);
+  const canDownload = job?.kind === "export" && output?.download_url === download &&
+    (!output.download_until || Date.parse(output.download_until) >= Date.now());
+  return <dialog ref={dialog} className="studio-task-dialog studio-task-detail" aria-labelledby="studio-task-detail-heading"
+    onCancel={(event) => { event.preventDefault(); event.stopPropagation(); onClose(); }}>
+    <header>
+      <h2 id="studio-task-detail-heading">{subject || (job && (kindLabels[job.kind] || job.kind)) || "任务详情"}</h2>
+      <button type="button" onClick={onClose}>关闭详情</button>
+    </header>
+    {!result && <p role="status">正在读取任务详情…</p>}
+    {result?.error && <p role="alert">{result.error}</p>}
+    {job && <>
+      <dl className="studio-task-facts">
+        <div><dt>状态</dt><dd>{stateLabels[job.state] || job.state}</dd></div>
+        <div><dt>提交时间</dt><dd>{date(job.created_at)}</dd></div>
+        <div><dt>最近更新</dt><dd>{date(job.updated_at)}</dd></div>
+        {stageLabels[job.stage] && <div><dt>当前阶段</dt><dd>{stageLabels[job.stage]}</dd></div>}
+      </dl>
+      {job.timing?.started_at && active.has(job.state) && <TaskTiming timing={job.timing} state={job.state} elapsedOnly />}
+      {active.has(job.state) && job.progress_mode !== "stage_only" && job.progress > 0 &&
+        <progress aria-label="任务进度" value={job.progress} max={100} />}
+      {job.error && <p role="status">{job.error.message} {job.error.code && <code>{job.error.code}</code>}</p>}
+      {canDownload && <a className="studio-task-result" href={download}>下载导出结果 <ArrowRight size={15} /></a>}
+      {hasComparison && <button type="button" onClick={() => {
+        navigate({ view: "versions", version_tab: "compare", selected_commit: "", selected_release: "",
+          from_release: from?.release_id || "", to_release: to?.release_id || "",
+          from_commit: from?.release_id ? "" : from?.commit_id || "",
+          to_commit: to?.release_id ? "" : to?.commit_id || "" });
+        onClose();
+      }}>查看版本对比</button>}
+      {commit && <button type="button" onClick={() => {
+        navigate({ view: "versions", version_tab: "changes", selected_commit: commit });
+        onClose();
+      }}>查看准确提交</button>}
+      {!commit && output?.release_id && <button type="button" onClick={() => {
+        navigate({ view: "versions", version_tab: "history", selected_release: output.release_id });
+        onClose();
+      }}>查看保存版本</button>}
+      <details><summary>任务编号</summary><code>{id}</code></details>
+    </>}
+  </dialog>;
+}
+
+export function TaskList({ project, rows, onOpen, onRefresh, onNavigate, graphLabels }: {
+  project: string;
+  rows: Task[];
+  onOpen: (task: Task) => void;
+  onRefresh: () => void;
+  onNavigate: (target: Partial<Route>) => void;
+  graphLabels?: ReadonlyMap<string, string>;
+}) {
+  const [detail, setDetail] = useState<{ id: string; message: string }>();
+  const [pending, setPending] = useState("");
+  const [selected, setSelected] = useState<Task>();
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function interact(task: Task, action: "cancel" | "retry") {
+    const controller = new AbortController();
+    request.current?.abort();
+    request.current = controller;
+    setPending(task.id);
+    setDetail(undefined);
+    try {
+      await api(`/jobs/${task.id}/${action}?project_id=${project}`,
+        { ...mutation("POST", {}), signal: controller.signal });
+      onRefresh();
+    } catch (error) {
+      if (!controller.signal.aborted) setDetail({
+        id: task.id, message: error instanceof Error ? error.message : "任务操作失败",
+      });
+    } finally {
+      if (!controller.signal.aborted) setPending("");
+    }
+  }
+
+  if (!rows.length) return <p>当前范围没有任务记录。</p>;
+  return <><ul className="studio-task-list">
+    {rows.map((task) => <li key={task.id}>
+      <div><strong>{task.graph_key ? graphLabels?.get(task.graph_key) || task.graph_key : kindLabels[task.kind] || task.kind}</strong>
+        <small>{task.graph_key ? "图谱构建 · " : ""}{date(task.created_at)}</small></div>
+      <div><span className="studio-task-state" data-state={task.state}>{task.adopted_revision_id ? "已保存" : task.preview_id ? "预览就绪" : stateLabels[task.state] || task.state}</span>
+        {stageLabels[task.stage] && <small>{stageLabels[task.stage]}</small>}
+        {task.state === "running" && task.started_at && <TaskTiming timing={{ started_at: task.started_at }} state={task.state} elapsedOnly />}
+      </div>
+      <div className="studio-task-actions">
+        {task.graph_key && (task.preview_id || task.can_cancel) && <button type="button" onClick={() => onOpen(task)}>
+          {task.adopted_revision_id ? "查看图谱" : task.preview_id ? "查看预览" : "查看进度"}
+        </button>}
+        {task.can_cancel && <button type="button" disabled={pending === task.id} onClick={() => void interact(task, "cancel")}>取消</button>}
+        {task.can_retry && <button type="button" disabled={pending === task.id} onClick={() => void interact(task, "retry")}>重试</button>}
+        <button type="button" onClick={() => setSelected(task)}>{task.state === "failed" ? "失败原因" : "任务详情"}</button>
+      </div>
+      {detail?.id === task.id && <p role="status">{detail.message}</p>}
+    </li>)}
+  </ul>
+  {selected && <TaskDetails project={project} id={selected.id}
+    subject={selected.graph_key ? graphLabels?.get(selected.graph_key) || selected.graph_key : undefined}
+    navigate={onNavigate} onClose={() => setSelected(undefined)} />}
+  </>;
+}
+
+export function ProjectTasks({ project, onOpen, onNavigate, openRequest }: {
+  project: string; onOpen: (task: Task) => void; onNavigate: (target: Partial<Route>) => void; openRequest: number;
+}) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState("active");
+  const [refresh, setRefresh] = useState(0);
+  const [cursor, setCursor] = useState("");
+  const query = new URLSearchParams({ active: String(mode === "active"), ...(cursor && { cursor }),
+    ...((mode === "succeeded" || mode === "failed") && { state: mode }) }).toString();
+  const summary = useTaskPage(project, "active=true&limit=25", true, true, refresh);
+  const history = useTaskPage(project, query, open && (mode !== "active" || !!cursor), !cursor, refresh);
+  const snapshot = mode === "active" && !cursor ? summary : history;
+  const count = summary?.rows.length || 0;
+  const lastOpen = useRef(openRequest);
+  useEffect(() => {
+    if (lastOpen.current === openRequest) return;
+    lastOpen.current = openRequest;
+    setMode("active");
+    setCursor("");
+    setOpen(true);
+    dialog.current?.showModal();
+  }, [openRequest]);
+  function close() {
+    dialog.current?.close();
+    setOpen(false);
+    trigger.current?.focus();
+  }
+  return <>
+    <button type="button" ref={trigger} className="studio-task-trigger" aria-haspopup="dialog"
+      aria-label={`项目任务${count ? `，${count}${summary?.next ? "以上" : ""}个执行中` : ""}`}
+      onClick={() => { setOpen(true); dialog.current?.showModal(); }}>
+      <ListChecks size={16} aria-hidden="true" /> 任务 {count > 0 && <span>{count}{summary?.next ? "+" : ""}</span>}
+    </button>
+    <dialog ref={dialog} className="studio-task-dialog" aria-labelledby="studio-task-title"
+      onCancel={(event) => { event.preventDefault(); close(); }}>
+      {open && <>
+        <header><h2 id="studio-task-title">项目任务</h2><button type="button" onClick={close}>关闭</button></header>
+        <div className="studio-task-actions">
+          <button type="button" aria-pressed={mode === "active"} onClick={() => { setMode("active"); setCursor(""); }}>执行中</button>
+          <button type="button" aria-pressed={mode === "history"} onClick={() => { setMode("history"); setCursor(""); }}>全部任务</button>
+          <button type="button" aria-pressed={mode === "succeeded"} onClick={() => { setMode("succeeded"); setCursor(""); }}>已完成</button>
+          <button type="button" aria-pressed={mode === "failed"} onClick={() => { setMode("failed"); setCursor(""); }}>失败</button>
+          <button type="button" onClick={() => setRefresh((n) => n + 1)}><RefreshCw size={14} /> 刷新</button>
+        </div>
+        {snapshot?.error && <p role="alert">{snapshot.error}</p>}
+        {!snapshot && <p role="status">正在读取任务…</p>}
+        {snapshot && <TaskList project={project} rows={snapshot.rows}
+          onOpen={(task) => { close(); onOpen(task); }} onRefresh={() => setRefresh((n) => n + 1)}
+          onNavigate={(target) => { close(); onNavigate(target); }} />}
+        {cursor && <button type="button" onClick={() => setCursor("")}>返回首页</button>}
+        {snapshot?.next && <button type="button" onClick={() => setCursor(snapshot.next)}>下一页</button>}
+      </>}
+    </dialog>
+  </>;
+}
+
+export function GraphBuildProgress({ project, scope, overview, construction, mode, onOpen, onNavigate, onGraph, onRecords }: {
+  project: string; scope: GraphScope; overview: GraphGapOverview; construction?: GraphGapOverview;
+  mode: "progress" | "records";
+  onOpen: (task: Task) => void; onNavigate: (target: Partial<Route>) => void;
+  onGraph: (key: string) => void; onRecords: () => void;
+}) {
+  const [cursor, setCursor] = useState("");
+  const [state, setState] = useState("");
+  const [refresh, setRefresh] = useState(0);
+  const [search, setSearch] = useState("");
+  const query = new URLSearchParams({
+    ...scope, graph_only: "true", ...(mode === "progress" && { limit: "4", build_summary: "true" }),
+    ...(cursor && { cursor }), ...(state === "active" && { active: "true" }),
+    ...((state === "failed" || state === "succeeded") && { state }),
+  }).toString();
+  const snapshot = useTaskPage(project, query, true, !cursor, refresh);
+  const latest = new Map(snapshot?.latest?.map((row) => [row.graph_key, row]));
+  const dependencies = new Map(construction?.modules.map((row) => [row.graph_key, row.dependency_status]));
+  const graphLabels = new Map(overview.modules.map((row) => [row.graph_key, row.module_label]));
+  const groups = groupGraphModules(matchGraphModules(overview.modules, ""));
+  const menuRows = matchGraphModules(overview.modules, search);
+  const { module_count: targets, available_count: readable, gap_count: gaps } = overview;
+  const refreshTasks = () => setRefresh((n) => n + 1);
+
+  if (mode === "records") return <section className="graph-build" aria-label="构建记录">
+    <div className="graph-build-section-head">
+      <h2>构建记录</h2>
+      <label>任务状态 <select value={state} onChange={(event) => { setState(event.target.value); setCursor(""); }}>
+        <option value="">全部状态</option><option value="active">执行中</option>
+        <option value="succeeded">已完成</option><option value="failed">失败</option>
+      </select></label>
+      <button type="button" onClick={refreshTasks}>刷新</button>
+    </div>
+    {snapshot?.error && <p role="alert">{snapshot.error}</p>}
+    {!snapshot && <p role="status">正在读取构建记录…</p>}
+    {snapshot && <TaskList {...{ project, onOpen, onNavigate, graphLabels }} rows={snapshot.rows} onRefresh={refreshTasks} />}
+    <div className="studio-task-actions">
+      {cursor && <button type="button" onClick={() => setCursor("")}>返回首页</button>}
+      {snapshot?.next && <button type="button" onClick={() => setCursor(snapshot.next)}>下一页</button>}
+    </div>
+  </section>;
+
+  return <section className="graph-build" aria-label="构建进度">
+    <div className="graph-build-metrics">
+      <div><span>目标菜单</span><strong>{targets}</strong><small>当前可见范围</small></div>
+      <div><span>已有可读图谱</span><strong>{readable}</strong><small>覆盖率 {targets ? `${(readable / targets * 100).toFixed(1)}%` : "—"}</small></div>
+      <div><span>暂无可读图谱</span><strong>{targets - readable}</strong><small>{gaps} 处待处理资料缺口</small></div>
+      <div><span>构建执行中</span><strong>{snapshot?.activeCount ?? "—"}</strong><small>已有图谱可同时重建</small></div>
+    </div>
+    <div className="graph-build-grid">
+      <section className="graph-build-panel">
+        <h2>各模块图谱覆盖率</h2>
+        {groups.length ? <ul className="graph-build-coverage">{groups.map(({ group, rows }) => {
+          const count = rows.filter(({ module }) => module.has_graph).length;
+          return <li key={group?.key || "ungrouped"}><span>{group?.label || "未分组"}</span>
+            <progress aria-label={(group?.label || "未分组") + "图谱覆盖"} max={rows.length} value={count} />
+            <small>{count} / {rows.length}</small></li>;
+        })}</ul> : <p>当前范围没有目标菜单。</p>}
+      </section>
+      <section className="graph-build-panel">
+        <div className="graph-build-section-head"><h2>近期图谱任务</h2>
+          <button type="button" onClick={onRecords}>查看构建记录 <ArrowRight size={14} /></button>
+        </div>
+        {snapshot?.error && <p role="alert">{snapshot.error}</p>}
+        {!snapshot && <p role="status">正在读取近期任务…</p>}
+        {snapshot && <TaskList {...{ project, onOpen, onNavigate, graphLabels }} rows={snapshot.rows}
+          onRefresh={refreshTasks} />}
+      </section>
+    </div>
+    <section className="graph-build-panel">
+      <div className="graph-build-section-head"><h2>菜单与图谱</h2>
+        <input aria-label="查找构建菜单" type="search" placeholder="搜索菜单、模块或场景"
+          value={search} onChange={(event) => setSearch(event.target.value)} />
+      </div>
+      {menuRows.length ? <div className="graph-build-table"><table>
+        <thead><tr><th scope="col">菜单</th><th scope="col">业务模块</th><th scope="col">保存情况</th>
+          <th scope="col">构建与资料状态</th><th scope="col">操作</th></tr></thead>
+        <tbody>{menuRows.map(({ module }) => {
+          const task = latest.get(module.graph_key);
+          const dependency = dependencies.get(module.graph_key);
+          const gapCount = module.gaps.filter((gap) => gap.status !== "已核实").length;
+          return <tr key={module.graph_key}>
+            <th scope="row">{module.module_label}</th><td>{module.menu_group?.label || "—"}</td>
+            <td><span className="studio-task-state" data-state={module.has_graph ? "succeeded" : "idle"}>
+              {module.has_graph ? "已有图谱" : "暂无可读图谱"}</span>
+              {"analysis_set_id" in scope && module.has_graph && module.source_release_no &&
+                <small>来源 · {module.source_release_no}</small>}</td>
+            <td>
+              {task && <span className="studio-task-state" data-state={task.state}>
+                {task.adopted_revision_id ? "已采用" : task.preview_id ? "预览就绪" :
+                  stateLabels[task.state] || task.state}</span>}
+              {dependency && <small>{dependency === "changed" ? "资料有变动" : dependency === "current" ? "引用资料一致" : "无法核对引用资料"}</small>}
+              {gapCount > 0 && <small>{gapCount} 处资料缺口</small>}
+              {!task && !gapCount && !dependency && "—"}
+            </td>
+            <td><button type="button" onClick={() => onGraph(module.graph_key)}>{module.has_graph ? "查看图谱" : "打开入口"}</button>
+              {task && (task.preview_id || task.can_cancel) &&
+                <button type="button" onClick={() => onOpen(task)}>{task.adopted_revision_id ? "查看已保存图谱" :
+                  task.preview_id ? "查看预览" : "查看任务"}</button>}</td>
+          </tr>;
+        })}</tbody>
+      </table></div> : <p>{targets ? "没有匹配的菜单。" : "当前范围没有目标菜单。"}</p>}
+    </section>
+  </section>;
+}

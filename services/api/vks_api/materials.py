@@ -23,6 +23,7 @@ from .material_workspace import (
     STAGED,
     CurrentMaterials,
     CurrentStatus,
+    MaterialCategory,
     MaterialEffective,
     MaterialKind,
     MaterialPreparation,
@@ -677,6 +678,7 @@ class MaterialService:
             return {**self._versions(s, actor, pid, trash), "updates": updates}
 
     def library(self, actor, pid, aid, include_versions=True):
+        from .graph_material import GRAPH_MATERIAL, graph_package_ids
         from .reading import ReadingService
 
         reading = ReadingService(self.service)
@@ -692,6 +694,7 @@ class MaterialService:
                 for r in s.scalars(select(MaterialTrash).where(MaterialTrash.project_id == pid))
             }
             library = {}
+            legacy_graphs = graph_package_ids(s, pid)
             for rev in roots(s, pid):
                 if ("purged_package", rev.entity_id) in trash or not self._registered(s, rev):
                     continue
@@ -704,6 +707,8 @@ class MaterialService:
                         "id": rev.entity_id,
                         "name": rev.name,
                         "kind": row["kind"],
+                        "graph_material": rev.entity_id in legacy_graphs
+                        or rev.metadata_json[ROOT].get("purpose") == GRAPH_MATERIAL,
                         "active_revision_id": None,
                         "versions": [],
                     },
@@ -1191,24 +1196,27 @@ class MaterialService:
         return keys
 
     def _package_input_keys(self, s, revision):
+        from .graph_material import GRAPH_MATERIAL
+
         meta = revision.metadata_json[ROOT]
         single = meta.get("single_input_sha256")
         if not single and meta.get("legacy") and not meta.get("import_entry"):
             artifact = s.get(Artifact, revision.artifact_id)
             if artifact and artifact.media_type == "text/html":
                 single = artifact.sha256
-        return self._input_keys(meta["kind"], meta.get("import_entry"), meta.get("upload_fingerprint"), single)
+        kind = GRAPH_MATERIAL if meta.get("purpose") == GRAPH_MATERIAL else meta["kind"]
+        return self._input_keys(kind, meta.get("import_entry"), meta.get("upload_fingerprint"), single)
 
-    def _source_input_keys(self, form, files):
+    def _source_input_keys(self, form, files, purpose=None):
         single_sha = (
             sha(files[0][1])
             if len(files) == 1 and files[0][0].lower().endswith((".html", ".htm", ".md", ".markdown", ".txt"))
             else None
         )
-        return self._input_keys(form.kind, form.entry, self._input_fingerprint(form, files), single_sha)
+        return self._input_keys(purpose or form.kind, form.entry, self._input_fingerprint(form, files), single_sha)
 
-    def _duplicate_input(self, s, actor, pid, analysis, form, files):
-        keys = self._source_input_keys(form, files)
+    def _duplicate_input(self, s, actor, pid, analysis, form, files, purpose=None):
+        keys = self._source_input_keys(form, files, purpose)
         legacy_html_sha = (
             sha(files[0][1]) if len(files) == 1 and not form.entry
             and files[0][0].lower().endswith((".html", ".htm")) else None
@@ -1239,14 +1247,19 @@ class MaterialService:
 
     def _prepare(
         self, s, actor, pid, analysis, form, parsed, files, *, prepared_files=None, runtime=None, prepared_runtime=None,
+        purpose=None, original_files=(),
     ):
-        duplicate = self._duplicate_input(s, actor, pid, analysis, form, files)
+        from .graph_material import GRAPH_MATERIAL_KEY
+
+        duplicate = self._duplicate_input(s, actor, pid, analysis, form, files, purpose)
         if duplicate:
             return duplicate
-        if form.kind == "documents" and not form.package_id:
+        if form.kind == "documents" and not form.package_id and not purpose:
             self._check_document_overlap(s, actor, pid, analysis.id, parsed)
         package = (
-            s.get(Entity, form.package_id) if form.package_id else _new_entity(s, pid, "page", "material." + uid())
+            s.get(Entity, form.package_id) if form.package_id else _new_entity(
+                s, pid, "page", GRAPH_MATERIAL_KEY if purpose else "material." + uid(),
+            )
         )
         selected = s.get(Selection, (analysis.id, package.id))
         previous = s.get(Revision, selected.entity_revision_id) if selected else None
@@ -1259,6 +1272,8 @@ class MaterialService:
                 s, pid, package.id,
             )
         previous_meta = previous.metadata_json[ROOT] if previous else {}
+        if previous_meta.get("purpose") and previous_meta["purpose"] != purpose:
+            raise DomainError("VKS_INVALID_INPUT", "请通过图谱补充资料入口更新此资料", 422)
         fingerprint = sha(
             canonical({"files": [(n, sha(b)) for n, b in files], "entry": parsed["entry"], "format": parsed["format"]})
         )
@@ -1285,6 +1300,11 @@ class MaterialService:
             self._artifact(s, pid, snapshot.id, "inputs/" + str(i) + "/" + PurePosixPath(n).name, b)
             for i, (n, b) in enumerate(files)
         ]
+        current_bytes = {sha(raw) for _, raw in files}
+        inputs.extend(
+            self._artifact(s, pid, snapshot.id, "submitted/" + str(i) + "/" + PurePosixPath(name).name, raw)
+            for i, (name, raw) in enumerate(original_files) if sha(raw) not in current_bytes
+        )
         runtime_meta = {"prototype_input_artifact_ids": [a.id for a in inputs]}
         attachments = []
         if form.kind == "documents":
@@ -1416,6 +1436,10 @@ class MaterialService:
             sections = parse_sections(markdown, PurePosixPath(path).stem)
             previous_sections = self.docs._sections(s, s.get(Entity, prior.entity_id), prior) if prior else []
             matched, _, _ = match_sections(previous_sections, sections)
+            if purpose and previous_sections:
+                from .business_graph_supplements import match_gap_sections
+
+                matched = match_gap_sections(previous_sections, sections, matched)
             if prior:
                 assert_section_locks(
                     previous_sections, sections, matched, set(prior.metadata_json.get("locked_section_ids", []))
@@ -1434,6 +1458,7 @@ class MaterialService:
                     "body_fingerprint": section["body_fingerprint"],
                     "material_package_id": package.id,
                     "manual_lock": bool(prior and entity.id in prior.metadata_json.get("locked_section_ids", [])),
+                    **({"material_purpose": purpose} if purpose else {}),
                 }
                 chapter = self.docs._revision(
                     s,
@@ -1487,6 +1512,7 @@ class MaterialService:
                     "source_body_sha256": source_body_sha256,
                     "logical_source_key": "material." + package.id,
                     "locked_section_ids": list(prior.metadata_json.get("locked_section_ids", [])) if prior else [],
+                    **({"material_purpose": purpose} if purpose else {}),
                     **native_metadata,
                 },
             )
@@ -1503,6 +1529,7 @@ class MaterialService:
             members = [references.get(rid, rid) for rid in members]
         meta = {
             "kind": form.kind,
+            **({"purpose": purpose} if purpose else {}),
             "format": parsed["format"],
             "entry": parsed["entry"],
             "members": members,
@@ -1558,13 +1585,17 @@ class MaterialService:
                     {"package_id": package.entity_id, "name": package.name},
                 )
 
-    def stage_inline_documents(self, s, actor, pid, analysis, name, files):
+    def stage_inline_documents(self, s, actor, pid, analysis, name, files, *, package_id=None, original_files=()):
         """Store validated request Markdown using the normal immutable material records."""
+        from .graph_material import GRAPH_MATERIAL
         from .material_parser import parse
 
-        form = MaterialSource(analysis_set_id=analysis.id, kind="documents", name=name)
+        form = MaterialSource(analysis_set_id=analysis.id, kind="documents", name=name, package_id=package_id)
         self._prepare_access(s, actor, pid, analysis, form)
-        return self._prepare(s, actor, pid, analysis, form, parse(form.kind, files), files)
+        return self._prepare(
+            s, actor, pid, analysis, form, parse(form.kind, files), files,
+            purpose=GRAPH_MATERIAL, original_files=original_files,
+        )
 
     def checkpoint(
         self, actor, pid, aid, name, key, *, expected_selection_version=None, expected_documents=None, saved_views=None, session=None,
@@ -2620,8 +2651,9 @@ def install_materials(app, service, actor, envelope):
         pid: str, analysis_set_id: str, a: ActorDep, request: Request,
         limit: int = Query(50, ge=1, le=100), cursor: str = Query("", max_length=96),
         status: CurrentStatus = "all", q: str = Query("", max_length=160), kind: MaterialKind | None = None,
+        category: MaterialCategory | None = None,
     ):
-        return envelope(request, workspace.current(a, pid, analysis_set_id, limit, cursor, status, q.strip(), kind))
+        return envelope(request, workspace.current(a, pid, analysis_set_id, limit, cursor, status, q.strip(), kind, category))
 
     @app.get(prefix + "/pending", response_model=PrototypeEnvelope[PendingMaterials])
     def pending(

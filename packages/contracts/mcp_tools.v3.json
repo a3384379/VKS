@@ -4085,6 +4085,23 @@
                 ],
                 "default": null,
                 "title": "Menu Order"
+              },
+              "dependency_status": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "current",
+                      "changed",
+                      "unknown"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Dependency Status"
               }
             },
             "required": [

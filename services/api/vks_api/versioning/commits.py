@@ -64,6 +64,7 @@ def publish(
     it can check its full request hash and current permissions.
     """
     head = locked_head(session, analysis.project_id, expected)
+    from ..integration_sync import record
     from .storage import write_fence
 
     write_fence(session)
@@ -74,6 +75,7 @@ def publish(
     tree = tree or StateTree(objects, session)
     after = tree.update(analysis.project_id, before, changes)
     if before == after:
+        record(session, analysis.project_id, "commit", parent.id, role="observed")
         return {**commit_dto(parent), "no_op": True, "new_stored_bytes": 0}
     if restore_source:
         source = session.get(ProjectCommit, restore_source)
@@ -132,6 +134,7 @@ def publish(
         head.head_commit_id = commit.id
         head.workspace_generation = commit.sequence
         head.projection_generation = commit.sequence
+    record(session, commit.project_id, "commit", commit.id)
     return {**commit_dto(commit), "no_op": False}
 
 

@@ -118,6 +118,7 @@ export type GraphReadPosition = {
 };
 
 export type GraphGenerationAvailability = {
+  execution_mode?: "foreground" | "background";
   can_generate: boolean;
   reason?: string;
   release_id?: string;
@@ -126,6 +127,7 @@ export type GraphGenerationAvailability = {
 };
 
 export type GraphGenerationPreview = {
+  stale?: boolean;
   preview_id: string;
   release_id: string;
   release_no: string;
@@ -178,6 +180,7 @@ export type GraphGapItem = {
 export type GraphMenuGroup = { key: string; label: string; order: number };
 
 export type GraphGapModule = {
+  dependency_status?: "current" | "changed" | "unknown";
   graph_key: string;
   module_label: string;
   menu_group?: GraphMenuGroup | null;
@@ -212,7 +215,7 @@ type GraphEntry = {
   menu?: GraphMenu;
 };
 
-type GraphResult<T> =
+export type GraphResult<T> =
   | { phase: "loading" | "unavailable" | "failed" }
   | { phase: "ready"; data: T };
 

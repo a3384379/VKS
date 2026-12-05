@@ -1,3 +1,4 @@
+import { GraphBuildProgress, type Task } from "./ProjectTasks";
 import { api, mutation } from "../../web/src/api";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Clock3, ListChecks, Network, Search, Upload } from "lucide-react";
@@ -10,6 +11,7 @@ import {
   type GraphGapModule,
   type GraphGapOverview,
   type GraphMenu,
+  type GraphResult,
   type GraphScope,
 } from "./businessGraph";
 import type { Route } from "./studioNavigation";
@@ -53,7 +55,8 @@ export default function BusinessGraphDirectory({
   projectName,
   scope,
   refreshKey = 0,
-  assessmentRevision,
+  response,
+  onRetry,
   requestedGraph,
   onGaps,
   onImport,
@@ -63,18 +66,27 @@ export default function BusinessGraphDirectory({
   onHistory,
   canAdopt,
   onAdopted,
+  onTask,
+  tab,
+  onTab,
+  onNavigate,
 }: {
   accountId: string;
   project: string;
   projectName: string;
   scope: GraphScope;
   refreshKey?: number;
-  assessmentRevision?: number;
+  response: GraphResult<GraphGapOverview>;
+  onRetry: () => void;
   requestedGraph?: Pick<Route, "graph" | "scenario" | "panel">;
   onOpenDefault?: (destination: Partial<Route>) => void;
   onHistory?: (graph: string, label: string, fromState: DirectoryPositionState) => void;
   canAdopt?: boolean;
   onAdopted?: () => void;
+  tab: "" | "progress" | "records";
+  onTab: (tab: "" | "progress" | "records", position: DirectoryPositionState) => void;
+  onNavigate: (target: Partial<Route>) => void;
+  onTask: (task: Task, position: DirectoryPositionState) => void;
   onGaps: (fromState: DirectoryPositionState) => void;
   onImport: () => void;
   onOpenCurrent: () => void;
@@ -88,7 +100,7 @@ export default function BusinessGraphDirectory({
   const [position] = useState(() => initialPosition(key));
   const [query, setQuery] = useState(position.query);
   const [mode, setMode] = useState(position.mode);
-  const [retry, setRetry] = useState(0);
+
   const [adoption, setAdoption] = useState<{ eligible: number; skipped: string[]; fingerprint: string }>();
   const [adoptionBusy, setAdoptionBusy] = useState(false);
   const [adoptionError, setAdoptionError] = useState("");
@@ -97,8 +109,10 @@ export default function BusinessGraphDirectory({
   const restoreScroll = useRef<number | null>(position.scrollTop);
   const path = graphOverviewPath(project, scope);
   const ready = !!path;
-  const response = useGraphResource<GraphGapOverview>(path, `${refreshKey}:${retry}`, assessmentRevision);
   const overview = response.phase === "ready" ? response.data : undefined;
+  const construction = useGraphResource<GraphGapOverview>(
+    tab === "progress" && path ? `${path}&construction=true` : "", String(refreshKey),
+  );
   const destinationModule = requestedGraph
     ? overview?.modules.find((module) => module.graph_key === requestedGraph.graph && module.has_graph)
     : onOpenDefault && overview
@@ -171,7 +185,20 @@ export default function BusinessGraphDirectory({
             </button>
           </div>
         </header>
-        {canAdopt && overview && "analysis_set_id" in scope && !overview.versioned && overview.available_count > 0 && (
+        <nav className="graph-directory-tabs" aria-label="关联图谱页面">
+          {([["", "图谱目录"], ["progress", "构建进度"], ["records", "构建记录"]] as const).map(([value, label]) =>
+            <button type="button" key={value} aria-current={tab === value ? "page" : undefined}
+              onClick={() => { if (tab !== value) onTab(value, capturePosition()); }}>{label}</button>)}
+        </nav>
+        {tab && overview && <GraphBuildProgress key={tab} project={project} scope={scope} overview={overview}
+          construction={construction.phase === "ready" ? construction.data : undefined}
+          mode={tab} onOpen={(task) => onTask(task, capturePosition())}
+          onNavigate={onNavigate} onRecords={() => onTab("records", capturePosition())}
+          onGraph={(key) => {
+            const module = overview.modules.find((item) => item.graph_key === key);
+            if (module) onOpen(graphDestination(overview, module), module.menu, capturePosition());
+          }} />}
+        {!tab && canAdopt && overview && "analysis_set_id" in scope && !overview.versioned && overview.available_count > 0 && (
           <section className="graph-directory-note" aria-label="接入版本管理">
             {adoption ? <>
               <p>可接入 {adoption.eligible} 张，待核对 {adoption.skipped.length} 张。</p>
@@ -198,11 +225,11 @@ export default function BusinessGraphDirectory({
         {response.phase === "failed" && (
           <div className="graph-directory-note" role="alert">
             关联图谱目录暂时无法读取
-            <button type="button" onClick={() => setRetry((attempt) => attempt + 1)}>重试</button>
+            <button type="button" onClick={onRetry}>重试</button>
           </div>
         )}
         {overview && destinationModule && onOpenDefault && <p className="graph-directory-note" role="status">正在打开图谱…</p>}
-        {overview && !(destinationModule && onOpenDefault) && (
+        {!tab && overview && !(destinationModule && onOpenDefault) && (
           <>
             <div className="graph-directory-toolbar">
               <p>{overview.module_count} 个模块 · {overview.available_count} 张图谱 · {overview.gap_count} 处资料缺口</p>
@@ -252,6 +279,7 @@ export default function BusinessGraphDirectory({
                           <div className="graph-directory-module">
                             {group ? <h3>{module.module_label}</h3> : <h2>{module.module_label}</h2>}
                             {!module.has_graph && <p>暂无可读图谱</p>}
+
                           </div>
                           <p className="graph-directory-scenes" title={scenes.map((scene) => scene.label).join("、")}>
                             {scenes.slice(0, 3).map((scene) => scene.label).join("、") || "—"}

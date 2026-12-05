@@ -38,7 +38,7 @@ async def test_streamable_http_sdk_authenticated_handshake_and_revocation(tmp_pa
                 streamable_http_client("http://localhost:8788/mcp", http_client=client) as (read, write, _),
                 ClientSession(read, write) as sdk,
             ):
-                assert (await sdk.initialize()).serverInfo.version == "5.0.0-alpha.1"
+                assert (await sdk.initialize()).serverInfo.version == "5.2.0"
                 result = await sdk.call_tool("list_projects", {})
                 assert not result.isError
                 assert result.structuredContent["data"][0]["id"] == project["id"]

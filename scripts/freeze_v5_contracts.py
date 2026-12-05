@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -14,6 +15,7 @@ else:
 
 
 def mcp_document():
+    from vks_api.integration_sync import EventView, SyncBegin, SyncComplete, SyncProgress, SyncView
     from vks_api.prototype_contracts import PrototypeEnvelope
     from vks_api.versioning.contracts import (
         DocumentSnippet,
@@ -79,7 +81,18 @@ def mcp_document():
     class Apply(RestoreConfirmation):
         plan_id: str = Field(min_length=1, max_length=36, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
-    def tool(name, description, input_type, output, *, write=False, key=False, scope_choice=(), named_reader=False):
+    class SyncReference(Input):
+        sync_session_id: UUID
+        offset: int = Field(default=0, ge=0, le=10000)
+
+    class Progress(SyncProgress):
+        sync_session_id: UUID
+
+    class Complete(SyncComplete):
+        sync_session_id: UUID
+
+    def tool(name, description, input_type, output, *, write=False, key=False, scope_choice=(), named_reader=False,
+             required_scopes=None):
         schema = input_type.model_json_schema()
         schema.setdefault("required", []).append("project_id")
         schema["properties"]["project_id"] = {"type": "string", "format": "uuid"}
@@ -91,7 +104,7 @@ def mcp_document():
         return {
             "name": name,
             "description": description,
-            "required_scopes": (
+            "required_scopes": required_scopes or (
                 ["knowledge:read"] if named_reader
                 else ["knowledge:edit" if write else "knowledge:read", "source:read", "trace:read"]
             ),
@@ -101,8 +114,16 @@ def mcp_document():
         }
 
     return {
-        "schema_version": "5.0-dev",
+        "schema_version": "5.2-dev",
         "tools": [
+            tool("begin_sync_session", "使用获准编辑的项目凭据开启资料同步，首次使用自动识别客户端。重试使用原幂等键。",
+                 SyncBegin, SyncView, write=True, key=True, required_scopes=["knowledge:edit"]),
+            tool("report_sync_progress", "记录本机同步阶段；有明确分母时可提供完成数。",
+                 Progress, EventView, write=True, required_scopes=["knowledge:edit"]),
+            tool("complete_sync_session", "封口同步，待已登记的后台任务结束后核实结果。",
+                 Complete, SyncView, write=True, required_scopes=["knowledge:edit"]),
+            tool("get_sync_session", "读取本次同步的阶段和有权访问的实际回执。",
+                 SyncReference, SyncView, named_reader=True),
             tool(
                 "get_project_version_context",
                 "解析 5.0 命名或默认阅读版本，后续固定返回的版本身份。解析自动提交另需来源与追踪读取权限。",

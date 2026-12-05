@@ -55,7 +55,7 @@ def test_mcp_contracts_are_self_contained_and_do_not_approve():
     assert len(original["tools"]) == 18
     assert {t["name"] for t in original["tools"]} <= {t["name"] for t in catalog["tools"]}
     tools = {t["name"]: t for t in catalog["tools"]}
-    assert len(catalog["tools"]) == len(tools) == 60
+    assert len(catalog["tools"]) == len(tools) == 64
     assert {
         "open_workspace", "list_workspace_documents", "save_workspace_snapshot",
         "list_business_graphs", "get_business_graph_authoring", "save_business_graph",

@@ -174,11 +174,12 @@ def _selection_facts(s, analysis):
 
 
 def _revisions_without_body(s, ids):
-    return {
-        row.id: row
-        for batch in chunks(ids)
-        for row in s.scalars(select(Revision).options(defer(Revision.content)).where(Revision.id.in_(batch)))
-    }
+    retained = s.info.setdefault("vks_prefetched", {})
+    ids = set(ids)
+    for batch in chunks(rid for rid in ids if (Revision, rid) not in retained):
+        for row in s.scalars(select(Revision).options(defer(Revision.content)).where(Revision.id.in_(batch))):
+            retained[(Revision, row.id)] = row
+    return {rid: retained[(Revision, rid)] for rid in ids if (Revision, rid) in retained}
 
 
 def _load_documents(service, s, analysis, choices=None):
@@ -347,6 +348,7 @@ def _declarations(document):
     if len(rows) > MAX_REFERENCES:
         fail("VKS_BUDGET_EXCEEDED", "单篇文档引用数量超过索引上限", 413)
     ids, occurrences = set(), set()
+    body_length = None
     for row in rows:
         if (
             not isinstance(row, dict)
@@ -370,12 +372,14 @@ def _declarations(document):
         ):
             fail("VKS_REFERENCE_INDEX_INVALID", "引用声明或源章节身份无效", 409)
         placement = row.get("source_range")
+        if placement is not None and body_length is None:
+            body_length = len(revision.content)
         if placement is not None and (
             not isinstance(placement, dict)
             or placement.get("basis") != "document_markdown_unicode_codepoints"
             or type(placement.get("start_offset")) is not int
             or type(placement.get("end_offset")) is not int
-            or not 0 <= placement["start_offset"] < placement["end_offset"] <= len(revision.content)
+            or not 0 <= placement["start_offset"] < placement["end_offset"] <= body_length
         ):
             fail("VKS_REFERENCE_INDEX_INVALID", "引用位置超出准确的源文档正文", 409)
         ids.add(row["id"])

@@ -7,14 +7,21 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .document_embed_contracts import EmbedPatch
 from .document_reference_contracts import ReferenceEdit
-from .knowledge_properties import PropertyPatch
-from .knowledge_views import (
-    FilterExpression, PropertyProjection, PropertyQuery, PropertyTarget, QueryPage, SavedViewQuery, ViewDefinition,
-    WorkspaceScope, query_views,
-)
 from .interactive import InteractiveBindingOutput
 from .interactive_ai import AssistanceInput, InteractiveAssistant
 from .knowledge_locator import DocumentSectionLocator, PrototypeBindingLocator, binding_reference, section_reference
+from .knowledge_properties import PropertyPatch
+from .knowledge_views import (
+    FilterExpression,
+    PropertyProjection,
+    PropertyQuery,
+    PropertyTarget,
+    QueryPage,
+    SavedViewQuery,
+    ViewDefinition,
+    WorkspaceScope,
+    query_views,
+)
 from .prototype_contracts import PrototypeEnvelope
 from .prototype_edit import Input, Ref
 from .service import Actor, DomainError, canonical, sha
@@ -184,6 +191,7 @@ class ProjectTools:
         }
 
     def workspace_documents(self, actor, pid, form):
+        from .graph_material import graph_evidence
         from .models import Artifact
 
         with self.links.reader.reading.db() as s:
@@ -191,6 +199,8 @@ class ProjectTools:
             keyword = form.query.strip().casefold()
             rows = []
             for entity, revision in self.links._rows(s, actor, pid, choices, types={"document"}):
+                if graph_evidence(revision):
+                    continue
                 path = revision.metadata_json.get("material_path") or s.get(Artifact, revision.artifact_id).relative_path
                 if keyword and keyword not in revision.name.casefold() and keyword not in path.casefold():
                     continue
@@ -330,6 +340,7 @@ class ProjectTools:
 
     def save_document(self, actor, pid, form, key, *, validate=None, generation=None):
         from .documents import DocumentService
+        from .integration_sync import record
         from .models import Entity, Revision
 
         service = self.service
@@ -339,7 +350,11 @@ class ProjectTools:
             if not entity or entity.project_id != pid or entity.type != "document":
                 raise DomainError("VKS_NOT_FOUND", "未找到文档", 404)
 
+            applied = False
+
             def write():
+                nonlocal applied
+                applied = True
                 if form.expected_property_schema_version is not None:
                     from .knowledge_properties import property_schema_version
 
@@ -369,6 +384,9 @@ class ProjectTools:
             revision = s.get(Revision, result["entity_revision_id"])
             if not revision or not service._visible_revision(s, actor, pid, revision):
                 raise DomainError("VKS_NOT_FOUND", "保存结果的当前来源不可访问", 404)
+            if not applied or revision.id == form.base_revision_id:
+                record(s, pid, "document", revision.id, role="observed" if applied else "replayed",
+                       stable_id=form.document_id, scope_id=form.analysis_set_id)
             return result
 
     def document_snapshot(self, s, actor, pid, form):

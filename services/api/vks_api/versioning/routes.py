@@ -27,12 +27,17 @@ from .contracts import (
     VersionComparisonTask,
     VersionDomain,
     VersionIndexStatus,
+    VersionHistory,
     VersionInfo,
     VersionSearch,
     VersionTrash,
 )
 from .library_exports import (
-    LibraryExportContext, LibraryExportHistory, LibraryExportInput, LibraryExportJob, LibraryExportRemoval,
+    LibraryExportContext,
+    LibraryExportHistory,
+    LibraryExportInput,
+    LibraryExportJob,
+    LibraryExportRemoval,
 )
 from .material_history import DOCUMENT_PACKAGES, compare_package, package_documents, package_history
 from .models import BackupRecord
@@ -188,6 +193,14 @@ def install_versioning(app, service, actor, envelope):
         return envelope(request, versions.history(
             a, pid, after=after, limit=limit, domain=domain, kind=kind, query=query, statistics=True,
         ))
+
+    @app.get(base + "/history/page", response_model=PrototypeEnvelope[VersionHistory], response_model_exclude_unset=True)
+    def history_page(
+        pid: str, request: Request, a: ActorDep, after: str | None = None, limit: Limit = 50,
+        domain: VersionDomain | None = None, kind: Literal["all", "release", "commit"] = "all",
+        query: Annotated[str | None, Query(max_length=160)] = None,
+    ):
+        return envelope(request, versions.history(a, pid, after=after, limit=limit, domain=domain, kind=kind, query=query))
 
     @app.get(base + "/commits/{cid}", response_model=PrototypeEnvelope[VersionInfo], response_model_exclude_unset=True)
     def commit(pid: str, cid: str, request: Request, a: ActorDep):
@@ -386,15 +399,17 @@ def install_versioning(app, service, actor, envelope):
         pid: str,
         package_id: str,
         a: ActorDep,
+        request: Request,
         commit_id: str | None = None,
         release_id: str | None = None,
     ):
+        from ..interactive import _matches_package_etag
+
         raw, digest = reader.prototype(a, pid, commit_id, release_id, package_id)
-        return Response(
-            raw,
-            media_type="application/octet-stream",
-            headers={"ETag": f'W/"{digest}"', "Content-Security-Policy": "default-src 'none'; sandbox"},
-        )
+        headers = {"ETag": f'W/"{digest}"', "Content-Security-Policy": "default-src 'none'; sandbox"}
+        if _matches_package_etag(",".join(request.headers.getlist("if-none-match")), digest):
+            return Response(status_code=304, headers=headers)
+        return Response(raw, media_type="application/octet-stream", headers=headers)
 
     @app.get(
         base + "/prototypes/{package_id}/files",

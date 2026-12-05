@@ -214,12 +214,16 @@ def _scope_key(reader, session, actor, pid, view):
 
 
 def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=False):
+    from .graph_material import graph_evidence, graph_evidence_fields
+
     analysis, release, choices, index, visible, endpoints = view
     kinds = payload.get("kinds", ())
     project_documents = not legacy and "document" in kinds and "section" not in kinds
     rows, sections, points = {}, {}, set()
     for item in reader._search_rows(s, pid, visible, payload, query if legacy else None, check=control.check):
         rid, eid, name, content, digest, semantic, schema, metadata, locator, stable, kind, path = item
+        if kind in {"document", "section"} and graph_evidence_fields(metadata, locator):
+            continue
         if legacy and release and kind == "document":
             content = _visible_document_contents(s, rid, eid, endpoints)
         match = reader._search_match(query, name, stable, path, content, metadata, locator, canonical)
@@ -309,7 +313,7 @@ def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=Fal
     corpus = []
     for rid, (_, name, digest) in sorted(sections.items()):
         control.check()
-        if rid not in documents:
+        if rid not in documents or graph_evidence(documents[rid][1]):
             del rows[rid]
             continue
         document = documents[rid][1]

@@ -1,0 +1,99 @@
+.studio-task-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.studio-task-trigger span {
+  border-radius: 5px;
+  background: #e1f1eb;
+  padding: 1px 5px;
+  color: #195d50;
+}
+
+.studio-task-dialog {
+  box-sizing: border-box;
+  width: min(620px, 100vw);
+  max-width: 100vw;
+  max-height: 100dvh;
+  height: 100dvh;
+  margin: 0 0 0 auto;
+  border: 0;
+  padding: clamp(14px, 3vw, 28px);
+  background: #f8fbfa;
+  color: #182f36;
+}
+
+.studio-task-dialog::backdrop {
+  background: #182f3660;
+}
+
+.studio-task-dialog header,
+.studio-task-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.studio-task-dialog header h2 {
+  margin: 0;
+}
+
+.studio-task-dialog > .studio-task-actions {
+  justify-content: flex-start;
+  margin-block: 16px;
+}
+
+.studio-task-list {
+  padding: 0;
+  list-style: none;
+}
+
+.studio-task-list li {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  padding: 12px;
+  border: 1px solid #d9e5e3;
+  border-radius: 8px;
+  background: white;
+  margin-top: 10px;
+}
+
+.studio-task-list li small {
+  display: block;
+  color: #526872;
+  overflow-wrap: anywhere;
+}
+
+.studio-task-list li .studio-task-actions,
+.studio-task-list li p {
+  grid-column: 1 / -1;
+  justify-content: flex-start;
+  margin: 0;
+}
+
+.studio-task-state {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: #f0f4f2;
+  color: #455e56;
+  font-size: .8rem;
+}
+
+.studio-task-state[data-state="succeeded"] { background: #e1f1eb; color: #195d50; }
+.studio-task-state[data-state="failed"] { background: #faeae5; color: #8e391f; }
+.studio-task-state:is([data-state="running"], [data-state="queued"]) { background: #e6effa; color: #27537c; }
+
+.studio-task-dialog button { display: inline-flex; align-items: center; gap: 5px; }
+.studio-task-dialog [aria-pressed="true"] { background: #e9f4ee; color: #195d50; }
+.studio-task-facts { display: grid; gap: 8px; }
+.studio-task-facts div { display: grid; grid-template-columns: 6em 1fr; gap: 8px; }
+.studio-task-facts dd { margin: 0; }
+.studio-task-detail details { margin-top: 16px; }
+.studio-task-detail code { overflow-wrap: anywhere; }
+.studio-task-result { display: inline-flex; align-items: center; gap: 5px; }

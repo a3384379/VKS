@@ -1,13 +1,42 @@
 """Exercise graph adoption, immutable named reads, and isolated object restoration."""
 
+from vks_api.reading import ReadingService
+from vks_api.versioning.restore import RestoreService
+from vks_api.versioning.service import VersionService
+from vks_api.versioning.state_tree import StateTree
+
 from tests.interactive import test_business_graph_authoring as authoring
 from tests.interactive import test_business_graphs
 from tests.versioning.test_fixed_library_export import accepted, data, job_output, login, queue
-from vks_api.versioning.restore import RestoreService
-from vks_api.versioning.service import VersionService
 
 materials = test_business_graphs.materials
 pilot = test_business_graphs.pilot
+
+
+def test_graph_snapshot_reuses_selections_and_loads_relations_on_demand(pilot, monkeypatch):
+    service, owner = pilot["service"], pilot["owner"]
+    pid, aid = pilot["raw"]["project_id"], pilot["aid"]
+    saved = VersionService(service).save_workspace(owner, pid, {"name": "Saved graph scope", "analysis_set_id": aid}, "scope")
+    reading = ReadingService(service)
+    reads = []
+    original = StateTree.records
+
+    def counted(tree, project, root, collection):
+        reads.append(collection)
+        yield from original(tree, project, root, collection)
+
+    monkeypatch.setattr(StateTree, "records", counted)
+    for _ in range(2):
+        with reading.db() as session:
+            analysis, release = reading.baseline(session, owner, pid, release_id=saved["release_id"], graph=True)
+            selected, _ = reading.selections(session, analysis, release)
+            assert selected
+            assert reads == ["entities"]
+
+    with reading.db() as session:
+        _, release = reading.baseline(session, owner, pid, release_id=saved["release_id"], graph=True)
+        assert reading.index(session, release).selections == selected
+    assert reads == ["entities", "relations"]
 
 
 def test_graph_adoption_keeps_old_roots_and_restores_one_revision(pilot):
@@ -82,6 +111,7 @@ def test_graph_adoption_keeps_old_roots_and_restores_one_revision(pilot):
 
 def test_graph_directory_adopts_and_keeps_working_scope(pilot, tmp_path, monkeypatch):
     from playwright.sync_api import expect, sync_playwright
+
     from tests.interactive.test_native_documents_browser import native_studio
     from tests.ui.test_frontend_browser import chromium_path
 

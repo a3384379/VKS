@@ -8,6 +8,13 @@ from fastapi.responses import JSONResponse, Response
 from jsonschema import Draft202012Validator, FormatChecker
 from mcp.types import CallToolResult, TextContent
 
+from .connector_source import ROOT  # noqa: F401 - make the connector available
+
+# isort: split
+from vks_connect.sync import SYNC_TOOLS, merge_context
+
+# isort: split
+from .integration_requests import code_or_none, observe_site
 from .service import DomainError
 
 AUTHORING_TOOLS = (
@@ -21,6 +28,7 @@ AUTHORING_TOOLS = (
     "get_business_graph_authoring",
     "save_business_graph",
     "import_business_graph_supplements",
+    *SYNC_TOOLS,
 )
 SITE_PROTOCOL = "2026-07-28"
 CLIENT_PROTOCOLS = (SITE_PROTOCOL, "2025-11-25", "2025-06-18", "2025-03-26")
@@ -45,6 +53,12 @@ def tool_reply(value, *, error=False):
     return CallToolResult(
         isError=error, content=[TextContent(type="text", text=serialized)], structuredContent=value,
     ).model_dump(mode="json", exclude_none=True)
+
+
+def authoring_tools():
+    from .mcp_gateway import TOOLS
+
+    return {name: TOOLS[name] for name in AUTHORING_TOOLS if name in TOOLS}
 
 
 def install_site_mcp(app):
@@ -85,12 +99,16 @@ def install_site_mcp(app):
         elif method == "ping":
             result = {}
         elif method == "tools/list":
-            result = {"tools": [TOOLS[name] for name in AUTHORING_TOOLS if name in TOOLS]}
+            result = {"tools": list(authoring_tools().values())}
         elif method == "tools/call":
             name = params.get("name")
             arguments = params.get("arguments", {})
-            if not isinstance(name, str) or name not in AUTHORING_TOOLS or name not in TOOLS:
+            if not isinstance(name, str) or name not in authoring_tools() or not isinstance(arguments, dict):
                 return rpc_error(request_id, -32602, "Unknown authoring tool")
+            try:
+                arguments = merge_context(name, arguments, params.get("_meta"))
+            except GatewayError:
+                return rpc_error(request_id, -32602, "Invalid sync context")
             spec = TOOLS[name]
             checker = FormatChecker()
             if not Draft202012Validator(spec["inputSchema"], format_checker=checker).is_valid(arguments):
@@ -99,15 +117,18 @@ def install_site_mcp(app):
             if not auth.startswith("Bearer ") or not auth[7:].strip():
                 raise DomainError("VKS_UNAUTHENTICATED", "请连接有项目权限的 VKS 凭据", 401)
             bridge = APIBridge("http://127.0.0.1", auth[7:], transport=httpx.ASGITransport(app=app))
-            try:
-                value = public_projection(await bridge.dispatch(name, arguments), spec["outputSchema"])
-                if not Draft202012Validator(spec["outputSchema"], format_checker=checker).is_valid(value):
-                    raise GatewayError({"code": "VKS_CONTRACT_MISMATCH", "message": "服务结果不符合工具契约"})
-                result = tool_reply(value)
-            except GatewayError as error:
-                if error.error.get("code") == "VKS_UNAUTHENTICATED":
-                    raise DomainError("VKS_UNAUTHENTICATED", "VKS 凭据无效或已过期", 401) from error
-                result = tool_reply({"error": error.error}, error=True)
+            with observe_site(app.state.integration_requests, name) as observation:
+                try:
+                    value = public_projection(await bridge.dispatch(name, arguments), spec["outputSchema"])
+                    if not Draft202012Validator(spec["outputSchema"], format_checker=checker).is_valid(value):
+                        raise GatewayError({"code": "VKS_CONTRACT_MISMATCH", "message": "服务结果不符合工具契约"})
+                    result = tool_reply(value)
+                except GatewayError as error:
+                    observation.error_code = code_or_none(error.error.get("code")) or "VKS_TOOL_FAILED"
+                    if error.error.get("code") == "VKS_UNAUTHENTICATED":
+                        observation.status = 401
+                        raise DomainError("VKS_UNAUTHENTICATED", "VKS 凭据无效或已过期", 401) from error
+                    result = tool_reply({"error": error.error}, error=True)
         else:
             return rpc_error(request_id, -32601, "Method not found")
         return JSONResponse({"jsonrpc": "2.0", "id": request_id, "result": result})

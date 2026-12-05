@@ -317,6 +317,7 @@ def test_double_submit_import_only_prepares_one_package(materials, tmp_path, mon
             held = []
             login(page, url, pid, aid)
             studio_menu_action(page, "资料管理").click()
+            page.get_by_role("navigation", name="资料分类").get_by_role("button", name="模型", exact=True).click()
             page.get_by_label("导入方式", exact=True).select_option("")
             page.get_by_label("选择资料文件", exact=True).set_input_files(
                 {"name": "new.html", "mimeType": "text/html", "buffer": b"<title>New</title><button>Open</button>"}

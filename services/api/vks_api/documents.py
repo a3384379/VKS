@@ -959,6 +959,9 @@ class DocumentService:
             refresh_index(self.service, s, analysis, empty_edit=empty_edit)
             final = s.get(Revision, s.get(Selection, (analysis.id, document.id)).entity_revision_id)
             record_document_change(self.service, s, actor, analysis, revision_ids=[final.id])
+            from .integration_sync import record
+
+            record(s, analysis.project_id, "document", final.id, stable_id=document.id, scope_id=analysis.id)
             return self._dto(s, document, final, analysis.id, sections=installed[1])
 
     def _dto(self, s, document, revision, aid=None, *, sections=None):

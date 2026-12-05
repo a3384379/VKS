@@ -1,0 +1,540 @@
+"""A sync session owns only the receipts committed by its authorized requests."""
+
+import os
+from datetime import timedelta
+from hashlib import sha256
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import Depends, Header, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import and_, func, or_, select
+
+from .integration_catalog import PREFIX
+from .integration_identity import observe_binding
+from .integration_models import ClientBinding, OperationLink, SyncEvent, SyncSession
+from .integration_requests import REQUEST, SITE_CALL, binding, iso_before
+from .models import Entity, Job, Revision, now, uid
+from .object_store import ContentUnavailable, CorruptObject
+from .prototype_contracts import PrototypeEnvelope
+from .reading import ReadingService
+from .service import DomainError
+
+SYNC_PATHS = {
+    ("POST", "/api/v3/projects/{pid}/interactive/tools/document/save"),
+    ("POST", "/api/v3/projects/{pid}/materials/versions"),
+    ("POST", "/api/v5/projects/{pid}/versions"),
+    ("PUT", "/api/v3/projects/{pid}/business-graphs/{graph_key}/authoring"),
+    ("POST", "/api/v3/projects/{pid}/business-graphs/supplements/inline"),
+    ("POST", "/api/v3/projects/{pid}/business-graphs/{graph_key}/generation/jobs"),
+    ("POST", "/api/v3/projects/{pid}/business-graphs/{graph_key}/generation/confirm"),
+}
+JobPending = {"queued", "running", "retry_wait", "paused", "cancelling", "waiting"}
+ProgressNumber = Annotated[int, Field(ge=0, le=1_000_000)]
+
+
+class SyncInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class SyncBegin(SyncInput):
+    title: str = Field(min_length=1, max_length=160)
+
+
+class SyncProgress(SyncInput):
+    event_key: str = Field(min_length=1, max_length=90)
+    phase: str = Field(min_length=1, max_length=160)
+    done: ProgressNumber | None = None
+    total: ProgressNumber | None = None
+
+    @model_validator(mode="after")
+    def valid_progress(self):
+        if (self.done is None) != (self.total is None) or (
+            self.total is not None and (self.total == 0 or self.done > self.total)
+        ):
+            raise ValueError("进度需同时提供完成数和有效总数")
+        return self
+
+
+class SyncComplete(SyncInput):
+    completion_key: str = Field(min_length=1, max_length=90)
+    outcome: Literal["completed", "failed", "cancelled"] = "completed"
+
+
+class SyncResume(SyncInput):
+    row_version: int = Field(ge=1)
+    takeover: bool = False
+
+
+class EventView(BaseModel):
+    id: str
+    phase: str
+    sequence: int
+    created_at: str
+    done: int | None
+    total: int | None
+    source: Literal["client"] = "client"
+
+
+class ChangeView(BaseModel):
+    kind: str
+    target_id: str
+    stable_id: str | None
+    scope_id: str | None
+    digest: str | None
+    role: str
+    request_id: str
+    call_id: str
+    title: str | None = None
+    created_at: str
+
+
+class SyncView(BaseModel):
+    id: str
+    client_id: str
+    client_label: str
+    title: str
+    state: str
+    row_version: int
+    created_at: str
+    last_activity_at: str
+    closed_at: str | None
+    events: list[EventView] = Field(default_factory=list)
+    changes: list[ChangeView] = Field(default_factory=list)
+    events_more: bool = False
+    changes_more: bool = False
+
+
+def accepts_context(method, path):
+    return (method, path) in SYNC_PATHS
+
+
+def enabled():
+    return os.getenv("VKS_INTEGRATION_SYNC", "1") == "1"
+
+
+def missing():
+    return DomainError("VKS_NOT_FOUND", "未找到同步会话", 404)
+
+
+def conflict(message):
+    return DomainError("VKS_STATE_CONFLICT", message, 409)
+
+
+def own_binding(service, session, actor, pid, *, discover=False):
+    if not enabled():
+        raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "同步入口已暂停", 503)
+    service.require(session, actor, pid, "knowledge:edit")
+    assigned = None if actor.human else binding(session, pid, actor)
+    if not assigned and discover and not actor.human and actor.credential_id:
+        assigned = observe_binding(session, pid, actor.credential_id)
+    if not assigned or assigned.inactive:
+        raise DomainError("VKS_FORBIDDEN", "请使用具有编辑权限的项目令牌或 OAuth 项目授权", 403)
+    return assigned
+
+
+def get_row(session, pid, sync_id, lock=False):
+    statement = select(SyncSession).where(SyncSession.project_id == pid, SyncSession.id == str(sync_id))
+    if lock:
+        statement = statement.with_for_update()
+    if row := session.scalar(statement):
+        return row
+    raise missing()
+
+
+def own_row(session, actor, pid, sync_id, assigned, *, lock=False):
+    row = get_row(session, pid, sync_id, lock)
+    if row.client_id != assigned.client_id or row.identity_ref != actor.credential_id:
+        raise missing()
+    return row
+
+
+def jobs(session, row):
+    return select(Job.state).join(
+        OperationLink, and_(OperationLink.target_id == Job.id, OperationLink.project_id == Job.project_id),
+    ).where(OperationLink.sync_id == row.id, OperationLink.target_kind == "job")
+
+
+def pending_job(session, row):
+    query = select(OperationLink.id).outerjoin(
+        Job, and_(OperationLink.target_id == Job.id, OperationLink.project_id == Job.project_id),
+    ).where(
+        OperationLink.sync_id == row.id, OperationLink.target_kind == "job",
+        or_(Job.id.is_(None), Job.state.in_(JobPending)),
+    ).limit(1)
+    return session.scalar(query) is not None
+
+
+def expired(session, row):
+    return (
+        row.state == "active"
+        and row.last_activity_at < iso_before(timedelta(minutes=30))
+        and not pending_job(session, row)
+    )
+
+
+def verify_open(session, row):
+    if row.state != "active" or expired(session, row):
+        raise conflict("该会话已封口或等待恢复")
+
+
+def touched(row):
+    row.last_activity_at = now()
+    row.row_version += 1
+
+
+def attach_transaction(service, session):
+    context = REQUEST.get()
+    if not context or not context.sync or not context.actor:
+        return
+    assigned = own_binding(service, session, context.actor, context.project)
+    row = own_row(session, context.actor, context.project, context.sync, assigned, lock=True)
+    verify_open(session, row)
+    context.verified_sync = row.id
+    site = SITE_CALL.get()
+    parent = site or context.hosted
+    session.info["vks_sync_receipt"] = (row, context.id, parent.id if parent else context.id)
+    touched(row)
+
+
+def attach_job_receipt(session, job):
+    # Workers inherit only the origin recorded when this job was accepted.
+    # The caller has already fenced the attempt and verified its principal.
+    sync_id = job.input_json.get("_integration_sync_id")
+    if not sync_id:
+        return
+    link = session.scalar(select(OperationLink).where(
+        OperationLink.project_id == job.project_id, OperationLink.sync_id == sync_id, OperationLink.target_kind == "job",
+        OperationLink.target_id == job.id, OperationLink.role == "created",
+    ).limit(1))
+    if link:
+        row = get_row(session, job.project_id, link.sync_id, lock=True)
+        if row.state in ("active", "closing"):
+            session.info["vks_sync_receipt"] = (row, link.request_id, link.call_id)
+            touched(row)
+
+
+def record(session, pid, kind, target, *, role="created", stable_id=None, scope_id=None, digest=None):
+    receipt = session.info.get("vks_sync_receipt")
+    if receipt is None or not target:
+        return
+    row, request_id, call_id = receipt
+    if row.project_id != pid:
+        return
+    pending = session.info.setdefault("vks_sync_links", set())
+    marker = (kind, str(target), role)
+    if marker in pending:
+        return
+    pending.add(marker)
+    exists = session.scalar(select(OperationLink.id).where(
+        OperationLink.sync_id == row.id,
+        OperationLink.target_kind == kind, OperationLink.target_id == str(target), OperationLink.role == role,
+    ))
+    if not exists:
+        session.add(OperationLink(
+            project_id=pid, sync_id=row.id, target_kind=kind, target_id=str(target), role=role,
+            request_id=request_id, call_id=call_id, stable_id=stable_id, scope_id=scope_id, digest=digest,
+        ))
+
+
+def close_result(session, row):
+    if row.state != "closing":
+        return row.state
+    if pending_job(session, row):
+        return "closing"
+    changed = session.scalar(select(OperationLink.id).where(
+        OperationLink.sync_id == row.id, OperationLink.target_kind != "job",
+        OperationLink.role.in_(("created", "legacy_graph_saved", "named")),
+    ).limit(1))
+    failed_job = session.scalar(jobs(session, row).where(Job.state.in_(("failed", "cancelled"))).limit(1))
+    if row.outcome in ("failed", "cancelled") or failed_job:
+        return "partial" if changed else (row.outcome if row.outcome != "completed" else "failed")
+    return "completed" if changed else "no_changes"
+
+
+def event_view(row):
+    return EventView.model_validate(row, from_attributes=True)
+
+
+def graph_receipt(service, session, actor, pid, link):
+    from .business_graph_generation import read_graph_object
+    from .business_graphs import BusinessGraphService
+    from .versioning.service import VersionService
+
+    versions = VersionService(service)
+    release = versions._named(session, pid, link.scope_id)
+    proposal = read_graph_object(service.objects, session, release, link.stable_id, link.target_id, link.digest)
+    graphs = BusinessGraphService(service)
+    analysis, release = graphs.reading.baseline(session, actor, pid, release_id=release.id, graph=True)
+    choices, _ = graphs.reading.selections(session, analysis, release)
+    if (graphs._menu_page(session, actor, pid, choices, proposal.graph.menu) is None
+        or any(len(graphs._evidence(session, actor, pid, choices, rows)) != len(rows)
+               for rows in (proposal.graph.evidence, proposal.inputs))):
+        raise missing()
+    return analysis, release, choices, proposal
+
+
+def visible_link(service, session, actor, link):
+    pid = link.project_id
+    if link.target_kind == "document":
+        revision = session.get(Revision, link.target_id)
+        return bool(revision and service._visible_revision(session, actor, pid, revision, link.scope_id))
+    if link.target_kind == "job":
+        job = session.get(Job, link.target_id)
+        return bool(job and job.project_id == pid and job.created_by == actor.id)
+    versions_allowed = all(service._can(session, actor, pid, scope) for scope in ("source:read", "trace:read"))
+    if not versions_allowed:
+        return False
+    from .versioning.service import VersionService
+
+    versions = VersionService(service)
+    try:
+        if link.target_kind == "commit":
+            versions._commit(session, pid, link.target_id)
+        elif link.target_kind == "release":
+            release = versions._named(session, pid, link.target_id)
+            if release.storage_format == "legacy_manifest":
+                service._saved_snapshot(session, actor, release)
+        elif link.target_kind == "graph":
+            graph_receipt(service, session, actor, pid, link)
+        return True
+    except (DomainError, ContentUnavailable, CorruptObject):
+        return False
+
+
+def change_view(session, link):
+    title = None
+    if link.target_kind == "document":
+        title = session.get(Revision, link.target_id).name
+    elif link.target_kind == "graph":
+        title = link.stable_id
+    return ChangeView(
+        kind=link.target_kind, target_id=link.target_id, role=link.role, stable_id=link.stable_id,
+        scope_id=link.scope_id, digest=link.digest, request_id=link.request_id, call_id=link.call_id,
+        title=title, created_at=link.created_at,
+    )
+
+
+def sync_view(service, session, actor, row, *, detail=False, offset=0):
+    state = "interrupted" if expired(session, row) else row.state
+    if state == "closing":
+        state = close_result(session, row)
+    # A closing or finished outcome can disclose hidden work. Users without the
+    # whole-project scope see the lifecycle and the independently visible links.
+    if (
+        actor.credential_id != row.identity_ref and state not in ("active", "interrupted", "closing")
+        and not all(service._can(session, actor, row.project_id, scope) for scope in ("source:read", "trace:read"))
+    ):
+        state = "closed"
+    result = SyncView(
+        id=row.id, title=row.title, client_label=row.client_label, client_id=row.client_id, state=state,
+        row_version=row.row_version, created_at=row.created_at, last_activity_at=row.last_activity_at,
+        closed_at=row.closed_at,
+    )
+    if detail:
+        events = list(session.scalars(select(SyncEvent).where(SyncEvent.sync_id == row.id)
+                     .order_by(SyncEvent.sequence).offset(offset).limit(31)))
+        result.events = [event_view(event) for event in events[:30]]
+        result.events_more = len(events) > 30
+        query = select(OperationLink).where(OperationLink.sync_id == row.id)
+        if not all(service._can(session, actor, row.project_id, scope) for scope in ("source:read", "trace:read")):
+            query = query.where(OperationLink.target_kind.in_(("document", "job")))
+        links = session.scalars(
+            query.order_by(OperationLink.created_at, OperationLink.id).execution_options(yield_per=64),
+        )
+        skipped = 0
+        for link in links:
+            if not visible_link(service, session, actor, link):
+                continue
+            if skipped < offset:
+                skipped += 1
+                continue
+            if len(result.changes) == 30:
+                result.changes_more = True
+                break
+            result.changes.append(change_view(session, link))
+    return result
+
+
+def cursor_scope(*fields):
+    return sha256(repr(fields).encode()).hexdigest()[:20]
+
+
+def bounded_page(query, model, cursor, limit, scope):
+    if cursor:
+        fingerprint, separator, marker = cursor.partition(":")
+        created, slash, row_id = marker.partition("/")
+        if fingerprint != scope or not separator or not slash or len(created) > 40 or len(row_id) != 36:
+            raise DomainError("VKS_INVALID_INPUT", "分页游标与当前范围不一致", 422)
+        query = query.where(or_(
+            model.created_at < created, and_(model.created_at == created, model.id < row_id),
+        ))
+    return query.order_by(model.created_at.desc(), model.id.desc()).limit(limit + 1)
+
+
+def next_cursor(rows, limit, scope):
+    return f"{scope}:{rows[limit - 1].created_at}/{rows[limit - 1].id}" if len(rows) > limit else None
+
+
+def install_sync_routes(app, service, actor, envelope):
+    actor_dependency = Depends(actor)
+    path = PREFIX + "/sync-sessions"
+    reading = ReadingService(service)
+
+    @app.post(path, status_code=201, response_model=PrototypeEnvelope[SyncView])
+    def begin(pid: str, payload: SyncBegin, request: Request, response: Response, a=actor_dependency,
+              idempotency_key: str = Header(..., min_length=1, max_length=90)):
+        with service.db() as session:
+            assigned = own_binding(service, session, a, pid, discover=True)
+            created = False
+
+            def create():
+                nonlocal created
+                row = SyncSession(
+                    id=uid(), project_id=pid, client_id=assigned.client_id, identity_ref=a.credential_id,
+                    client_label=assigned_label(session, assigned), title=payload.title,
+                )
+                session.add(row)
+                session.flush()
+                created = True
+                return {"id": row.id}
+
+            reply = service.idem(session, a, pid, "sync.begin", idempotency_key, payload.model_dump(), create)
+            row = own_row(session, a, pid, reply["id"], assigned)
+            if not created:
+                response.status_code = 200
+            if context := REQUEST.get():
+                context.verified_sync = row.id
+            return envelope(request, sync_view(service, session, a, row))
+
+    @app.post(path + "/{sid}/events", response_model=PrototypeEnvelope[EventView])
+    def progress(pid: str, sid: UUID, payload: SyncProgress, request: Request, a=actor_dependency):
+        with service.db() as session:
+            assigned = own_binding(service, session, a, pid)
+            row = own_row(session, a, pid, sid, assigned, lock=True)
+            if context := REQUEST.get():
+                context.verified_sync = row.id
+            found = session.scalar(select(SyncEvent).where(SyncEvent.sync_id == row.id, SyncEvent.event_key == payload.event_key))
+            if found:
+                if (found.phase, found.done, found.total) != (payload.phase, payload.done, payload.total):
+                    raise conflict("阶段键已用于不同进度")
+                return envelope(request, event_view(found))
+            verify_open(session, row)
+            sequence = (session.scalar(select(func.max(SyncEvent.sequence)).where(SyncEvent.sync_id == row.id)) or 0) + 1
+            if sequence > 10000:
+                raise DomainError("VKS_LIMIT_EXCEEDED", "同步阶段记录达到上限", 413)
+            event = SyncEvent(project_id=pid, sync_id=row.id, sequence=sequence, **payload.model_dump())
+            session.add(event)
+            touched(row)
+            session.flush()
+            return envelope(request, event_view(event))
+
+    @app.post(path + "/{sid}/complete", response_model=PrototypeEnvelope[SyncView])
+    def complete(pid: str, sid: UUID, payload: SyncComplete, request: Request, response: Response, a=actor_dependency):
+        with service.db() as session:
+            # Existing sessions can finish during the creation freeze.
+            service.require(session, a, pid, "knowledge:edit")
+            assigned = binding(session, pid, a)
+            if not assigned or assigned.inactive:
+                raise missing()
+            row = own_row(session, a, pid, sid, assigned, lock=True)
+            if context := REQUEST.get():
+                context.verified_sync = row.id
+            if row.completion_key:
+                if (row.completion_key, row.outcome) != (payload.completion_key, payload.outcome):
+                    raise conflict("该会话已收到其他结束请求")
+            else:
+                row.completion_key, row.outcome = payload.completion_key, payload.outcome
+                row.close_requested_at = now()
+                row.state = "closing"
+                touched(row)
+            if row.state == "closing":
+                row.state = close_result(session, row)
+                if row.state != "closing":
+                    row.closed_at = now()
+                else:
+                    response.status_code = 202
+            return envelope(request, sync_view(service, session, a, row))
+
+    @app.post(path + "/{sid}/resume", response_model=PrototypeEnvelope[SyncView])
+    def resume(pid: str, sid: UUID, payload: SyncResume, request: Request, a=actor_dependency):
+        with service.db() as session:
+            assigned = own_binding(service, session, a, pid)
+            row = get_row(session, pid, sid, lock=True)
+            if row.client_id != assigned.client_id:
+                raise missing()
+            changed_identity = row.identity_ref != a.credential_id
+            if changed_identity and not payload.takeover:
+                raise missing()
+            service._version(row.row_version, payload.row_version)
+            if not expired(session, row):
+                raise conflict("只有失联且未封口的会话可恢复")
+            if changed_identity:
+                previous = session.get(ClientBinding, (pid, row.identity_ref))
+                if not previous or not previous.inactive or previous.client_id != row.client_id:
+                    raise conflict("旧凭据尚未停用或归属待核实")
+                service.audit(session, a, pid, "integration.sync.takeover", row.id, metadata={"client_id": row.client_id})
+                row.identity_ref = a.credential_id
+            touched(row)
+            return envelope(request, sync_view(service, session, a, row))
+
+    @app.get(path + "/{sid}", response_model=PrototypeEnvelope[SyncView])
+    def detail(pid: str, sid: UUID, request: Request, offset: int = Query(0, ge=0, le=10000), a=actor_dependency):
+        with reading.db() as session:
+            service.require(session, a, pid)
+            row = get_row(session, pid, sid)
+            if not service._can(session, a, pid, "audit:read"):
+                assigned = binding(session, pid, a)
+                if not assigned or assigned.inactive or assigned.client_id != row.client_id or row.identity_ref != a.credential_id:
+                    raise missing()
+            if context := REQUEST.get():
+                context.verified_sync = row.id
+            return envelope(request, sync_view(service, session, a, row, detail=True, offset=offset))
+
+    @app.get(path + "/{sid}/document-revisions/{rid}")
+    def document_revision(pid: str, sid: UUID, rid: UUID, request: Request, a=actor_dependency):
+        from .documents import DocumentService
+
+        with reading.db() as session:
+            service.require(session, a, pid, "audit:read")
+            row = get_row(session, pid, sid)
+            link = session.scalar(select(OperationLink).where(
+                OperationLink.sync_id == row.id, OperationLink.project_id == pid,
+                OperationLink.target_id == str(rid), OperationLink.target_kind == "document",
+            ).limit(1))
+            if not link or not visible_link(service, session, a, link):
+                raise missing()
+            revision = session.get(Revision, link.target_id)
+            document = session.get(Entity, revision.entity_id)
+            if not document or document.project_id != pid or document.id != link.stable_id or document.type != "document":
+                raise missing()
+            worker = DocumentService(service)
+            chapters = [
+                chapter for chapter in worker._sections(session, document, revision)
+                if service._visible_revision(session, a, pid, chapter, link.scope_id)
+            ]
+            # Require the same rights for the full original as the normal document reader.
+            if not service._can(session, a, pid, "knowledge:edit"):
+                original = worker.read_revision(a, document.id, revision.id)
+            else:
+                original = worker._dto(session, document, revision, sections=chapters)
+            return envelope(request, {"title": revision.name, **original})
+
+    @app.get(path)
+    def history(pid: str, request: Request, client: UUID | None = None, cursor: str = Query("", max_length=110),
+                limit: int = Query(30, ge=1, le=100), a=actor_dependency):
+        with reading.db() as session:
+            service.require(session, a, pid, "audit:read")
+            query = select(SyncSession).where(SyncSession.project_id == pid)
+            if client:
+                query = query.where(SyncSession.client_id == str(client))
+            scope = cursor_scope(pid, a.id, "sync", client)
+            rows = list(session.scalars(bounded_page(query, SyncSession, cursor, limit, scope)))
+            return envelope(request, [sync_view(service, session, a, row) for row in rows[:limit]],
+                            next_cursor=next_cursor(rows, limit, scope))
+
+
+def assigned_label(session, assigned):
+    from .integration_models import ExternalClient
+
+    return session.get(ExternalClient, assigned.client_id).label
