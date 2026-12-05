@@ -59,17 +59,17 @@ def test_sidebar_and_directory_follow_server_menu_groups(materials, tmp_path, mo
             tree = side.get_by_role("list", name="可选图谱模块", exact=True)
             fees = tree.get_by_role("button", name="收费业务", exact=True)
             reports = tree.get_by_role("button", name="业务报表", exact=True)
-            selected = tree.get_by_role("button", name="收费台 v1", exact=True)
-            legacy = tree.get_by_role("button", name="兼容模块 v1", exact=True)
-            summary = tree.get_by_role("button", name="收款汇总 v1", exact=True)
+            selected = tree.get_by_role("button", name="收费台", exact=True)
+            legacy = tree.get_by_role("button", name="兼容模块", exact=True)
+            summary = tree.get_by_role("button", name="收款汇总", exact=True)
             expect(fees).to_have_attribute("aria-expanded", "true")
             expect(reports).to_have_attribute("aria-expanded", "false")
             expect(selected).to_have_attribute("aria-current", "page")
             expect(legacy).to_be_visible()
             expect(tree.locator(":scope > li > button")).to_have_count(3)
-            assert tree.locator(":scope > li > button").all_text_contents() == ["收费业务", "业务报表", "兼容模块v1"]
+            assert tree.locator(":scope > li > button").all_text_contents() == ["收费业务", "业务报表", "兼容模块"]
             assert tree.get_by_role("list", name="收费业务", exact=True).get_by_role("button").all_text_contents() == [
-                "收费规则v1", "收费台v1",
+                "收费规则", "收费台",
             ]
 
             fees.focus()

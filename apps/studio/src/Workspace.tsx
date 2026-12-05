@@ -3335,16 +3335,6 @@ export default function Workspace({
       ...(graphOrigin && { analysis: graphOrigin.analysis, release: "" }),
     }, false, { vksReturnKey: undefined, vksOpenFirstGraph: !inBusinessGraph });
   }
-  function chooseGraphVersion(release: string) {
-    if (!isCurrent(generation)) return;
-    const requestedGraph = inBusinessGraph
-      ? { graph: route.graph, scenario: route.scenario, panel: route.panel }
-      : undefined;
-    navigate({ view: "business-graphs", analysis: "", release }, false, {
-      vksReturnKey: undefined, vksRequestedGraphVersion: requestedGraph,
-      vksDraftLinkedSnapshot: undefined,
-    });
-  }
   function openGraphGapLocation(location: Partial<Route>) {
     if (!isCurrent(generation)) return;
     setGraphGapsAt(undefined);
@@ -3635,7 +3625,7 @@ export default function Workspace({
             ? () => void prototypeMaterial.load().catch(() => {})
             : undefined} />
         <div className="top-actions">
-          {!inStorage && <span className="draft">
+          {!inStorage && !inBusinessGraph && !inBusinessGraphDirectory && <span className="draft">
             <i />
             <span title={route.release || undefined}>
               {inFixedVersion ? "历史版本（只读）" : route.release ? `知识快照（只读） · ${route.release.slice(0, 8)}` : "当前资料"}
@@ -4185,8 +4175,9 @@ export default function Workspace({
               onImport={() => openGraphImport()}
               canAdopt={!!catalog?.editable}
               onAdopted={() => setGraphCatalogRevision((revision) => revision + 1)}
-              onOpenCurrent={() => chooseGraphVersion("")}
-              onVersion={chooseGraphVersion}
+              onOpenCurrent={() => navigate({ ...materialsWorkspaceRoute(), view: "business-graphs" }, false, {
+                vksReturnKey: undefined, vksDraftLinkedSnapshot: undefined,
+              })}
               onOpenDefault={openFirstGraph || requestedGraphVersion ? (destination) => {
                 if (isCurrent(generation)) switchDirectoryGraph(destination, {
                   analysis: route.analysis,
@@ -4213,7 +4204,6 @@ export default function Workspace({
                 scope={graphGapsScope}
                 currentGraphKey={route.graph}
                 refreshKey={graphCatalogRevision}
-                onVersion={chooseGraphVersion}
                 onSelect={(destination) => {
                   if (isCurrent(generation)) switchDirectoryGraph(destination, {
                     analysis: graphGapsAnalysis,

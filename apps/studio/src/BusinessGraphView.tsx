@@ -983,7 +983,9 @@ export default function BusinessGraphView({
                 <Network size={25} aria-hidden="true" />
                 {summary?.title || "关联图谱"}
               </h1>
-              {summary && <span>{summary.release_no ? <>知识版本 <b>{summary.release_no}</b></> : "当前资料"}</span>}
+              {summary && <span>{route.release && !generationAnalysis
+                ? <>历史版本（只读）{summary.release_no && <> · <b>{summary.release_no}</b></>}</>
+                : "当前工作区"}</span>}
             </div>
           </div>
           {summary && (

@@ -13,7 +13,6 @@ import {
   type GraphScope,
 } from "./businessGraph";
 import type { Route } from "./studioNavigation";
-import BusinessGraphVersionSelect from "./BusinessGraphVersionSelect";
 import "./BusinessGraphDirectory.css";
 
 const modes = {
@@ -58,7 +57,6 @@ export default function BusinessGraphDirectory({
   onGaps,
   onImport,
   onOpenCurrent,
-  onVersion,
   onOpen,
   onOpenDefault,
   onHistory,
@@ -78,7 +76,6 @@ export default function BusinessGraphDirectory({
   onGaps: (fromState: DirectoryPositionState) => void;
   onImport: () => void;
   onOpenCurrent: () => void;
-  onVersion: (release: string) => void;
   onOpen: (
     destination: Partial<Route>,
     menu: GraphMenu,
@@ -109,9 +106,9 @@ export default function BusinessGraphDirectory({
     matchGraphModules(overview?.modules.filter((module) => matchesMode(module, mode)) || [], query),
   [overview, mode, query]);
   const groups = useMemo(() => groupGraphModules(rows), [rows]);
-  const scopeLabel = overview?.release_no
-    ? `知识版本 ${overview.release_no}`
-    : "release_id" in scope ? "保存版本" : "当前工作区";
+  const scopeLabel = "release_id" in scope
+    ? ["历史版本（只读）", overview?.release_no].filter(Boolean).join(" · ")
+    : "当前工作区";
 
   useEffect(() => {
     if (!overview || !destinationModule || !autoOpen) return;
@@ -162,8 +159,6 @@ export default function BusinessGraphDirectory({
             {ready && <p>{projectName} · {scopeLabel}</p>}
           </div>
           <div className="graph-directory-heading-actions">
-            <BusinessGraphVersionSelect project={project} release={"release_id" in scope ? scope.release_id : ""}
-              releaseLabel={overview?.release_no} refreshKey={refreshKey} onChange={onVersion} />
             <button type="button" disabled={!ready} onClick={() => onGaps(capturePosition())}>
               <ListChecks size={16} aria-hidden="true" /> 图谱资料缺口
             </button>
@@ -213,7 +208,7 @@ export default function BusinessGraphDirectory({
                   <input
                     type="search"
                     aria-label="搜索关联图谱"
-                    placeholder="搜索菜单、模块、场景或版本"
+                    placeholder="搜索菜单、模块或场景"
                     value={query}
                     onChange={(event) => setQuery(event.target.value)}
                   />
@@ -242,7 +237,7 @@ export default function BusinessGraphDirectory({
             ) : (
               <div className="graph-directory-results">
                 <div className="graph-directory-columns" aria-hidden="true">
-                  <span>模块</span><span>业务场景</span><span>版本</span><span>资料缺口</span><span>操作</span>
+                  <span>模块</span><span>业务场景</span><span>资料缺口</span><span>操作</span>
                 </div>
                 <ul role="list" aria-label="模块图谱">
                   {groups.map(({ group, rows: modules }) => {
@@ -257,10 +252,6 @@ export default function BusinessGraphDirectory({
                           <p className="graph-directory-scenes" title={scenes.map((scene) => scene.label).join("、")}>
                             {scenes.slice(0, 3).map((scene) => scene.label).join("、") || "—"}
                             {scenes.length > 3 && <small>另 {scenes.length - 3} 个</small>}
-                          </p>
-                          <p className="graph-directory-version">
-                            {overview.versioned && module.has_graph ? "已保存" : module.release_no
-                              ? <><span className="graph-directory-mobile-caption">来源 </span>{module.release_no}</> : "—"}
                           </p>
                           <p className={"graph-directory-gaps" + (openGaps ? " has-gaps" : "")}>
                             {module.has_graph ? <>{openGaps} <span className="graph-directory-mobile-caption">处待处理</span></> : "—"}

@@ -20,8 +20,8 @@ export function buildBusinessGraphGapPrompt(
       graph_key: module.graph_key,
       module_label: module.module_label,
       has_graph: module.has_graph,
-      release_id: module.release_id,
-      release_no: module.release_no,
+      release_id: module.source_release_id || module.release_id,
+      release_no: module.source_release_no || module.release_no,
       menu: {
         package_key: module.menu.package_key,
         page_ref: module.menu.page_ref,

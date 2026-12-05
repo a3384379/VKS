@@ -186,6 +186,8 @@ export type GraphGapModule = {
   has_graph: boolean;
   release_id?: string;
   release_no?: string;
+  source_release_id?: string;
+  source_release_no?: string;
   scenarios: { key: string; label: string }[];
   gaps: GraphGapItem[];
 };
@@ -237,7 +239,7 @@ export function matchGraphModules(modules: GraphGapModule[], query: string) {
     return terms.every((term) => searchable.includes(term));
   };
   return modules.flatMap<GraphModuleMatch>((module) => {
-    const identity = [module.menu_group?.label, module.module_label, module.release_no].filter(Boolean).join(" ");
+    const identity = [module.menu_group?.label, module.module_label].filter(Boolean).join(" ");
     if (matches(identity)) return [{ module, scenes: module.scenarios }];
     const scenes = module.scenarios.filter((scene) => matches(`${identity} ${scene.label}`));
     return scenes.length ? [{ module, scenes, scenario: scenes.length === 1 ? scenes[0].key : undefined }] : [];

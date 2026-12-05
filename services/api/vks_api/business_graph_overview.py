@@ -278,6 +278,8 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         modules = []
         menu_position = menu_position_lookup(graphs.previews.service, s)
         targets = []
+        named = s.get(Release, release_id) if managed and release_id else None
+        named_label = (named.change_note or named.release_no) if named else None
         for plan in plans:
             linked = None
             saved = None
@@ -305,8 +307,11 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             modules.append(GraphGapOverviewModule(
                 graph_key=plan.key, module_label=plan.menu.label,
                 menu=GraphMenu.model_validate(plan.menu.model_dump(exclude={"kind"})),
-                has_graph=projection is not None, release_id=saved.id if saved else None,
-                release_no=saved.release_no if saved else None,
+                has_graph=projection is not None,
+                release_id=(release_id if managed else saved.id) if saved else None,
+                release_no=(named_label if managed else saved.release_no) if saved else None,
+                source_release_id=saved.id if managed and saved else None,
+                source_release_no=saved.release_no if managed and saved else None,
                 scenarios=[
                     GraphScenarioSummary(key=scene.key, label=scene.label)
                     for scene in projection.scenarios()
@@ -320,11 +325,10 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             GraphSupplements(graphs).apply_statuses(s, actor, pid, targets)
             project_assessment_states(graphs.previews.service, s, actor, pid, targets)
         closed = sum(gap.status == "已核实" for row in modules for gap in row.gaps)
-        named = s.get(Release, release_id) if managed and release_id else None
         return GraphGapOverview(
             versioned=True if managed else None,
             analysis_set_id=aid, release_id=release_id,
-            release_no=(named.change_note or named.release_no) if named else (release.release_no if release else None),
+            release_no=named_label if named else (release.release_no if release else None),
             module_count=len(modules), available_count=sum(row.has_graph for row in modules),
             gap_count=sum(len(row.gaps) for row in modules) - closed, closed_gap_count=closed, modules=modules,
         )
