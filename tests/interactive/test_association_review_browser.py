@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 from tests.interactive import test_materials
-from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
+from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action, open_prototype_package
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
@@ -39,7 +39,7 @@ def test_migration_grays_association_and_restores_it_after_stop(materials, tmp_p
         page.route("**/interactive/reassociate/status?*", lambda route: route.fulfill(json={"data": status}))
         try:
             login(page, url, pid, aid)
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             original = page.frame_locator('iframe[title="原 HTML 原型"]').frame_locator("#material")
             add = original.get_by_role("button", name="新增收费项", exact=True)
             add.click(button="right", position={"x": 2, "y": 2}, timeout=30000)

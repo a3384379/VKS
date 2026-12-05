@@ -13,7 +13,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from apps.runtime.server import RuntimeHandler
 from tests.interactive import test_materials
-from tests.interactive.test_native_documents_browser import studio_menu_action
+from tests.interactive.test_native_documents_browser import studio_menu_action, open_prototype_package
 from tests.ui.test_frontend_browser import chromium_path, live_api
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -109,7 +109,7 @@ def test_project_import_replace_and_complete_rollback_in_studio(materials, tmp_p
                     page.get_by_label("版本名称", exact=True).fill("UI 原始完整版本")
                     page.get_by_role("button", name="保存版本", exact=True).click()
                     expect(page.locator(".material-history")).to_contain_text("UI 原始完整版本")
-                    page.get_by_role("button", name="原型", exact=True).click()
+                    open_prototype_package(page)
                     source = page.frame_locator('iframe[title="原 HTML 原型"]').frame_locator("#material")
                     source.get_by_role("button", name="新增收费项", exact=True).click()
                     source.get_by_label("名称", exact=True).fill("保留原型表单")
@@ -127,7 +127,7 @@ def test_project_import_replace_and_complete_rollback_in_studio(materials, tmp_p
                     expect(page.locator(".material-staging")).to_contain_text("更新 1")
                     page.get_by_role("button", name="启用这些资料", exact=True).click()
                     expect(page.locator(".banner.success")).to_contain_text("替换前版本已自动保存")
-                    page.get_by_role("button", name="原型", exact=True).click()
+                    open_prototype_package(page)
                     expect(source.get_by_label("名称", exact=True)).to_have_value("保留原型表单")
                     page.get_by_role("button", name="文档", exact=True).click()
                     expect(page.locator(".document-reader")).to_contain_text("更新版本增加类别")

@@ -21,7 +21,7 @@ from vks_api import identity
 from vks_api.models import Artifact, Audit
 
 from tests.interactive import test_knowledge, test_materials
-from tests.interactive.test_native_documents_browser import login, native_studio
+from tests.interactive.test_native_documents_browser import login, native_studio, open_prototype_package
 from tests.ui.test_frontend_browser import chromium_path, live_api
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -130,7 +130,7 @@ def test_hosted_prototype_reuses_both_authorized_packages_across_reloads(materia
             opening = opens.pop()
             opening.fulfill(response=opening.fetch())
             page.unroute("**/materials/open")
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             source = page.frame_locator('iframe[title="原 HTML 原型"]').frame_locator("#material")
             expect(source.get_by_role("button", name="Example 0")).to_be_visible()
             assert len(catalogs) == (2 if stale_catalog else 1)

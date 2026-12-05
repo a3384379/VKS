@@ -129,6 +129,11 @@ def studio_primary_action(page, destination):
     return navigation.locator(".studio-project-primary").get_by_role("button", name=destination, exact=True)
 
 
+def open_prototype_package(page):
+    studio_primary_action(page, "原型").click()
+    page.get_by_role("region", name="原型目录").get_by_role("button", name="打开原型包", exact=True).click()
+
+
 def studio_menu_action(page, destination):
     menu = "设置" if destination in ("AI 设置", "存储与备份") else "项目管理"
     navigation = page.get_by_role("navigation", name="项目工作区", exact=True)

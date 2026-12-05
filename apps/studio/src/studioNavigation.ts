@@ -38,7 +38,7 @@ const fields = [
   "history_object",
   "history_domain",
 ] as const;
-const views = ["prototype", "documents", "projects", "materials", "links", "ai", "business-graph", "business-graphs", "knowledge-workbench", "versions", "storage"];
+const views = ["prototype", "prototypes", "documents", "projects", "materials", "links", "ai", "business-graph", "business-graphs", "knowledge-workbench", "versions", "storage"];
 export const knowledgeTabs = ["library", "evidence", "changes", "maintenance", "directory"] as const;
 export type KnowledgeTab = (typeof knowledgeTabs)[number];
 const versionFields = ["version_tab", "selected_commit", "selected_release", "from_commit", "to_commit", "from_release", "to_release", "compare_offset", "version_read", "history_object", "history_domain"] as const;
@@ -76,7 +76,7 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
   const legacyStorage = route.view === "versions" && route.version_tab === "storage";
   const hasTarget = !!(route.doc || route.binding || route.package || route.book || route.review || route.reference_document || route.reference_problem);
   const graphView = route.view === "business-graph";
-  const graphDirectoryView = route.view === "business-graphs";
+  const directoryView = route.view === "business-graphs" || route.view === "prototypes";
   const selected = graphSelection.filter((field) => route[field]);
   const invalid =
     encoded.length > 4096 ||
@@ -114,7 +114,7 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
       (!!route.panel && !graphPanels.some((panel) => panel === route.panel)) ||
       selected.length > 1 || !!(selected.length && !route.scenario))) ||
     (!graphView && graphFields.some((field) => !!route[field])) ||
-    (graphDirectoryView && graphDirectoryExcludedFields.some((field) => !!route[field])) ||
+    (directoryView && graphDirectoryExcludedFields.some((field) => !!route[field])) ||
     !!(route.analysis && route.release) ||
     !!(route.binding && route.page_ref) ||
     !!(route.section && !route.doc) ||
@@ -252,7 +252,7 @@ export function useStudioNavigation() {
       for (const field of referenceFields) next[field] = "";
     if (next.view !== "business-graph")
       for (const field of graphFields) next[field] = "";
-    if (next.view === "business-graphs" || next.view === "knowledge-workbench")
+    if (next.view === "business-graphs" || next.view === "prototypes" || next.view === "knowledge-workbench")
       for (const field of graphDirectoryExcludedFields) next[field] = "";
     if (next.view !== "knowledge-workbench") next.knowledge_tab = "";
     if (next.view !== "documents") next.doc_directory = "";

@@ -99,7 +99,7 @@ export default function BusinessGraphDirectory({
   const overview = response.phase === "ready" ? response.data : undefined;
   const destinationModule = requestedGraph
     ? overview?.modules.find((module) => module.graph_key === requestedGraph.graph && module.has_graph)
-    : overview?.modules[0];
+    : undefined;
   const savedWithoutGraphs = "release_id" in scope && overview?.available_count === 0;
   const autoOpen = savedWithoutGraphs ? undefined : onOpenDefault;
   const rows = useMemo(() =>

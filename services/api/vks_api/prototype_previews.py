@@ -106,6 +106,7 @@ class PublicPreviewPage(Input):
 class StudioPreviewPage(PublicPreviewPage):
     route: str
     frame_path: list[str]
+    menu_group: str | None = None
 
 
 class PreviewPageList(Input):
@@ -336,7 +337,7 @@ class PrototypePreviews:
         next_offset = offset + limit if len(pages) > limit and offset + limit <= MAX_PAGE_OFFSET else None
         return [self._public_page(pid, release, page) for page in pages[:limit]], next_offset
 
-    def studio_pages(self, actor, pid, aid, rid, package, page_ref, route, frame_path, offset, limit):
+    def studio_pages(self, actor, pid, aid, rid, package, page_ref, route, frame_path, offset, limit, *, directory=False, query=""):
         with self.reader.reading.db() as s:
             _, release, choices, _ = self.reader.scope(s, actor, pid, aid, rid, versioned=True)
             found = [
@@ -347,18 +348,38 @@ class PrototypePreviews:
             ]
             if (page_ref or route is not None) and len(found) != 1:
                 raise missing()
-            batch = found[offset : offset + limit]
+            rows = [(row, None) for row in found]
+            if directory:
+                from .prototype_menu import menu_position_lookup
+
+                position_for = menu_position_lookup(self.service, s)
+                positioned = [(row, position_for(row)) for row in found]
+                menu_packages = {row.package["id"] for row, position in positioned if position}
+                menus = sorted(
+                    ((row, position) for row, position in positioned if position),
+                    key=lambda pair: (pair[1]["menu_group"]["order"], pair[1]["menu_order"]),
+                )
+                rows = [(row, position["menu_group"]["label"]) for row, position in menus]
+                rows.extend((row, None) for row in found if row.package["id"] not in menu_packages)
+                terms = query.casefold().split()
+                if terms:
+                    rows = [
+                        (row, group) for row, group in rows
+                        if all(term in f"{row.page['label']} {group or ''} {row.page['route']}".casefold() for term in terms)
+                    ]
+            batch = rows[offset : offset + limit]
             return {
                 "items": [
                     {
                         **self._public_page(pid, release, row),
                         "route": row.page["route"],
                         "frame_path": row.page["frame_path"],
+                        **({"menu_group": group} if group else {}),
                     }
-                    for row in batch
+                    for row, group in batch
                 ],
-                "total": len(found),
-                "next_offset": offset + len(batch) if offset + len(batch) < len(found) else None,
+                "total": len(rows),
+                "next_offset": offset + len(batch) if offset + len(batch) < len(rows) and offset + len(batch) <= MAX_PAGE_OFFSET else None,
             }
 
     def _binding(self, s, actor, pid, analysis, release, choices, binding_id, package_id):
@@ -685,6 +706,8 @@ def install_prototype_previews(app, service, actor, envelope):
         frame_path: Annotated[str | None, Query(max_length=2000)] = None,
         offset: Annotated[int, Query(ge=0, le=10000)] = 0,
         limit: Annotated[int, Query(ge=1, le=100)] = 50,
+        directory: bool = False,
+        query: Annotated[str, Query(max_length=160)] = "",
     ):
         frames = None
         if frame_path is not None:
@@ -713,6 +736,8 @@ def install_prototype_previews(app, service, actor, envelope):
                 frames,
                 offset,
                 limit,
+                directory=directory and route is None and page_ref is None,
+                query=query,
             ),
         )
 

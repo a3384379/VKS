@@ -7,7 +7,7 @@ import pytest
 from playwright.sync_api import expect, sync_playwright
 
 from tests.interactive import test_materials
-from tests.interactive.test_native_documents_browser import login, native_studio
+from tests.interactive.test_native_documents_browser import login, native_studio, open_prototype_package
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
@@ -37,7 +37,7 @@ def test_hosted_assistant_opens_and_moves_while_related_request_is_pending(mater
             frame = page.locator('iframe[title="原 HTML 原型"]')
             source = frame.content_frame.frame_locator("#material")
             with page.expect_request("**/interactive/related"):
-                page.get_by_role("button", name="原型", exact=True).click()
+                open_prototype_package(page)
                 expect(frame).to_have_attribute("src", re.compile(r"^data:text/html"))
                 expect(source.get_by_role("button", name="新增收费项", exact=True)).to_be_visible(timeout=15000)
             page.get_by_role("button", name="打开知识助手", exact=True).click()
@@ -84,7 +84,7 @@ def test_launcher_drag_persists_and_click_opens_separately(materials, tmp_path, 
             page = browser.new_page(viewport={"width": 1280, "height": 900}, has_touch=touch)
             page.add_init_script("localStorage.setItem('vks.studio.auto-associate','off')")
             login(page, url, pid, aid)
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             launcher = page.get_by_role("button", name="打开知识助手", exact=True)
             expect(launcher).to_be_visible(timeout=15000)
             if capture_fails:
@@ -168,7 +168,7 @@ def test_window_resize_continues_without_releasing_pointer_and_remembers_size(ma
             page = browser.new_page(viewport={"width": 1280, "height": 1000}, has_touch=touch)
             page.add_init_script("localStorage.setItem('vks.studio.auto-associate','off')")
             login(page, url, pid, aid)
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             source = page.frame_locator('iframe[title="原 HTML 原型"]').frame_locator("#material")
             source.get_by_role("button", name="新增收费项", exact=True).click()
             if not page.get_by_role("complementary", name="知识助手").is_visible():

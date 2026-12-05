@@ -321,7 +321,7 @@ const bindingForTarget = (
   );
 const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const missingLocation = "当前版本中无法读取该位置";
-const defaultWorkspaceView = hostedStudio ? "documents" : "prototype";
+const defaultWorkspaceView = hostedStudio ? "documents" : "prototypes";
 
 function materialsWorkspaceRoute(analysis = ""): Partial<Route> {
   return {
@@ -356,6 +356,7 @@ const GraphDocumentPreview = lazy(() =>
 const GraphPrototypePreview = lazy(() =>
   import("./BusinessGraphSourcePreview").then(({ GraphPrototypePreview }) => ({ default: GraphPrototypePreview })),
 );
+const PrototypeDirectory = lazy(() => import("./PrototypeDirectory"));
 const BusinessGraphView = lazy(() => import("./BusinessGraphView"));
 const BusinessGraphDirectory = lazy(() => import("./BusinessGraphDirectory"));
 const BusinessGraphSwitcher = lazy(() => import("./BusinessGraphSwitcher"));
@@ -385,13 +386,13 @@ export default function Workspace({
     report: reportNavigation, status: navigationStatus, retry: retryNavigation,
   } = navigation;
   const inPrototype = !route.view || route.view === "prototype";
+  const inPrototypeDirectory = route.view === "prototypes";
   const inDocuments = route.view === "documents";
   const inBusinessGraph = route.view === "business-graph";
   const inBusinessGraphDirectory = route.view === "business-graphs";
   const inMaterials = route.view === "materials";
   const inStorage = route.view === "storage";
   const savedMaterials = inMaterials && !!route.release;
-  const openFirstGraph = inBusinessGraphDirectory && history.state?.vksOpenFirstGraph === true;
   const requestedGraphVersion = inBusinessGraphDirectory
     ? history.state?.vksRequestedGraphVersion as Pick<Route, "graph" | "scenario" | "panel"> | undefined
     : undefined;
@@ -536,7 +537,10 @@ export default function Workspace({
     graphPageRuntime.packageId === packageChoice.id &&
     graphPageRuntime.instanceId === prototype.current?.instanceId
     ? packageChoice : undefined;
-  const runtimePackage = p || retainedGraphPackage;
+  const [mountedPrototypeId, setMountedPrototypeId] = useState("");
+  const mountedPrototype = prototypePackages.find((pack) => pack.id === mountedPrototypeId);
+  const runtimePackage = inPrototypeDirectory ? mountedPrototype :
+    (!inPrototype && !selectedPackage && mountedPrototype) || p || retainedGraphPackage;
   const prototypeContentUrl = (pack: Catalog["packages"][number]) =>
     `${prefix}/packages/${pack.id}/content?${scope}`;
   const prototypeUrl = runtimePackage ? prototypeContentUrl(runtimePackage) : "";
@@ -628,7 +632,6 @@ export default function Workspace({
   const checkingDraftLink = !!draftLinkKey && draftLink?.key !== draftLinkKey;
   const currentLinkedDocument = draftLinkKey && draftLink?.key === draftLinkKey ? draftLink.document : undefined;
   const [bookMounted, setBookMounted] = useState(false);
-  const [prototypeMounted, setPrototypeMounted] = useState(false);
   const [sourcePackage, setSourcePackage] = useState("");
   const [network, setNetwork] = useState<{
     key: string;
@@ -1058,12 +1061,15 @@ export default function Workspace({
         };
       }
       setWorkspaceReady(key);
-      if (!current.analysis) {
+      const view = current.view || (
+        current.package || current.binding || current.page_ref || pageBinding ? "prototype" : defaultWorkspaceView
+      );
+      if (!current.analysis || !current.view) {
         openedOnCurrentNavigation.current = key;
         navigate(
           {
             analysis: workspace.analysis_set_id,
-            view: current.view || defaultWorkspaceView,
+            view,
             reader: current.reader || (hostedStudio ? "standard" : ""),
           },
           true,
@@ -1130,7 +1136,7 @@ export default function Workspace({
     setPreviewPosition(null);
     setViewDoc(null);
     setBookMounted(false);
-    setPrototypeMounted(false);
+    setMountedPrototypeId("");
     setSourcePackage("");
     pendingNativeLocation.current = null;
     setError("");
@@ -1182,7 +1188,7 @@ export default function Workspace({
   }, [route.view, originalBook, nativePackage?.id]);
   useEffect(() => {
     if ((route.view || "prototype") === "prototype" && p)
-      setPrototypeMounted(true);
+      setMountedPrototypeId(p.id);
   }, [route.view, p?.id]);
   useEffect(() => {
     const reported = pendingNativeLocation.current;
@@ -3036,10 +3042,10 @@ export default function Workspace({
       reference_problem: "",
       reader: hostedStudio ? "standard" : "",
       view: inStorage ? "storage" : inBusinessGraphDirectory || inBusinessGraph ? "business-graphs" : defaultWorkspaceView,
-    }, false, { vksOpenFirstGraph: inBusinessGraphDirectory || inBusinessGraph });
+    });
   }
   function openWorkingDraft(view: string = currentView) {
-    const nextView = view === "business-graph" || view === "business-graphs" ? defaultWorkspaceView : view;
+    const nextView = view === "business-graph" ? "business-graphs" : view === "prototype" ? "prototypes" : view;
     navigate({
       ...materialsWorkspaceRoute(),
       view: nextView,
@@ -3321,19 +3327,22 @@ export default function Workspace({
   }
   function openGraphDirectory() {
     if (inBusinessGraphDirectory) return;
-    if (inDocuments && route.release && previousRoute?.release !== route.release &&
-        (previousRoute?.view === "business-graph" || previousRoute?.view === "business-graphs")) {
+    const sourceGraph = inDocuments && route.release && previousRoute?.release !== route.release &&
+      (previousRoute?.view === "business-graph" || previousRoute?.view === "business-graphs")
+      ? previousRoute : undefined;
+    if (graphDirectoryOrigin) {
       returnToPrevious();
       return;
     }
-    if (graphDirectoryOrigin) {
-      returnToPrevious();
+    if (!graphOrigin && route.release && history.state?.vksDraftLinkedSnapshot === route.project) {
+      openWorkingDraft("business-graphs");
       return;
     }
     navigate({
       view: "business-graphs",
       ...(graphOrigin && { analysis: graphOrigin.analysis, release: "" }),
-    }, false, { vksReturnKey: undefined, vksOpenFirstGraph: !inBusinessGraph });
+      ...(sourceGraph && { analysis: sourceGraph.analysis, release: sourceGraph.release }),
+    }, false, { vksReturnKey: undefined });
   }
   function openGraphGapLocation(location: Partial<Route>) {
     if (!isCurrent(generation)) return;
@@ -3484,7 +3493,7 @@ export default function Workspace({
   }
 
   function openDomainWorkspace(domain: "documents" | "prototypes" | "graphs", object = route.history_object) {
-    const view = { documents: "documents", prototypes: "prototype", graphs: "business-graphs" }[domain];
+    const view = { documents: "documents", prototypes: object ? "prototype" : "prototypes", graphs: "business-graphs" }[domain];
     void withActiveVersionWorkspace(false, async (workspace, signal, isStillViewing) => {
       const analysis = workspace.analysis_set_id;
       const sameDraft = !route.release && route.analysis === analysis;
@@ -3537,7 +3546,7 @@ export default function Workspace({
       }
       return;
     }
-    if (inStorage && previousRoute && destination === (previousRoute.view || "prototype")) {
+    if (inStorage && previousRoute && destination !== "prototype" && destination === (previousRoute.view || "prototype")) {
       returnToPrevious();
       return;
     }
@@ -3565,6 +3574,11 @@ export default function Workspace({
       currentView !== destination && history.state?.vksDraftLinkedSnapshot === route.project
     ))) {
       openWorkingDraft(destination);
+      return;
+    }
+    if (destination === "prototype") {
+      if (previousRoute?.view === "prototypes") returnToPrevious();
+      else if (!inPrototypeDirectory) navigate({ view: "prototypes" }, false, { vksReturnKey: undefined });
       return;
     }
     if (destination === "documents") {
@@ -3618,12 +3632,9 @@ export default function Workspace({
             ))}
           </select>
         </div>
-        <StudioProjectNav current={inBusinessGraph ? "business-graphs" : currentView}
+        <StudioProjectNav current={inBusinessGraph ? "business-graphs" : inPrototypeDirectory ? "prototype" : currentView}
           hasProject={!!route.project}
-          onNavigate={openProjectDestination}
-          onWarmPrototype={hostedStudio && prototypeMaterial
-            ? () => void prototypeMaterial.load().catch(() => {})
-            : undefined} />
+          onNavigate={openProjectDestination} />
         <div className="top-actions">
           {!inStorage && !inBusinessGraph && !inBusinessGraphDirectory && <span className="draft">
             <i />
@@ -3649,7 +3660,8 @@ export default function Workspace({
           {!history.state?.vksReferenceOrigin && !canReturnToReading && previousRoute && (currentView === "documents" || currentView === "prototype") && (
             <button type="button" className="document-overview-action" disabled={editing} onClick={returnToPrevious}>
               <ArrowLeft size={14} /> {previousRoute.view === "business-graphs" ? "返回图谱目录"
-                : previousRoute.view === "business-graph" ? "返回关联图谱" : "返回上一步"}
+                : previousRoute.view === "business-graph" ? "返回关联图谱"
+                : previousRoute.view === "prototypes" ? "返回原型目录" : "返回上一步"}
             </button>
           )}
           {returningFromAssistantSettings && (
@@ -3665,7 +3677,7 @@ export default function Workspace({
           <span className="context-badge">
             {currentView === "prototype"
               ? "原始交互"
-              : inKnowledgeWorkbench ? "知识工作台"
+              : inPrototypeDirectory ? "原型" : inKnowledgeWorkbench ? "知识工作台"
               : inBusinessGraph || inBusinessGraphDirectory ? "关联图谱" : currentView === "documents"
                 ? "知识文档"
                 : currentView === "ai"
@@ -3680,7 +3692,7 @@ export default function Workspace({
           <span>
             {currentView === "prototype"
               ? target?.label || "在原页面操作，即可查看相关知识"
-              : inKnowledgeWorkbench ? route.release ? "固定保存版" : "当前工作草稿"
+              : inPrototypeDirectory ? "目录" : inKnowledgeWorkbench ? route.release ? "固定保存版" : "当前工作草稿"
               : inBusinessGraph || inBusinessGraphDirectory ? inBusinessGraphDirectory ? "目录" : "业务知识" : currentView === "documents"
                 ? viewDoc?.name ||
                   (originalBook ? nativePackage?.name : "独立阅读与章节关联")
@@ -3968,7 +3980,7 @@ export default function Workspace({
         >
           {runtimePackage ? (
             <>
-              {(currentView === "prototype" || prototypeMounted) && (
+              {(currentView === "prototype" || mountedPrototypeId === runtimePackage.id) && (
                 <OriginalRuntime
                   key={runtimePackage.id + scope + `:${runtimeRestart}`}
                   url={prototypeUrl}
@@ -4163,6 +4175,18 @@ export default function Workspace({
               )}
             </section>
           )}
+          {inPrototypeDirectory && (
+            <PrototypeDirectory
+              key={prefix + scope}
+              packages={catalog ? prototypePackages : undefined}
+              onRetry={scopeFailed ? () => setScopeRetry((attempt) => attempt + 1) : undefined}
+              primaryPackage={catalog?.primary_package_id}
+              pagesPath={`${prefix}/previews/pages?${scope}`}
+              selectionVersion={catalog?.selection_version}
+              onOpen={(packageKey, pageRef = "") => jump({ view: "prototype", package: packageKey, page_ref: pageRef })}
+              onImport={catalog?.editable ? () => navigate({ view: "materials" }) : undefined}
+            />
+          )}
           {inBusinessGraphDirectory && route.project && (route.release || route.analysis) && (
             <BusinessGraphDirectory
               key={`${route.project}:${route.release || route.analysis}`}
@@ -4178,7 +4202,7 @@ export default function Workspace({
               onOpenCurrent={() => navigate({ ...materialsWorkspaceRoute(), view: "business-graphs" }, false, {
                 vksReturnKey: undefined, vksDraftLinkedSnapshot: undefined,
               })}
-              onOpenDefault={openFirstGraph || requestedGraphVersion ? (destination) => {
+              onOpenDefault={requestedGraphVersion ? (destination) => {
                 if (isCurrent(generation)) switchDirectoryGraph(destination, {
                   analysis: route.analysis,
                   release: route.release,

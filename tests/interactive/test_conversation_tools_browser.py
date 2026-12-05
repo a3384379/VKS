@@ -10,7 +10,7 @@ from vks_api.models import uid
 from vks_api.service import DomainError
 
 from tests.interactive import test_materials
-from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
+from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action, open_prototype_package
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
@@ -91,7 +91,7 @@ def test_prompt_reassociate_chat_edit_followup_and_export_download(materials, tm
             panel = page.get_by_role("complementary", name="知识助手")
             panel.get_by_role("button", name="取消", exact=True).click()
             expect(panel).to_have_count(0)
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             source = page.frame_locator('iframe[title="原 HTML 原型"]').frame_locator("#material")
             source.get_by_role("button", name="新增收费项", exact=True).click(button="right")
             page.get_by_role("menuitem", name="查看关联文档", exact=True).click()
@@ -224,7 +224,7 @@ def test_new_target_reassociation_saves_and_is_visible_after_reload(materials, t
             page = browser.new_page(viewport={"width": 1600, "height": 1000})
             page.add_init_script("localStorage.setItem('vks.studio.auto-associate','off')")
             login(page, url, pid, aid)
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             source = page.frame_locator('iframe[title="原 HTML 原型"]').frame_locator("#material")
             source.get_by_role("button", name="新增收费项", exact=True).click(button="right")
             page.get_by_role("menuitem", name="查看关联文档", exact=True).click()

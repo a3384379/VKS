@@ -14,7 +14,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from apps.runtime.server import RuntimeHandler
 from tests.interactive import test_knowledge
-from tests.interactive.test_native_documents_browser import studio_menu_action
+from tests.interactive.test_native_documents_browser import studio_menu_action, open_prototype_package
 from tests.ui.test_frontend_browser import chromium_path, live_api
 
 workspace = test_knowledge.workspace
@@ -237,7 +237,7 @@ def test_original_interaction_links_refresh_and_runtime_isolation(interactive, w
                             }
 
                         monkeypatch.setattr(ai_gateway, "request_model", model)
-                        page.get_by_role("button", name="原型", exact=True).click()
+                        open_prototype_package(page)
                         options()
                         page.get_by_label("自动关联模块与控件").check()
                         expect(page.get_by_role("button", name="模块知识", exact=True)).to_be_enabled()

@@ -7,7 +7,7 @@ from vks_api import ai_gateway
 from vks_api.bulk_association import BulkAssociationService
 
 from tests.interactive import test_bulk_association
-from tests.interactive.test_native_documents_browser import login, native_studio
+from tests.interactive.test_native_documents_browser import login, native_studio, open_prototype_package
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_bulk_association.materials
@@ -51,7 +51,7 @@ def test_preassociated_ids_labels_and_table_rows_match_runtime_clicks(materials,
             page = browser.new_page(viewport={"width": 1440, "height": 1000})
             page.add_init_script("localStorage.setItem('vks.studio.auto-associate','off')")
             login(page, url, pid, aid)
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             frame = page.frame_locator('iframe[title="原 HTML 原型"]').frame_locator("#material")
             expect(frame.get_by_role("button", name="新增收费项", exact=True)).to_be_visible(timeout=15000)
             page.get_by_role("button", name="打开知识助手", exact=True).click()
