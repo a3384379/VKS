@@ -1052,7 +1052,8 @@ export default function Workspace({
     loadedScope.current = prefix + scope;
     setCatalog(c);
     const path = desiredBindings.current;
-    const b = path.includes("document_revision_id=") ? [] : await readBindings(path).catch((error) => {
+    const readInBackground = destinationGeneration !== undefined && path.includes("document_revision_id=");
+    const b = readInBackground ? [] : await readBindings(path).catch((error) => {
       if (desiredBindings.current !== path || epoch !== loadEpoch.current) return [];
       throw error;
     });
