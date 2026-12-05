@@ -507,8 +507,10 @@ export default function Workspace({
   const linkedBinding = bindings.find(
     (binding) => binding.id === (route.binding || pageBinding) && !binding.excluded,
   );
-  // Keep the background package mounted across view switches. A specified
-  // package or binding may never fall back to a different visible package.
+  const prototype = useRef<RuntimeHandle | null>(null), readyRuntime = useRef("");
+  const [mountedPrototypeId, setMountedPrototypeId] = useState("");
+  const mountedPrototype = prototypePackages.find((pack) => pack.id === mountedPrototypeId);
+  // A specified package or binding may never fall back to a different visible package.
   const historyPrototypeKey = versionHistoryOrigin?.state.vksHistoryPrototypeKey;
   const versionOriginPackage =
     versionHistoryOrigin && (!versionHistoryOrigin.route.view || versionHistoryOrigin.route.view === "prototype") &&
@@ -523,9 +525,15 @@ export default function Workspace({
       (bindingId ? undefined : (prototypePackages.find(
         (pack) => (pack.package_key || pack.id) === catalog?.primary_package_id,
       ) || prototypePackages[0]));
+  const instanceId = prototype.current?.instanceId;
+  const resumablePrototype = mountedPrototype && instanceId && readyRuntime.current === instanceId
+    ? { packageKey: mountedPrototype.package_key || mountedPrototype.id, instanceId }
+    : undefined;
+  const resumingPrototype = resumablePrototype && selectedPackage === resumablePrototype.packageKey &&
+    history.state?.vksPrototypeInstance === resumablePrototype.instanceId;
   const prototypeEntryKey = packageChoice ? `${prefix}${scope}:${catalog?.selection_version}:${packageChoice.id}` : "";
   const [prototypeWithoutMenu, setPrototypeWithoutMenu] = useState("");
-  const openingFirstPrototype = inPrototype && !bindingId && !pageRef &&
+  const openingFirstPrototype = inPrototype && !bindingId && !pageRef && !resumingPrototype &&
     packageChoice?.format === "charge-prototype" && prototypeWithoutMenu !== prototypeEntryKey;
   const [prototypeEntryRetry, setPrototypeEntryRetry] = useState(0);
   const [prototypeEntryError, setPrototypeEntryError] = useState<number>();
@@ -533,7 +541,6 @@ export default function Workspace({
     (!bindingId || packageChoice.id === linkedBinding?.package_id) &&
     (!pageRef || packageChoice.id === page?.package_artifact_id)
     ? packageChoice : undefined;
-  const prototype = useRef<RuntimeHandle | null>(null), readyRuntime = useRef("");
   const graphPageRuntime = history.state?.vksGraphPageRuntime;
   // Hide the already mounted package during the authorized page lookup. Keep
   // p unset until the exact locator resolves, so it cannot send a reveal yet.
@@ -544,10 +551,10 @@ export default function Workspace({
     graphPageRuntime.packageId === packageChoice.id &&
     graphPageRuntime.instanceId === prototype.current?.instanceId
     ? packageChoice : undefined;
-  const [mountedPrototypeId, setMountedPrototypeId] = useState("");
-  const mountedPrototype = prototypePackages.find((pack) => pack.id === mountedPrototypeId);
+  // Other views can carry their own package in the route. Keep the last
+  // authorized prototype running in the background until its own view changes it.
   const runtimePackage = inPrototypeDirectory || openingFirstPrototype ? mountedPrototype :
-    (!inPrototype && !selectedPackage && mountedPrototype) || p || retainedGraphPackage;
+    (!inPrototype && mountedPrototype) || p || retainedGraphPackage;
   const prototypeContentUrl = (pack: Catalog["packages"][number]) =>
     `${prefix}/packages/${pack.id}/content?${scope}`;
   const prototypeUrl = runtimePackage ? prototypeContentUrl(runtimePackage) : "";
@@ -2012,11 +2019,11 @@ export default function Workspace({
   }
   function onRuntime(event: RuntimeEvent) {
     if (prototype.current?.instanceId !== event.runtime_instance_id) return;
-    if (event.type === "prototype.position" && p) {
+    if (event.type === "prototype.position" && runtimePackage) {
       if (!isCurrent(generation)) return;
       setPreviewPosition({
         instanceId: event.runtime_instance_id,
-        packageId: p.id,
+        packageId: runtimePackage.id,
         scope: prefix + scope,
         position: event.payload as PrototypePosition | null,
       });
@@ -3577,6 +3584,9 @@ export default function Workspace({
       setNotice("请先保存或取消当前编辑");
       return;
     }
+    if (inPrototype && destination !== "prototype" && resumablePrototype) {
+      history.replaceState({ ...history.state, vksPrototypeInstance: resumablePrototype.instanceId }, "");
+    }
     if (destination === "storage") {
       if (!inStorage) {
         if (currentView === "documents") rememberReadingPosition();
@@ -3617,11 +3627,12 @@ export default function Workspace({
       return;
     }
     if (destination === "prototype") {
+      if (inPrototype) return;
       if (inDocuments) rememberReadingPosition();
       navigate({
-        view: "prototype", package: inPrototype ? route.package : "", page_ref: "", binding: "", doc: "", section: "",
+        view: "prototype", package: resumablePrototype?.packageKey || "", page_ref: "", binding: "", doc: "", section: "",
         book: "", reader: "", review: "", reference_tab: "", reference_document: "", reference_problem: "",
-      }, false, { vksReturnKey: undefined });
+      }, false, { vksReturnKey: undefined, vksPrototypeInstance: resumablePrototype?.instanceId });
       return;
     }
     if (destination === "documents") {

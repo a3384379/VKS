@@ -401,7 +401,7 @@ def test_hosted_prototype_package_entry_and_exact_links_select_real_tabs(materia
     pid, aid = projects[0]
     initial, first = "Original package home", "First menu"
     source = charge_source([
-        ("a.html", f"<title>{initial}</title><h1>{initial}</h1>"),
+        ("a.html", f'<title>{initial}</title><h1>{initial}</h1><input aria-label="Draft note">'),
         ("b.html", f"<title>{first}</title><h1>{first}</h1>"),
     ]).replace(
         '<iframe id="actualPage"></iframe>',
@@ -459,8 +459,25 @@ def test_hosted_prototype_package_entry_and_exact_links_select_real_tabs(materia
 
         portal = expect_tab(page, first)
         portal.get_by_role("button", name="Choose home").click()
+        portal = expect_tab(page, initial)
+        draft = portal.frame_locator("#actualPage").get_by_label("Draft note")
+        draft.fill("Keep this draft")
+        nav = page.get_by_role("navigation", name="项目工作区")
+        nav.get_by_role("button", name="文档", exact=True).click()
+        expect(nav.get_by_role("button", name="文档", exact=True)).to_have_attribute("aria-current", "page")
+        page.go_back()
         expect_tab(page, initial)
-        page.get_by_role("navigation", name="项目工作区").get_by_role("button", name="原型", exact=True).click()
+        expect(draft).to_have_value("Keep this draft")
+        nav.get_by_role("button", name="文档", exact=True).click()
+        expect(nav.get_by_role("button", name="文档", exact=True)).to_have_attribute("aria-current", "page")
+        nav.get_by_role("button", name="原型", exact=True).click()
+        expect_tab(page, initial)
+        expect(draft).to_have_value("Keep this draft")
+        nav.get_by_role("button", name="原型", exact=True).click()
+        expect_tab(page, initial)
+        expect(draft).to_have_value("Keep this draft")
+
+        page.reload()
         expect_tab(page, first)
 
         new_tab = context.new_page()
