@@ -7,7 +7,7 @@ from playwright.sync_api import expect, sync_playwright
 from vks_api import ai_gateway
 
 from tests.interactive import test_materials
-from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
+from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action, open_prototype_package
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
@@ -93,7 +93,7 @@ def test_management_pages_hide_assistants_and_preserve_document_and_prototype_dr
             if docked:
                 expect(page.locator(".workspace")).to_have_class(re.compile(r"\bwith-dock\b"))
             management_pages_have_no_assistant_or_empty_dock()
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             expect(assistant.get_by_label("向知识助手提问", exact=True)).to_be_visible()
             expect(assistant.get_by_label("向知识助手提问", exact=True)).to_have_value("原型页未发送草稿")
             page.get_by_role("button", name="文档", exact=True).click()

@@ -14,7 +14,7 @@ from vks_api.prototype_scan import PrototypeScanService, ScanInput
 
 from tests.interactive import test_bulk_association, test_materials
 from tests.interactive.test_document_navigation import zip_docs
-from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
+from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action, open_prototype_package
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
@@ -137,7 +137,7 @@ def test_two_dynamic_routes_discovered_before_clicks_and_ai_enqueue(materials, t
         page.on("pageerror", lambda error: errors.append(str(error)))
         try:
             login(page, url, pid, aid)
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             original = (
                 page.frame_locator('iframe[title="原 HTML 原型"]')
                 .frame_locator("#material")
@@ -172,7 +172,7 @@ def test_two_dynamic_routes_discovered_before_clicks_and_ai_enqueue(materials, t
                 service.process_job(job["id"])
                 assert service.get_job(owner, job["id"])["state"] == "succeeded"
             assert calls
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             expect(original.get_by_role("heading", name="账单 A", exact=True)).to_be_visible()
             expect(original.get_by_label("客户名称", exact=True)).to_have_value("UNSAVED_CURRENT_FORM")
             assert not errors, errors

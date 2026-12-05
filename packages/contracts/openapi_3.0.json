@@ -2961,6 +2961,27 @@
               "default": 50,
               "title": "Limit"
             }
+          },
+          {
+            "name": "directory",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Directory"
+            }
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 160,
+              "default": "",
+              "title": "Query"
+            }
           }
         ],
         "responses": {
@@ -18497,6 +18518,17 @@
             },
             "type": "array",
             "title": "Frame Path"
+          },
+          "menu_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Menu Group"
           }
         },
         "additionalProperties": false,

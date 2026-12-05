@@ -39,12 +39,10 @@ export function StudioProjectNav({
   current,
   hasProject,
   onNavigate,
-  onWarmPrototype,
 }: {
   current: string;
   hasProject: boolean;
   onNavigate: (destination: ProjectNavigationDestination) => void;
-  onWarmPrototype?: () => void;
 }) {
   const nav = useRef<HTMLElement>(null);
 
@@ -66,7 +64,6 @@ export function StudioProjectNav({
         disabled={!hasProject}
         aria-label={id === "business-graphs" ? "关联图谱目录" : undefined}
         aria-current={current === id ? "page" : undefined}
-        onPointerEnter={id === "prototype" ? onWarmPrototype : undefined}
         onClick={(event) => {
           const menu = event.currentTarget.closest("details");
           if (menu) {

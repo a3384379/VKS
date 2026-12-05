@@ -11,7 +11,7 @@ from vks_api.interactive_ai import AssistanceInput, InteractiveAssistant
 from vks_api.materials import MaterialService
 
 from tests.interactive import test_assistant
-from tests.interactive.test_native_documents_browser import native_studio
+from tests.interactive.test_native_documents_browser import native_studio, open_prototype_package
 from tests.prototype.test_v3_workflow import _headers
 from tests.ui.test_frontend_browser import chromium_path
 
@@ -122,11 +122,11 @@ def test_footer_review_cancel_and_detached_confirmation_preserve_exact_preview(a
             expect(panel.get_by_role("button", name="原文引用 2", exact=True)).to_have_count(1)
             expect(panel.get_by_role("button", name="原文引用 3", exact=True)).to_have_count(1)
             open_citation(3, original[0]["sections"][2]["revision_id"])
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             add.click(button="right", position={"x": 2, "y": 2})
             page.get_by_role("menuitem", name="查看关联文档", exact=True).click()
             open_citation(1, original[0]["sections"][0]["revision_id"])
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             add.click(button="right", position={"x": 2, "y": 2})
             page.get_by_role("menuitem", name="查看关联文档", exact=True).click()
             footer = panel.locator(".knowledge-footer")
@@ -150,7 +150,7 @@ def test_footer_review_cancel_and_detached_confirmation_preserve_exact_preview(a
             expect(panel.locator(".source-disclosure")).not_to_have_attribute("open", "")
             expect(panel.locator(".source-disclosure .citation")).to_have_count(0)
             open_citation(1, original[0]["sections"][0]["revision_id"])
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             add.click(button="right", position={"x": 2, "y": 2})
             page.get_by_role("menuitem", name="查看关联文档", exact=True).click()
             footer.get_by_role("button", name="AI 重新关联", exact=True).click()

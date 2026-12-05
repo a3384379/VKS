@@ -8,7 +8,7 @@ from playwright.sync_api import expect, sync_playwright
 from vks_api import ai_gateway
 
 from tests.interactive import test_assistant, test_chat_streaming
-from tests.interactive.test_native_documents_browser import login, native_studio
+from tests.interactive.test_native_documents_browser import login, native_studio, open_prototype_package
 from tests.ui import test_readonly_reader
 from tests.ui.test_frontend_browser import chromium_path
 
@@ -125,7 +125,7 @@ def test_studio_prototype_window_uses_same_chat_and_citation(assistant, tmp_path
         page.add_init_script("if(top===window)localStorage.setItem('vks.studio.auto-associate','off')")
         try:
             login(page, url, pid, aid)
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             add = (
                 page.frame_locator('iframe[title="原 HTML 原型"]')
                 .frame_locator("#material")
@@ -226,7 +226,7 @@ def test_studio_prototype_window_uses_same_chat_and_citation(assistant, tmp_path
             popup.get_by_role("button", name="收回页面", exact=True).click()
             expect(page.get_by_label("向知识助手提问", exact=True)).to_have_value("继续草稿")
             page.reload()
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             add.click(button="right")
             page.get_by_role("menuitem", name="向 AI 提问", exact=True).click()
             expect(page.locator(".chat-answer")).to_contain_text("独立窗口的 回答")

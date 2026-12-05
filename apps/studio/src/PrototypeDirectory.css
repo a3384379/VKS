@@ -1,0 +1,71 @@
+.prototype-directory {
+  height: 100%;
+  overflow: auto;
+  padding: clamp(16px, 3vw, 32px);
+}
+
+.prototype-directory-header,
+.prototype-directory-controls,
+.prototype-directory-controls form,
+.prototype-directory-pagination {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.prototype-directory-header {
+  justify-content: space-between;
+  margin-bottom: 20px;
+}
+
+.prototype-directory-header h1,
+.prototype-directory-header p {
+  margin: 0;
+}
+
+.prototype-directory-header h1 {
+  font-size: 1.4rem;
+}
+
+.prototype-directory-header p {
+  margin-top: 6px;
+}
+
+.prototype-directory-controls {
+  margin-bottom: 20px;
+}
+
+.prototype-directory-controls form {
+  max-width: 100%;
+}
+
+.prototype-directory-controls :is(input, select) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.prototype-directory-group h2 {
+  font-size: 1rem;
+  margin: 16px 0 8px;
+}
+
+.prototype-directory-group ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 190px), 1fr));
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.prototype-directory-group li button {
+  width: 100%;
+  min-height: 44px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.prototype-directory-pagination {
+  justify-content: center;
+  margin-top: 20px;
+}

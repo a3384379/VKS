@@ -3,7 +3,7 @@
 from playwright.sync_api import expect, sync_playwright
 
 from tests.interactive import test_materials
-from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action
+from tests.interactive.test_native_documents_browser import login, native_studio, studio_menu_action, open_prototype_package
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
@@ -102,7 +102,7 @@ def test_prescan_has_separate_persistent_origin_and_blocks_source_network(materi
                 "window.observedStores=[];addEventListener('message',event=>{if(event.data?.type==='fixture.storage-observation')observedStores.push({origin:event.origin,value:event.data.value})});localStorage.setItem('vks.studio.auto-associate','off')"
             )
             login(page, url, pid, aid)
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             original = page.frame_locator('iframe[title="原 HTML 原型"]').frame_locator("#material")
             expect(original.get_by_role("heading", name="Storage default page", exact=True)).to_be_visible()
             original.locator("body").evaluate("() => localStorage.setItem('inventory-marker','CURRENT_USER_SETTING')")

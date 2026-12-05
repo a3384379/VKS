@@ -380,6 +380,13 @@ def test_exact_prototype_sidebar_groups_are_shared_by_draft_saved_and_offline(ma
 
     assert web.post("/api/v1/auth/session", json={"bootstrap_token": service.bootstrap_token}).is_success
     endpoint = f"/api/v3/projects/{pid}/business-graphs/gaps/overview"
+    pages_path = f"/api/v3/projects/{pid}/interactive/previews/pages"
+    page_scope = {"release_id": rid, "directory": "true", "package": source["package_id"]}
+    first_page = web.get(pages_path, params={**page_scope, "limit": 1}).json()["data"]
+    assert [(row["route"], row["menu_group"]) for row in first_page["items"]] == [("/second.html", "Original group")]
+    assert first_page["total"] == 2 and first_page["next_offset"] == 1
+    second_page = web.get(pages_path, params={**page_scope, "query": "First Original"}).json()["data"]
+    assert [row["route"] for row in second_page["items"]] == ["/first.html"]
 
     def modules(params, **kwargs):
         response = web.get(endpoint, params=params, **kwargs)
@@ -407,7 +414,10 @@ def test_exact_prototype_sidebar_groups_are_shared_by_draft_saved_and_offline(ma
     token = service.create_token(owner, pid, {"name": "viewer", "scopes": ["knowledge:read"]})["token"]
     viewer = service.authenticate(token, "token")
     with TestClient(web.app) as other:
-        reply = other.get(endpoint, params={"release_id": rid}, headers={"Authorization": f"Bearer {token}"})
+        headers = {"Authorization": f"Bearer {token}"}
+        reply = other.get(endpoint, params={"release_id": rid}, headers=headers)
+        visible_pages = other.get(pages_path, params={"release_id": rid, "directory": "true"}, headers=headers)
+    assert visible_pages.is_success and "Restricted group" not in visible_pages.text
     assert reply.is_success, reply.text
     assert "Restricted group" not in reply.text
     assert "Restricted group" not in json.dumps(projected(pilot, actor=viewer)[0]["business_graphs"])

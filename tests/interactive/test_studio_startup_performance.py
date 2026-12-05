@@ -3,7 +3,7 @@
 from playwright.sync_api import expect, sync_playwright
 
 from tests.interactive import test_materials
-from tests.interactive.test_native_documents_browser import NATIVE_HTML, login, native_studio, source_frame, studio_menu_action
+from tests.interactive.test_native_documents_browser import NATIVE_HTML, login, native_studio, source_frame, studio_menu_action, open_prototype_package
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
@@ -48,7 +48,7 @@ def test_native_reading_does_not_wait_for_links_or_download_unvisited_prototype(
             page.locator(".document-advanced-tools summary").click()
             page.get_by_role("button", name="关联知识", exact=True).click()
             expect(page.locator('iframe[title="知识手册 AI 助手"]')).to_be_visible()
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             page.get_by_role("button", name="助手选项", exact=True).click()
             manual = page.get_by_role("button", name="手动补充关联", exact=True)
             expect(manual).to_be_disabled()
@@ -94,7 +94,7 @@ def test_native_reading_does_not_wait_for_links_or_download_unvisited_prototype(
             expect(panel.get_by_label("知识标题", exact=True)).to_have_count(0)
             page.get_by_role("button", name="文档", exact=True).click()
             expect(native.get_by_label("Original note", exact=True)).to_have_value("Preserved native state")
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             expect(source.get_by_label("Prototype memo", exact=True)).to_have_value("Preserved prototype state")
             assert sum(prototype_path in request for request in requests) == 1
             assert sum(document_path in request for request in requests) == 1
@@ -102,7 +102,7 @@ def test_native_reading_does_not_wait_for_links_or_download_unvisited_prototype(
             browser.close()
 
 
-def test_implicit_prototype_entry_is_retained_after_leaving_view(materials, tmp_path, monkeypatch):
+def test_chosen_prototype_is_retained_after_leaving_view(materials, tmp_path, monkeypatch):
     web, service, owner, manager, projects = materials
     pid, aid = projects[0]
     prototype = test_materials.stage(
@@ -129,6 +129,11 @@ def test_implicit_prototype_entry_is_retained_after_leaving_view(materials, tmp_
             page.goto(url + f"/#project={pid}&analysis={aid}")
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台", exact=True).click()
+            directory = page.get_by_role("region", name="原型目录")
+            expect(directory).to_be_visible()
+            expect(page.locator('iframe[title="原 HTML 原型"]')).to_have_count(0)
+            assert not any(f"/packages/{prototype['artifact_id']}/content" in request for request in requests)
+            directory.get_by_role("button", name="打开原型包", exact=True).click()
             source = page.frame_locator('iframe[title="原 HTML 原型"]').frame_locator("#material")
             expect(source.get_by_label("Default memo", exact=True)).to_be_visible(timeout=15000)
             expect(page.locator('iframe[title="原 HTML 手册"]')).to_have_count(0)
@@ -138,7 +143,7 @@ def test_implicit_prototype_entry_is_retained_after_leaving_view(materials, tmp_
             expect(page.get_by_role("status").filter(has_text="正在加载关联…")).to_be_visible()
             expect(page.get_by_role("button", name="选择控件并关联知识", exact=True)).to_have_count(0)
             expect(page.get_by_label("知识标题", exact=True)).to_have_count(0)
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             source.get_by_label("Default memo", exact=True).click(button="right")
             menu = page.get_by_role("menu", name="控件知识菜单", exact=True)
             expect(menu.get_by_role("menuitem", name="手动补充关联", exact=True)).to_be_disabled()
@@ -155,7 +160,7 @@ def test_implicit_prototype_entry_is_retained_after_leaving_view(materials, tmp_
             panel.get_by_role("button", name="取消", exact=True).click()
             page.get_by_role("button", name="文档", exact=True).click()
             expect(source_frame(page).get_by_text("Original entry home", exact=True)).to_be_visible(timeout=15000)
-            page.get_by_role("button", name="原型", exact=True).click()
+            open_prototype_package(page)
             expect(source.get_by_label("Default memo", exact=True)).to_have_value("Keep default entry state")
             assert sum(f"/packages/{prototype['artifact_id']}/content" in request for request in requests) == 1
         finally:
