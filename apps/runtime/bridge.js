@@ -773,6 +773,12 @@
     send("command.result", { ok: false }, request);
   }
   function showPrototypePage(pack, route) {
+    if (materialWrapper === "charge-prototype" &&
+        typeof pack.open === "function" && typeof pack.select === "function") {
+      // The portal's open action updates both the business frame and its active menu and tab.
+      pack.open(route.slice(1));
+      return;
+    }
     const source = frame.contentWindow;
     const page = source.document.querySelector("iframe#actualPage");
     const src = Object.getOwnPropertyDescriptor(source.HTMLIFrameElement.prototype, "src");
@@ -799,7 +805,7 @@
     }
   }
   let openingPage = null;
-  async function reveal(t, request, pageOnly, highlight, selectMenu) {
+  async function reveal(t, request, pageOnly, highlight) {
     picking = false;
     const generation = ++navigation;
     const get = () => {
@@ -843,10 +849,7 @@
           if (frameIndex >= 0)
             openingPage = { route: t.route, key: JSON.stringify(t.frame_path.slice(0, frameIndex + 1)) };
           opened = true;
-          if (selectMenu && materialWrapper === "charge-prototype" &&
-              typeof pack.open === "function" && typeof pack.select === "function")
-            pack.open(t.route.slice(1));
-          else showPrototypePage(pack, t.route);
+          showPrototypePage(pack, t.route);
         }
         await new Promise((resolve) => setTimeout(resolve, 100));
         if (generation !== navigation) return;
@@ -1436,8 +1439,7 @@
         data.payload?.target
       )
         await reveal(data.payload.target, data.request_id,
-          data.payload.page_only === true, data.payload.highlight !== false,
-          data.payload.select_menu === true);
+          data.payload.page_only === true, data.payload.highlight !== false);
       else if (data.type === "target.observe" && !documentMode && data.payload?.target)
         observeTarget(data.payload.target, data.request_id, data.payload.page_only === true);
     };
