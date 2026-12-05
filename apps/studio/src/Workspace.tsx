@@ -523,8 +523,10 @@ export default function Workspace({
       (bindingId ? undefined : (prototypePackages.find(
         (pack) => (pack.package_key || pack.id) === catalog?.primary_package_id,
       ) || prototypePackages[0]));
-  const openingFirstPrototype = inPrototype && !selectedPackage && !bindingId && !pageRef &&
-    packageChoice?.format === "charge-prototype";
+  const prototypeEntryKey = packageChoice ? `${prefix}${scope}:${catalog?.selection_version}:${packageChoice.id}` : "";
+  const [prototypeWithoutMenu, setPrototypeWithoutMenu] = useState("");
+  const openingFirstPrototype = inPrototype && !bindingId && !pageRef &&
+    packageChoice?.format === "charge-prototype" && prototypeWithoutMenu !== prototypeEntryKey;
   const [prototypeEntryRetry, setPrototypeEntryRetry] = useState(0);
   const [prototypeEntryError, setPrototypeEntryError] = useState<number>();
   const p = !openingFirstPrototype && packageChoice &&
@@ -1261,21 +1263,25 @@ export default function Workspace({
     }).then(({ items }) => {
       if (controller.signal.aborted || !isCurrent(generation)) return;
       const first = items[0];
-      // Without a declared menu, open the original package entry.
-      const requestedPage = first?.menu_group && first.package_artifact_id === packageChoice.id ? first.page_ref : "";
+      if (!first?.menu_group) {
+        setPrototypeWithoutMenu(prototypeEntryKey);
+        return;
+      }
+      if (first.package_artifact_id !== packageChoice.id) {
+        setPrototypeEntryError(generation);
+        return;
+      }
       const instanceId = prototype.current?.instanceId;
-      const retain = requestedPage && instanceId && mountedPrototypeId === packageChoice.id &&
-        readyRuntime.current === instanceId
-        ? { vksGraphPageRuntime: { instanceId, packageId: packageChoice.id, scope: prefix + scope, pageRef: requestedPage } }
+      const retain = instanceId && mountedPrototypeId === packageChoice.id && readyRuntime.current === instanceId
+        ? { vksGraphPageRuntime: { instanceId, packageId: packageChoice.id, scope: prefix + scope, pageRef: first.page_ref } }
         : {};
-      navigate({ view: "prototype", package: packageKey, page_ref: requestedPage }, true, {
-        vksDefaultPrototypePage: !!requestedPage, ...retain,
-      });
+      navigate({ view: "prototype", package: packageKey, page_ref: first.page_ref }, true, retain);
     }).catch(() => {
       if (!controller.signal.aborted && isCurrent(generation)) setPrototypeEntryError(generation);
     });
     return () => controller.abort();
-  }, [openingFirstPrototype, packageChoice?.id, catalog, prefix, scope, generation, prototypeEntryRetry, isCurrent, navigate]);
+  }, [openingFirstPrototype, packageChoice?.id, prefix, scope, generation, prototypeEntryKey, prototypeEntryRetry,
+    isCurrent, navigate]);
   useEffect(() => {
     if (!catalog || !pageRef || !packageChoice) return;
     const controller = new AbortController();
@@ -1992,7 +1998,6 @@ export default function Workspace({
       pending.requestId = runtime.send("target.reveal", {
         target: pending.target,
         page_only: pending.pageOnly,
-        select_menu: history.state?.vksDefaultPrototypePage === true,
       });
       reportNavigation(pending.generation, { phase: "locating", message: "正在定位原型…" });
     }
@@ -3612,13 +3617,11 @@ export default function Workspace({
       return;
     }
     if (destination === "prototype") {
-      if (route.view !== "prototype") {
-        if (inDocuments) rememberReadingPosition();
-        navigate({
-          view: "prototype", package: "", page_ref: "", binding: "", doc: "", section: "",
-          book: "", reader: "", review: "", reference_tab: "", reference_document: "", reference_problem: "",
-        }, false, { vksReturnKey: undefined });
-      }
+      if (inDocuments) rememberReadingPosition();
+      navigate({
+        view: "prototype", package: inPrototype ? route.package : "", page_ref: "", binding: "", doc: "", section: "",
+        book: "", reader: "", review: "", reference_tab: "", reference_document: "", reference_problem: "",
+      }, false, { vksReturnKey: undefined });
       return;
     }
     if (destination === "documents") {
@@ -4024,7 +4027,7 @@ export default function Workspace({
         <section
           className="prototype-space"
           hidden={currentView !== "prototype" || !!retainedGraphPackage || openingFirstPrototype}
-          style={history.state?.vksDefaultPrototypePage && destinationFeedback?.phase !== "located" &&
+          style={pageRef && packageChoice?.format === "charge-prototype" && destinationFeedback?.phase !== "located" &&
             destinationFeedback?.phase !== "failed" ? { visibility: "hidden" } : undefined}
         >
           {runtimePackage ? (

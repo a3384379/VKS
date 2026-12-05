@@ -389,3 +389,82 @@ def test_legacy_inventory_progress_is_visible_without_inventing_a_scan_run(mater
             assert not bulk.status(owner, pid, aid)["jobs"] and not calls
         finally:
             browser.close()
+
+
+def test_hosted_prototype_package_entry_and_exact_links_select_real_tabs(materials, tmp_path, monkeypatch):
+    from urllib.parse import parse_qs, urlencode, urlsplit
+
+    from vks_api.interactive import InteractiveKnowledgeService
+    from vks_api.prototype_previews import PrototypePreviews
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    initial, first = "Original package home", "First menu"
+    source = charge_source([
+        ("a.html", f"<title>{initial}</title><h1>{initial}</h1>"),
+        ("b.html", f"<title>{first}</title><h1>{first}</h1>"),
+    ]).replace(
+        '<iframe id="actualPage"></iframe>',
+        '<div id="portal-tab"></div><button id="choose-home">Choose home</button><iframe id="actualPage"></iframe>',
+    ).replace(
+        "window.__prototypePack.show('a.html')",
+        """window.__prototypePack.select=path=>{
+            document.querySelector('#portal-tab').textContent=path==='b.html'?'First menu':'Original package home';
+            window.__prototypePack.show(path);
+        };
+        window.__prototypePack.open=window.__prototypePack.select;
+        document.querySelector('#choose-home').onclick=()=>window.__prototypePack.open('a.html');
+        window.__prototypePack.open('a.html')""",
+    )
+    staged = test_materials.stage(service, owner, manager, pid, aid, "prototype", source, filename="tabs.html")
+    test_materials.activate(service, owner, manager, pid, aid, [staged])
+    pack = InteractiveKnowledgeService(service).catalog(owner, pid, aid)["packages"][0]
+    package = pack.get("package_key") or pack["id"]
+    pages = PrototypePreviews(service).studio_pages(owner, pid, aid, None, package, None, None, None, 0, 10)["items"]
+    by_route = {row["route"]: row for row in pages}
+    home = by_route["/a.html"]
+    first_page = {**by_route["/b.html"], "menu_group": "Menu"}
+
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as playwright,
+        playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
+    ):
+        context = browser.new_context()
+
+        def hosted_entry(route):
+            response = route.fetch()
+            html = response.text().replace("</head>", '<meta name="vks-hosted-studio" content="1"></head>')
+            route.fulfill(response=response, body=html)
+
+        def ordered_pages(route):
+            if parse_qs(urlsplit(route.request.url).query).get("directory") == ["true"]:
+                route.fulfill(json={"data": {"items": [first_page], "total": 1}})
+            else:
+                route.continue_()
+
+        context.route(url + "/", hosted_entry)
+        context.route("**/previews/pages?*", ordered_pages)
+        state = {"project": pid, "analysis": aid, "view": "prototype", "package": package}
+        page = context.new_page()
+        page.goto(url + "/#" + urlencode(state))
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+
+        def expect_tab(page, label):
+            portal = page.frame_locator('iframe[title="原 HTML 原型"]').frame_locator("#material")
+            expect(portal.locator("#portal-tab")).to_have_text(label, timeout=15000)
+            expect(portal.frame_locator("#actualPage").get_by_role("heading", name=label)).to_be_visible()
+            return portal
+
+        portal = expect_tab(page, first)
+        portal.get_by_role("button", name="Choose home").click()
+        expect_tab(page, initial)
+        page.get_by_role("navigation", name="项目工作区").get_by_role("button", name="原型", exact=True).click()
+        expect_tab(page, first)
+
+        new_tab = context.new_page()
+        new_tab.goto(url + "/#" + urlencode({**state, "page_ref": first_page["page_ref"]}))
+        expect_tab(new_tab, first)
+        new_tab.goto(url + "/#" + urlencode({**state, "page_ref": home["page_ref"]}))
+        expect_tab(new_tab, initial)
