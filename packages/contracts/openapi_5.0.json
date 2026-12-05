@@ -2474,6 +2474,120 @@
             }
           }
         }
+      },
+      "get": {
+        "summary": "Library Export History",
+        "operationId": "library_export_history_api_v5_projects__pid__exports_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 1,
+              "default": 10,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 36
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_LibraryExportHistory_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v5/projects/{pid}/exports/{jid}": {
+      "delete": {
+        "summary": "Remove Library Export",
+        "operationId": "remove_library_export_api_v5_projects__pid__exports__jid__delete",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "jid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Jid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_LibraryExportRemoval_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v5/projects/{pid}/exports/readonly": {
@@ -3525,6 +3639,33 @@
         ],
         "title": "LibraryExportContext"
       },
+      "LibraryExportHistory": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LibraryExportReceipt"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Before"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "LibraryExportHistory"
+      },
       "LibraryExportInput": {
         "properties": {
           "commit_id": {
@@ -3568,6 +3709,20 @@
             "type": "boolean",
             "title": "Local Vectors",
             "default": true
+          },
+          "modules": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "prototype",
+                "documents",
+                "graphs"
+              ]
+            },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Modules"
           }
         },
         "additionalProperties": false,
@@ -3605,6 +3760,83 @@
           "source"
         ],
         "title": "LibraryExportJob"
+      },
+      "LibraryExportReceipt": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "modules": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "prototype",
+                    "documents",
+                    "graphs"
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Modules"
+          },
+          "download_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Url"
+          },
+          "download_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Until"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "created_at"
+        ],
+        "title": "LibraryExportReceipt"
+      },
+      "LibraryExportRemoval": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "removed_at": {
+            "type": "string",
+            "title": "Removed At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "removed_at"
+        ],
+        "title": "LibraryExportRemoval"
       },
       "ObjectHistory": {
         "properties": {
@@ -3777,6 +4009,24 @@
         ],
         "title": "PrototypeEnvelope[LibraryExportContext]"
       },
+      "PrototypeEnvelope_LibraryExportHistory_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/LibraryExportHistory"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[LibraryExportHistory]"
+      },
       "PrototypeEnvelope_LibraryExportJob_": {
         "properties": {
           "data": {
@@ -3794,6 +4044,24 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[LibraryExportJob]"
+      },
+      "PrototypeEnvelope_LibraryExportRemoval_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/LibraryExportRemoval"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[LibraryExportRemoval]"
       },
       "PrototypeEnvelope_ObjectHistory_": {
         "properties": {

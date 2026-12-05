@@ -297,6 +297,7 @@ test("routes VKS 5 version operations through the authenticated Site", async (co
     [project + "/comparisons/queue", "GET"], [project + "/restore-plans/plan/apply", "POST"],
     [project + "/prototypes/p/content", "GET"], [project + "/exports/readonly", "GET"],
     [project + "/exports/context", "GET"], [project + "/exports", "POST"],
+    [project + "/exports", "GET"], [project + "/exports/completed-job", "DELETE"],
     [project + "/versions/trash", "GET"], [project + "/versions/release/trash", "POST"],
     ["/api/v3/projects/fixture/materials/current", "GET"],
     ["/api/v3/projects/fixture/materials/pending/item/recheck", "POST"],

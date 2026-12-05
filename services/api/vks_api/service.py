@@ -2231,6 +2231,8 @@ class Service:
         j = s.get(Job, jid)
         if not j or j.project_id != pid or j.kind != "export" or j.state != "succeeded" or j.created_by != actor.id:
             raise DomainError("VKS_NOT_FOUND", "未找到导出结果", 404)
+        if j.result_json.get("removed_at"):
+            raise DomainError("VKS_EXPORT_REMOVED", "成品库已删除", 410)
         source = None
         if FIXED in j.input_json:
             if check_expiry and j.result_json.get("download_until", "") <= now():

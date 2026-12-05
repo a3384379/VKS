@@ -38,8 +38,26 @@ type Job = {
     filename?: string;
     source?: PinnedSource;
     warnings?: string[];
+    removed_at?: string;
   };
 };
+
+const moduleLabels = {
+  prototype: "原型",
+  documents: "文档",
+  graphs: "关联图谱",
+} as const;
+type ExportModule = keyof typeof moduleLabels;
+const allModules = Object.keys(moduleLabels) as ExportModule[];
+
+type Receipt = {
+  id: string;
+  created_at: string;
+  modules: ExportModule[] | null;
+  download_url: string | null;
+  download_until: string | null;
+};
+type HistoryPage = { items: Receipt[]; next_before: string | null };
 
 const active = new Set(["queued", "running", "retry_wait", "cancelling"]);
 const stages: Record<string, string> = {
@@ -90,6 +108,10 @@ function ExportControl({
   const [documentMode, setDocumentMode] = useState("project");
   const [includeSource, setIncludeSource] = useState(false);
   const [localVectors, setLocalVectors] = useState(true);
+  const [modules, setModules] = useState<ExportModule[]>(allModules);
+  const [showHistory, setShowHistory] = useState(false);
+  const withDocuments = modules.includes("documents");
+  const withSource = withDocuments || modules.includes("prototype");
   const [job, setJob] = useState<Job | null>(() => {
     // Keep the progress link on reload without persisting names, permissions or files.
     try {
@@ -187,15 +209,16 @@ function ExportControl({
     let request = pending;
     if (!request) {
       const identity = source?.release_id || source?.commit_id;
-      if (!source || !identity) return;
+      if (!source || !identity || !modules.length) return;
       request = {
         key: crypto.randomUUID(),
         source: identity,
         body: JSON.stringify({
           ...(source.release_id ? { release_id: source.release_id } : { commit_id: source.commit_id }),
           document_mode: documentMode,
-          local_vectors: localVectors,
-          include_source: source.can_include_source && includeSource,
+          modules,
+          local_vectors: withDocuments && localVectors,
+          include_source: withSource && source.can_include_source && includeSource,
         }),
       };
       rememberRequest(request);
@@ -260,6 +283,7 @@ function ExportControl({
         if (event.currentTarget.open) return;
         sourceRequest.current?.abort();
         setSourceLoading(false);
+        setShowHistory(false);
         trigger.current?.focus();
       }}
     >
@@ -267,6 +291,16 @@ function ExportControl({
         <h2 id={titleId}>导出成品库</h2>
         <button type="button" ref={closeButton} onClick={() => dialog.current?.close()}>关闭</button>
       </header>
+      <button type="button" aria-expanded={showHistory} onClick={() => setShowHistory(!showHistory)}>
+        {showHistory ? "返回导出设置" : "导出历史"}
+      </button>
+      {showHistory ? <ExportHistory base={base} refresh={job?.state === "succeeded" ? job.id : undefined}
+        onRemove={(id) => {
+          if (job?.id === id) {
+            setJob(null);
+            remember(undefined);
+          }
+        }} /> : <>
       {sourceLoading && <p role="status">正在读取可导出的版本…</p>}
       {error && <p role="alert" className="fixed-library-export-error">{error}</p>}
       {identity && <dl className="fixed-library-export-source">
@@ -285,27 +319,38 @@ function ExportControl({
       {!pending && !inProgress && source && <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
         {compatibility && <p>此次导出使用所示保存版中的内容。</p>}
         {source.current && <p>导出使用打开此窗口时显示的提交。开始前可以刷新到最新提交。</p>}
-        <label>文档呈现
+        <fieldset className="fixed-library-export-modules" disabled={busy}>
+          <legend>导出模块</legend>
+          {allModules.map((module) => <label className="fixed-library-export-check" key={module}>
+            <input type="checkbox" checked={modules.includes(module)} onChange={(event) => {
+              const checked = event.target.checked;
+              setModules((selected) => allModules.filter((item) => item === module ? checked : selected.includes(item)));
+            }} />
+            <span>{moduleLabels[module]}</span>
+          </label>)}
+        </fieldset>
+        {!modules.length && <p role="status">请至少选择一个模块。</p>}
+        {withDocuments && <label>文档呈现
           <select value={documentMode} onChange={(event) => setDocumentMode(event.target.value)} disabled={busy}>
             <option value="project">跟随保存的阅读方式</option>
             <option value="original">保留可用原文样式和目录</option>
           </select>
-        </label>
-        <label className="fixed-library-export-check">
+        </label>}
+        {withSource && <label className="fixed-library-export-check">
           <input type="checkbox" checked={includeSource} disabled={busy || !source.can_include_source}
             onChange={(event) => setIncludeSource(event.target.checked)} />
           <span>包含获授权的原始资料</span>
-        </label>
-        {!source.can_include_source && <p>当前账号没有原始资料读取权限。</p>}
-        <label className="fixed-library-export-check">
+        </label>}
+        {withSource && !source.can_include_source && <p>当前账号没有原始资料读取权限。</p>}
+        {withDocuments && <label className="fixed-library-export-check">
           <input type="checkbox" checked={localVectors} disabled={busy}
             onChange={(event) => setLocalVectors(event.target.checked)} />
           <span>生成离线语义检索向量</span>
-        </label>
-        {source.warnings.map((warning) => <p key={warning}>{warning}</p>)}
+        </label>}
+        {modules.includes("graphs") && source.warnings.map((warning) => <p key={warning}>{warning}</p>)}
         <div className="fixed-library-export-actions">
           {!releaseId && !commitId && <button type="button" disabled={busy} onClick={() => void loadSource()}>刷新版本</button>}
-          <button type="submit" className="primary" disabled={busy}>{busy ? "正在创建任务…" : "开始导出"}</button>
+          <button type="submit" className="primary" disabled={busy || !modules.length}>{busy ? "正在创建任务…" : "开始导出"}</button>
         </div>
       </form>}
       {!pending && !sourceLoading && !source && !inProgress && !job && <button type="button" onClick={() => void loadSource()}>重新读取</button>}
@@ -328,15 +373,95 @@ function ExportControl({
           <a href={result.download_url} download={result.filename}>下载只读 HTML</a>
           {result.source && <p>成品库版本 {result.source.name}</p>}
           {result.download_until && <p>可下载至 {date(result.download_until)}</p>}
-        </> : <p>{expired ? "下载已过期，可重新导出。" : job.error?.message || "当前无法下载此任务的成品库。"}</p>}
+        </> : <p>{result?.removed_at ? "此成品库已删除。" : expired ? "下载已过期，可重新导出。" : job.error?.message || "当前无法下载此任务的成品库。"}</p>}
         {result?.warnings?.filter((warning) => !source?.warnings.includes(warning)).map((warning) => <p key={warning}>{warning}</p>)}
       </div>}
       {(job?.state === "failed" || job?.state === "cancelled") && <div className="fixed-library-export-task">
         <p role="status">{job.error?.message || (job.state === "failed" ? "导出失败" : "导出已取消")}</p>
         <button type="button" disabled={busy} onClick={() => void cancelOrRetry("retry")}>重试此任务</button>
       </div>}
+      </>}
     </dialog>
   </>;
+}
+
+function ExportHistory({
+  base, refresh, onRemove,
+}: { base: string; refresh?: string; onRemove: (id: string) => void }) {
+  const [page, setPage] = useState<HistoryPage>({ items: [], next_before: null });
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [confirmation, setConfirmation] = useState<string>();
+  const [removing, setRemoving] = useState(false);
+  const request = useRef<AbortController>(null);
+
+  async function load(before?: string) {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setLoading(true);
+    setError("");
+    try {
+      const search = new URLSearchParams({ limit: "10" });
+      if (before) search.set("before", before);
+      const next = await api<HistoryPage>(base + "?" + search, { signal: controller.signal });
+      if (controller.signal.aborted) return;
+      setPage((current) => ({
+        ...next,
+        items: before ? [...current.items, ...next.items] : next.items,
+      }));
+    } catch (cause) {
+      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "无法读取导出历史。");
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void load();
+    return () => request.current?.abort();
+  }, [base, refresh]);
+
+  async function remove(id: string) {
+    setRemoving(true);
+    setError("");
+    try {
+      await api(base + "/" + encodeURIComponent(id), mutation("DELETE", {}));
+      setConfirmation(undefined);
+      setPage((current) => ({ ...current, items: current.items.filter((item) => item.id !== id) }));
+      onRemove(id);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "无法删除成品库。");
+    } finally {
+      setRemoving(false);
+    }
+  }
+
+  return <section className="fixed-library-export-history" aria-label="导出历史">
+    <p>固定版本的成品库可下载 7 天。删除后，可在「存储与备份」清理未被引用的文件。</p>
+    {loading && <p role="status">正在读取导出历史…</p>}
+    {error && <p role="alert" className="fixed-library-export-error">{error}</p>}
+    {!loading && !error && !page.items.length && !page.next_before && <p>暂无成品库导出记录。</p>}
+    <ul>{page.items.map((item) => {
+      const available = item.download_url && (!item.download_until || Date.parse(item.download_until) > Date.now());
+      return <li key={item.id}>
+        <div><strong>{item.modules?.map((module) => moduleLabels[module]).join("、") || "旧版导出"}</strong>
+          <time dateTime={item.created_at}>{date(item.created_at)}</time></div>
+        <p>{!available ? "下载已过期" : item.download_until ? "可下载至 " + date(item.download_until) : "可下载"}</p>
+        {confirmation === item.id ? <div className="fixed-library-export-history-actions">
+          <span>删除后无法重新下载此成品。</span>
+          <button type="button" disabled={removing} onClick={() => setConfirmation(undefined)}>取消</button>
+          <button type="button" disabled={removing || loading} onClick={() => void remove(item.id)}>确认删除</button>
+        </div> : <div className="fixed-library-export-history-actions">
+          {available && <a href={item.download_url!} download>重新下载</a>}
+          <button type="button" disabled={removing || loading} onClick={() => setConfirmation(item.id)}>删除</button>
+        </div>}
+      </li>;
+    })}</ul>
+    {page.next_before && <button type="button" disabled={loading || removing}
+      onClick={() => void load(page.next_before!)}>加载更早记录</button>}
+    {error && <button type="button" disabled={loading || removing} onClick={() => void load()}>刷新导出历史</button>}
+  </section>;
 }
 
 function jobUrl(project: string, id: string, action?: string) {

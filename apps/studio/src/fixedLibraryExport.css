@@ -87,3 +87,40 @@
   border: 1px solid #e8b7b7;
   border-radius: 8px;
 }
+.fixed-library-export > button[aria-expanded] {
+  margin-block: .75rem;
+}
+.fixed-library-export-modules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.25rem;
+  min-width: 0;
+  padding: 0 .75rem;
+  border: 1px solid #d3ded6;
+  border-radius: 8px;
+}
+.fixed-library-export-modules legend {
+  padding-inline: .25rem;
+}
+.fixed-library-export-history ul {
+  display: grid;
+  gap: .75rem;
+  padding: 0;
+  list-style: none;
+}
+.fixed-library-export-history li {
+  display: grid;
+  gap: .35rem;
+  padding: .75rem;
+  border: 1px solid #d3ded6;
+  border-radius: 8px;
+}
+.fixed-library-export-history time {
+  margin-inline-start: .75rem;
+}
+.fixed-library-export-history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem 1rem;
+}

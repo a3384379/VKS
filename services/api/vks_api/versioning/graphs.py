@@ -1,6 +1,7 @@
 """Adopt exact legacy business graph files into versioned storage."""
 
 import re
+from collections import defaultdict
 from itertools import chain
 from pathlib import Path
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -39,7 +40,7 @@ def legacy_graph_keys(directory, release):
     return keys
 
 
-def archive_legacy_graphs(service, session, release, *, keys=None, directory=None):
+def archive_legacy_graphs(service, session, release, *, keys=None, directory=None, persist=True):
     """Archive graphs anchored to one verified legacy release without changing its manifest."""
     if release.storage_format != "legacy_manifest":
         return {}
@@ -57,7 +58,7 @@ def archive_legacy_graphs(service, session, release, *, keys=None, directory=Non
         return stored
     ReadingService(service).index(session, release)
     for graph_key in sorted(candidates):
-        generated = load_generated_graph(directory, pid, release, graph_key)
+        generated = load_generated_graph(directory, pid, release, graph_key, session=session, objects=service.objects)
         saved = load_saved_graph(directory, pid, release, graph_key)
         graph = generated.graph if generated else saved
         if graph is None:
@@ -86,7 +87,8 @@ def archive_legacy_graphs(service, session, release, *, keys=None, directory=Non
             project_id=pid, release_id=release.id, graph_key=graph_key,
             revision_id=str(record.preview_id), payload_hash=service.objects.put(session, raw).hash,
         )
-        session.add(row)
+        if persist:
+            session.add(row)
         stored[graph_key] = row
     return stored
 
@@ -117,3 +119,66 @@ def archive_workspace_graphs(service, session, pid):
                 if error.code != "VKS_INTEGRITY_ERROR":
                     raise
     return changed
+
+
+def pin_workspace_export_graphs(service, s, pid):
+    """Copy the current registry's eligible legacy graphs into an export-only root."""
+    from .state_tree import StateTree
+
+    graphs = BusinessGraphService(service)
+    registry = graphs._registry(pid)
+    if not registry:
+        return None
+    trashed = select(MaterialTrash.target_id).where(
+        MaterialTrash.project_id == pid, MaterialTrash.kind.in_(("version", "purged_version")),
+    )
+    releases = {
+        row.id: row for row in s.scalars(select(Release).where(
+            Release.project_id == pid, Release.storage_format == "legacy_manifest",
+            normal_release(), Release.id.not_in(trashed),
+        ).order_by(Release.created_at.desc(), Release.id.desc()))
+    }
+    indexes = {rid: load_active_graph_revisions(graphs.directory, rid, session=s) for rid in releases}
+    plans, by_release = [], defaultdict(set)
+    for registration in registry:
+        key = registration.graph_key
+        for rid in graphs._linked_release_ids(list(releases), registration, indexes=indexes):
+            plans.append((rid, key))
+            by_release[rid].add(key)
+    records = {}
+    for rid, keys in by_release.items():
+        try:
+            records[rid] = archive_legacy_graphs(
+                service, s, releases[rid], keys=keys, directory=graphs.directory, persist=False,
+            )
+        except DomainError as exc:
+            if exc.code != "VKS_INTEGRITY_ERROR":
+                raise
+    pinned = [
+        {"release_id": rid, "graph_key": key, "revision_id": row.revision_id, "payload_hash": row.payload_hash}
+        for rid, key in plans if (row := records.get(rid, {}).get(key)) is not None
+    ]
+    if pinned:
+        return StateTree(service.objects, s).put_record(pinned, dependencies=[row["payload_hash"] for row in pinned])
+    return None
+
+
+def load_linked_graphs(service, s, pid, source):
+    from ..business_graph_generation import read_graph_object
+    from .state_tree import StateTree
+
+    root = source.get("linked_graphs_root")
+    if not root:
+        return {}
+    graphs = {}
+    for row in StateTree(service.objects, s).record(root):
+        rid, key = row["release_id"], row["graph_key"]
+        release = s.get(Release, rid)
+        if release is None or release.project_id != pid:
+            raise DomainError("VKS_OBJECT_CORRUPT", "图谱来源与固定版本范围不一致", 409)
+        if any(s.get(MaterialTrash, (pid, kind, rid)) for kind in ("version", "purged_version")):
+            continue
+        graphs[rid, key] = read_graph_object(
+            service.objects, s, release, key, row["revision_id"], row["payload_hash"],
+        )
+    return graphs

@@ -1,9 +1,10 @@
 """Queue offline libraries from one existing, permission-checked version."""
 
 from datetime import timedelta
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 
 from ..models import Job, Project, Release, now
 from ..service import DomainError
@@ -15,6 +16,8 @@ EXPORTER = "vks.readonly-html.v2"
 DOWNLOAD_SECONDS = int(timedelta(days=7).total_seconds())
 ACTIVE = ("queued", "running", "retry_wait", "cancelling")
 FIXED = "_fixed_library"
+ExportModule = Literal["prototype", "documents", "graphs"]
+MODULES: tuple[ExportModule, ...] = ("prototype", "documents", "graphs")
 
 
 class LibraryExportInput(BaseModel):
@@ -24,11 +27,20 @@ class LibraryExportInput(BaseModel):
     document_mode: str = Field(default="project", pattern="^(project|original)$")
     include_source: bool = False
     local_vectors: bool = True
+    modules: list[ExportModule] = Field(default_factory=lambda: list(MODULES), min_length=1, max_length=3)
 
     @model_validator(mode="after")
     def exact_source(self):
         if (self.commit_id is None) == (self.release_id is None):
             raise ValueError("导出需要一个准确提交或命名版本")
+        if len(set(self.modules)) != len(self.modules):
+            raise ValueError("导出模块不能重复")
+        if "modules" in self.model_fields_set:
+            self.modules = [module for module in MODULES if module in self.modules]
+        if "documents" not in self.modules:
+            self.local_vectors = False
+        if self.modules == ["graphs"]:
+            self.include_source = False
         return self
 
 
@@ -54,6 +66,80 @@ class LibraryExportJob(BaseModel):
     stage: str
     progress: int
     source: PinnedLibrarySource
+
+
+class LibraryExportReceipt(BaseModel):
+    id: str
+    created_at: str
+    modules: list[ExportModule] | None = None
+    download_url: str | None = None
+    download_until: str | None = None
+
+
+class LibraryExportHistory(BaseModel):
+    items: list[LibraryExportReceipt]
+    next_before: str | None = None
+
+
+class LibraryExportRemoval(BaseModel):
+    id: str
+    removed_at: str
+
+
+def _history_scope(actor, pid):
+    return (
+        Job.project_id == pid, Job.created_by == actor.id, Job.kind == "export", Job.state == "succeeded",
+        Job.input_json["format"].as_string() == "readonly_html",
+    )
+
+
+def history(versions, actor, pid, limit, before):
+    # Receipts contain the actor's option choices, with no source or result metadata.
+    # Every download still goes through the normal exact-source authorization.
+    with versions.reading.db() as s:
+        versions.service.require(s, actor, pid, "knowledge:export")
+        scope = _history_scope(actor, pid)
+        statement = select(
+            Job.id, Job.created_at, Job.input_json["modules"],
+            Job.input_json[FIXED]["exporter"].as_string(), Job.result_json["download_until"].as_string(),
+        ).where(*scope, Job.result_json["object_key"].as_string().is_not(None))
+        if before is not None:
+            cursor = s.execute(select(Job.created_at, Job.id).where(*scope, Job.id == before)).first()
+            if cursor is None:
+                raise DomainError("VKS_NOT_FOUND", "未找到导出记录", 404)
+            statement = statement.where(tuple_(Job.created_at, Job.id) < tuple(cursor))
+        jobs = s.execute(statement.order_by(Job.created_at.desc(), Job.id.desc()).limit(limit + 1)).all()
+        stamp = now()
+        items = []
+        for jid, created_at, modules, exporter, expires in jobs[:limit]:
+            items.append({
+                "id": jid, "created_at": created_at,
+                "modules": modules or (list(MODULES) if exporter else None),
+                "download_until": expires,
+                "download_url": f"/api/v1/projects/{pid}/exports/{jid}/download"
+                if expires is None or expires > stamp else None,
+            })
+        return {"items": items, "next_before": items[-1]["id"] if len(jobs) > limit else None}
+
+
+def remove(versions, actor, pid, jid):
+    service = versions.service
+    with service.db() as s:
+        service.require(s, actor, pid, "knowledge:export")
+        job = s.scalar(select(Job).where(*_history_scope(actor, pid), Job.id == jid).with_for_update())
+        if job is None:
+            raise DomainError("VKS_NOT_FOUND", "未找到导出记录", 404)
+        if removed := job.result_json.get("removed_at"):
+            return {"id": jid, "removed_at": removed}
+        # Remove this receipt's retention reference. The normal sweep handles shared
+        # hashes, active download leases and the quarantine grace period.
+        write_fence(s)
+        stamp = now()
+        job.result_json = {
+            key: value for key, value in job.result_json.items() if key not in {"object_key", "download_url"}
+        } | {"removed_at": stamp, "download_until": stamp}
+        service.audit(s, actor, pid, "export.remove", jid)
+        return {"id": jid, "removed_at": stamp}
 
 
 def _source(versions, s, actor, pid, commit_id, release_id):
@@ -126,9 +212,18 @@ def enqueue(versions, actor, pid, payload, key):
         scope = _source(versions, s, actor, pid, payload.get("commit_id"), payload.get("release_id"))
 
         def start():
+            pinned = scope | {"exporter": EXPORTER}
+            head = s.get(ProjectHead, pid)
+            if (
+                head and payload.get("commit_id") == head.head_commit_id
+                and "graphs" in payload.get("modules", MODULES)
+            ):
+                from .graphs import pin_workspace_export_graphs
+
+                if graph_root := pin_workspace_export_graphs(service, s, pid):
+                    pinned["linked_graphs_root"] = graph_root
             job = service._new_job(
-                s, actor, pid, "export",
-                {**payload, "format": "readonly_html", FIXED: scope | {"exporter": EXPORTER}},
+                s, actor, pid, "export", {**payload, "format": "readonly_html", FIXED: pinned},
             )
             return {**service.job_dto(job), "source": scope}
 
@@ -197,11 +292,12 @@ def validate_dependencies(service, s, actor, pid, request, deps, source):
 def protected_export_roots(s, project_id=None):
     fixed = Job.input_json[FIXED]
     downloads = Job.result_json["download_until"].as_string()
-    statement = select(fixed["root_hash"].as_string()).where(
+    statement = select(fixed["root_hash"].as_string(), fixed["linked_graphs_root"].as_string()).where(
         Job.kind == "export",
         fixed["exporter"].as_string().is_not(None),
+        Job.result_json["removed_at"].as_string().is_(None),
         (Job.state.in_(ACTIVE)) | ((Job.state == "succeeded") & (downloads >= now())),
     )
     if project_id is not None:
         statement = statement.where(Job.project_id == project_id)
-    return {root for root in s.scalars(statement) if root}
+    return {root for row in s.execute(statement) for root in row if root}

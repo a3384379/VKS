@@ -201,6 +201,7 @@ def project_references(extension, documents, rows):
 def projection(
     service, s, actor, pid, release_id, caps, document_mode="project", document_ids=None, *,
     explanation_cutoff=None, include_linked_graphs=False, snapshot_override=None, frozen_graphs=None,
+    modules=None, linked_graphs=None,
 ):
     """Read an immutable release using the same closure as Studio, before names."""
     from .explanation_batches import saved_explanations
@@ -208,12 +209,18 @@ def projection(
     from .reading import artifact_policy
     from .versioning.export import export_evidence, export_relation
 
+    include_documents = modules is None or "documents" in modules
+    include_prototype = modules is None or "prototype" in modules
+    include_graphs = modules is None or "graphs" in modules
+    graph_context = include_graphs and (frozen_graphs != {} or linked_graphs)
     links = InteractiveKnowledgeService(service)
     state_release = s.get(Release, release_id) if snapshot_override is None else None
     if state_release is not None and state_release.project_id == pid and state_release.storage_format == "state_root":
         from .versioning.export import release_projection
 
-        release, choices, frozen_graphs = release_projection(service, s, actor, pid, state_release, saved_views=True)
+        release, choices, frozen_graphs = release_projection(
+            service, s, actor, pid, state_release, saved_views=True, include_graphs=include_graphs,
+        )
     elif snapshot_override is None:
         _, release, choices, _ = links.reader.scope(s, actor, pid, None, release_id)
     else:
@@ -224,8 +231,8 @@ def projection(
     from .document_presentation import presentation_for_release
 
     presentation = presentation_for_release(s, release)
-    original_requested = document_mode == "original" or presentation["mode"] == "original"
-    original = original_requested or presentation["mode"] == "auto"
+    original_requested = include_documents and (document_mode == "original" or presentation["mode"] == "original")
+    original = include_documents and (original_requested or presentation["mode"] == "auto")
     rows = {
         row.id: (entity, row)
         for entity, row in links._rows(s, actor, pid, choices)
@@ -237,7 +244,8 @@ def projection(
         if r.metadata_json[ROOT]["kind"] == "documents"
     }
     packages, artifacts, revisions = [], set(), set()
-    for package in links._packages(s, actor, pid, choices):
+    candidate_packages = links._packages(s, actor, pid, choices) if include_prototype or graph_context else ()
+    for package in candidate_packages:
         if package["kind"] != "prototype":
             continue
         art = s.get(Artifact, package["id"])
@@ -276,7 +284,7 @@ def projection(
             )
         return model_artifacts[artifact_id]
 
-    for entity, row in rows.values():
+    for entity, row in rows.values() if include_documents or graph_context else ():
         if entity.type != "document":
             continue
         from .document_projection import readable_document
@@ -285,24 +293,20 @@ def projection(
         sections = [{**c, "id": c["revision_id"], "title": c["name"]} for c in projected["sections"]]
         if not sections:
             continue
-        if model_eligible(row.artifact_id):
-            model_section_ids.update(
-                section["id"] for section in sections if model_eligible(rows[section["id"]][1].artifact_id)
+        images = {}
+        if include_documents:
+            if model_eligible(row.artifact_id):
+                model_section_ids.update(
+                    section["id"] for section in sections if model_eligible(rows[section["id"]][1].artifact_id)
+                )
+            material = mounted_documents.get(row.metadata_json.get("material_package_id"), {})
+            images, image_dependencies, absent = document_images(
+                service, s, actor, pid, row, sections, caps, material.get("attachment_artifact_ids"),
+                markdown=projected["content"],
             )
-        material = mounted_documents.get(row.metadata_json.get("material_package_id"), {})
-        images, image_dependencies, absent = document_images(
-            service,
-            s,
-            actor,
-            pid,
-            row,
-            sections,
-            caps,
-            material.get("attachment_artifact_ids"),
-            markdown=projected["content"],
-        )
-        artifacts.update(image_dependencies)
-        missing_images += absent
+            artifacts.update(image_dependencies)
+            missing_images += absent
+            revisions.add(row.id)
         # Do not leak unselected/hidden chapter text through document.content.
         documents.append(
             {
@@ -320,13 +324,17 @@ def projection(
                 "sections": sections,
             }
         )
-        revisions.add(row.id)
         section_ids.update(c["id"] for c in sections)
-    revisions.update(section_ids)
+    if include_documents:
+        revisions.update(section_ids)
     package_ids = {p["id"] for p, _, _ in packages}
+    source_edges = (
+        service._relations(s, s.get(Analysis, release.analysis_set_id), release)
+        if include_documents and include_prototype else ()
+    )
     edges = [
         edge
-        for edge in service._relations(s, s.get(Analysis, release.analysis_set_id), release)
+        for edge in source_edges
         if edge["from_revision_id"] in rows
         and edge["to_revision_id"] in rows
         and not edge["excluded"]
@@ -401,7 +409,7 @@ def projection(
         [document["id"] for document in documents],
         capabilities=caps,
         dependencies=navigation_dependencies,
-    )
+    ) if include_documents else {"packages": []}
     revisions.update(navigation_dependencies["revision_ids"])
     artifacts.update(navigation_dependencies["artifact_ids"])
     native_documents, native_warnings = [], []
@@ -437,8 +445,8 @@ def projection(
                 "targets": root.metadata_json.get(ROOT, {}).get("targets", []) if root else [],
             }
             for p, art, root in packages
-        ],
-        "documents": sorted(documents, key=lambda d: d["title"]),
+        ] if include_prototype else [],
+        "documents": sorted(documents, key=lambda d: d["title"]) if include_documents else [],
         "document_mode": document_mode,
         "original_requested": original_requested,
         "reader_mode": "original"
@@ -455,28 +463,30 @@ def projection(
     }
     from .document_references import reference_extension
 
-    extension = reference_extension(service, s, actor, release)
+    extension = reference_extension(service, s, actor, release) if include_documents else None
     if extension is not None:
         payload["capabilities"] = {"document_references": True, "document_references_version": 1}
         payload["document_references"] = project_references(extension, documents, rows)
     from .business_graph_export import project_business_graphs
     from .knowledge_workbench_export import project_workbench_extensions
 
-    workbench, dependency_revisions = project_workbench_extensions(
-        service, s, actor, release, rows, documents, caps, payload.get("document_references"),
-    )
-    payload.update(workbench)
-    revisions.update(dependency_revisions)
-    for rid in dependency_revisions:
-        if artifact_id := s.get(Revision, rid).artifact_id:
-            artifacts.add(artifact_id)
+    if include_documents:
+        workbench, dependency_revisions = project_workbench_extensions(
+            service, s, actor, release, rows, documents, caps, payload.get("document_references"),
+        )
+        payload.update(workbench)
+        revisions.update(dependency_revisions)
+        for rid in dependency_revisions:
+            if artifact_id := s.get(Revision, rid).artifact_id:
+                artifacts.add(artifact_id)
 
     graph_dependencies = set()
-    if graphs := project_business_graphs(
-        service, s, actor, pid, release, choices, documents, payload["prototypes"], bindings,
-        include_linked_graphs=include_linked_graphs, frozen_graphs=frozen_graphs,
+    if include_graphs and (graphs := project_business_graphs(
+        service, s, actor, pid, release, choices, documents, [{"id": art.id} for _, art, _ in packages], bindings,
+        include_linked_graphs=include_linked_graphs, frozen_graphs=frozen_graphs, linked_graphs=linked_graphs,
         dependencies=graph_dependencies if frozen_graphs is not None else None,
-    ):
+        include_documents=include_documents, include_prototype=include_prototype,
+    )):
         payload["business_graphs"] = graphs
         revisions.update(graph_dependencies)
         artifacts.update(row.artifact_id for rid in graph_dependencies
@@ -495,7 +505,7 @@ def projection(
             storage_format="state_root", root_hash=state_release.root_hash, commit_id=state_release.commit_id,
         )
         payload["capabilities"] = {**payload.get("capabilities", {}), "state_root": True}
-    return payload, deps, sorted(section_ids)
+    return payload, deps, sorted(section_ids) if include_documents else []
 
 
 def projection_digest(payload, dependencies):
@@ -596,6 +606,7 @@ def local_export_objects(s, project_id, actor_id, release_id, *, exact=False):
             Job.state == "succeeded",
             Job.input_json["format"].as_string() == "readonly_html",
             Job.input_json["local_vectors"].as_boolean().is_(True),
+            Job.result_json["object_key"].as_string().is_not(None),
             valid_product,
             *([version] if exact else []),
         )
@@ -678,6 +689,7 @@ def studio_local_index(payload, validate_scope, reusable, report):
 
 def project_job(service, s, actor, job, caps):
     from .versioning.export import commit_projection, graphs_at_root
+    from .versioning.graphs import load_linked_graphs
     from .versioning.library_exports import validate
     from .versioning.state_tree import StateTree
 
@@ -687,16 +699,19 @@ def project_job(service, s, actor, job, caps):
     source = validate(VersionService(service), s, actor, job) if FIXED in options else None
     mode = options.get("document_mode", "project")
     document_ids = options.get("document_ids")
+    modules = options.get("modules")
+    include_graphs = modules is None or "graphs" in modules
     if source is None:
         return projection(
             service, s, actor, pid, release_id, caps, mode, document_ids, explanation_cutoff=job.created_at,
             include_linked_graphs=options.get("include_linked_graphs", False),
         )
     if source["storage_format"] == "state_root":
-        compiled, choices, graphs = commit_projection(service, s, actor, pid, source)
+        compiled, choices, graphs = commit_projection(service, s, actor, pid, source, include_graphs=include_graphs)
         result = projection(
             service, s, actor, pid, compiled.id, caps, mode, document_ids,
             explanation_cutoff=source["created_at"], snapshot_override=(compiled, choices), frozen_graphs=graphs,
+            modules=modules, linked_graphs=load_linked_graphs(service, s, pid, source),
         )
         result[0]["schema_version"] = 2
         result[0].setdefault("capabilities", {})["state_root"] = True
@@ -704,16 +719,21 @@ def project_job(service, s, actor, job, caps):
                                      commit_id=source["commit_id"])
     else:
         root = source.get("root_hash")
-        graphs = graphs_at_root(service, s, StateTree(service.objects, s), pid, root) if root else {}
+        graphs = graphs_at_root(service, s, StateTree(service.objects, s), pid, root) if root and include_graphs else {}
         result = projection(
             service, s, actor, pid, release_id, caps, mode, document_ids,
-            explanation_cutoff=source["created_at"], frozen_graphs=graphs,
+            explanation_cutoff=source["created_at"], frozen_graphs=graphs, modules=modules,
         )
     payload = result[0]
-    payload["warnings"].extend(source["warnings"])
+    if include_graphs:
+        payload["warnings"].extend(source["warnings"])
+        if not payload.get("business_graphs"):
+            payload["warnings"].append("所选版本中没有与可读证据和原型匹配的固定关联图谱。")
+    if modules is not None:
+        payload["modules"] = modules
     payload["provenance"] = {
         "source": source,
-        "options": {key: options[key] for key in ("document_mode", "include_source", "local_vectors")},
+        "options": {key: options[key] for key in ("document_mode", "include_source", "local_vectors", "modules") if key in options},
         "included": sorted(key for key in ("prototypes", "documents", "native_documents", "bindings",
                                           "business_graphs", "knowledge_views", "document_references")
                            if payload.get(key)),
@@ -788,7 +808,7 @@ def prepare_job(service, jid, validate_scope=None, report=lambda *_: None, stagi
     if validate_scope:
         validate_scope()
     index = None
-    if local_vectors:
+    if local_vectors and section_ids:
         report("EXPORT_CACHE", 12)
         object_key, reusable = reuse_local_export(service, candidates, payload, deps, caps)
         if object_key:
