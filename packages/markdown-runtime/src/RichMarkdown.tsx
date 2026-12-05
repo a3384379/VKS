@@ -24,8 +24,8 @@ import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
 import remarkCjkFriendlyGfmStrikethrough from "remark-cjk-friendly-gfm-strikethrough/parseOnly";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
-import type { Root, RootContent, Definition, FootnoteDefinition } from "mdast";
-import type { PluggableList, Processor } from "unified";
+import type { Root, RootContent, Definition, FootnoteDefinition, PhrasingContent } from "mdast";
+import type { PluggableList, Plugin, Processor } from "unified";
 import { parseDocument } from "htmlparser2";
 import { isTag, type AnyNode } from "domhandler";
 import { DiagramBlock } from "./DiagramBlock";
@@ -39,6 +39,26 @@ import { sourceOccurrencePlugin, type EmbedCardPlacement } from "./sourceOccurre
 export type { EmbedCardPlacement } from "./sourceOccurrences";
 
 const noEmbedCards: readonly EmbedCardPlacement[] = [];
+
+const remarkPreserveCitationLines: Plugin<[], Root> = () => (root, file) => {
+  const markdown = file.toString();
+  for (const paragraph of root.children) {
+    if (paragraph.type !== "paragraph" || !paragraph.position) continue;
+    const { start, end } = paragraph.position;
+    if (start.offset === undefined || end.offset === undefined) continue;
+    const lines = markdown.slice(start.offset, end.offset).split(/\r?\n/);
+    if (lines.length < 2 || !lines.every((line) => /^\s*\[[1-9]\d*\][ \t]*\S/.test(line))) continue;
+
+    paragraph.children = paragraph.children.flatMap<PhrasingContent>((child) => {
+      if (child.type !== "text" || !child.value.includes("\n")) return [child];
+      const [first, ...rest] = child.value.split("\n");
+      return [
+        { type: "text", value: first },
+        ...rest.flatMap<PhrasingContent>((value) => [{ type: "break" }, { type: "text", value }]),
+      ];
+    });
+  }
+};
 
 const CodeHighlight = lazy(() => import("./CodeHighlight"));
 
@@ -221,7 +241,7 @@ export const RichMarkdown = memo(function RichMarkdown({
   references = [],
   onReference,
   onReferenceLink,
-  hideCitationRevisionIds = false,
+  associationDocument = false,
   omitInitialTitle,
   sections,
   selectedSection,
@@ -237,7 +257,7 @@ export const RichMarkdown = memo(function RichMarkdown({
   references?: MarkdownReference[];
   onReference?: (reference: MarkdownReference) => void;
   onReferenceLink?: (link: MarkdownReferenceLink) => void;
-  hideCitationRevisionIds?: boolean;
+  associationDocument?: boolean;
   omitInitialTitle?: string;
   sections?: MarkdownSection[];
   selectedSection?: string;
@@ -316,7 +336,7 @@ export const RichMarkdown = memo(function RichMarkdown({
     references,
     onReference,
     onReferenceLink,
-    hideCitationRevisionIds,
+    associationDocument,
     sections,
     sectionActions,
     sectionHeadingActions,
@@ -333,7 +353,7 @@ export const RichMarkdown = memo(function RichMarkdown({
     references,
     onReference,
     onReferenceLink,
-    hideCitationRevisionIds,
+    associationDocument,
     sections,
     sectionActions,
     sectionHeadingActions,
@@ -885,10 +905,10 @@ export const RichMarkdown = memo(function RichMarkdown({
   }, [requestMath]);
   const citationPlugin = useMemo(
     () => () => (tree: AstNode) => {
-      const { onReference, reading, references, hideCitationRevisionIds } =
+      const { onReference, reading, references, associationDocument } =
         latest.current;
       const count = onReference || reading.onSection ? references.length : 0;
-      if (!count && !hideCitationRevisionIds) return;
+      if (!count && !associationDocument) return;
       function visit(node: AstNode) {
         if (
           ["a", "code", "pre", "script", "math"].includes(node.tagName || "") ||
@@ -896,7 +916,7 @@ export const RichMarkdown = memo(function RichMarkdown({
         )
           return;
         if (!node.children) return;
-        if (hideCitationRevisionIds)
+        if (associationDocument)
           node.children = stripCitationRevisionIds(node.children);
         node.children = node.children.flatMap((child) => {
           if (child.type !== "text" || !child.value) {
@@ -945,6 +965,7 @@ export const RichMarkdown = memo(function RichMarkdown({
           remarkMath,
           remarkMathAliases,
           referencePlugin,
+          ...(associationDocument ? [remarkPreserveCitationLines] : []),
         ]}
         rehypePlugins={[
           rehypeRaw,

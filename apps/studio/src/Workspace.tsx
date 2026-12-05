@@ -4493,7 +4493,7 @@ export default function Workspace({
                 onToggle={(b) => void exclude(b)}
                 onSource={(b, i) => openDoc(b.sections[i], b)}
                 renderSummary={(b) => (
-                  <Markdown references={b.sections} hideCitationRevisionIds>{b.summary}</Markdown>
+                  <Markdown references={b.sections} associationDocument>{b.summary}</Markdown>
                 )}
               />
             )}
@@ -5057,7 +5057,7 @@ export default function Workspace({
                               <span className="eyebrow">关联说明</span>
                               <Markdown
                                 references={active.sections}
-                                hideCitationRevisionIds
+                                associationDocument
                                 onReference={(reference) =>
                                   previewSource(reference, active)
                                 }
@@ -5372,7 +5372,7 @@ export default function Workspace({
                         {assistantMode === "documents" && (
                           <Markdown
                             references={active.sections}
-                            hideCitationRevisionIds
+                            associationDocument
                             onReference={(reference) =>
                               previewSource(reference, active)
                             }
