@@ -279,7 +279,6 @@ export default function BusinessGraphDirectory({
                           <div className="graph-directory-module">
                             {group ? <h3>{module.module_label}</h3> : <h2>{module.module_label}</h2>}
                             {!module.has_graph && <p>暂无可读图谱</p>}
-
                           </div>
                           <p className="graph-directory-scenes" title={scenes.map((scene) => scene.label).join("、")}>
                             {scenes.slice(0, 3).map((scene) => scene.label).join("、") || "—"}
@@ -292,6 +291,7 @@ export default function BusinessGraphDirectory({
                             <button
                             type="button"
                             className="graph-directory-open"
+                            disabled={adoptionBusy}
                             aria-label={module.has_graph ? `查看${module.module_label}图谱` : `打开${module.module_label}图谱入口`}
                             onClick={() => onOpen(graphDestination(overview, module, scenario), module.menu, capturePosition())}
                           >
