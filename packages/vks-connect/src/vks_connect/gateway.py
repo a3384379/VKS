@@ -51,7 +51,7 @@ from .sidebar import (
 )
 from .sync import SYNC_TOOLS, SYNC_WRITE_TOOLS, merge_context
 
-VERSION = "5.0.0-alpha.1"
+VERSION = "5.2.0"
 HTTP_TOKEN: ContextVar[str | None] = ContextVar("vks_mcp_http_token", default=None)
 SYNC_CONTEXT: ContextVar[str | None] = ContextVar("vks_sync_context", default=None)
 CATALOG: dict = {}

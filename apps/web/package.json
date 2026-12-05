@@ -1,6 +1,6 @@
 {
   "name": "@vks/web",
-  "version": "5.0.0-alpha.1",
+  "version": "5.2.0",
   "private": true,
   "type": "module",
   "scripts": {
