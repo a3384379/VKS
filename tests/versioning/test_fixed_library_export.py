@@ -16,7 +16,7 @@ from vks_api.versioning.storage import StorageService
 from vks_connect.library import decode_envelope, read_library
 from vks_connect.local_embeddings import DIMENSIONS
 
-from tests.interactive import test_business_graphs, test_materials
+from tests.interactive import test_business_graph_authoring, test_business_graphs, test_materials
 from tests.versioning.test_version_api import data
 
 materials = test_materials.materials
@@ -266,6 +266,39 @@ def test_fixed_export_uses_archived_graph_instead_of_mutable_side_file(pilot, mo
     else:
         assert graph["menu"]["route"] == "/"
         assert len(graph["scenarios"][0]["evidence"]) > 0
+
+
+def test_export_reads_a_graph_authored_on_another_named_version(pilot):
+    raw = pilot["raw"]
+    pid, aid = raw["project_id"], pilot["aid"]
+    service, owner, web = pilot["service"], pilot["owner"], pilot["web"]
+    service.catalogue_writes = True
+    pilot["path"].unlink()
+    test_business_graphs.private_json(pilot["path"].parent / "projects" / f"{pid}.json", {
+        "schema_version": 1, "project_id": pid,
+        "menus": [{"graph_key": "example", "menu": raw["menu"], "source_release_id": raw["release_id"]}],
+    })
+    versions = VersionService(service)
+    source = versions.save_workspace(owner, pid, {"name": "Graph source", "analysis_set_id": aid}, "graph-source")
+    headers = test_business_graph_authoring.writer(pilot)
+    authoring = test_business_graph_authoring.authoring(pilot, headers, source["release_id"])
+    authored = {
+        **raw, "release_id": source["release_id"], "menu": authoring["menu"],
+        "manifest_sha256": authoring["manifest_sha256"], "title": "Graph authored on a named version",
+    }
+    saved = test_business_graph_authoring.save(pilot, headers, authoring, authored)
+    assert saved.is_success, saved.text
+    target = versions.save_workspace(owner, pid, {"name": "Export target", "analysis_set_id": aid}, "export-target")
+    csrf = login(web)
+    base = f"/api/v5/projects/{pid}/exports"
+    job = accepted(queue(web, base, {"release_id": target["release_id"]}, "export-named-graph", csrf))
+    payload, _ = job_output(web, service, pid, job)
+    [graph] = payload["business_graphs"]
+    assert graph["title"] == authored["title"]
+    assert payload["snapshot"]["id"] == target["release_id"]
+    direct = web.get(base + "/readonly", params={"release_id": target["release_id"]})
+    assert direct.is_success, direct.text
+    assert decode_envelope(direct.content)[1]["business_graphs"] == payload["business_graphs"]
 
 
 def test_export_history_paginates_and_removes_only_its_own_retention_reference(materials):

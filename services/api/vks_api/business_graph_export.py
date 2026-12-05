@@ -72,7 +72,7 @@ def project_business_graphs(
     def source_scope(rid):
         if rid == release.id:
             return release, choices
-        analysis, saved = graphs.reading.baseline(s, actor, pid, release_id=rid)
+        analysis, saved = graphs.reading.baseline(s, actor, pid, release_id=rid, versioned=True)
         try:
             selected, _ = graphs.reading.selections(s, analysis, saved)
         except DomainError as error:
