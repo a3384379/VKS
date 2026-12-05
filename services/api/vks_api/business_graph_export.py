@@ -25,7 +25,7 @@ def _offline_page(label, page):
 def project_business_graphs(
     service, s, actor, pid, release, choices, documents, prototypes, bindings,
     *, include_linked_graphs=False, frozen_graphs=None, linked_graphs=None, dependencies=None,
-    include_documents=True, include_prototype=True,
+    include_documents=True, include_prototype=True, versioned_graphs=False,
 ):
     if not prototypes or not documents or (frozen_graphs == {} and not linked_graphs):
         return []
@@ -194,7 +194,7 @@ def project_business_graphs(
             if not source_page:
                 return None
             page = pages(release.id)[0].get(ref)
-            if not page and linked_graphs and (rid, key) in linked_graphs:
+            if not page and (versioned_graphs or linked_graphs and (rid, key) in linked_graphs):
                 slot = ref[0], source_page.page["route"], tuple(source_page.page["frame_path"])
                 page = pages(release.id)[1].get(slot)
             if not page:
@@ -252,7 +252,7 @@ def project_business_graphs(
 
         def resolve_impact(impact):
             target = selected_graphs.get(impact.target_graph_key)
-            return bool(target and target[0].id == saved.id and can_read_impact_target(impact, target[2]))
+            return bool(target and (versioned_graphs or target[0].id == saved.id) and can_read_impact_target(impact, target[2]))
 
         return [projection.scenario(scene, resolve_prototype, resolve_impact) for scene in projection.scenarios()]
 

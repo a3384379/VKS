@@ -373,13 +373,19 @@ class WorkspaceProjection:
                     "workspace", key, columns(row, skip={"row_version", "analysis_set_id", "updated_at"})
                 )
         self._same_or_store("properties", "definitions", freeze_property_schema(s, self.pid))
-        for graph in s.scalars(select(GraphSelection).where(GraphSelection.project_id == self.pid)):
-            self._same_or_store(
-                "graphs",
-                f"{graph.release_id}/{graph.graph_key}",
-                columns(graph),
-                [graph.payload_hash],
-            )
+        from .graphs import GRAPH_WORKSPACE, graph_workspace
+
+        if graph_workspace(self.tree, self.pid, self.previous):
+            self.state["workspace"][GRAPH_WORKSPACE] = self._previous("workspace")[GRAPH_WORKSPACE]
+            self.state["graphs"].update(self._previous("graphs"))
+        else:
+            for graph in s.scalars(select(GraphSelection).where(GraphSelection.project_id == self.pid)):
+                self._same_or_store(
+                    "graphs",
+                    f"{graph.release_id}/{graph.graph_key}",
+                    columns(graph),
+                    [graph.payload_hash],
+                )
         names = set(self.state) | set(self.tree._collections(self.pid, self.previous))
         changes = {}
         for name in names:

@@ -1,6 +1,7 @@
 """Project-wide overview of readable graph gaps, grouped by registered menu."""
 
 from collections import defaultdict
+from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import cache, partial
 
@@ -23,6 +24,7 @@ from .business_graphs import (
     missing,
 )
 from .materials import StudioWorkspace
+from .models import Release
 from .prototype_menu import menu_position_lookup
 from .prototype_previews import PreviewTarget
 
@@ -107,14 +109,22 @@ def project_gaps(projection, resolve_impact=None):
     return list(gaps.values())
 
 
-def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_status=True):
-    with graphs.reading.db() as s:
+def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_status=True, session=None):
+    with nullcontext(session) if session is not None else graphs.reading.db() as s:
         analysis, release = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=release_id, graph=True)
         if aid:
             workspace = s.get(StudioWorkspace, pid)
             if release or not workspace or workspace.analysis_set_id != aid or analysis.state == "frozen":
                 raise missing()
         choices, _ = graphs.reading.selections(s, analysis, release)
+        from .versioning.graphs import graph_read_root, graph_revision, graph_workspace
+        from .versioning.state_tree import StateTree
+
+        tree = StateTree(graphs.links.service.objects, s)
+        root = graph_read_root(s, pid, release_id, aid)
+        managed = graph_workspace(tree, pid, root)
+        pinned = dict(tree.records(pid, root, "graphs")) if managed else {}
+
 
         @cache
         def current_choices():
@@ -139,6 +149,12 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
 
         @cache
         def files(rid, key):
+            if managed:
+                record = pinned.get(key)
+                return (
+                    graph_revision(graphs.links.service, s, pid, record)
+                    if record and record["release_id"] == rid else None, None,
+                )
             saved, _ = saved_scope(rid)
             return (
                 load_generated_graph(graphs.directory, pid, saved, key, session=s, objects=graphs.links.service.objects),
@@ -147,6 +163,8 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
 
         @cache
         def impact_file(rid, key):
+            if managed:
+                return None
             saved, _ = saved_scope(rid)
             return load_impact_sidecar(graphs.directory, pid, saved, key)
 
@@ -155,9 +173,28 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             return generated.graph if generated else manual
 
         plans = []
-        releases = graphs._workspace_releases(s, pid) if aid else [release_id]
-        indexes = {rid: load_active_graph_revisions(graphs.directory, rid, session=s) for rid in releases} if aid else {}
-        for row in graphs._registry(pid):
+        releases = graphs._workspace_releases(s, pid) if aid and not managed else [release_id]
+        indexes = {rid: load_active_graph_revisions(graphs.directory, rid, session=s) for rid in releases} if aid and not managed else {}
+        for key, record in pinned.items():
+            rid = record["release_id"]
+            automatic, _ = files(rid, key)
+            menu = GraphMenuInput.model_validate({
+                **automatic.graph.menu.model_dump(mode="json"), **record.get("menu", {}),
+            })
+            selected_pages = pages(release_id, str(menu.package_key))
+            page = selected_pages.get(menu.page_ref)
+            if page is None:
+                source = pages(rid, str(menu.package_key)).get(automatic.graph.menu.page_ref)
+                matches = [row for row in selected_pages.values() if source and graphs._same_menu_slot(row, source)]
+                if len(matches) == 1:
+                    page = matches[0]
+                    menu = menu.model_copy(update={"page_ref": page.page["page_ref"]})
+            if page:
+                plans.append(OverviewMenu(key, menu, page, [rid]))
+        registry = graphs._registry(pid) if not managed or aid else ()
+        for row in registry:
+            if row.graph_key in pinned:
+                continue
             package_key = str(row.menu.package_key)
             selected_pages = pages(release_id, package_key)
             if not selected_pages:
@@ -168,9 +205,9 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 lambda key=package_key, ref=row.menu.page_ref: pages(None, key).get(ref),
             )
             if menu:
-                candidates = graphs._linked_release_ids(releases, row, indexes=indexes) if aid else releases
+                candidates = [] if managed else graphs._linked_release_ids(releases, row, indexes=indexes) if aid else releases
                 plans.append(OverviewMenu(row.graph_key, menu, selected_pages[menu.page_ref], candidates))
-        if release:
+        if release and not managed:
             legacy = load_saved_graph(graphs.directory, pid, release)
             if legacy and all(row.key != legacy.graph_key for row in plans):
                 page = pages(release_id, str(legacy.menu.package_key)).get(legacy.menu.page_ref)
@@ -218,7 +255,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             page = pages(rid, str(menu.package_key)).get(menu.page_ref)
             if not page:
                 return None
-            if aid:
+            if aid or managed:
                 return page if graphs._same_menu_slot(plan.page, page) else None
             return page if (menu.package_key, menu.page_ref) == (plan.menu.package_key, plan.menu.page_ref) else None
 
@@ -232,6 +269,8 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             return loaded[1] if loaded else None
 
         def visible_impact(rid, impact):
+            if managed and (target := pinned.get(impact.target_graph_key)):
+                rid = target["release_id"]
             return can_read_impact_target(impact, impact_target(rid, impact.target_graph_key))
 
         from .business_graph_supplements import GraphSupplements, GraphSupplementTarget
@@ -256,7 +295,10 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 continue
             projection = linked[1] if linked else None
             gaps = project_gaps(projection, partial(visible_impact, saved.id)) if projection else []
-            if include_supplement_status and gaps:
+            if managed and release_id:
+                for gap in gaps:
+                    gap.status = pinned[plan.key].get("gap_statuses", {}).get(gap.key, gap.status)
+            elif include_supplement_status and gaps:
                 targets.append(GraphSupplementTarget(
                     saved, plan.key, projection.graph.menu.page_ref, gaps, {gap.key: gap.evidence for gap in gaps},
                 ))
@@ -278,8 +320,11 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             GraphSupplements(graphs).apply_statuses(s, actor, pid, targets)
             project_assessment_states(graphs.previews.service, s, actor, pid, targets)
         closed = sum(gap.status == "已核实" for row in modules for gap in row.gaps)
+        named = s.get(Release, release_id) if managed and release_id else None
         return GraphGapOverview(
-            analysis_set_id=aid, release_id=release_id, release_no=release.release_no if release else None,
+            versioned=True if managed else None,
+            analysis_set_id=aid, release_id=release_id,
+            release_no=(named.change_note or named.release_no) if named else (release.release_no if release else None),
             module_count=len(modules), available_count=sum(row.has_graph for row in modules),
             gap_count=sum(len(row.gaps) for row in modules) - closed, closed_gap_count=closed, modules=modules,
         )

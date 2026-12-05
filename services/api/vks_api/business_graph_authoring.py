@@ -90,7 +90,10 @@ class GraphAuthoring:
         target = self.generator._read(s, actor, pid, key, GraphGenerationScope(release_id=release_id))
         graph = None
         if target.has_existing_graph:
-            loaded = self.graphs._load(s, actor, pid, target.release.id, key, include_impacts=True)
+            selection, selected = self.generator._workspace_proposal(s, pid, target.release.id, key)
+            loaded = self.graphs._load_selection(s, actor, pid, selection, key) if selected else (
+                self.graphs._load(s, actor, pid, target.release.id, key, include_impacts=True, pinned=False)
+            )
             if loaded is None:
                 raise DomainError("VKS_FORBIDDEN", "当前图谱无法完整读取", 403)
             graph = loaded[4].graph
@@ -153,7 +156,7 @@ class GraphAuthoring:
 
             if s.get(ProjectHead, pid) is None:
                 self._preserve_history(result, proposal)
-            self.generator._publish(pid, target, [proposal], session=s)
+            self.generator._publish(pid, target, [proposal], session=s, actor=actor)
             return result
 
 

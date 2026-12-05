@@ -3296,6 +3296,10 @@ export default function Workspace({
   }, []);
   function previewGraphLocation(source: GraphEvidence | GraphPrototype, destination: GraphLocation, position: GraphReadPosition) {
     if (!isCurrent(generation)) return;
+    if ("package_key" in source && destination.release && destination.release !== route.release) {
+      openGraphLocation(destination, position);
+      return;
+    }
     if (!history.state?.vksGraphSourcePreview) {
       rememberGraphPosition(position);
       history.pushState({ ...history.state, vksGraphSourcePreview: true }, "");
@@ -3307,7 +3311,7 @@ export default function Workspace({
     if (history.state?.vksGraphSourcePreview) history.back();
   }
   function openGraphLocation(destination: GraphLocation, position: GraphReadPosition) {
-    if (!isCurrent(generation) || destination.view === "business-graph" && !route.release) return;
+    if (!isCurrent(generation) || destination.view === "business-graph" && !route.release && !route.analysis) return;
     const replacePreview = !!history.state?.vksGraphSourcePreview;
     setGraphSourcePreview(undefined);
     setKnowledge(false);
@@ -3360,10 +3364,12 @@ export default function Workspace({
   }
   function openSavedBusinessGraph(saved: SavedGraph, menu: GraphMenu) {
     if (!isCurrent(generation)) return;
-    const notice = saved.scenario_key ? `已向 ${saved.release_no} 新增场景` : `图谱已保存到 ${saved.release_no}`;
+    const notice = saved.analysis_set_id ? "图谱已应用到当前工作区" :
+      saved.scenario_key ? `已向 ${saved.release_no} 新增场景` : `图谱已保存到 ${saved.release_no}`;
     setGraphCatalogRevision((revision) => revision + 1);
     const destination = {
-      view: "business-graph", graph: saved.graph_key, release: saved.release_id, analysis: "",
+      view: "business-graph", graph: saved.graph_key,
+      release: saved.analysis_set_id ? "" : saved.release_id, analysis: saved.analysis_set_id || "",
       scenario: saved.scenario_key || "", panel: "", step: "", edge: "", page_ref: "", binding: "",
     };
     if (graphDirectoryOrigin && replaceDirectoryGraph(destination)) {
@@ -4177,6 +4183,8 @@ export default function Workspace({
               refreshKey={graphCatalogRevision}
               requestedGraph={requestedGraphVersion}
               onImport={() => openGraphImport()}
+              canAdopt={!!catalog?.editable}
+              onAdopted={() => setGraphCatalogRevision((revision) => revision + 1)}
               onOpenCurrent={() => chooseGraphVersion("")}
               onVersion={chooseGraphVersion}
               onOpenDefault={openFirstGraph || requestedGraphVersion ? (destination) => {
@@ -5572,7 +5580,10 @@ export default function Workspace({
               key={`${generation}:${catalog?.selection_version}:${activeGraphPreview.source.document_revision_id}:${activeGraphPreview.source.section_revision_id}`}
               source={activeGraphPreview.source}
               load={async (revision) => {
-                const document = await documentCache.refresh(revision);
+                const sourceRelease = activeGraphPreview.destination.release;
+                const document = sourceRelease && sourceRelease !== route.release
+                  ? await api<Document>(`${prefix}/documents/${encodeURIComponent(revision)}?release_id=${encodeURIComponent(sourceRelease)}&native=false`)
+                  : await documentCache.refresh(revision);
                 return {
                   ...document,
                   content: document.content ?? document.sections.map((section) => section.content).join("\n\n"),

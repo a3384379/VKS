@@ -192,6 +192,7 @@ class GraphSummary(GraphRecord):
     release_id: UUID | None = None
     release_no: GraphLabel | None = None
     analysis_set_id: UUID | None = None
+    source_release_id: UUID | None = None
     default_scenario_key: GraphKey | None = None
     scenarios: list[GraphScenarioSummary]
 
@@ -249,6 +250,7 @@ class GraphGapOverviewModule(GraphRecord):
 
 
 class GraphGapOverview(GraphRecord):
+    versioned: bool | None = None
     analysis_set_id: UUID | None = None
     release_id: UUID | None = None
     release_no: GraphLabel | None = None

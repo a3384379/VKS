@@ -480,12 +480,17 @@ def projection(
             if artifact_id := s.get(Revision, rid).artifact_id:
                 artifacts.add(artifact_id)
 
+    from .versioning.graphs import graph_workspace
+
+    managed_graphs = bool(getattr(release, "state_tree", None) and graph_workspace(
+        release.state_tree, pid, release.state_root_hash,
+    ))
     graph_dependencies = set()
     if include_graphs and (graphs := project_business_graphs(
         service, s, actor, pid, release, choices, documents, [{"id": art.id} for _, art, _ in packages], bindings,
         include_linked_graphs=include_linked_graphs, frozen_graphs=frozen_graphs, linked_graphs=linked_graphs,
         dependencies=graph_dependencies if frozen_graphs is not None else None,
-        include_documents=include_documents, include_prototype=include_prototype,
+        include_documents=include_documents, include_prototype=include_prototype, versioned_graphs=managed_graphs,
     )):
         payload["business_graphs"] = graphs
         revisions.update(graph_dependencies)

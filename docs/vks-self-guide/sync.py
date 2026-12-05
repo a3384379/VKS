@@ -181,7 +181,7 @@ def graph_for_plan(plan, release, menu, pid, docs):
     return graph
 
 
-def sync_graphs(studio, graph_dir, prefix, pid, release, pages, docs, plans):
+def sync_graphs(studio, graph_dir, prefix, pid, release, pages, docs, plans, *, finish_version=None):
     call = studio.call
     folder = graph_dir / "projects"
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -214,6 +214,8 @@ def sync_graphs(studio, graph_dir, prefix, pid, release, pages, docs, plans):
     body = {"release_id": release["id"], "graphs": graphs}
     preview = call("POST", prefix + "/business-graphs/import/preview", body)
     call("POST", prefix + "/business-graphs/import/confirm", {**body, "batch_digest": preview["batch_digest"]})
+    if finish_version is not None:
+        release = finish_version()
     overview = call("GET", prefix + "/business-graphs/gaps/overview?release_id=" + release["id"])
     listed = {row["graph_key"]: {scenario["key"] for scenario in row["scenarios"]}
               for row in overview["modules"] if row["has_graph"]}
@@ -233,7 +235,7 @@ def sync_graphs(studio, graph_dir, prefix, pid, release, pages, docs, plans):
                 {edge["key"]: edge for edge in result["transitions"]} != expected_edges
             ):
                 raise RuntimeError(f"固定版图谱场景与已验收路径不符：{graph_key}/{key}")
-    return overview
+    return overview, release
 
 
 def sync_views(call, knowledge, aid, views):
@@ -485,13 +487,22 @@ def sync(studio, args):
         "saved_views": [{"view_id": view["view_id"], "row_version": view["row_version"]} for view in views],
     }
     plans = plan["graphs"]
-    release = call("POST", materials + "/versions", release_input, key=fingerprint([release_input, plan]))
+    managed_graphs = call("GET", prefix + "/business-graphs/gaps/overview?analysis_set_id=" + aid).get("versioned")
+    source_input = dict(release_input, name=release_input["name"] + " · 图谱依据") if managed_graphs else release_input
+    release = call("POST", materials + "/versions", source_input, key=fingerprint([source_input, plan]))
     fixed_scope = f"?release_id={release['id']}"
     fixed = call("GET", inter + "/catalog" + fixed_scope)
     fixed_docs = resolved_docs(call, fixed)
     assert {row["id"]: row["revision_id"] for row, _ in fixed_docs.values()} == expected_docs
     graph_dir = args.graph_dir or studio.folder / "business-graphs"
-    overview = sync_graphs(studio, graph_dir, prefix, pid, release, get_pages(fixed_scope), fixed_docs, plans)
+    def finish_version():
+        return call("POST", materials + "/versions", release_input, key=fingerprint([release_input, plan, "graphs-applied"]))
+
+    overview, release = sync_graphs(
+        studio, graph_dir, prefix, pid, release, get_pages(fixed_scope), fixed_docs, plans,
+        finish_version=finish_version if managed_graphs else None,
+    )
+    fixed_scope = f"?release_id={release['id']}"
     for view in views:
         readback = call(
             "POST",

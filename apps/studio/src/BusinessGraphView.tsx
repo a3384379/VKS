@@ -819,7 +819,7 @@ export default function BusinessGraphView({
     requestKey,
   );
   const generation = generationRequest.phase === "ready" ? generationRequest.data : undefined;
-  const appendRelease = summary?.scenarios.length ? summary.release_id : undefined;
+  const appendRelease = summary?.scenarios.length ? summary.source_release_id || summary.release_id : undefined;
   const generationOpen = generationGraph === graphPath;
   const sameGenerationRelease = !!appendRelease && "release_id" in generationScope && generationScope.release_id === appendRelease;
   const appendRequest = useGraphResource<GraphGenerationAvailability>(
@@ -832,7 +832,8 @@ export default function BusinessGraphView({
   const appendStatus = !appendRelease ? undefined : sameGenerationRelease
     ? generation
     : appendRequest.phase === "ready" ? appendRequest.data : undefined;
-  const canGenerate = generation?.can_generate || appendStatus?.can_generate;
+  const canGenerate = !(route.release && summary?.source_release_id) &&
+    (generation?.can_generate || appendStatus?.can_generate);
   const scenarioKey = route.scenario || summary?.default_scenario_key || "";
   const scenarioKnown = summary?.scenarios.some(
     (row) => row.key === scenarioKey,
@@ -915,7 +916,10 @@ export default function BusinessGraphView({
   }
 
   const open = (target: GraphLocation) => onOpen(target, readingPosition());
-  const preview = (source: GraphSource) => onPreview(source, sourceLocation(source), readingPosition());
+  const preview = (source: GraphSource) => onPreview(source, {
+    ...sourceLocation(source),
+    ...(summary?.source_release_id && { release: summary.source_release_id, analysis: "" }),
+  }, readingPosition());
   const defaultStep = !route.edge && !route.effect && !route.impact ? scene?.start_step : undefined;
   const selectedStep = scene?.steps.find(
     (row) => row.key === (route.step || defaultStep),
@@ -1227,7 +1231,8 @@ export default function BusinessGraphView({
             onSaved={(saved) => {
               setGenerationGraph("");
               setRetry((value) => value + 1);
-              onSaved(saved, summary.menu);
+              onSaved(summary.source_release_id && route.analysis
+                ? { ...saved, analysis_set_id: route.analysis } : saved, summary.menu);
             }}
           />
         )}

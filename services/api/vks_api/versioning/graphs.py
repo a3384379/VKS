@@ -22,6 +22,7 @@ from ..service import DomainError, canonical, sha
 from .models import GraphSelection
 
 GRAPH_KEY = re.compile(r"[a-z][a-z0-9_-]{0,95}")
+GRAPH_WORKSPACE = "graph_workspace"
 
 
 def legacy_graph_keys(directory, release):
@@ -38,6 +39,33 @@ def legacy_graph_keys(directory, release):
             if GRAPH_KEY.fullmatch(path.stem)
         )
     return keys
+
+
+def legacy_graph_record(service, session, directory, release, graph_key):
+    pid = release.project_id
+    generated = load_generated_graph(directory, pid, release, graph_key, session=session, objects=service.objects)
+    saved = load_saved_graph(directory, pid, release, graph_key)
+    graph = generated.graph if generated else saved
+    if graph is None:
+        return None
+    if not generated or generated.origin == "generated":
+        impacts = load_impact_sidecar(directory, pid, release, graph_key)
+        graph = add_impact_sidecar(graph, impacts)
+    if generated and generated.origin == "generated":
+        record = LegacyGeneratedGraphArchive.model_validate({
+            **generated.model_dump(),
+            "graph": graph,
+            "fallback_graph": add_impact_sidecar(saved, impacts) if saved else None,
+            "origin": "legacy_generated",
+        })
+    elif generated:
+        record = generated
+    else:
+        digest = sha(canonical(graph.model_dump(mode="json")))
+        record = LegacyGraphArchive(
+            preview_id=uuid5(NAMESPACE_URL, "urn:vks:legacy-graph:" + digest), graph=graph, origin="legacy",
+        )
+    return record
 
 
 def archive_legacy_graphs(service, session, release, *, keys=None, directory=None, persist=True):
@@ -58,28 +86,9 @@ def archive_legacy_graphs(service, session, release, *, keys=None, directory=Non
         return stored
     ReadingService(service).index(session, release)
     for graph_key in sorted(candidates):
-        generated = load_generated_graph(directory, pid, release, graph_key, session=session, objects=service.objects)
-        saved = load_saved_graph(directory, pid, release, graph_key)
-        graph = generated.graph if generated else saved
-        if graph is None:
+        record = legacy_graph_record(service, session, directory, release, graph_key)
+        if record is None:
             continue
-        if not generated or generated.origin == "generated":
-            impacts = load_impact_sidecar(directory, pid, release, graph_key)
-            graph = add_impact_sidecar(graph, impacts)
-        if generated and generated.origin == "generated":
-            record = LegacyGeneratedGraphArchive.model_validate({
-                **generated.model_dump(),
-                "graph": graph,
-                "fallback_graph": add_impact_sidecar(saved, impacts) if saved else None,
-                "origin": "legacy_generated",
-            })
-        elif generated:
-            record = generated
-        else:
-            digest = sha(canonical(graph.model_dump(mode="json")))
-            record = LegacyGraphArchive(
-                preview_id=uuid5(NAMESPACE_URL, "urn:vks:legacy-graph:" + digest), graph=graph, origin="legacy",
-            )
         raw = record.model_dump_json().encode("utf-8")
         if len(raw) > MAX_GRAPH_ARCHIVE_BYTES:
             raise DomainError("VKS_LIMIT_EXCEEDED", "旧图谱与影响关系归档超过保存上限", 413)
@@ -182,3 +191,214 @@ def load_linked_graphs(service, s, pid, source):
             service.objects, s, release, key, row["revision_id"], row["payload_hash"],
         )
     return graphs
+
+
+def graph_workspace(tree, pid, root):
+    return bool(root and tree.find(pid, root, "workspace", GRAPH_WORKSPACE))
+
+
+def graph_origin(graphs, s, actor, pid, rid):
+    """Load an exact origin, including a named state-root version."""
+    analysis, release = graphs.reading.baseline(s, actor, pid, release_id=rid, graph=True)
+    choices, _ = graphs.reading.selections(s, analysis, release)
+    return analysis, release, choices
+
+
+def graph_revision(service, s, pid, record):
+    from ..business_graph_generation import read_graph_object
+
+    origin = s.get(Release, record["release_id"])
+    if origin is None or origin.project_id != pid or record["project_id"] != pid:
+        raise DomainError("VKS_OBJECT_CORRUPT", "图谱来源与固定版本范围不一致", 409)
+    return read_graph_object(
+        service.objects, s, origin, record["graph_key"], record["revision_id"], record["payload_hash"],
+    )
+
+
+def graph_read_root(s, pid, release_id, aid):
+    from .models import ProjectCommit, ProjectHead
+    from ..materials import StudioWorkspace
+
+    if release_id:
+        release = s.get(Release, release_id)
+        return release.root_hash if release and release.project_id == pid else None
+    workspace = s.get(StudioWorkspace, pid) if aid else None
+    head = s.get(ProjectHead, pid) if workspace and workspace.analysis_set_id == aid else None
+    commit = s.get(ProjectCommit, head.head_commit_id) if head else None
+    return commit.root_hash if commit else None
+
+
+def graph_selection_record(pid, proposal, payload_hash):
+    graph = proposal.graph
+    return {
+        "project_id": pid, "release_id": str(graph.release_id), "graph_key": graph.graph_key,
+        "revision_id": str(proposal.preview_id), "payload_hash": payload_hash, "title": graph.title,
+    }
+
+
+def put_graph_selection(tree, record, origin):
+    references = [record["payload_hash"]]
+    if origin.root_hash:
+        references.append(origin.root_hash)
+    return tree.put_record(record, dependencies=references)
+
+
+def adoption_candidates(service, s, actor, pid, aid):
+    from ..business_graph_overview import gap_overview
+
+    graphs = BusinessGraphService(service)
+    overview = gap_overview(graphs, actor, pid, None, aid, session=s)
+    selected, skipped = {}, []
+    for module in overview.modules:
+        key = module.graph_key
+        if not module.has_graph or not module.release_id:
+            skipped.append(key)
+            continue
+        rid = str(module.release_id)
+        origin = s.get(Release, rid)
+        if any(s.get(MaterialTrash, (pid, kind, rid)) for kind in ("version", "purged_version")):
+            skipped.append(key)
+            continue
+        existing = s.get(GraphSelection, (pid, rid, key))
+        if existing:
+            record = graph_selection_record(pid, read_existing_graph(service, s, origin, existing), existing.payload_hash)
+            raw = None
+        elif origin.storage_format == "legacy_manifest":
+            proposal = legacy_graph_record(service, s, graphs.directory, origin, key)
+            if not proposal:
+                skipped.append(key)
+                continue
+            raw = proposal.model_dump_json().encode()
+            if len(raw) > MAX_GRAPH_ARCHIVE_BYTES:
+                skipped.append(key)
+                continue
+            record = graph_selection_record(pid, proposal, sha(raw))
+        else:
+            skipped.append(key)
+            continue
+        record["menu"] = module.menu.model_dump(mode="json")
+        record["gap_statuses"] = {gap.key: gap.status for gap in module.gaps if gap.status != "未补资料"}
+        selected[key] = record, raw
+    return selected, skipped
+
+
+def read_existing_graph(service, s, origin, row):
+    from ..business_graph_generation import read_graph_object
+
+    return read_graph_object(service.objects, s, origin, row.graph_key, row.revision_id, row.payload_hash)
+
+
+def adopt_graph_workspace(versions, actor, pid, *, fingerprint=None, key=None):
+    from .commits import locked_head, publish
+    from .commits import working_analysis
+    from .state_tree import StateTree
+    from .storage import write_fence
+
+    service = versions.service
+    write = fingerprint is not None
+    with service.db() if write else versions.reading.db() as s:
+        versions._authorize(s, actor, pid, "knowledge:edit")
+        from .models import ProjectCommit, ProjectHead
+
+        head = locked_head(s, pid) if write else s.get(ProjectHead, pid)
+        if head is None:
+            raise DomainError("VKS_INVALID_SCOPE", "请先建立当前工作区版本", 409)
+        if write:
+            write_fence(s)
+        analysis = working_analysis(s, pid)
+        if not analysis:
+            raise DomainError("VKS_INVALID_SCOPE", "项目没有可编辑工作区", 409)
+        tree = StateTree(service.objects, s)
+
+        def plan():
+            root = s.get(ProjectCommit, head.head_commit_id).root_hash
+            if graph_workspace(tree, pid, root):
+                raise DomainError("VKS_STATE_CONFLICT", "当前工作区已启用版本化图谱", 409)
+            records, skipped = adoption_candidates(service, s, actor, pid, analysis.id)
+            digest = sha(canonical([head.head_commit_id, [v[0] for _, v in sorted(records.items())], sorted(skipped)]))
+            return records, skipped, digest
+
+        def apply():
+            records, skipped, digest = plan()
+            if digest != fingerprint:
+                raise DomainError("VKS_VERSION_CONFLICT", "图谱或工作区已变化，请重新预检", 409)
+            if not records:
+                raise DomainError("VKS_STATE_CONFLICT", "当前没有可接入的图谱", 409)
+            current = s.get(ProjectCommit, head.head_commit_id)
+            pointers = dict.fromkeys(identity for identity, _ in tree.items(pid, current.root_hash, "graphs"))
+            with tree.batch():
+                for graph, (record, raw) in records.items():
+                    if raw is not None:
+                        service.objects.put(s, raw)
+                        s.add(GraphSelection(**{name: value for name, value in record.items()
+                                                if name not in {"menu", "gap_statuses", "title"}}))
+                    pointers[graph] = put_graph_selection(tree, record, s.get(Release, record["release_id"]))
+                marker = tree.put_record({"version": 1})
+            receipt = publish(
+                s, service.objects, actor.id, analysis, {"graphs": pointers, "workspace": {GRAPH_WORKSPACE: marker}},
+                expected=head.workspace_generation, kind="graph.adopt", tree=tree,
+            )
+            s.info.setdefault("v5_captured_projects", set()).add(pid)
+            service.audit(s, actor, pid, "graph.adopt", receipt["commit_id"])
+            return {**receipt, "adopted": len(records), "skipped": skipped}
+
+        if write:
+            return service.idem(s, actor, pid, "graph.adopt", key, {"fingerprint": fingerprint}, apply)
+        records, skipped, digest = plan()
+        return {"fingerprint": digest, "eligible": len(records), "skipped": skipped}
+
+
+def update_graph_workspace(service, s, pid, actor_id, proposals):
+    from .commits import locked_head, publish, working_analysis
+    from .models import ProjectCommit
+    from .state_tree import StateTree
+
+    head = locked_head(s, pid)
+    if not head:
+        return
+    tree = StateTree(service.objects, s)
+    root = s.get(ProjectCommit, head.head_commit_id).root_hash
+    if not graph_workspace(tree, pid, root):
+        return
+    analysis = working_analysis(s, pid)
+    if not analysis:
+        raise DomainError("VKS_INVALID_SCOPE", "项目没有可编辑工作区", 409)
+    records = {}
+    for record in proposals:
+        origin = s.get(Release, record["release_id"])
+        records[record["graph_key"]] = put_graph_selection(tree, record, origin)
+    receipt = publish(
+        s, service.objects, actor_id, analysis, {"graphs": records},
+        expected=head.workspace_generation, kind="graph.update", tree=tree,
+    )
+    s.info.setdefault("v5_captured_projects", set()).add(pid)
+    return receipt
+
+
+def capture_graph_gap_statuses(service, s, actor, pid, analysis, head):
+    from ..business_graph_overview import gap_overview
+    from .commits import publish
+    from .models import ProjectCommit
+    from .state_tree import StateTree
+
+    tree = StateTree(service.objects, s)
+    root = s.get(ProjectCommit, head.head_commit_id).root_hash
+    if not graph_workspace(tree, pid, root):
+        return
+    overview = gap_overview(BusinessGraphService(service), actor, pid, None, analysis.id, session=s)
+    changes = {}
+    for module in overview.modules:
+        ref = tree.find(pid, root, "graphs", module.graph_key)
+        if not ref or not module.has_graph:
+            continue
+        record = tree.record(ref)
+        statuses = {gap.key: gap.status for gap in module.gaps if gap.status != "未补资料"}
+        if statuses != record.get("gap_statuses", {}):
+            record["gap_statuses"] = statuses
+            changes[module.graph_key] = put_graph_selection(tree, record, s.get(Release, record["release_id"]))
+    if changes:
+        publish(
+            s, service.objects, actor.id, analysis, {"graphs": changes},
+            expected=head.workspace_generation, kind="graph.gap_status", tree=tree,
+        )
+        s.info.setdefault("v5_captured_projects", set()).add(pid)

@@ -3792,6 +3792,18 @@
           "GraphGapOverview": {
             "additionalProperties": false,
             "properties": {
+              "versioned": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Versioned"
+              },
               "analysis_set_id": {
                 "anyOf": [
                   {

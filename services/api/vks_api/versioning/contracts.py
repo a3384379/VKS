@@ -203,7 +203,7 @@ class RestorePlanOutput(BaseModel):
     plan_id: str
     source: str
     workspace_generation: int
-    scope_kind: Literal["project", "document", "prototype", "document_package"]
+    scope_kind: Literal["project", "document", "prototype", "document_package", "graph"]
     target_id: str | None
     expires_at: str
     fingerprint: str
