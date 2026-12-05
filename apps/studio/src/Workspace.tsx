@@ -578,7 +578,9 @@ export default function Workspace({
     : undefined;
   const resumingPrototype = resumablePrototype && selectedPackage === resumablePrototype.packageKey &&
     history.state?.vksPrototypeInstance === resumablePrototype.instanceId;
-  const prototypeEntryKey = packageChoice ? `${prefix}${scope}:${catalog?.selection_version}:${packageChoice.id}` : "";
+  // Resolve the default menu once per navigation and prototype revision.
+  // Writing an association can refresh the catalog while the prototype is in use.
+  const prototypeEntryKey = packageChoice ? `${prefix}${scope}:${generation}:${packageChoice.id}` : "";
   const [prototypeWithoutMenu, setPrototypeWithoutMenu] = useState("");
   const openingFirstPrototype = inPrototype && !bindingId && !pageRef && !resumingPrototype &&
     packageChoice?.format === "charge-prototype" && prototypeWithoutMenu !== prototypeEntryKey;
