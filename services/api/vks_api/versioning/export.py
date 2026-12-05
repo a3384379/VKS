@@ -4,7 +4,6 @@ from types import SimpleNamespace
 
 from sqlalchemy import select
 
-from ..business_graph_generation import read_graph_object
 from ..document_references import RESOLVER_VERSION
 from ..models import Evidence, Release, relation_payload
 from ..reading import FrozenIndex
@@ -100,15 +99,12 @@ def _compile(s, tree, pid, root, choices, scope, service, *, include_graphs=True
 
 
 def graphs_at_root(service, s, tree, pid, root):
-    graphs = {}
-    for _, record in tree.records(pid, root, "graphs"):
-        origin = s.get(Release, record["release_id"])
-        if origin is None or origin.project_id != pid:
-            raise DomainError("VKS_OBJECT_CORRUPT", "图谱来源与固定版本范围不一致", 409)
-        graphs[(origin.id, record["graph_key"])] = read_graph_object(
-            service.objects, s, origin, record["graph_key"], record["revision_id"], record["payload_hash"],
-        )
-    return graphs
+    from .graphs import graph_revision
+
+    return {
+        (record["release_id"], record["graph_key"]): graph_revision(service, s, pid, record)
+        for _, record in tree.records(pid, root, "graphs")
+    }
 
 
 def commit_projection(service, s, actor, pid, scope, *, include_graphs=True):

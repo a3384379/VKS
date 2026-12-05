@@ -321,6 +321,37 @@ def _guard_purged_packages(s, tree, pid, source, scope, changes, purged):
     raise _conflict("此版本包含已永久清理的资料包，无法恢复所选范围。")
 
 
+def _graph_changes(service, s, actor, tree, pid, current, source, target):
+    from ..business_graphs import BusinessGraphService
+    from .graphs import graph_origin, graph_revision, graph_workspace
+
+    if not graph_workspace(tree, pid, current.root_hash):
+        raise _conflict("请先将当前图谱接入版本管理")
+    before = tree.find(pid, current.root_hash, "graphs", target)
+    after = tree.find(pid, source.root_hash, "graphs", target)
+    if after is None:
+        raise DomainError("VKS_NOT_FOUND", "该版本没有此图谱的固定修订", 404)
+    if before == after:
+        return []
+    record = tree.record(after)
+    stored = graph_revision(service, s, pid, record)
+    graphs = BusinessGraphService(service)
+    _, release, source_choices = graph_origin(graphs, s, actor, pid, record["release_id"])
+    graph = stored.graph
+    active = {key: row["id"] for key, row in tree.records(pid, current.root_hash, "entities")}
+    evidence = graphs._evidence(s, actor, pid, active, graph.evidence)
+    original_menu = graphs._menu_page(s, actor, pid, source_choices, graph.menu)
+    pages = graphs.previews._html_pages(s, actor, pid, active, package_key=str(graph.menu.package_key))
+    menus = [page for page in pages if original_menu and graphs._same_menu_slot(page, original_menu)]
+    if len(evidence) != len(graph.evidence) or len(menus) != 1:
+        raise _conflict("图谱的原型或证据与当前资料版本不同，请核对依赖后再恢复", {
+            "missing_evidence": len(graph.evidence) - len(evidence),
+            "prototype_matches": len(menus),
+            "source_release_id": release.id,
+        })
+    return [Change("graphs", target, before, after)]
+
+
 def _closure(service, s, tree, pid, current, source, kind, target_id, purged):
     if kind == "document_package":
         return _document_package_changes(service, s, tree, pid, current, source, target_id)
@@ -480,7 +511,10 @@ class RestoreService:
                 MaterialTrash.project_id == pid, MaterialTrash.kind.in_(("purged_package", "purged_version")),
             ))
         }
-        changes, revalidate = _closure(self.service, s, tree, pid, current, source, scope, target, purged)
+        if scope == "graph":
+            changes, revalidate = _graph_changes(self.service, s, actor, tree, pid, current, source, target), []
+        else:
+            changes, revalidate = _closure(self.service, s, tree, pid, current, source, scope, target, purged)
         _guard_purged_packages(s, tree, pid, source, scope, changes, purged)
         _guard_private_view_identity(s, pid, actor, changes)
         fingerprint = hashlib.sha256(
@@ -671,14 +705,17 @@ class RestoreService:
             lookup=DocumentReferenceIndex.reference_id,
         )
 
-        _projection_rows(
-            s,
-            GraphSelection,
-            [GraphSelection.project_id == pid],
-            lambda row: f"{row.release_id}/{row.graph_key}",
-            groups.get("graphs"),
-        )
+        from .graphs import GRAPH_WORKSPACE
+
         workspace = groups.get("workspace", {})
+        if GRAPH_WORKSPACE not in workspace:
+            _projection_rows(
+                s,
+                GraphSelection,
+                [GraphSelection.project_id == pid],
+                lambda row: f"{row.release_id}/{row.graph_key}",
+                {key: value for key, value in groups.get("graphs", {}).items() if "/" in key},
+            )
         if settings := workspace.get("settings"):
             for key in ("sources", "ruleset_version", "runtime_alignment"):
                 setattr(analysis, key, settings[key])
@@ -774,7 +811,7 @@ class RestoreService:
             def execute():
                 plan, computed = self._confirmed_plan(s, actor, pid, plan_id, fingerprint)
                 tree, analysis, source_analysis, head, source, changes, revalidate, purged, _ = computed
-                if plan.scope_kind == "document_package" and not changes:
+                if plan.scope_kind in {"graph", "document_package"} and not changes:
                     return {**commit_dto(self.versions._commit(s, pid, head.head_commit_id)), "no_op": True}
                 if allow_background and changes and self._large_restore(s, changes):
                     job = self.service._new_job(
@@ -814,11 +851,21 @@ class RestoreService:
                         copied_scope=source.analysis_set_id != analysis.id,
                         rebuild_references=rebuild_references,
                     )
-                projection = WorkspaceProjection(self.service, s, analysis, head)
-                updates = projection.changes(
-                    relation_changes=None if refresh_all_relations else changed_relations,
-                    evidence_additions=None if refresh_all_relations else set(),
-                )
+                from .graphs import GRAPH_WORKSPACE
+
+                if plan.scope_kind == "graph":
+                    updates = {}
+                else:
+                    projection = WorkspaceProjection(self.service, s, analysis, head)
+                    updates = projection.changes(
+                        relation_changes=None if refresh_all_relations else changed_relations,
+                        evidence_additions=None if refresh_all_relations else set(),
+                    )
+                for change in changes:
+                    if change.collection == "graphs" or (
+                        change.collection == "workspace" and change.stable_id == GRAPH_WORKSPACE
+                    ):
+                        updates.setdefault(change.collection, {})[change.stable_id] = change.after
                 if plan.scope_kind == "document_package":
                     current = self.versions._commit(s, pid, head.head_commit_id)
                     _guard_package_projection(
@@ -835,7 +882,7 @@ class RestoreService:
                     expected=head.workspace_generation,
                     kind=f"restore.{plan.scope_kind}",
                     restore_source=source.id,
-                    tree=projection.tree,
+                    tree=tree if plan.scope_kind == "graph" else projection.tree,
                 )
                 s.info.setdefault("v5_captured_projects", set()).add(pid)
                 self.service.audit(s, actor, pid, "version.restore", receipt["commit_id"])

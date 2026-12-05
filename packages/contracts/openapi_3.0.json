@@ -4108,11 +4108,35 @@
           {
             "name": "release_id",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
-              "type": "string",
-              "format": "uuid",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Release Id"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Analysis Set Id"
             }
           }
         ],
@@ -10531,6 +10555,17 @@
       },
       "GraphGapOverview": {
         "properties": {
+          "versioned": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Versioned"
+          },
           "analysis_set_id": {
             "anyOf": [
               {
@@ -11907,6 +11942,18 @@
               }
             ],
             "title": "Analysis Set Id"
+          },
+          "source_release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Release Id"
           },
           "default_scenario_key": {
             "anyOf": [

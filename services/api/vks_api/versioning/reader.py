@@ -370,7 +370,6 @@ class SnapshotReader:
 
     def graphs(self, actor, pid, commit, release):
         with self.scope(actor, pid, commit, release, filtered=True) as (s, tree, root, choices, facts):
-            from ..business_graph_generation import read_graph_object
             from ..business_graphs import BusinessGraphService, can_read_impact_target
 
             graphs = BusinessGraphService(self.service)
@@ -394,18 +393,23 @@ class SnapshotReader:
                     ],
                 }
 
+            from .graphs import graph_origin, graph_revision, graph_workspace
+
+            managed = graph_workspace(tree, pid, root)
             visible = {}
             sources = {}
             for stable_id, key in tree.items(pid, root, "graphs"):
                 rev = tree.record(key)
                 rid, graph_key = rev["release_id"], rev["graph_key"]
-                if rev["project_id"] != pid or stable_id != f"{rid}/{graph_key}":
+                identity = graph_key if managed else f"{rid}/{graph_key}"
+                if rev["project_id"] != pid or stable_id != identity:
                     raise DomainError("VKS_OBJECT_CORRUPT", "图谱记录与固定版本范围不一致", 409)
                 if rid not in sources:
-                    origin = self.versions._named(s, pid, rid)
-                    sources[rid] = origin, self.versions.reading.index(s, origin).selections
+                    self.versions._named(s, pid, rid)
+                    _, origin, source_choices = graph_origin(graphs, s, actor, pid, rid)
+                    sources[rid] = origin, source_choices
                 origin, source_choices = sources[rid]
-                full = read_graph_object(self.service.objects, s, origin, graph_key, rev["revision_id"], rev["payload_hash"])
+                full = graph_revision(self.service, s, pid, rev)
                 loaded = graphs._project_graph(
                     full, lambda: None,
                     lambda refs: graphs._evidence(s, actor, pid, source_choices, refs),
@@ -414,6 +418,8 @@ class SnapshotReader:
                 if loaded:
                     visible[(rid, graph_key)] = loaded[1]
 
+            by_graph = {key: projection for (_, key), projection in visible.items()} if managed else {}
+
             def scenarios(rid, projection):
                 origin, source_choices = sources[rid]
                 resolve, _ = graphs.reference_resolvers(
@@ -421,7 +427,8 @@ class SnapshotReader:
                 )
 
                 def impact(target):
-                    return can_read_impact_target(target, visible.get((rid, target.target_graph_key)))
+                    projected = by_graph.get(target.target_graph_key) if managed else visible.get((rid, target.target_graph_key))
+                    return can_read_impact_target(target, projected)
 
                 return [
                     projection.scenario(scene, resolve, impact).model_dump(mode="json")
@@ -430,7 +437,7 @@ class SnapshotReader:
 
             return {"scope": facts, "items": [
                 {
-                    "stable_id": f"{rid}/{graph_key}",
+                    "stable_id": graph_key if managed else f"{rid}/{graph_key}",
                     "graph_key": graph_key,
                     "title": projection.graph.title,
                     "source_release_id": rid,

@@ -146,7 +146,7 @@ type Plan = {
 };
 type RestoreTarget = {
   object?: string;
-  kind?: "document" | "prototype" | "document_package";
+  kind?: "document" | "prototype" | "document_package" | "graph";
 };
 type RestoreJob = {
   id: string;
@@ -171,7 +171,11 @@ const messages: Record<string, string> = {
   "knowledge.property_schema.save": "修改属性定义",
   "knowledge.saved_view.save": "保存共享视图",
   "interactive.binding.save": "保存原型业务点关联",
-  "graph.archive_legacy": "纳入历史业务图谱",
+  "graph.archive_legacy": "归档历史图谱",
+  "graph.adopt": "接入关联图谱",
+  "graph.update": "更新关联图谱",
+  "graph.gap_status": "记录图谱资料缺口",
+  "restore.graph": "恢复关联图谱",
   "restore.project": "恢复项目",
   "restore.document": "恢复文档",
   "restore.prototype": "恢复原型包",
@@ -770,6 +774,11 @@ function graphStructure(graph?: ComparisonGraph) {
       key: scene.key + "/" + step.key,
       label: scene.label + " · " + step.label,
       detail: step.action,
+    }))),
+    证据: scenarios.flatMap((scene) => scene.evidence.map((item) => ({
+      key: scene.key + "/" + item.key,
+      label: scene.label + " · " + item.document_label + " / " + item.label,
+      detail: item.claim,
     }))),
     连线: scenarios.flatMap((scene) => {
       const steps = new Map(scene.steps.map((step) => [step.key, step.label]));
@@ -2483,8 +2492,9 @@ export default function VersionCenter({
         selected_commit: result.commit_id,
         selected_release: "",
         version_read: "",
-        history_object: target?.kind === "document_package" ? target.object || "" : "",
-        history_domain: target?.kind === "document_package" ? "document_packages" : "",
+        history_object: target?.kind === "document_package" || target?.kind === "graph" ? target.object || "" : "",
+        history_domain: target?.kind === "graph" ? "graphs" :
+          target?.kind === "document_package" ? "document_packages" : "",
       });
     }
     reload();
@@ -3020,11 +3030,12 @@ export default function VersionCenter({
                       <button type="button" disabled={working || !!restoreJob}
                         onClick={() => prepare(focused, packageId, "document_package")}>恢复此资料包</button>
                     )
-                  ) : (domain === "documents" || domain === "prototypes") ? (
+                  ) : (domain === "documents" || domain === "prototypes" || domain === "graphs") ? (
                     <button type="button" disabled={working || !!restoreJob} onClick={() =>
-                      prepare(focused, route.history_object, domain === "prototypes" ? "prototype" : "document")
+                      prepare(focused, route.history_object, domain === "graphs" ? "graph" :
+                        domain === "prototypes" ? "prototype" : "document")
                     }>
-                      {domain === "prototypes" ? "恢复此原型包" : "恢复此文档"}
+                      {domain === "graphs" ? "恢复此图谱" : domain === "prototypes" ? "恢复此原型包" : "恢复此文档"}
                     </button>
                   ) : null
                 )}
@@ -3413,6 +3424,7 @@ export default function VersionCenter({
               ? "当前工作区 · 记录 #" + plan.workspace_generation : "当前工作区"}</dd>
             <dt>恢复范围</dt><dd>{intent.kind === "document_package" ? (packageName || "此资料包") + "及其文档和章节"
               : intent.kind === "prototype" ? "此原型包及其资源"
+              : intent.kind === "graph" ? "仅此图谱"
               : intent.object ? "整篇文档及其相关资源" : "整个项目的资料状态"}</dd>
           </dl>
           {working && !plan && <p role="status">正在计算恢复影响…</p>}

@@ -1,3 +1,4 @@
+import { api, mutation } from "../../web/src/api";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Clock3, ListChecks, Network, Search, Upload } from "lucide-react";
 import {
@@ -61,6 +62,8 @@ export default function BusinessGraphDirectory({
   onOpen,
   onOpenDefault,
   onHistory,
+  canAdopt,
+  onAdopted,
 }: {
   accountId: string;
   project: string;
@@ -70,6 +73,8 @@ export default function BusinessGraphDirectory({
   requestedGraph?: Pick<Route, "graph" | "scenario" | "panel">;
   onOpenDefault?: (destination: Partial<Route>) => void;
   onHistory?: (graph: string, label: string, fromState: DirectoryPositionState) => void;
+  canAdopt?: boolean;
+  onAdopted?: () => void;
   onGaps: (fromState: DirectoryPositionState) => void;
   onImport: () => void;
   onOpenCurrent: () => void;
@@ -85,6 +90,10 @@ export default function BusinessGraphDirectory({
   const [query, setQuery] = useState(position.query);
   const [mode, setMode] = useState(position.mode);
   const [retry, setRetry] = useState(0);
+  const [adoption, setAdoption] = useState<{ eligible: number; skipped: string[]; fingerprint: string }>();
+  const [adoptionBusy, setAdoptionBusy] = useState(false);
+  const [adoptionError, setAdoptionError] = useState("");
+  const adoptionPath = `/api/v5/projects/${encodeURIComponent(project)}/graphs/adoption`;
   const directory = useRef<HTMLElement>(null);
   const restoreScroll = useRef<number | null>(position.scrollTop);
   const path = graphOverviewPath(project, scope);
@@ -102,7 +111,7 @@ export default function BusinessGraphDirectory({
   const groups = useMemo(() => groupGraphModules(rows), [rows]);
   const scopeLabel = overview?.release_no
     ? `知识版本 ${overview.release_no}`
-    : "release_id" in scope ? "保存版本" : "当前资料";
+    : "release_id" in scope ? "保存版本" : "当前工作区";
 
   useEffect(() => {
     if (!overview || !destinationModule || !autoOpen) return;
@@ -119,6 +128,24 @@ export default function BusinessGraphDirectory({
       restoreScroll.current = null;
     }
   }, [overview]);
+
+  async function adopt() {
+    setAdoptionBusy(true);
+    setAdoptionError("");
+    try {
+      if (adoption) {
+        await api(adoptionPath, mutation("POST", { fingerprint: adoption.fingerprint }));
+        setAdoption(undefined);
+        onAdopted?.();
+      } else {
+        setAdoption(await api(adoptionPath));
+      }
+    } catch (error) {
+      setAdoptionError(error instanceof Error ? error.message : "暂时无法接入图谱。");
+    } finally {
+      setAdoptionBusy(false);
+    }
+  }
 
   function capturePosition(): DirectoryPositionState {
     return {
@@ -145,6 +172,23 @@ export default function BusinessGraphDirectory({
             </button>
           </div>
         </header>
+        {canAdopt && overview && "analysis_set_id" in scope && !overview.versioned && overview.available_count > 0 && (
+          <section className="graph-directory-note" aria-label="接入版本管理">
+            {adoption ? <>
+              <p>可接入 {adoption.eligible} 张，待核对 {adoption.skipped.length} 张。</p>
+              {adoption.skipped.length > 0 && <details>
+                <summary>查看待核对项</summary>
+                <ul>{adoption.skipped.map((key) => <li key={key}>
+                  {overview.modules.find((module) => module.graph_key === key)?.module_label || key}
+                </li>)}</ul>
+              </details>}
+              <button type="button" disabled={adoptionBusy || !adoption.eligible} onClick={() => void adopt()}>接入并保存记录</button>
+              <button type="button" disabled={adoptionBusy} onClick={() => setAdoption(undefined)}>返回预检</button>
+            </> : <button type="button" disabled={adoptionBusy} onClick={() => void adopt()}>预检并接入版本管理</button>}
+            {adoptionBusy && <p role="status">正在核对图谱与工作区…</p>}
+            {adoptionError && <p role="alert">{adoptionError}</p>}
+          </section>
+        )}
         {!ready && <p className="graph-directory-note" role="status">请选择项目和资料范围。</p>}
         {ready && response.phase === "loading" && (
           <p className="graph-directory-note" role="status">正在读取关联图谱…</p>
@@ -215,7 +259,8 @@ export default function BusinessGraphDirectory({
                             {scenes.length > 3 && <small>另 {scenes.length - 3} 个</small>}
                           </p>
                           <p className="graph-directory-version">
-                            {module.release_no ? <><span className="graph-directory-mobile-caption">版本 </span>{module.release_no}</> : "—"}
+                            {overview.versioned && module.has_graph ? "已保存" : module.release_no
+                              ? <><span className="graph-directory-mobile-caption">来源 </span>{module.release_no}</> : "—"}
                           </p>
                           <p className={"graph-directory-gaps" + (openGaps ? " has-gaps" : "")}>
                             {module.has_graph ? <>{openGaps} <span className="graph-directory-mobile-caption">处待处理</span></> : "—"}

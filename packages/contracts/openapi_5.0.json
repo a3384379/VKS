@@ -2276,6 +2276,99 @@
         }
       }
     },
+    "/api/v5/projects/{pid}/graphs/adoption": {
+      "get": {
+        "summary": "Preview Graph Adoption",
+        "operationId": "preview_graph_adoption_api_v5_projects__pid__graphs_adoption_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Adopt Legacy Graphs",
+        "operationId": "adopt_legacy_graphs_api_v5_projects__pid__graphs_adoption_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 90,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GraphAdoptionInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v5/projects/{pid}/graphs": {
       "get": {
         "summary": "Graphs",
@@ -3491,6 +3584,20 @@
         ],
         "title": "ExpectedReferenceTarget"
       },
+      "GraphAdoptionInput": {
+        "properties": {
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Fingerprint"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fingerprint"
+        ],
+        "title": "GraphAdoptionInput"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -4538,7 +4645,8 @@
               "project",
               "document",
               "prototype",
-              "document_package"
+              "document_package",
+              "graph"
             ],
             "title": "Scope Kind"
           },
@@ -4584,7 +4692,8 @@
               "project",
               "document",
               "prototype",
-              "document_package"
+              "document_package",
+              "graph"
             ],
             "title": "Scope Kind"
           },

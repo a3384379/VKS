@@ -1,0 +1,115 @@
+"""Exercise graph adoption, immutable named reads, and isolated object restoration."""
+
+from tests.interactive import test_business_graph_authoring as authoring
+from tests.interactive import test_business_graphs
+from tests.versioning.test_fixed_library_export import accepted, data, job_output, login, queue
+from vks_api.versioning.restore import RestoreService
+from vks_api.versioning.service import VersionService
+
+materials = test_business_graphs.materials
+pilot = test_business_graphs.pilot
+
+
+def test_graph_adoption_keeps_old_roots_and_restores_one_revision(pilot):
+    raw = pilot["raw"]
+    pid, aid = raw["project_id"], pilot["aid"]
+    service, owner, web = pilot["service"], pilot["owner"], pilot["web"]
+    service.catalogue_writes = True
+    versions = VersionService(service)
+    base = f"/api/v5/projects/{pid}"
+    source = raw["release_id"]
+    pilot["path"].unlink()
+    before = versions.save_workspace(owner, pid, {"name": "Before adoption", "analysis_set_id": aid}, "before")
+    test_business_graphs.private_json(pilot["path"], raw)
+    test_business_graphs.private_json(pilot["path"].parent / "projects" / f"{pid}.json", {
+        "schema_version": 1,
+        "project_id": pid,
+        "menus": [{"graph_key": "example", "menu": raw["menu"], "source_release_id": source}],
+    })
+
+    csrf = login(web)
+    preview = data(web.get(base + "/graphs/adoption"))
+    assert preview["eligible"] == 1 and not preview["skipped"]
+    request = {"fingerprint": preview["fingerprint"]}
+    headers = {"X-CSRF-Token": csrf, "Idempotency-Key": "adopt-graph"}
+    adopted = data(web.post(base + "/graphs/adoption", json=request, headers=headers))
+    assert adopted["adopted"] == 1
+    assert data(web.post(base + "/graphs/adoption", json=request, headers=headers)) == adopted
+    assert not data(web.get(base + "/graphs", params={"release_id": before["release_id"]}))["items"]
+
+    saved = versions.save_workspace(owner, pid, {"name": "With graph", "analysis_set_id": aid}, "with-graph")
+    assert saved["commit_id"] == adopted["commit_id"]
+    graph_scope = {"release_id": saved["release_id"]}
+    [frozen] = data(web.get(base + "/graphs", params=graph_scope))["items"]
+    prefix = pilot["prefix"]
+    [module] = data(web.get(prefix + "/gaps/overview", params=graph_scope))["modules"]
+    assert module["has_graph"]
+    assert frozen["title"] == raw["title"]
+    assert data(web.get(prefix + "/example", params=graph_scope))["title"] == raw["title"]
+    assert data(web.get(prefix + "/example/scenarios/normal", params=graph_scope))["steps"]
+
+    writer = authoring.writer(pilot)
+    editable = authoring.authoring(pilot, writer, source)
+    changed = {**editable["graph"], "title": "Newly applied graph"}
+    assert authoring.save(pilot, writer, editable, changed).is_success
+    current = versions.context(owner, pid)
+    head = current["commit_id"]
+    assert head != adopted["commit_id"]
+    assert data(web.get(prefix + "/example", params={"analysis_set_id": aid}))["title"] == changed["title"]
+    assert data(web.get(prefix + "/example", params=graph_scope))["title"] == raw["title"]
+    diff = versions.compare(owner, pid, adopted["commit_id"], head, domain="graphs")
+    assert [(item["stable_id"], item["change_kind"]) for item in diff["items"]] == [("example", "modified")]
+    history = data(web.get(base + "/objects/example/history", params={"domain": "graphs"}))
+    assert history["items"][0]["commit_id"] == head
+
+    restore = RestoreService(versions)
+    plan = restore.prepare(owner, pid, adopted["commit_id"], "graph", "example", current["workspace_generation"])
+    assert plan["changes"] == {"graphs": 1}
+    receipt = restore.apply(owner, pid, plan["plan_id"], plan["fingerprint"], "restore-one-graph")
+    assert receipt["restore_source_id"] == adopted["commit_id"]
+    assert data(web.get(prefix + "/example", params={"analysis_set_id": aid}))["title"] == raw["title"]
+    [modified] = data(web.get(base + "/graphs", params={"commit_id": head}))["items"]
+    assert modified["title"] == changed["title"]
+
+    job = accepted(queue(web, base + "/exports", graph_scope, "adopted-graph-export", csrf, modules=["graphs"]))
+    payload, _ = job_output(web, service, pid, job)
+    assert [graph["title"] for graph in payload["business_graphs"]] == [raw["title"]]
+
+
+def test_graph_directory_adopts_and_keeps_working_scope(pilot, tmp_path, monkeypatch):
+    from playwright.sync_api import expect, sync_playwright
+    from tests.interactive.test_native_documents_browser import native_studio
+    from tests.ui.test_frontend_browser import chromium_path
+
+    raw = pilot["raw"]
+    pid, aid = raw["project_id"], pilot["aid"]
+    web, service, owner = pilot["web"], pilot["service"], pilot["owner"]
+    service.catalogue_writes = True
+    pilot["path"].unlink()
+    VersionService(service).save_workspace(owner, pid, {"name": "Before adoption", "analysis_set_id": aid}, "before")
+    test_business_graphs.private_json(pilot["path"], raw)
+    test_business_graphs.private_json(pilot["path"].parent / "projects" / f"{pid}.json", {
+        "schema_version": 1,
+        "project_id": pid,
+        "menus": [{"graph_key": "example", "menu": raw["menu"], "source_release_id": raw["release_id"]}],
+    })
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=chromium_path(pw), headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            page.goto(url + f"/#project={pid}&analysis={aid}&view=business-graphs")
+            page.get_by_label("密码", exact=True).fill("owner")
+            page.get_by_role("button", name="打开交互工作台", exact=True).click()
+            region = page.get_by_role("region", name="关联图谱目录", exact=True)
+            region.get_by_role("button", name="预检并接入版本管理", exact=True).click()
+            expect(region.get_by_text("可接入 1 张，待核对 0 张。", exact=True)).to_be_visible()
+            region.get_by_role("button", name="接入并保存记录", exact=True).click()
+            expect(region.get_by_text("已保存", exact=True)).to_be_visible()
+            region.get_by_role("button", name=f"查看{raw['menu']['label']}图谱", exact=True).click()
+            expect(page.get_by_role("heading", name=raw["title"], exact=True)).to_be_visible()
+            assert f"analysis={aid}" in page.url and "release=" not in page.url
+            for size in (390, 1440):
+                page.set_viewport_size({"width": size, "height": 844})
+                assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        finally:
+            browser.close()

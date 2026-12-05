@@ -4557,7 +4557,8 @@
               "project",
               "document",
               "prototype",
-              "document_package"
+              "document_package",
+              "graph"
             ],
             "title": "Scope Kind",
             "type": "string"
@@ -4616,7 +4617,8 @@
                   "project",
                   "document",
                   "prototype",
-                  "document_package"
+                  "document_package",
+                  "graph"
                 ],
                 "title": "Scope Kind",
                 "type": "string"

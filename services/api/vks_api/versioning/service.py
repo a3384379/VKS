@@ -84,7 +84,7 @@ def _change_summary(tree, change, *, include_previous=True, display=None):
         **details,
         "collection": change.collection,
         "stable_id": change.stable_id,
-        "title": record.get("name") or record.get("graph_key") or record.get("relative_path") or record.get("relation_type"),
+        "title": record.get("name") or record.get("title") or record.get("graph_key") or record.get("relative_path") or record.get("relation_type"),
         "entity_type": record.get("entity_type"),
         "object_kind": record.get("metadata_json", {}).get("material_package", {}).get("kind"),
         "before_ref": change.before,
@@ -459,7 +459,12 @@ class VersionService:
             write_fence(s)
 
             def save():
+                from .graphs import archive_workspace_graphs, capture_graph_gap_statuses, graph_workspace
+
                 head = locked_head(s, pid, expected)
+                tree = StateTree(self.service.objects, s)
+                root = s.get(ProjectCommit, head.head_commit_id).root_hash if head else None
+                managed_graphs = graph_workspace(tree, pid, root)
                 if aid := payload.get("analysis_set_id"):
                     analysis = working_analysis(s, pid)
                     if analysis is None or analysis.id != aid:
@@ -472,10 +477,10 @@ class VersionService:
                         if (not document or document.project_id != pid or document.type != "document"
                                 or not choice or choice.entity_revision_id != item["revision_id"]):
                             raise DomainError("VKS_VERSION_CONFLICT", "待保存的文档修订已变化，请重新读取当前资料", 412)
-                    from .graphs import archive_workspace_graphs
-
                     s.flush()
-                    if head is not None:
+                    if managed_graphs:
+                        capture_graph_gap_statuses(self.service, s, actor, pid, analysis, head)
+                    elif head is not None:
                         archive_workspace_graphs(self.service, s, pid)
                     captured = capture_workspace(
                         self.service, s, actor.id, pid, kind="workspace.checkpoint",
@@ -485,10 +490,10 @@ class VersionService:
                 elif cid := payload.get("commit_id"):
                     commit = self._commit(s, pid, cid)
                 elif head:
-                    from .graphs import archive_workspace_graphs
-
+                    if managed_graphs and (analysis := working_analysis(s, pid)):
+                        capture_graph_gap_statuses(self.service, s, actor, pid, analysis, head)
                     current = head.head_commit_id
-                    if archive_workspace_graphs(self.service, s, pid):
+                    if not managed_graphs and archive_workspace_graphs(self.service, s, pid):
                         reconciled = capture_workspace(
                             self.service, s, actor.id, pid, kind="graph.archive_legacy", expected=expected,
                         )
@@ -631,6 +636,7 @@ class VersionService:
                     .where(
                         CommitChange.project_id == pid,
                         CommitChange.collection == "graphs",
+                        (CommitChange.stable_id == stable_id) |
                         CommitChange.stable_id.endswith("/" + stable_id, autoescape=True),
                     )
                     .group_by(CommitChange.commit_id)

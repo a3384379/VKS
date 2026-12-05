@@ -309,7 +309,43 @@ class BusinessGraphService:
                 )
         return visible
 
-    def _load(self, s, actor, pid, release_id, graph_key=None, *, entry_target=None, include_impacts=False):
+    def _selected_graphs(self, s, actor, pid, release_id, aid):
+        from .versioning.graphs import graph_read_root, graph_workspace
+        from .versioning.state_tree import StateTree
+
+        tree = StateTree(self.links.service.objects, s)
+        root = graph_read_root(s, pid, release_id, aid)
+        if not graph_workspace(tree, pid, root):
+            return None
+        self.reading.baseline(s, actor, pid, release_id=release_id, analysis_set_id=aid, graph=True)
+        return tree, root
+
+    def _load_selection(self, s, actor, pid, selection, graph_key, *, entry_target=None):
+        from .versioning.graphs import graph_origin, graph_revision
+
+        tree, root = selection
+        ref = tree.find(pid, root, "graphs", graph_key) if graph_key else None
+        if ref is None:
+            return None
+        record = tree.record(ref)
+        analysis, release, choices = graph_origin(self, s, actor, pid, record["release_id"])
+        stored = graph_revision(self.links.service, s, pid, record)
+
+        def menu_page(menu):
+            page = self._menu_page(s, actor, pid, choices, menu)
+            if not page or entry_target and not self._matches_entry(page, *entry_target):
+                return None
+            return page
+
+        result = self._project_graph(
+            stored, lambda: None, lambda refs: self._evidence(s, actor, pid, choices, refs), menu_page,
+        )
+        return (analysis, release, choices, *result) if result else None
+
+    def _load(self, s, actor, pid, release_id, graph_key=None, *, entry_target=None, include_impacts=False, pinned=True):
+        selection = self._selected_graphs(s, actor, pid, release_id, None) if pinned else None
+        if selection:
+            return self._load_selection(s, actor, pid, selection, graph_key, entry_target=entry_target)
         analysis, release = self.reading.baseline(s, actor, pid, release_id=release_id, graph=True)
         choices, _ = self.reading.selections(s, analysis, release)
         loaded = self._project_in_release(
@@ -491,6 +527,14 @@ class BusinessGraphService:
             registered = {item.graph_key for item in self._registry(pid)}
             versions = []
             for rid in self._workspace_releases(s, pid):
+                selection = self._selected_graphs(s, actor, pid, rid, None)
+                if selection:
+                    tree, root = selection
+                    if any(self._load_selection(s, actor, pid, selection, key)
+                           for key, _ in tree.items(pid, root, "graphs")):
+                        release = s.get(Release, rid)
+                        versions.append(GraphVersionSummary(release_id=rid, release_no=release.change_note or release.release_no))
+                    continue
                 has_legacy = (self.directory / f"{rid}.json").is_file()
                 index = load_active_graph_revisions(self.directory, rid, session=s)
                 candidates = set(index.revisions) if index else set()
@@ -540,7 +584,8 @@ class BusinessGraphService:
                 row = self._workspace_menu(s, actor, pid, aid, target=(package_key, page_ref, route, frames))
                 if row is None:
                     return GraphEntryResult(eligible=False)
-                source = self._linked_graph(s, actor, pid, row)
+                selection = self._selected_graphs(s, actor, pid, None, aid)
+                source = self._linked_graph(s, actor, pid, row) if not selection else None
                 return GraphEntryResult(
                     eligible=True, graph_key=row.graph_key, analysis_set_id=aid,
                     release_id=source[1].id if source else None,
@@ -549,6 +594,20 @@ class BusinessGraphService:
             target = (package_key, page_ref, route, frames)
             analysis, release = self.reading.baseline(s, actor, pid, release_id=release_id, graph=True)
             choices, _ = self.reading.selections(s, analysis, release)
+            selection = self._selected_graphs(s, actor, pid, release_id, None)
+            if selection:
+                tree, root = selection
+                for key, record in tree.records(pid, root, "graphs"):
+                    if menu_data := record.get("menu"):
+                        menu = GraphMenu.model_validate(menu_data)
+                        page = self._menu_page(s, actor, pid, choices, menu)
+                        if not page or not self._matches_entry(page, *target):
+                            continue
+                        if self._load_selection(s, actor, pid, selection, key):
+                            return GraphEntryResult(eligible=True, graph_key=key, release_id=release_id, menu=menu)
+                    elif self._load_selection(s, actor, pid, selection, key, entry_target=target):
+                        return GraphEntryResult(eligible=True, graph_key=key, release_id=release_id)
+                return GraphEntryResult(eligible=False)
             row = self._registered_menu(s, actor, pid, choices, target=target, release=release)
             if row:
                 return GraphEntryResult(
@@ -571,7 +630,11 @@ class BusinessGraphService:
 
     def summary(self, actor, pid, release_id, graph_key, *, aid=None):
         with self.reading.db() as s:
-            if aid:
+            selection = self._selected_graphs(s, actor, pid, release_id, aid)
+            loaded = self._load_selection(s, actor, pid, selection, graph_key) if selection else (
+                self._load(s, actor, pid, release_id, graph_key, pinned=False) if not aid else None
+            )
+            if not loaded and aid:
                 row = self._workspace_menu(s, actor, pid, aid, graph_key=graph_key)
                 if not row:
                     raise missing()
@@ -579,8 +642,9 @@ class BusinessGraphService:
                     graph_key=row.graph_key, title=row.menu.label, analysis_set_id=aid,
                     menu=GraphMenu.model_validate(row.menu.model_dump(exclude={"kind"})), scenarios=[],
                 )
-            loaded = self._load(s, actor, pid, release_id, graph_key)
             if not loaded:
+                if selection:
+                    raise missing()
                 analysis, release = self.reading.baseline(s, actor, pid, release_id=release_id, graph=True)
                 choices, _ = self.reading.selections(s, analysis, release)
                 row = self._registered_menu(s, actor, pid, choices, graph_key=graph_key, release=release)
@@ -601,38 +665,51 @@ class BusinessGraphService:
                 menu=GraphMenu(
                     label=graph.menu.label, package_key=graph.menu.package_key, page_ref=graph.menu.page_ref
                 ),
-                release_id=release.id,
-                release_no=release.release_no,
+                release_id=release_id, analysis_set_id=aid,
+                release_no=(s.get(Release, release_id).change_note if selection and release_id else
+                            release.release_no if release_id else None),
+                source_release_id=release.id if selection else None,
                 default_scenario_key=default,
                 scenarios=[GraphScenarioSummary(key=scene.key, label=scene.label) for scene in scenarios],
             )
 
-    def scenario(self, actor, pid, release_id, graph_key, scenario_key):
+    def scenario(self, actor, pid, release_id, graph_key, scenario_key, *, aid=None):
         from .business_graph_supplements import GraphSupplements, GraphSupplementTarget
 
         with self.reading.db() as s:
-            loaded = self._load(s, actor, pid, release_id, graph_key, include_impacts=True)
+            selection = self._selected_graphs(s, actor, pid, release_id, aid)
+            loaded = self._load_selection(s, actor, pid, selection, graph_key) if selection else (
+                self._load(s, actor, pid, release_id, graph_key, include_impacts=True, pinned=False) if not aid else None
+            )
             if not loaded:
                 raise missing()
             analysis, release, choices, _, projection = loaded
             scene = next((item for item in projection.scenarios() if item.key == scenario_key), None)
             if not scene:
                 raise missing()
-            resolve, resolve_impact = self.reference_resolvers(s, actor, pid, analysis, release, choices)
+            resolve, resolve_impact = self.reference_resolvers(s, actor, pid, analysis, release, choices, selection=selection)
             result = projection.scenario(scene, resolve, resolve_impact)
-            if result.gaps:
+            if result.gaps and selection and release_id:
+                tree, root = selection
+                record = tree.record(tree.find(pid, root, "graphs", graph_key))
+                for gap in result.gaps:
+                    gap.status = record.get("gap_statuses", {}).get(gap.key, gap.status)
+            elif result.gaps:
                 target = GraphSupplementTarget(
                     release, graph_key, projection.graph.menu.page_ref, result.gaps, projection.gap_evidence(),
                 )
                 GraphSupplements(self).apply_statuses(s, actor, pid, [target])
             return result
 
-    def reference_resolvers(self, s, actor, pid, analysis, release, choices):
+    def reference_resolvers(self, s, actor, pid, analysis, release, choices, *, selection=None):
         pages = {}
         packages = None
 
         @cache
         def impact_target(key):
+            if selection:
+                target = self._load_selection(s, actor, pid, selection, key)
+                return target[4] if target else None
             target = self._project_in_release(s, actor, pid, release, choices, key)
             return target[1] if target else None
 
@@ -740,6 +817,8 @@ def install_business_graphs(app, service, actor, envelope):
         response_model_exclude_none=True,
     )
     def business_graph_scenario(
-        pid: UUID, graph_key: GraphKey, scenario_key: GraphKey, release_id: UUID, request: Request, a: ActorDep
+        pid: UUID, graph_key: GraphKey, scenario_key: GraphKey, request: Request, a: ActorDep,
+        release_id: UUID | None = None, analysis_set_id: UUID | None = None,
     ):
-        return envelope(request, graphs.scenario(a, str(pid), str(release_id), graph_key, scenario_key))
+        rid, aid = require_scope(release_id, analysis_set_id)
+        return envelope(request, graphs.scenario(a, str(pid), rid, graph_key, scenario_key, aid=aid))

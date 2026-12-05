@@ -35,6 +35,7 @@ export type GraphSummary = {
   menu: GraphMenu;
   default_scenario_key?: string;
   scenarios: { key: string; label: string }[];
+  source_release_id?: string;
 };
 
 export type GraphStep = EvidenceKeys & {
@@ -142,6 +143,7 @@ export type SavedGraph = {
   release_id: string;
   release_no: string;
   scenario_key?: string;
+  analysis_set_id?: string;
 };
 
 export type GraphGapLocation = {
@@ -197,6 +199,7 @@ export type GraphGapOverview = {
   gap_count: number;
   closed_gap_count?: number;
   modules: GraphGapModule[];
+  versioned?: boolean;
 };
 
 type GraphEntry = {
@@ -264,7 +267,7 @@ export function graphDestination(
   module: GraphGapModule,
   scenario?: string,
 ): Partial<Route> {
-  const release = module.release_id || overview.release_id || "";
+  const release = (overview.versioned ? overview.release_id : module.release_id || overview.release_id) || "";
   return {
     view: "business-graph",
     release,

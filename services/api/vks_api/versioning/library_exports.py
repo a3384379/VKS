@@ -217,10 +217,12 @@ def enqueue(versions, actor, pid, payload, key):
                 head and payload.get("commit_id") == head.head_commit_id
                 and "graphs" in payload.get("modules", MODULES)
             ):
-                from .graphs import pin_workspace_export_graphs
+                from .graphs import graph_workspace, pin_workspace_export_graphs
+                from .state_tree import StateTree
 
-                if graph_root := pin_workspace_export_graphs(service, s, pid):
-                    pinned["linked_graphs_root"] = graph_root
+                if not graph_workspace(StateTree(service.objects, s), pid, pinned["root_hash"]):
+                    if graph_root := pin_workspace_export_graphs(service, s, pid):
+                        pinned["linked_graphs_root"] = graph_root
             job = service._new_job(
                 s, actor, pid, "export", {**payload, "format": "readonly_html", FIXED: pinned},
             )

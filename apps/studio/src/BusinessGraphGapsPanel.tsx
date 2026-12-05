@@ -70,7 +70,7 @@ function searchModules(modules: GraphGapModule[], mode: Mode, query: string) {
 }
 
 function graphPosition(overview: GraphGapOverview, module: GraphGapModule, location?: GraphGapLocation): Partial<Route> {
-  const release = module.release_id || overview.release_id || "";
+  const release = (overview.versioned ? overview.release_id : module.release_id || overview.release_id) || "";
   return {
     view: "business-graph", release, analysis: release ? "" : overview.analysis_set_id || "",
     graph: module.graph_key, package: module.menu.package_key, scenario: location?.scenario_key || "",

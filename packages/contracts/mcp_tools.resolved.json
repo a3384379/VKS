@@ -14908,6 +14908,18 @@
           "data": {
             "additionalProperties": false,
             "properties": {
+              "versioned": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Versioned"
+              },
               "analysis_set_id": {
                 "anyOf": [
                   {
@@ -41324,7 +41336,8 @@
               "project",
               "document",
               "prototype",
-              "document_package"
+              "document_package",
+              "graph"
             ],
             "title": "Scope Kind",
             "type": "string"
@@ -41383,7 +41396,8 @@
                   "project",
                   "document",
                   "prototype",
-                  "document_package"
+                  "document_package",
+                  "graph"
                 ],
                 "title": "Scope Kind",
                 "type": "string"

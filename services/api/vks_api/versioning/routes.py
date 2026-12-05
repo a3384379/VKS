@@ -43,6 +43,10 @@ from .storage import StorageService, _owner
 from .vectors import HistoricalVectors
 
 
+class GraphAdoptionInput(BaseModel):
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class VersionName(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=160)
@@ -75,7 +79,7 @@ class StudioComparisonInput(ComparisonInput):
 class RestoreInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     commit_id: str = Field(min_length=1, max_length=36)
-    scope_kind: Literal["project", "document", "prototype", "document_package"]
+    scope_kind: Literal["project", "document", "prototype", "document_package", "graph"]
     target_id: str | None = Field(default=None, min_length=1, max_length=160)
 
     @model_validator(mode="after")
@@ -494,6 +498,18 @@ def install_versioning(app, service, actor, envelope):
         offset: Annotated[int, Query(ge=0, le=500000)] = 0,
     ):
         return envelope(request, reader.document_links(a, pid, commit_id, release_id, stable_id, limit, offset))
+
+    @app.get(base + "/graphs/adoption")
+    def preview_graph_adoption(pid: str, request: Request, a: ActorDep):
+        from .graphs import adopt_graph_workspace
+
+        return envelope(request, adopt_graph_workspace(versions, a, pid))
+
+    @app.post(base + "/graphs/adoption")
+    def adopt_legacy_graphs(pid: str, body: GraphAdoptionInput, request: Request, a: ActorDep, key: Key):
+        from .graphs import adopt_graph_workspace
+
+        return envelope(request, adopt_graph_workspace(versions, a, pid, fingerprint=body.fingerprint, key=key))
 
     @app.get(base + "/graphs")
     def graphs(pid: str, request: Request, a: ActorDep, commit_id: str | None = None, release_id: str | None = None):
