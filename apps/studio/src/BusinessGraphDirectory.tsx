@@ -99,9 +99,11 @@ export default function BusinessGraphDirectory({
   const overview = response.phase === "ready" ? response.data : undefined;
   const destinationModule = requestedGraph
     ? overview?.modules.find((module) => module.graph_key === requestedGraph.graph && module.has_graph)
-    : undefined;
+    : onOpenDefault && overview
+      ? groupGraphModules(matchGraphModules(overview.modules, ""))
+          .flatMap((group) => group.rows).find(({ module }) => module.has_graph)?.module
+      : undefined;
   const savedWithoutGraphs = "release_id" in scope && overview?.available_count === 0;
-  const autoOpen = savedWithoutGraphs ? undefined : onOpenDefault;
   const rows = useMemo(() =>
     matchGraphModules(overview?.modules.filter((module) => matchesMode(module, mode)) || [], query),
   [overview, mode, query]);
@@ -111,13 +113,13 @@ export default function BusinessGraphDirectory({
     : "当前工作区";
 
   useEffect(() => {
-    if (!overview || !destinationModule || !autoOpen) return;
+    if (!overview || !destinationModule || !onOpenDefault) return;
     const scenario = destinationModule.scenarios.some((item) => item.key === requestedGraph?.scenario)
       ? requestedGraph?.scenario : undefined;
     const destination = graphDestination(overview, destinationModule, scenario);
     if (requestedGraph?.panel) destination.panel = requestedGraph.panel;
-    autoOpen(destination);
-  }, [overview, destinationModule, requestedGraph, autoOpen]);
+    onOpenDefault(destination);
+  }, [overview, destinationModule, requestedGraph, onOpenDefault]);
 
   useLayoutEffect(() => {
     if (overview && directory.current && restoreScroll.current !== null) {
@@ -197,8 +199,8 @@ export default function BusinessGraphDirectory({
             <button type="button" onClick={() => setRetry((attempt) => attempt + 1)}>重试</button>
           </div>
         )}
-        {overview && destinationModule && autoOpen && <p className="graph-directory-note" role="status">正在打开图谱…</p>}
-        {overview && !(destinationModule && autoOpen) && (
+        {overview && destinationModule && onOpenDefault && <p className="graph-directory-note" role="status">正在打开图谱…</p>}
+        {overview && !(destinationModule && onOpenDefault) && (
           <>
             <div className="graph-directory-toolbar">
               <p>{overview.module_count} 个模块 · {overview.available_count} 张图谱 · {overview.gap_count} 处资料缺口</p>

@@ -237,10 +237,52 @@ def test_recovered_batch_reuses_committed_previews_without_models(assistant):
     assert len(calls) == 1 and first["state"] == "succeeded"
     with service.db() as s:
         job = s.get(Job, receipt["job_id"])
-        job.state, job.stage, job.result_json = "queued", "RECOVERED", {}
+        job.state, job.result_json = "failed", {}
+    restored = post(web, pid, grant, "/reassociate/batch-preview/" + receipt["job_id"] + "/results", {
+        "status": "needs_attention", "excluded_item_ids": [first["items"][0]["item_id"]],
+    })
+    assert (restored["processed"], restored["total"], restored["unresolved_total"]) == (1, 1, 0)
+    assert "已保留" in restored["failure_message"]
+    with service.db() as s:
+        job = s.get(Job, receipt["job_id"])
+        job.state, job.stage = "queued", "RECOVERED"
     execute_job(service, receipt["job_id"])
     second = get(web, pid, grant, "/reassociate/batch-preview/" + receipt["job_id"])
     assert second["items"][0]["preview_id"] == first["items"][0]["preview_id"] and len(calls) == 1
+
+
+def test_preview_receipt_commits_with_candidate_before_worker_failure(assistant, monkeypatch):
+    from vks_api.interactive_ai import InteractiveAssistant
+    from vks_api.reassociation_batches import ThreadPoolExecutor
+
+    (web, service, _, pid, aid, grant, _, _, _), body, calls = assistant
+    workers = []
+
+    def bounded_pool(*, max_workers, **options):
+        workers.append(max_workers)
+        return ThreadPoolExecutor(max_workers=max_workers, **options)
+
+    original = InteractiveAssistant.reassociate
+
+    def interrupted(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        raise TimeoutError("Synthetic worker interruption after saving a preview")
+
+    monkeypatch.setattr("vks_api.reassociation_batches.ThreadPoolExecutor", bounded_pool)
+    monkeypatch.setattr(InteractiveAssistant, "reassociate", interrupted)
+    job_id = post(web, pid, grant, "/reassociate/batch-preview", {
+        "analysis_set_id": aid, "items": [body], "concurrency": 3,
+    })["job_id"]
+    execute_job(service, job_id)
+    failed = get(web, pid, grant, "/reassociate/batch-preview/" + job_id)
+    assert failed["state"] == "failed" and failed["processed"] == 1
+    [row] = failed["items"]
+    with service.db() as s:
+        job = s.get(Job, job_id)
+        assert job.result_json["items"][row["item_id"]]["preview_id"] == row["preview_id"]
+        assert job.result_json["processed"] == 1
+    assert len(calls) == 1 and len(workers) == 1
+    assert 1 <= workers[0] <= max(1, service.engine.pool.size() // 2)
 
 
 def test_preview_list_counts_and_job_results_recheck_input_permissions(assistant):

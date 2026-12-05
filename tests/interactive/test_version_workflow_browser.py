@@ -8,7 +8,7 @@ from playwright.sync_api import expect, sync_playwright
 from vks_api.versioning.service import VersionService
 
 from tests.interactive import test_materials
-from tests.interactive.test_native_documents_browser import native_studio
+from tests.interactive.test_native_documents_browser import native_studio, studio_menu_action
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
@@ -42,7 +42,7 @@ def test_version_workbench_history_naming_comparison_and_restore(materials, tmp_
             page.goto(url + f"/#project={pid}&analysis={aid}&view=documents")
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台", exact=True).click()
-            page.get_by_role("navigation", name="项目工作区").get_by_role("button", name="版本管理", exact=True).click()
+            studio_menu_action(page, "版本管理").click()
             tabs = page.get_by_role("tablist", name="版本管理分类")
             history = tabs.get_by_role("tab", name="历史版本", exact=True)
             expect(history).to_have_attribute("aria-selected", "true")

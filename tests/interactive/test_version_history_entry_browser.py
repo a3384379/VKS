@@ -68,16 +68,16 @@ def test_project_and_object_history_return_to_the_original_studio_view(pilot, tm
         page.get_by_label("密码", exact=True).fill("owner")
         page.get_by_role("button", name="打开交互工作台", exact=True).click()
         project_nav = page.get_by_role("navigation", name="项目工作区", exact=True)
-        version = project_nav.get_by_role("button", name="版本管理", exact=True)
+        management = project_nav.get_by_label("项目管理", exact=True)
         for width in (390, 320):
             page.set_viewport_size({"width": width, "height": 900})
-            expect(version).to_be_visible()
-            rect = version.bounding_box()
+            expect(management).to_be_visible()
+            rect = management.bounding_box()
             assert 0 <= rect["x"] < rect["x"] + rect["width"] <= width
-        version.click()
+        studio_menu_action(page, "版本管理").click()
         expect(page.get_by_role("heading", name="版本管理", exact=True)).to_be_visible()
         page.get_by_role("button", name="返回原页面", exact=True).click()
-        expect(version).to_be_focused()
+        expect(management).to_be_focused()
         assert_origin(page, page.get_by_role("button", name="文档历史", exact=True), "documents", document["id"], doc_url)
 
         page.set_viewport_size({"width": 1280, "height": 900})
@@ -155,7 +155,7 @@ def test_storage_keeps_its_own_location_and_controls_at_all_widths(materials, tm
         assert parse_qs(urlsplit(page.url).fragment) == {"project": [pid], "view": ["storage"]}
 
         navigation = page.get_by_role("navigation", name="项目工作区", exact=True)
-        direct_names = ["原型", "文档", "关联图谱", "版本管理"]
+        direct_names = ["原型", "文档", "关联图谱", "关联管理"]
         expect(navigation.get_by_role("button")).to_have_text(direct_names)
         for width in (1440, 1024, 736, 390, 320):
             page.set_viewport_size({"width": width, "height": 900})
@@ -163,10 +163,12 @@ def test_storage_keeps_its_own_location_and_controls_at_all_widths(materials, tm
             expect(navigation.get_by_role("button", name="关联图谱目录", exact=True)).to_be_visible()
             workbench = navigation.get_by_role("button", name="知识工作台", exact=True)
             expect(workbench).to_have_count(0)
+            expect(navigation.get_by_role("button", name="版本管理", exact=True)).to_have_count(0)
             management = navigation.get_by_label("项目管理", exact=True)
             management.press("Enter")
             expect(navigation.get_by_role("button", name="资料管理", exact=True)).to_be_visible()
             expect(workbench).to_be_visible()
+            expect(navigation.get_by_role("button", name="版本管理", exact=True)).to_be_visible()
             settings = navigation.get_by_label("设置", exact=True)
             settings.click()
             expect(navigation.get_by_role("button", name="资料管理", exact=True)).to_have_count(0)
@@ -191,7 +193,7 @@ def test_storage_keeps_its_own_location_and_controls_at_all_widths(materials, tm
         assert not workspace_opens
 
         page.unroute("**/materials/open", read_only_workspace)
-        navigation.get_by_role("button", name="版本管理", exact=True).click()
+        studio_menu_action(page, "版本管理").click()
         expect(page.get_by_role("heading", name="版本管理", exact=True)).to_be_visible()
         page.go_back()
         expect(storage.get_by_role("heading", name="存储与备份", exact=True)).to_be_visible()
@@ -337,7 +339,7 @@ def test_project_restore_reopens_the_server_selected_workspace_and_keeps_the_ori
         page.get_by_label("密码", exact=True).fill("owner")
         page.get_by_role("button", name="打开交互工作台", exact=True).click()
         expect(page.get_by_text("较新工作区原文。", exact=True)).to_be_visible()
-        page.get_by_role("navigation", name="项目工作区").get_by_role("button", name="版本管理", exact=True).click()
+        studio_menu_action(page, "版本管理").click()
         records = page.get_by_role("region", name="版本记录列表")
         records.get_by_role("button", name="原工作区保存版", exact=False).click()
         page.get_by_role("button", name="恢复到工作区", exact=True).click()

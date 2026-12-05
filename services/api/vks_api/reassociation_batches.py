@@ -9,9 +9,10 @@ from typing import Annotated, Literal
 from fastapi import Depends, Header, Query, Request
 from pydantic import Field
 from sqlalchemy import or_, select
+from sqlalchemy.pool import QueuePool
 
 from .ai_gateway import ModelPolicy, ModelUsage
-from .association_limits import request_concurrency
+from .association_limits import host_request_ceiling, request_concurrency
 from .association_text import DETAIL_LOSS_PREFIX
 from .bulk_association import BulkAssociationService, target_id
 from .chatgpt_plan import require_api_key_batch
@@ -373,14 +374,19 @@ class ReassociationBatchService:
             state = job.state
             timing = job_timing(job)
             timing.pop("baseline", None)
+            # A preview or an item retry can commit without a worker receipt.
+            # Count the same authorized items the list can show, before filters.
+            done = sum(
+                item["item_id"] in outcomes or item["item_id"] in newest for item in visible
+            )
             failure_message = None
             if state == "failed":
-                failure_message = (
-                    "生成期间资料或关联已变化，请重新选择目标并生成预览。"
-                    if job.error_json.get("code") == "VKS_VERSION_CONFLICT"
-                    else "批量预览生成失败，请重新生成。"
-                )
-            done = sum(item["item_id"] in outcomes for item in visible)
+                if job.error_json.get("code") == "VKS_VERSION_CONFLICT":
+                    failure_message = "生成期间资料或关联已变化，请重新选择目标并生成预览。"
+                elif done:
+                    failure_message = "批量生成中断，已保留现有处理结果。"
+                else:
+                    failure_message = "批量预览生成失败，请重新生成。"
             excluded = set(filters.excluded_item_ids) if filters else set()
             insufficient = set(filters.insufficient_item_ids) if filters else set()
             status_filter = filters.status if filters else "all"
@@ -496,12 +502,28 @@ def run_reassociation_batch(service, jid):
             raise DomainError("VKS_VERSION_CONFLICT", "生成期间资料或关联已变化，请重新预览", 412)
         return actor
 
+    def record(row, identity, value):
+        completed = {**row.result_json.get("items", {}), identity: value}
+        row.result_json = {"items": completed, "processed": len(completed), "total": len(payload["items"])}
+        row.progress = min(99, int(len(completed) * 100 / len(payload["items"])))
+        row.stage = "PREVIEW"
+        row.updated_at = now()
+
     def one(item):
+        identity = item["item_id"]
         with ReadingService(service).db() as s:
             actor = fence(s)
-        form = ReassociationInput.model_validate({**item["form"], "batch_id": jid, "item_id": item["item_id"]})
+        form = ReassociationInput.model_validate({**item["form"], "batch_id": jid, "item_id": identity})
+
+        def record_preview(s, preview_id):
+            # The preview writer has already fenced this attempt in the same transaction.
+            record(s.get(Job, jid), identity, {"status": "generated", "preview_id": preview_id})
+            return preview_id
+
         try:
-            answer = engine.reassociate(actor, pid, form, preview=True, validate_scope=fence)
+            answer = engine.reassociate(
+                actor, pid, form, preview=True, validate_scope=fence, record_preview=record_preview,
+            )
             detail_loss = next((note for note in answer.get("unknowns", []) if note.startswith(DETAIL_LOSS_PREFIX)), None)
             return {
                 "status": "generated" if answer.get("can_confirm") else "insufficient",
@@ -518,11 +540,7 @@ def run_reassociation_batch(service, jid):
             s.scalar(select(Project).where(Project.id == pid).with_for_update())
             row = s.scalar(select(Job).where(Job.id == jid).with_for_update().execution_options(populate_existing=True))
             fence(s)
-            outcomes[identity] = value
-            row.result_json = {"items": deepcopy(outcomes), "processed": len(outcomes), "total": len(payload["items"])}
-            row.progress = min(99, int(len(outcomes) * 100 / len(payload["items"])))
-            row.stage = "PREVIEW"
-            row.updated_at = now()
+            record(row, identity, value)
 
     # A worker may die after the immutable candidate commits and before its
     # progress receipt commits. Recover that exact preview, never regenerate it.
@@ -544,8 +562,12 @@ def run_reassociation_batch(service, jid):
     for identity, value in recovered.items():
         persist(identity, value)
 
-    remaining = iter(item for item in payload["items"] if item["item_id"] not in outcomes)
-    capacity = request_concurrency(payload.get("concurrency", 3))
+    remaining = iter(item for item in payload["items"] if item["item_id"] not in outcomes and item["item_id"] not in recovered)
+    # Standalone preview workers open their own database sessions. Reserve
+    # connections for Studio reads, job leases and other local tasks.
+    db_pool = service.engine.pool
+    database_capacity = max(1, db_pool.size() // 2) if isinstance(db_pool, QueuePool) else 1
+    capacity = min(request_concurrency(payload.get("concurrency", 3)), host_request_ceiling(), database_capacity)
     with ThreadPoolExecutor(max_workers=capacity, thread_name_prefix="vks-association-preview") as pool:
         pending = {}
 
@@ -564,13 +586,16 @@ def run_reassociation_batch(service, jid):
                 completed, _ = wait(pending, return_when=FIRST_COMPLETED)
                 for future in completed:
                     identity = pending.pop(future)
-                    persist(identity, future.result())
+                    value = future.result()
+                    if not value.get("preview_id"):
+                        persist(identity, value)
                     admit()
         except BaseException:
             for future in pending:
                 future.cancel()
             raise
-    return {"items": outcomes, "processed": len(outcomes), "total": len(payload["items"])}
+    with ReadingService(service).db() as s:
+        return s.get(Job, jid).result_json
 
 
 def install_reassociation_batches(app, service, actor, envelope):
