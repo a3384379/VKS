@@ -527,6 +527,7 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
         file, name = download
         from .object_store import CHUNK
 
+        size = str(os.fstat(file.fileno()).st_size)
         return StreamingResponse(
             iter(lambda: file.read(CHUNK), b""),
             media_type="text/html"
@@ -536,7 +537,8 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
             else "application/zip",
             headers={
                 "Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}",
-                "Content-Length": str(os.fstat(file.fileno()).st_size),
+                "Content-Length": size,
+                "X-VKS-File-Size": size,
             },
         )
 

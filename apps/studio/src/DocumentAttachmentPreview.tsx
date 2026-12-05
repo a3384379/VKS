@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { apiResponse, ApiError } from "../../web/src/api";
 import type { MarkdownAttachmentLink } from "./RichMarkdown";
+import { FileDownloadLink } from "./FileDownloadLink";
 import { scrollPreviewTo } from "./DocumentPagePreview";
 
 const textFile =
@@ -183,9 +184,7 @@ export function DocumentAttachmentPreview({
           返回文档
         </button>
         {result?.available && (
-          <a href={link.url} download rel="noreferrer">
-            下载附件
-          </a>
+          <FileDownloadLink href={link.url} filename={name}>下载附件</FileDownloadLink>
         )}
       </footer>
     </dialog>

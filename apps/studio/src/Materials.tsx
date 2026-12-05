@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { api, ApiError, date, mutation } from "../../web/src/api";
 import { keepModalFocus } from "./dialogFocus";
+import { FileDownloadLink } from "./FileDownloadLink";
 import { FixedLibraryExport } from "./FixedLibraryExport";
 import { LocalDirectorySync } from "./LocalDirectorySync";
 import { MigrationRecord, migrating, type MaterialJob } from "./MaterialMigrationRecord";
@@ -746,7 +747,7 @@ function ImportForm({ target, busy, error, suggestion, onClose, onSubmit }: {
       {kind === "prototype" && <details><summary>指定静态站入口</summary><label>入口路径
         <input value={entry} placeholder="自动识别 index.html" disabled={!!busy} onChange={event => setEntry(event.target.value)} />
       </label></details>}
-      <a href="/api/v3/document-templates/handbook/download" download>下载手册模板</a>
+      <FileDownloadLink href="/api/v3/document-templates/handbook/download">下载手册模板</FileDownloadLink>
       {error && <p className="banner error" role="alert">{error}</p>}
       {suggestion && !targetId && <button type="button" onClick={() => { setTargetId(suggestion.id); setName(suggestion.name); }}>
         改为更新 {suggestion.name}

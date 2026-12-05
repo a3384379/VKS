@@ -2,6 +2,7 @@ import { Download } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, api, date, mutation } from "../../web/src/api";
 import { TaskTiming, type Timing } from "./TaskTiming";
+import { FileDownloadLink } from "./FileDownloadLink";
 import { keepModalFocus } from "./dialogFocus";
 import "./fixedLibraryExport.css";
 
@@ -28,6 +29,7 @@ type Job = {
   id: string;
   state: string;
   stage?: string;
+  created_at?: string;
   progress?: number;
   timing?: Timing;
   error?: { message?: string };
@@ -39,6 +41,7 @@ type Job = {
     source?: PinnedSource;
     warnings?: string[];
     removed_at?: string;
+    composition?: Partial<Record<ExportModule, number>>;
   };
 };
 
@@ -110,6 +113,7 @@ function ExportControl({
   const [localVectors, setLocalVectors] = useState(true);
   const [modules, setModules] = useState<ExportModule[]>(allModules);
   const [showHistory, setShowHistory] = useState(false);
+  const [submitted, setSubmitted] = useState<string>();
   const withDocuments = modules.includes("documents");
   const withSource = withDocuments || modules.includes("prototype");
   const [job, setJob] = useState<Job | null>(() => {
@@ -191,7 +195,7 @@ function ExportControl({
   function open() {
     dialog.current?.showModal();
     closeButton.current?.focus();
-    if (!inProgress && !pending) void loadSource();
+    if (!pending) void loadSource();
   }
 
   function rememberRequest(next: ExportRequest | null) {
@@ -232,6 +236,7 @@ function ExportControl({
         method: "POST", body: request.body, headers: { "Idempotency-Key": request.key },
       });
       setJob(next);
+      setSubmitted(next.id);
       remember(next.id);
       rememberRequest(null);
     } catch (cause) {
@@ -317,6 +322,7 @@ function ExportControl({
         </button>
       </div>}
       {!pending && !inProgress && source && <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+        {job?.state === "succeeded" && <h3>新导出</h3>}
         {compatibility && <p>此次导出使用所示保存版中的内容。</p>}
         {source.current && <p>导出使用打开此窗口时显示的提交。开始前可以刷新到最新提交。</p>}
         <fieldset className="fixed-library-export-modules" disabled={busy}>
@@ -353,7 +359,7 @@ function ExportControl({
           <button type="submit" className="primary" disabled={busy || !modules.length}>{busy ? "正在创建任务…" : "开始导出"}</button>
         </div>
       </form>}
-      {!pending && !sourceLoading && !source && !inProgress && !job && <button type="button" onClick={() => void loadSource()}>重新读取</button>}
+      {!pending && !sourceLoading && !source && !inProgress && <button type="button" onClick={() => void loadSource()}>重新读取</button>}
       {pollError && <p role="status">{pollError}</p>}
       {inProgress && <div className="fixed-library-export-task">
         <p role="status">
@@ -368,14 +374,21 @@ function ExportControl({
           取消任务
         </button>
       </div>}
-      {job?.state === "succeeded" && <div className="fixed-library-export-task" role="status">
+      {job?.state === "succeeded" && <section className="fixed-library-export-task">
+        <h3>{job.id === submitted ? "本次导出" : "上次导出"}</h3>
         {result?.download_url && !expired ? <>
-          <a href={result.download_url} download={result.filename}>下载只读 HTML</a>
+          {job.created_at && <p>导出时间 {date(job.created_at)}</p>}
           {result.source && <p>成品库版本 {result.source.name}</p>}
+          {result.composition && <p>{allModules.flatMap((module) => {
+            const count = result.composition?.[module];
+            return count === undefined ? [] : [moduleLabels[module] + " " + count];
+          }).join(" · ")}</p>}
+          {!result.composition && job.id !== submitted && <p>此文件保留生成时的内容。</p>}
+          <FileDownloadLink href={result.download_url} filename={result.filename}>下载只读 HTML</FileDownloadLink>
           {result.download_until && <p>可下载至 {date(result.download_until)}</p>}
         </> : <p>{result?.removed_at ? "此成品库已删除。" : expired ? "下载已过期，可重新导出。" : job.error?.message || "当前无法下载此任务的成品库。"}</p>}
         {result?.warnings?.filter((warning) => !source?.warnings.includes(warning)).map((warning) => <p key={warning}>{warning}</p>)}
-      </div>}
+      </section>}
       {(job?.state === "failed" || job?.state === "cancelled") && <div className="fixed-library-export-task">
         <p role="status">{job.error?.message || (job.state === "failed" ? "导出失败" : "导出已取消")}</p>
         <button type="button" disabled={busy} onClick={() => void cancelOrRetry("retry")}>重试此任务</button>
@@ -447,13 +460,14 @@ function ExportHistory({
       return <li key={item.id}>
         <div><strong>{item.modules?.map((module) => moduleLabels[module]).join("、") || "旧版导出"}</strong>
           <time dateTime={item.created_at}>{date(item.created_at)}</time></div>
+        {!item.modules && <p>按原成品下载，内容保留生成时的范围。</p>}
         <p>{!available ? "下载已过期" : item.download_until ? "可下载至 " + date(item.download_until) : "可下载"}</p>
         {confirmation === item.id ? <div className="fixed-library-export-history-actions">
           <span>删除后无法重新下载此成品。</span>
           <button type="button" disabled={removing} onClick={() => setConfirmation(undefined)}>取消</button>
           <button type="button" disabled={removing || loading} onClick={() => void remove(item.id)}>确认删除</button>
         </div> : <div className="fixed-library-export-history-actions">
-          {available && <a href={item.download_url!} download>重新下载</a>}
+          {available && item.download_url && <FileDownloadLink href={item.download_url}>重新下载</FileDownloadLink>}
           <button type="button" disabled={removing || loading} onClick={() => setConfirmation(item.id)}>删除</button>
         </div>}
       </li>;

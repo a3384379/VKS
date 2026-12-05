@@ -1,5 +1,7 @@
 """Drive the fixed export dialog and its actual backend job with a fresh browser profile."""
 
+import re
+
 from playwright.sync_api import expect, sync_playwright
 from vks_api.readonly_export import decode_envelope
 
@@ -92,8 +94,42 @@ def test_fixed_library_export_keyboard_narrow_screen_and_download(materials, tmp
             job_id = response.value.json()["data"]["id"]
             assert sent == [(response.value.request.headers["idempotency-key"], job_id)]
             service.process_job(job_id)
+            link = dialog.get_by_role("link", name="下载只读 HTML", exact=True)
+            expect(link).to_be_visible()
+            expect(dialog.get_by_text("文档 1", exact=True)).to_be_visible()
+            page.evaluate("""() => {
+                const original = window.fetch;
+                window.fetch = async (input, options) => {
+                    if (!String(input).endsWith("/download")) return original(input, options);
+                    await new Promise((resolve, reject) => {
+                        const timer = setTimeout(resolve, 500);
+                        options.signal.addEventListener("abort", () => {
+                            clearTimeout(timer);
+                            reject(options.signal.reason);
+                        }, { once: true });
+                    });
+                    const response = await original(input, options);
+                    const stream = response.body.pipeThrough(new TransformStream({
+                        async transform(chunk, controller) {
+                            controller.enqueue(chunk.subarray(0, 4096));
+                            await new Promise(resolve => setTimeout(resolve, 150));
+                            controller.enqueue(chunk.subarray(4096));
+                            await new Promise(resolve => setTimeout(resolve, 150));
+                        },
+                    }));
+                    return new Response(stream, { headers: response.headers, status: response.status });
+                };
+            }""")
+            link.click()
+            expect(dialog.get_by_text("正在准备文件…", exact=True)).to_be_visible()
+            expect(link).to_have_attribute("aria-disabled", "true")
+            dialog.get_by_role("button", name="取消下载", exact=True).click()
+            expect(dialog.get_by_text("下载已取消。", exact=True)).to_be_visible()
             with page.expect_download() as download:
-                dialog.get_by_role("link", name="下载只读 HTML", exact=True).click()
+                link.click()
+                expect(dialog.get_by_text("正在下载…", exact=True)).to_be_visible()
+                expect(dialog.get_by_role("progressbar", name="文件下载进度")).to_have_attribute("max", re.compile(r"[1-9]\d*"))
+            expect(dialog.get_by_text("已交给浏览器保存。", exact=True)).to_be_visible()
             payload = decode_envelope(download.value.path().read_bytes())[1]
             assert payload["snapshot"]["commit_id"] == pinned
             assert payload["modules"] == ["documents"] and not payload["prototypes"]
@@ -101,6 +137,9 @@ def test_fixed_library_export_keyboard_narrow_screen_and_download(materials, tmp
             page.reload()
             trigger.click()
             expect(page.get_by_role("link", name="下载只读 HTML", exact=True)).to_be_visible()
+            expect(dialog.get_by_role("heading", name="上次导出", exact=True)).to_be_visible()
+            expect(dialog.get_by_role("heading", name="新导出", exact=True)).to_be_visible()
+            expect(dialog.get_by_role("button", name="开始导出", exact=True)).to_be_enabled()
             dialog.get_by_role("button", name="导出历史", exact=True).click()
             with page.expect_download() as second_download:
                 dialog.get_by_role("link", name="重新下载", exact=True).click()

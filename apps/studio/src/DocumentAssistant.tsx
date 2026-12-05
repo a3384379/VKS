@@ -1,7 +1,8 @@
 import { showSelectionMenu } from "../../../packages/markdown-runtime/src/selectionMenu";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, apiResponse, mutation } from "../../web/src/api";
+import { api, apiResponse, bytes, mutation } from "../../web/src/api";
 import { conversationAnswer } from "./chatStream";
+import { downloadMessage, useFileDownload } from "./fileDownload";
 import type { MarkdownReference } from "./RichMarkdown";
 import { saveDisplaySpeed, useDisplaySpeed } from "./chatPreferences";
 import { useFloatingWindow, type ResizeDirection } from "./useFloatingWindow";
@@ -115,6 +116,9 @@ export function DocumentAssistant(props: {
     (type: string, payload: Record<string, any>) => void
   >(() => {});
   const channel = useRef(crypto.randomUUID());
+  const download = useFileDownload(props.scopeKey);
+  const downloadOperation = useRef("");
+  const downloadRunning = useRef(false);
   const [source, setSource] = useState("");
   const [error, setError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -179,6 +183,18 @@ export function DocumentAssistant(props: {
   function post(type: string, payload = {}) {
     view.current?.post(type, payload);
   }
+  useEffect(() => {
+    const progress = download.progress;
+    if (progress.phase === "idle") return;
+    post("download_status", {
+      id: downloadOperation.current,
+      ...progress,
+      message: downloadMessage(progress),
+      size: progress.phase === "receiving"
+        ? progress.total ? bytes(progress.received) + " / " + bytes(progress.total) : "已收到 " + bytes(progress.received)
+        : "",
+    });
+  }, [download.progress]);
   useEffect(() => {
     if (!source || !inlineHost.current) return;
     const transport = new DocumentAssistantFrame(
@@ -344,6 +360,10 @@ export function DocumentAssistant(props: {
         setExpanded(false);
         return;
       }
+      if (type === "download_cancel" && payload.id === downloadOperation.current) {
+        download.cancel();
+        return;
+      }
       if (type === "operation") {
         const operation = operations.current.get(payload.id);
         if (operation?.revision_id)
@@ -354,30 +374,27 @@ export function DocumentAssistant(props: {
             name: operation.title,
             content: "",
           });
-        if (operation?.job_id) {
+        if (operation?.job_id && !downloadRunning.current) {
+          downloadRunning.current = true;
+          downloadOperation.current = operation.job_id;
+          const id = operation.job_id;
           try {
-            const project = current.prefix.split("/")[4];
-            const job = await api<{
-              state: string;
-              result?: { download_url?: string; filename?: string };
-              error?: { message?: string };
-            }>(`/jobs/${operation.job_id}?project_id=${project}`);
-            const expected = `/api/v1/projects/${project}/exports/${operation.job_id}/download`;
-            if (job.state !== "succeeded")
-              throw new Error(
-                job.error?.message || "导出仍在进行，请稍后再次查看导出结果。",
-              );
-            if (job.result?.download_url !== expected)
-              throw new Error("导出结果不属于当前项目。");
-            const response = await apiResponse(expected),
-              url = URL.createObjectURL(await response.blob());
-            const a = document.createElement("a");
-            a.href = url;
-            a.download = job.result.filename || "项目导出";
-            a.click();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
-          } catch (error) {
-            setError(error instanceof Error ? error.message : String(error));
+            await download.start(async (signal) => {
+              const project = current.prefix.split("/")[4];
+              const job = await api<{
+                state: string;
+                result?: { download_url?: string; filename?: string };
+                error?: { message?: string };
+              }>(`/jobs/${id}?project_id=${project}`, { signal });
+              const expected = `/api/v1/projects/${project}/exports/${id}/download`;
+              if (job.state !== "succeeded")
+                throw new Error(job.error?.message || "导出仍在进行，请稍后再次查看导出结果。");
+              if (job.result?.download_url !== expected)
+                throw new Error("导出结果不属于当前项目。");
+              return { href: expected, filename: job.result.filename };
+            });
+          } finally {
+            downloadRunning.current = false;
           }
         }
         return;

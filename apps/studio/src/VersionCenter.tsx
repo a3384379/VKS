@@ -21,6 +21,7 @@ import {
   Search,
 } from "lucide-react";
 import { ApiError, api, bytes, date, mutation } from "../../web/src/api";
+import { FileDownloadLink } from "./FileDownloadLink";
 import { exactLocationUrl, type Route } from "./studioNavigation";
 import { MarkdownReadingContext, RichMarkdown } from "./RichMarkdown";
 import type { HistoricalPackage } from "./HistoricalPrototype";
@@ -339,12 +340,12 @@ function PrototypeFileList({
                       </small>
                     )}
                     {old && before && (
-                      <a href={link(before, path)}>下载基准文件</a>
+                      <FileDownloadLink href={link(before, path)}>下载基准文件</FileDownloadLink>
                     )}
                     {file && after && (
-                      <a href={link(after, path)}>
+                      <FileDownloadLink href={link(after, path)}>
                         {compare ? "下载比较文件" : "下载文件"}
-                      </a>
+                      </FileDownloadLink>
                     )}
                     {!compare && file && (
                       <small>{bytes(file.size_bytes)}</small>

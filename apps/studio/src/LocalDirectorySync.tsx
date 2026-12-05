@@ -1,3 +1,4 @@
+import { FileDownloadLink } from "./FileDownloadLink";
 import { Download, Folder, FolderSync, Pause, Play, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, date, mutation } from "../../web/src/api";
@@ -86,7 +87,7 @@ function DirectorySetup({ project, analysis, online, adding = false }: {
         <li><strong>选择项目与目录</strong><span>{hostedStudio ? "使用 Mac 上打开的本机 Studio 地址和专用项目令牌。" : "输入 VKS 站点和专用项目令牌。"}选择当前项目，填入已有草稿 ID，再点「选择目录」。</span></li>
         <li><strong>授权并开启监听</strong><span>勾选只读采集授权和「监听本机目录」，保持采集器窗口打开。</span></li>
       </ol>
-      <a className="directory-download" href="/api/v2/collector-agent" download><Download size={16} />下载本机采集器</a>
+      <FileDownloadLink className="directory-download" href="/api/v2/collector-agent"><Download size={16} />下载本机采集器</FileDownloadLink>
     </section>
     <section className="directory-setup-context" aria-label="采集器连接信息"><h2>连接信息</h2>
       <dl><div><dt>VKS 站点</dt><dd>{hostedStudio ? "查看 Mac 上的本机 Studio 地址" : location.origin}</dd></div>

@@ -25,6 +25,10 @@
   font-size: 1.25rem;
   margin: 0;
 }
+.fixed-library-export h3 {
+  margin: 0;
+  font-size: 1rem;
+}
 .fixed-library-export p {
   margin: 0;
   overflow-wrap: anywhere;
