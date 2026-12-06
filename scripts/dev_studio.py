@@ -129,7 +129,7 @@ class OwnedProcesses:
 
 def wait_ready(group, url, name, marker, cancelled, *, studio=False):
     opener = build_opener(ProxyHandler({}), NoRedirect())
-    deadline = time.monotonic() + 25
+    deadline = time.monotonic() + (60 if name == "API" else 25)
     while time.monotonic() < deadline and not cancelled():
         group.verify()
         try:
