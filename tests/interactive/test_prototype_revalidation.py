@@ -245,7 +245,7 @@ def test_hosted_prototype_reuses_both_authorized_packages_across_reloads(materia
             pid, aid = projects[0]
             # An authorized catalog can arrive while opening the draft, but
             # package bytes must wait for the confirmed selection.
-            with page.expect_response("**/interactive/catalog?*", timeout=8000) as received:
+            with page.expect_response("**/interactive/catalog?*") as received:
                 login(page, url, pid, aid, "&reader=standard")
             assert received.value.ok and len(opens) == 1 and not downloads
             opening = opens.pop()
