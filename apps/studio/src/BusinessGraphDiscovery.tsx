@@ -24,7 +24,7 @@ const stopReasons = {
 const coverageLabels = { total: "可读章节", analyzed: "已分析", reused: "复用", queued: "待处理", limited: "受限",
   failed: "失败", outcome_unknown: "模型结果待核对", removed: "已移出范围" };
 const classifications = { unassigned: "未归属", suggested: "有候选步骤", ambiguous: "需人工定位", mapped: "已定位",
-  ignored: "已忽略", evidence_changed: "依据待复查", verification_needed: "现状待核实" };
+  ignored: "已忽略", evidence_changed: "依据待复查", verification_needed: "现状待核实", conflict: "冲突待核对" };
 
 type Mode = keyof typeof modes;
 type Engine = keyof typeof engines;
@@ -65,17 +65,22 @@ export type DiscoveryTarget = {
   step_key: string;
   step_label: string;
 };
-type Discovery = {
-  id: string;
+type DiscoveryEvidence = {
   section_id: string;
   fact_digest: string;
   document_label: string;
   section_label: string;
   release_id: string | null;
   passage: Passage;
+};
+type ApplicableScope = { condition?: string | null; applicable_time?: string | null };
+type Discovery = DiscoveryEvidence & {
+  id: string;
+  assertion: ApplicableScope;
   state: DiscoveryState;
   targets: DiscoveryTarget[];
   reason?: string;
+  conflicting_sources?: (DiscoveryEvidence & ApplicableScope)[];
 };
 type DiscoveryPage = { items: Discovery[]; next_cursor?: string };
 type ScanPreview = {
@@ -92,6 +97,42 @@ function isRunning(run: Run) {
 
 function targetKey(target: DiscoveryTarget) {
   return `${target.graph_key}/${target.scenario_key}/${target.step_key}`;
+}
+
+function ConflictDetail({ item, releases, busy, canReview, onOpenSource, onOpenTarget, onIgnore }: {
+  item: Discovery;
+  releases: Release[];
+  busy: boolean;
+  canReview: boolean;
+  onOpenSource: (source: DiscoveryEvidence) => void;
+  onOpenTarget: (target: DiscoveryTarget) => void;
+  onIgnore: (reason: string) => void;
+}) {
+  const [reason, setReason] = useState("");
+  const sources = [{ ...item, ...item.assertion }, ...(item.conflicting_sources || [])];
+  return <article className="graph-evolution-detail">
+    <h3>冲突依据</h3>
+    <div className="graph-conflicting-evidence">
+      {sources.map((source) => <section key={`${source.section_id}:${source.fact_digest}`}>
+        <h4>{source.document_label} · {source.section_label}</h4>
+        <p>{releases.find((release) => release.id === source.release_id)?.release_no || "分析时固定的资料"}
+          {source.condition && ` · ${source.condition}`}
+          {source.applicable_time && ` · ${source.applicable_time}`}</p>
+        <blockquote>{source.passage.quote}</blockquote>
+        <button type="button" onClick={() => onOpenSource(source)}>查看发现原文</button>
+      </section>)}
+    </div>
+    {item.targets.map((target) => <button key={targetKey(target)} type="button" onClick={() => onOpenTarget(target)}>
+      核对图谱步骤 · {target.step_label}
+    </button>)}
+    {canReview && <form className="graph-evolution-form" onSubmit={(event) => {
+      event.preventDefault();
+      onIgnore(reason.trim());
+    }}>
+      <label>忽略当前依据的理由<textarea maxLength={300} value={reason} onChange={(event) => setReason(event.target.value)} /></label>
+      <button type="submit" disabled={busy || !reason.trim()}>忽略当前依据</button>
+    </form>}
+  </article>;
 }
 
 const modelWindows = new Map<string, Promise<string>>();
@@ -448,6 +489,7 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
   const [shownDocuments, setShownDocuments] = useState(30);
   const [run, setRun] = useState<Run>();
   const [page, setPage] = useState<DiscoveryPage>();
+  const [discoveryRefresh, setDiscoveryRefresh] = useState(0);
   const [after, setAfter] = useState("");
   const [state, setState] = useState<DiscoveryState | "">("");
   const [selected, setSelected] = useState<Discovery>();
@@ -573,14 +615,14 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
         first ? result.items[0] : undefined);
     }).catch(report);
     return () => controller.abort();
-  }, [discoveryPath, runId, runState, runVisibility, resultCounts, after, state]);
+  }, [discoveryPath, runId, runState, runVisibility, resultCounts, after, state, discoveryRefresh]);
 
   useEffect(() => {
     setSource(undefined);
     return () => sourceRequest.current?.abort();
   }, [runId, runVisibility, selected?.id]);
 
-  async function openSource(item: Discovery) {
+  async function openSource(item: Pick<Discovery, "section_id" | "fact_digest">) {
     sourceRequest.current?.abort();
     const controller = new AbortController();
     sourceRequest.current = controller;
@@ -830,7 +872,14 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
             {page?.next_cursor && <button type="button" onClick={() => setAfter(page.next_cursor!)}>下一页</button>}
           </div>
         </section>
-        {selected && run.review_allowed === false && <article className="graph-evolution-detail">
+        {selected?.state === "conflict" && <ConflictDetail key={selected.id} item={selected} releases={releases}
+          busy={busy} canReview={canReview} onOpenSource={(source) => void openSource(source)} onOpenTarget={onOpenTarget}
+          onIgnore={(reason) => {
+            void work<Discovery>(discoveryPath + "/decisions", "PATCH", {
+              section_id: selected.section_id, fact_digest: selected.fact_digest, action: "ignore", reason,
+            }).then((result) => { if (result) setDiscoveryRefresh((key) => key + 1); });
+          }} />}
+        {selected && selected.state !== "conflict" && run.review_allowed === false && <article className="graph-evolution-detail">
           <h3>{selected.document_label} · {selected.section_label}</h3>
           <p>{classifications[selected.state]}</p>
           <blockquote>{selected.passage.quote}</blockquote>
@@ -840,7 +889,7 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
               {target.graph_title} · {target.scenario_label} · {target.step_label}
             </button>)}
         </article>}
-        {selected && run.review_allowed !== false && <DiscoveryDetail key={selected.id} item={selected} path={discoveryPath}
+        {selected && selected.state !== "conflict" && run.review_allowed !== false && <DiscoveryDetail key={selected.id} item={selected} path={discoveryPath}
           project={project} analysis={analysis} releases={releases} modules={available} onOpenTarget={onOpenTarget}
           onReview={(value) => {
             if (activeReviewScope.current && activeReviewScope.current === reviewScope) setReview(value);

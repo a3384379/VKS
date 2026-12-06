@@ -24,6 +24,13 @@
   overflow-wrap: anywhere;
 }
 
+.graph-conflicting-evidence {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: .75rem;
+  overflow-wrap: anywhere;
+}
+
 .graph-evolution .graph-evolution-catalog,
 .graph-evolution-groups, .graph-evolution-pending, .graph-evolution-form {
   display: grid;

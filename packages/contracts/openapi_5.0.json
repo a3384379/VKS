@@ -6432,7 +6432,8 @@
                     "mapped",
                     "ignored",
                     "evidence_changed",
-                    "verification_needed"
+                    "verification_needed",
+                    "conflict"
                   ],
                   "type": "string"
                 },
@@ -8945,7 +8946,8 @@
               "mapped",
               "ignored",
               "evidence_changed",
-              "verification_needed"
+              "verification_needed",
+              "conflict"
             ],
             "title": "State"
           },
@@ -8966,6 +8968,13 @@
               }
             ],
             "title": "Reason"
+          },
+          "conflicting_sources": {
+            "items": {
+              "$ref": "#/components/schemas/GraphDiscoveryConflictSource"
+            },
+            "type": "array",
+            "title": "Conflicting Sources"
           }
         },
         "additionalProperties": false,
@@ -8983,6 +8992,80 @@
           "state"
         ],
         "title": "GraphDiscovery"
+      },
+      "GraphDiscoveryConflictSource": {
+        "properties": {
+          "section_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Section Id"
+          },
+          "fact_digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Fact Digest"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "document_label": {
+            "type": "string",
+            "title": "Document Label"
+          },
+          "section_label": {
+            "type": "string",
+            "title": "Section Label"
+          },
+          "passage": {
+            "$ref": "#/components/schemas/Passage"
+          },
+          "condition": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Condition"
+          },
+          "applicable_time": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applicable Time"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "section_id",
+          "fact_digest",
+          "release_id",
+          "document_label",
+          "section_label",
+          "passage"
+        ],
+        "title": "GraphDiscoveryConflictSource"
       },
       "GraphDiscoveryImpactProposal": {
         "properties": {

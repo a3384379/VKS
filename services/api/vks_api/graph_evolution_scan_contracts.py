@@ -11,7 +11,9 @@ from .graph_evolution_contracts import ImpactOutline, Passage, ScenarioMenuChoic
 RunMode = Literal["changes", "module", "project"]
 RunEngine = Literal["rules", "model"]
 ScheduleMode = Literal["off", "shadow", "review"]
-DiscoveryState = Literal["unassigned", "suggested", "ambiguous", "mapped", "ignored", "evidence_changed", "verification_needed"]
+DiscoveryState = Literal[
+    "unassigned", "suggested", "ambiguous", "mapped", "ignored", "evidence_changed", "verification_needed", "conflict",
+]
 WorkState = Literal["queued", "analyzed", "reused", "limited", "failed", "outcome_unknown", "removed"]
 ScanStopReason = Literal[
     "cancelled", "job_failed", "no_readable_chapters", "window_required", "batch_remaining",
@@ -114,6 +116,17 @@ class GraphScheduleView(GraphScheduleInput):
     status: Literal["off", "pending", "queued", "caught_up", "access_changed", "needs_attention"]
 
 
+class GraphDiscoveryConflictSource(GraphRecord):
+    section_id: UUID
+    fact_digest: GraphDigest
+    release_id: UUID | None
+    document_label: str
+    section_label: str
+    passage: Passage
+    condition: ShortText | None = None
+    applicable_time: ShortText | None = None
+
+
 class GraphDiscovery(GraphRecord):
     id: GraphDigest
     fact_id: GraphDigest
@@ -127,6 +140,7 @@ class GraphDiscovery(GraphRecord):
     state: DiscoveryState
     targets: list[GraphMatchTarget] = Field(default_factory=list)
     reason: str | None = None
+    conflicting_sources: list[GraphDiscoveryConflictSource] = Field(default_factory=list, exclude_if=lambda items: not items)
 
 
 class GraphDiscoverySource(GraphRecord):

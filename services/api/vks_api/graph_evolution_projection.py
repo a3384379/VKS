@@ -1,5 +1,7 @@
 """Project chosen evidence groups without rewriting unrelated graph elements."""
 
+import re
+import unicodedata
 from itertools import combinations
 
 from pydantic import ValidationError
@@ -9,6 +11,9 @@ from .graph_evolution_contracts import FactElement, GraphChangeGroup
 from .service import DomainError, canonical, sha
 
 OPERATION_NAMES = {"read": "读取", "create": "创建", "update": "更新", "derive": "派生"}
+RULE_MODALITY = re.compile(r"必须|应当|不得(?!不)|不允许|禁止")
+REQUIRED_MODALITY = {"必须", "应当"}
+PUBLISHED_RULE_CONFLICT = "当前步骤对同一适用范围记录了相反规则，请先核对并处理已有规则。"
 
 
 def group_id(change):
@@ -90,6 +95,36 @@ def rule_text(change):
     return f"{change.condition}：{change.source.quote}" if change.condition else change.source.quote
 
 
+def rule_competition(text):
+    if len(text.splitlines()) != 1:
+        return None
+    plain = unicodedata.normalize("NFKC", text).strip().rstrip("。.!！？?")
+    terms = list(RULE_MODALITY.finditer(plain))
+    if len(terms) != 1:
+        return None
+    marker = terms[0]
+    if not (statement := normalized(plain[marker.end():])):
+        return None
+    scope = (normalized(plain[:marker.start()]), statement)
+    return scope, marker.group() in REQUIRED_MODALITY
+
+
+def competing_change(change):
+    scope = (change.kind, getattr(change, "scenario_key", None), getattr(change, "step_key", None))
+    if change.kind == "branch":
+        return (*scope, normalized(change.condition)), normalized(change.label)
+    if change.kind == "rule" and (claim := rule_competition(rule_text(change))):
+        return (*scope, *claim[0]), claim[1]
+    return None
+
+
+def published_rule_conflicts(action, rule):
+    claim = rule_competition(rule)
+    return claim is not None and any(
+        rule_competition(line) == (claim[0], not claim[1]) for line in action.splitlines()
+    )
+
+
 def contains_statement(action, statement):
     return f"\n{statement}\n" in f"\n{action}\n"
 
@@ -110,7 +145,9 @@ def describe_change(graph, change, step, section, document):
     if change.kind == "rule":
         rule = rule_text(change)
         after = before if contains_statement(before, rule) else f"{before}\n{rule}"
-        if len(after) > 2000:
+        if published_rule_conflicts(before, rule):
+            blocked = PUBLISHED_RULE_CONFLICT
+        elif len(after) > 2000:
             blocked = "补充后的动作超过图谱长度上限，请缩短选中的原文。"
             after = rule[:2000]
     elif change.kind == "evidence":
@@ -144,10 +181,6 @@ def describe_change(graph, change, step, section, document):
     )
 
 
-def branch_scope(change):
-    return change.scenario_key, change.step_key, normalized(change.condition)
-
-
 def link_groups(groups):
     for group in groups:
         change = group.change
@@ -168,13 +201,9 @@ def link_groups(groups):
     for first, second in combinations(repairs, 2):
         if first.change.evidence_key == second.change.evidence_key:
             first.blocked_reason = second.blocked_reason = "同一条依据只能选择一种处理方式。"
-    branches = [group for group in groups if group.change.kind == "branch"]
-    for first, second in combinations(branches, 2):
-        left, right = first.change, second.change
-        if (
-            branch_scope(left) == branch_scope(right)
-            and normalized(left.label) != normalized(right.label)
-        ):
+    alternatives = [(group, claim) for group in groups if (claim := competing_change(group.change)) is not None]
+    for (first, (left_scope, left_value)), (second, (right_scope, right_value)) in combinations(alternatives, 2):
+        if left_scope == right_scope and left_value != right_value:
             first.conflict_with.append(second.id)
             second.conflict_with.append(first.id)
 
@@ -321,6 +350,8 @@ def project(graph, groups, *, seed=None):
         add_once(step["evidence_keys"], source)
         if change.kind == "rule":
             rule = rule_text(change)
+            if published_rule_conflicts(step["action"], rule):
+                raise DomainError("VKS_STATE_CONFLICT", PUBLISHED_RULE_CONFLICT, 409)
             if not contains_statement(step["action"], rule):
                 step["action"] += "\n" + rule
         elif change.kind == "effect":

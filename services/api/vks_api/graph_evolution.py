@@ -39,8 +39,8 @@ from .graph_evolution_contracts import (
 from .graph_evolution_menus import empty_graph_target, menu_choices
 from .graph_evolution_models import GraphEvolutionFactTarget, GraphEvolutionProposal, GraphEvolutionRun
 from .graph_evolution_projection import (
-    branch_scope,
     claim_passages,
+    competing_change,
     contains_statement,
     describe_change,
     describe_structure,
@@ -316,22 +316,25 @@ class GraphEvolution:
     def _version(base, revision_id):
         return sha(canonical([str(revision_id), base.model_dump(mode="json")]))
 
-    def _known_alternatives(self, s, actor, pid, form, choices):
-        requested = {branch_scope(change): change for change in form.changes if change.kind == "branch"}
+    def _known_alternatives(self, s, actor, pid, graph_key, release_id, changes, choices):
+        requested = defaultdict(set)
+        for change in changes:
+            if claim := competing_change(change):
+                requested[claim[0]].add(claim[1])
         if not requested:
             return []
         rows = s.scalars(select(GraphEvolutionProposal.draft).where(
             GraphEvolutionProposal.project_id == pid, GraphEvolutionProposal.actor_id == actor.id,
-            GraphEvolutionProposal.graph_key == form.graph_key,
-            GraphEvolutionProposal.draft["target_release_id"].as_string() == str(form.target_release_id),
+            GraphEvolutionProposal.graph_key == graph_key,
+            GraphEvolutionProposal.draft["target_release_id"].as_string() == str(release_id),
         ).order_by(GraphEvolutionProposal.created_at.desc(), GraphEvolutionProposal.id.desc()).limit(20))
-        supplied = {group_id(change) for change in form.changes}
+        supplied = {group_id(change) for change in changes}
         known = {}
         for draft in rows:
             for group in GraphEvolutionPreview.model_validate(draft).groups:
-                change = group.change
-                if (change.kind != "branch" or branch_scope(change) not in requested or group.id in supplied
-                        or change.label == requested[branch_scope(change)].label):
+                if group.id in supplied or not (claim := competing_change(group.change)):
+                    continue
+                if not any(value != claim[1] for value in requested.get(claim[0], ())):
                     continue
                 known[group.id] = group
         refs = {evidence_for(group).key: evidence_for(group) for group in known.values()}
@@ -473,7 +476,9 @@ class GraphEvolution:
         )
         if expected_graph_version is not None and target.existing_version != expected_graph_version:
             raise stale()
-        changes = [*form.changes, *self._known_alternatives(s, actor, pid, form, target.choices)]
+        changes = [*form.changes, *self._known_alternatives(
+            s, actor, pid, form.graph_key, form.target_release_id, form.changes, target.choices,
+        )]
         if len(changes) > 20:
             raise DomainError("VKS_LIMIT_EXCEEDED", "同一范围的候选与已登记冲突超过 20 组，请缩小核对范围", 413)
         ids = {str(value) for change in changes for passage in claim_passages(change)
@@ -806,6 +811,12 @@ class GraphEvolution:
         groups = [group for group in preview.groups if group.id in group_ids]
         if len(group_ids) != len(form.group_ids) or len(groups) != len(group_ids) or group_ids.intersection(row.applied):
             raise DomainError("VKS_INVALID_INPUT", "选择的变更组无效或已经应用", 422)
+        known_ids = {group.id for group in preview.groups}
+        current_alternatives = self._known_alternatives(
+            s, actor, pid, preview.graph_key, preview.target_release_id, [group.change for group in groups], target.choices,
+        )
+        if any(group_id(change) not in known_ids for change in current_alternatives):
+            raise DomainError("VKS_VERSION_CONFLICT", "发现新的冲突依据，请按当前图谱重新比较", 412)
         available_dependencies = group_ids | set(row.applied) | {
             group.id for group in preview.groups if group.already_present
         }

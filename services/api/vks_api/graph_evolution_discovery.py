@@ -2,6 +2,7 @@
 
 import re
 import unicodedata
+from collections import defaultdict
 from itertools import batched
 from typing import Annotated
 from uuid import UUID
@@ -23,13 +24,16 @@ from .graph_evolution_contracts import (
     GraphScenarioChange,
     Passage,
 )
+from .graph_evolution_extraction import fact_identity
 from .graph_evolution_models import GraphEvolutionChapter, GraphEvolutionDecision, GraphEvolutionFactRevision
+from .graph_evolution_projection import normalized, rule_competition
 from .graph_evolution_repairs import local_context, unique_passage
 from .graph_evolution_runs import GraphScanService, work_rows
 from .graph_evolution_scan_contracts import (
     DiscoveryState,
     GraphAssertion,
     GraphDiscovery,
+    GraphDiscoveryConflictSource,
     GraphDiscoveryImpactProposal,
     GraphDiscoveryPage,
     GraphDiscoveryProposal,
@@ -62,6 +66,14 @@ def passaged(entry, assertion):
         document_revision_id=entry.document_revision_id, section_revision_id=entry.section_revision_id,
         start=assertion.start, end=assertion.start + len(assertion.quote), quote=assertion.quote,
     )
+
+
+def competing_assertion(assertion):
+    if assertion.subject and assertion.predicate and assertion.value:
+        return ("value", fact_identity(assertion)), normalized(assertion.value)
+    if claim := rule_competition(assertion.quote):
+        return ("rule", assertion.level, assertion.condition, assertion.applicable_time, *claim[0]), claim[1]
+    return None
 
 
 class GraphDiscoveries:
@@ -266,6 +278,8 @@ class GraphDiscoveries:
             visible = self.runs._visible_manifest(s, actor, pid, run)
             prior_sources = self._previous_sources(run, visible)
             targets = self.targets(s, actor, pid, run)
+            if state == "conflict":
+                return self.conflicts(s, actor, run, visible, prior_sources, targets, after, limit)
             items = []
             published = None
             for rows, facts, decisions in self._discovery_batches(s, actor, run, visible, prior_sources, after):
@@ -284,6 +298,54 @@ class GraphDiscoveries:
                             item.targets = list(published.get((item.section_id, item.fact_digest), {}).values())
                         items.append(item)
             return GraphDiscoveryPage(items=items)
+
+    def conflicts(self, s, actor, run, visible, prior_sources, targets, after, limit, *, focus=None):
+        entries = defaultdict(list)
+        candidates = work_rows(s, run.id).where(GraphEvolutionChapter.state.in_(("analyzed", "reused", "limited")))
+        for entry in s.scalars(candidates).yield_per(64):
+            if self._visible_entry(visible, entry):
+                for digest in entry.fact_keys:
+                    entries[digest].append(entry)
+        alternatives = defaultdict(list)
+        for batch in chunks(entries):
+            rows = select(GraphEvolutionFactRevision).where(
+                GraphEvolutionFactRevision.project_id == run.project_id, GraphEvolutionFactRevision.digest.in_(batch),
+            )
+            for fact in s.scalars(rows):
+                if (claim := competing_assertion(GraphAssertion.model_validate(fact.statement))) and (
+                    focus is None or claim[0] == focus
+                ):
+                    alternatives[claim[0]].append((claim[1], fact))
+
+        ordered = {}
+        for facts in alternatives.values():
+            if len({value for value, _ in facts}) < 2:
+                continue
+            verified = []
+            for value, fact in facts:
+                for entry in entries[fact.digest]:
+                    item = self._discovery(s, actor, run, visible, entry, fact, False, targets, prior_sources)
+                    if item is not None and item.state not in {"ignored", "evidence_changed"}:
+                        verified.append((value, item))
+            verified.sort(key=lambda row: (str(row[1].section_id), row[1].fact_digest))
+            if len({value for value, _ in verified}) < 2:
+                continue
+            by_value = defaultdict(list)
+            for value, item in verified:
+                by_value[value].append(item)
+            for value, item in verified:
+                cursor = f"{item.section_id}:{item.fact_digest}"
+                if after and cursor <= after:
+                    continue
+                other = (peer for different, items in by_value.items() if different != value for peer in items)
+                sources = [GraphDiscoveryConflictSource(
+                    **peer.model_dump(include={"section_id", "fact_digest", "release_id", "document_label", "section_label", "passage"}),
+                    condition=peer.assertion.condition, applicable_time=peer.assertion.applicable_time,
+                ) for peer in next(batched(other, 5), ())]
+                ordered[cursor] = item.model_copy(update={"state": "conflict", "conflicting_sources": sources})
+        cursors = sorted(ordered)
+        return GraphDiscoveryPage(items=[ordered[cursor] for cursor in cursors[:limit]],
+                                  next_cursor=cursors[limit - 1] if len(cursors) > limit else None)
 
     def source(self, actor, pid, identity, section_id, digest):
         with self.runs.graphs.reading.db() as s:
@@ -385,7 +447,7 @@ class GraphDiscoveries:
                 raise DomainError("VKS_INVALID_EVIDENCE", "目标版本无法唯一定位原句，请重新选取依据", 422)
         source = Passage(document_revision_id=document.id, section_revision_id=section.id, quote=passage.quote,
                          start=offset, end=offset + len(passage.quote))
-        return run, item, source, proof
+        return run, item, source, proof, visible
 
     def _mapped_step(self, s, actor, pid, run, proof, assertion):
         mapped = s.get(GraphEvolutionDecision, (pid, actor.id, str(proof.section_id), proof.id))
@@ -401,7 +463,14 @@ class GraphDiscoveries:
     def proposal(self, actor, pid, identity, form, key):
         expected_graph_version = None
         with self.runs.graphs.reading.db() as s:
-            run, item, source, proof = self._read_proof(s, actor, pid, identity, form)
+            run, item, source, proof, visible = self._read_proof(s, actor, pid, identity, form)
+            if isinstance(form, GraphDiscoveryProposal) and form.kind == "rule" and (
+                claim := competing_assertion(item.assertion)
+            ):
+                unresolved = self.conflicts(s, actor, run, visible, self._previous_sources(run, visible), [], None, 1,
+                                            focus=claim[0])
+                if unresolved.items:
+                    raise DomainError("VKS_STATE_CONFLICT", "同一适用范围存在冲突依据，请在项目发现中核对冲突后，前往节点预览所选依据", 409)
             if isinstance(form, GraphDiscoveryScenarioProposal):
                 if item.state in ("ignored", "evidence_changed"):
                     raise DomainError("VKS_STATE_CONFLICT", "请先恢复发现或重新核对变化的依据", 409)
