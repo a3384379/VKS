@@ -3,6 +3,10 @@
 from sqlalchemy import inspect
 
 INDEXES = {
+    "integration_sync": ("ix_integration_sync_closing", ["state", "close_requested_at", "id"]),
+    "integration_request": (
+        "ix_integration_request_sync_time", ["project_id", "sync_id", "parent_id", "created_at", "id"],
+    ),
     "entity": ("ix_entity_scope_facts", ["id", "project_id", "type", "stable_key"]),
     "entity_revision": (
         "ix_revision_scope_inputs",
@@ -23,6 +27,10 @@ def ensure_sqlite_query_indexes(connection):
     if "job" in tables:
         task_index = next(index for index in Base.metadata.tables["job"].indexes if index.name == "ix_job_project_creator_time")
         task_index.create(connection, checkfirst=True)
+    if "integration_request" in tables:
+        retention = next(index for index in Base.metadata.tables["integration_request"].indexes
+                         if index.name == "ix_integration_request_retention")
+        retention.create(connection, checkfirst=True)
     created = False
     for table, (name, _columns) in INDEXES.items():
         if table not in tables:

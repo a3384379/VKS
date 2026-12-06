@@ -30,7 +30,7 @@ make dev
 
 打开 [本地工作台](http://127.0.0.1:5173)。初始管理员账号和密码均为 `owner`，使用“团队账户”登录；已有密码不会在重启时被覆盖。也可使用 `.vks/bootstrap-token` 进入初始化管理会话，再在“团队与账户”修改密码、创建用户并加入项目。普通人员使用团队账户登录；机器客户端使用独立项目令牌。
 
-API 位于 [127.0.0.1:8000](http://127.0.0.1:8000/docs)。本地默认 SQLite，数据保存在忽略目录 `.vks/`。`Ctrl+C` 停止开发服务。完整 PostgreSQL/RabbitMQ/Worker 部署见 [部署说明](deploy/README.md)。
+API 位于 [127.0.0.1:8000](http://127.0.0.1:8000/docs)。本地 Web 和 Studio 默认使用 SQLite，数据保存在实例目录。`Ctrl+C` 停止开发服务。仓库另外保留了 [旧版多进程 Compose 部署](deploy/README.md)，该方案单独配置 PostgreSQL 和 RabbitMQ。
 
 运行 `npm run dev:studio` 启动本机交互工作台，默认入口为 [127.0.0.1:5193](http://127.0.0.1:5193)。仓库 Compose 提供传统 Web、API 和 Worker，Studio 与本机 Runtime 通过独立脚本启动。
 

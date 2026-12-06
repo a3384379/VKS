@@ -157,10 +157,12 @@ def reconcile(service):
             .where(Job.state.in_(["running", "cancelling", "retry_wait"]), Job.lease_until < now())
             .with_for_update(skip_locked=True)
         ):
+            graph_sent = False
             if job.kind == "graph_generation_preview":
-                from .graph_preview_jobs import recover_usage
+                from .graph_preview_jobs import model_submission_unknown, recover_usage
 
                 recover_usage(s, job)
+                graph_sent = model_submission_unknown(s, job)
             if job.cancel_requested:
                 job.state = "cancelled"
                 job.stage = "CANCELLED"
@@ -172,7 +174,7 @@ def reconcile(service):
                     "message": "采集进程中断，请重新启动录制；不会自动重复写操作",
                     "retryable": False,
                 }
-            elif job.kind == "graph_generation_preview" and job.input_json.get("_graph_sent"):
+            elif graph_sent:
                 from .integration_models import GraphPreviewCheckpoint
 
                 if not s.get(GraphPreviewCheckpoint, job.id):
@@ -190,6 +192,10 @@ def reconcile(service):
                 requeue(s, job)
             job.lease_until = None
             job.updated_at = now()
+
+    from .integration_sync import reconcile_ready
+
+    reconcile_ready(service)
 
 
 def requeue(s, job):
@@ -959,7 +965,18 @@ def _execute_job(service, jid):
         with service.db() as s:
             job = s.scalar(select(Job).where(Job.id == jid).with_for_update())
             if job and job.attempt == attempt and job.state in ("running", "cancelling"):
-                unsafe_replay = kind == "graph_generation_preview" and job.input_json.get("_graph_sent")
+                if (kind == "graph_generation_preview" and not job.cancel_requested
+                        and job.lease_until and job.lease_until <= now()):
+                    # The expired attempt cannot fail a potentially saved preview.
+                    # Reconciliation owns the transition after worker loss.
+                    return
+                unsafe_replay = False
+                if kind == "graph_generation_preview":
+                    from .graph_preview_jobs import model_submission_unknown
+
+                    unsafe_replay = model_submission_unknown(s, job)
+                    if not unsafe_replay:
+                        job.input_json = dict(job.input_json, _graph_sent=False)
                 retry = error.retryable and kind != "capture" and not unsafe_replay and attempt < 3 and dispatch_mode() == "celery"
                 job.state = "cancelled" if job.cancel_requested else "retry_wait" if retry else "failed"
                 if kind == "knowledge_task":

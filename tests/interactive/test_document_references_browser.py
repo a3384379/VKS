@@ -632,6 +632,11 @@ def test_task_drawer_displays_exact_reference_receipt_and_old_history(materials,
         expect(detail).to_contain_text("找不到目标文档 1 条")
         assert detail.evaluate("el => el.scrollWidth <= el.clientWidth")
         detail.get_by_role("button", name="关闭详情").click()
+        page.route(f"**/jobs/{older.id}?*", lambda route: route.fulfill(
+            status=503, json={"error": {"message": "任务详情暂不可用"}},
+        ), times=1)
         cards.last.get_by_role("button", name="任务详情").click()
+        expect(page.get_by_role("alert")).to_contain_text("任务详情暂不可用")
+        page.get_by_role("button", name="重新读取", exact=True).click()
         expect(detail).to_contain_text("此历史任务保留了索引状态")
         expect(detail.get_by_role("region", name="执行结果").get_by_role("definition")).to_have_count(0)

@@ -939,6 +939,42 @@
               "default": 0,
               "title": "Offset"
             }
+          },
+          {
+            "name": "events_offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 10000,
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Events Offset"
+            }
+          },
+          {
+            "name": "changes_offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "maximum": 10000,
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Changes Offset"
+            }
           }
         ],
         "responses": {
@@ -1137,6 +1173,20 @@
                 }
               ],
               "title": "State"
+            }
+          },
+          {
+            "name": "visibility",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "mine",
+                "project"
+              ],
+              "type": "string",
+              "default": "mine",
+              "title": "Visibility"
             }
           }
         ],

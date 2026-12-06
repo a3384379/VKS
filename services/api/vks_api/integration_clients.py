@@ -1,12 +1,13 @@
 """Project administration and request history for external VKS clients."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
 from fastapi import Depends, Header, Query, Request
 from pydantic import Field, model_validator
 from sqlalchemy import func, select
+from sqlalchemy.orm import aliased
 
 from .identity import create_token as issue_token
 from .integration_catalog import PREFIX
@@ -115,9 +116,15 @@ def install_client_routes(app, service, actor, envelope, collector):
     def overview(pid: str, request: Request, a=actor_dependency):
         with reading.db() as session:
             service.require(session, a, pid, "audit:read")
+            checked_at = datetime.now(UTC)
+            current_hour = checked_at.replace(minute=0, second=0, microsecond=0)
+            start = current_hour - timedelta(hours=23)
+            end = current_hour + timedelta(minutes=59, seconds=59)
+            since = start.isoformat(timespec="microseconds").replace("+00:00", "Z")
+            until = end.isoformat().replace("+00:00", "Z")
             bins = list(session.execute(
                 select(AccessHour.hour, AccessHour.state, func.sum(AccessHour.attempts))
-                .where(AccessHour.project_id == pid, AccessHour.hour >= iso_before(timedelta(hours=23))[:13])
+                .where(AccessHour.project_id == pid, AccessHour.hour.between(since[:13], until[:13]))
                 .group_by(AccessHour.hour, AccessHour.state)
                 .order_by(AccessHour.hour, AccessHour.state)
             ))
@@ -129,7 +136,7 @@ def install_client_routes(app, service, actor, envelope, collector):
             from .models import Job
             from .project_jobs import ACTIVE, visible_tasks
 
-            tasks = session.scalar(visible_tasks(service, session, a, pid).where(Job.state.in_(ACTIVE))
+            tasks = session.scalar(visible_tasks(service, session, a, pid, project=True).where(Job.state.in_(ACTIVE))
                                   .with_only_columns(func.count()))
             activity = session.execute(
                 select(ExternalClient.id, ExternalClient.label, func.max(AccessRequest.created_at))
@@ -142,10 +149,15 @@ def install_client_routes(app, service, actor, envelope, collector):
                 .order_by(func.max(AccessRequest.created_at).desc(), ExternalClient.id).limit(5)
             )
             return envelope(request, {
-                "clients": clients_active, "active_tasks": tasks, "checked_at": now(),
+                "clients": clients_active, "active_tasks": tasks, "checked_at": checked_at.isoformat().replace("+00:00", "Z"),
+                "request_window": {"since": since, "until": until},
                 "recent_clients": [{"id": cid, "label": label, "last_seen": seen} for cid, label, seen in activity],
                 "bins": [{"hour": hour + ":00:00Z", "state": state, "count": count} for hour, state, count in bins],
                 "syncs": [sync_view(service, session, a, row) for row in recent],
+                "oldest_expired_request": session.scalar(select(AccessRequest.created_at).where(
+                    AccessRequest.project_id == pid,
+                    AccessRequest.created_at < iso_before(timedelta(days=collector.request_days)),
+                ).order_by(AccessRequest.created_at, AccessRequest.id).limit(1)),
                 "process_dropped": collector.dropped(pid), "collection_enabled": collector.enabled,
             })
 
@@ -229,7 +241,22 @@ def install_client_routes(app, service, actor, envelope, collector):
             if client:
                 query = query.where(AccessRequest.client_id == str(client))
             if sync_id:
-                query = query.where(AccessRequest.sync_id == str(sync_id))
+                # Older full gateway rows may still have the session only on their
+                # verified REST children. Use the same parent ID in either case.
+                child = aliased(AccessRequest)
+                direct = select(child.id).where(child.project_id == pid, child.sync_id == str(sync_id), child.parent_id.is_(None))
+                parent = aliased(AccessRequest)
+                unlinked_parent = select(parent.id).where(
+                    parent.id == child.parent_id, parent.project_id == child.project_id,
+                    parent.parent_id.is_(None), parent.sync_id.is_(None), parent.origin == "gateway",
+                ).correlate(child).exists()
+                legacy = select(child.parent_id).where(
+                    child.project_id == pid, child.sync_id == str(sync_id), child.origin == "gateway_child",
+                    unlinked_parent,
+                )
+                # Both branches already fence the project and parent-only scope.
+                # Fetch their IDs directly instead of scanning all project parents.
+                query = select(AccessRequest).where(AccessRequest.id.in_(direct.union(legacy)))
             if request_id:
                 parent = select(AccessRequest.parent_id).where(
                     AccessRequest.project_id == pid, AccessRequest.id == str(request_id),
@@ -255,8 +282,10 @@ def install_client_routes(app, service, actor, envelope, collector):
             labels = dict(session.execute(select(ExternalClient.id, ExternalClient.label).where(
                 ExternalClient.project_id == pid, ExternalClient.id.in_(known),
             )).all())
-            return envelope(request, [request_view(row, labels.get(row.client_id)) for row in rows[:limit]],
-                            next_cursor=next_cursor(rows, limit, scope),
+            return envelope(request, [
+                {**request_view(row, labels.get(row.client_id)), "sync_id": row.sync_id or (str(sync_id) if sync_id else None)}
+                for row in rows[:limit]
+            ], next_cursor=next_cursor(rows, limit, scope),
                             collection_enabled=collector.enabled, process_dropped=collector.dropped(pid))
 
     @app.get(requests + "/{rid}")

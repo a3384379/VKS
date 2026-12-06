@@ -362,8 +362,8 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
         )
 
     @app.get(API + "/jobs/{jid}")
-    def job(jid: str, request: Request, project_id: str | None = None, a: Actor = Depends(actor)):
-        return envelope(request, service.get_job(a, jid, project_id))
+    def job(jid: str, request: Request, project_id: str | None = None, summary: bool = False, a: Actor = Depends(actor)):
+        return envelope(request, service.get_job(a, jid, project_id, summary=summary))
 
     @app.post(API + "/jobs/{jid}/cancel")
     def cancel(

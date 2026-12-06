@@ -758,6 +758,34 @@
             "title": "Offset",
             "type": "integer"
           },
+          "events_offset": {
+            "anyOf": [
+              {
+                "maximum": 10000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Events Offset"
+          },
+          "changes_offset": {
+            "anyOf": [
+              {
+                "maximum": 10000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Changes Offset"
+          },
           "project_id": {
             "type": "string",
             "format": "uuid"

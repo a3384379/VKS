@@ -7,13 +7,14 @@ from collections import Counter, OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from hashlib import sha256
 from datetime import UTC, datetime, timedelta
 from queue import Empty, Full, Queue
 from threading import Event, Lock, Thread
 from time import monotonic
 from uuid import UUID
 
-from sqlalchemy import create_engine, delete, event, select
+from sqlalchemy import create_engine, delete, event, func, select, text, tuple_, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
@@ -21,6 +22,7 @@ from .connector_source import ROOT  # noqa: F401 - load the shared connector
 
 # isort: split
 from vks_connect.observation import CALL_HEADER, HostedCall, from_header, secret
+from vks_connect.sync import SYNC_OPERATION_PATTERN
 
 # isort: split
 from .integration_identity import observe_binding
@@ -32,6 +34,7 @@ from .service import Actor, DomainError
 SITE_CALL = ContextVar("vks_site_call", default=None)
 REQUEST = ContextVar("vks_integration_request", default=None)
 ERROR_CODE = re.compile(r"VKS_[A-Z_]{1,58}")
+SYNC_OPERATION_ID = re.compile(SYNC_OPERATION_PATTERN)
 
 
 @dataclass
@@ -46,6 +49,10 @@ class RequestContext:
     verified_sync: str | None = None
     error_code: str | None = None
     hosted: HostedCall | None = None
+    write_scope: str | None = None
+    write_key: str | None = None
+    explicit_operation: bool = False
+    optional: bool = False
 
 
 @dataclass
@@ -71,10 +78,19 @@ def code_or_none(code):
     return code if isinstance(code, str) and ERROR_CODE.fullmatch(code) else None
 
 
+def retention_days(name, default):
+    result = int(os.getenv(name, str(default)))
+    if result < 1:
+        raise ValueError(f"{name} must be a positive number of days")
+    return result
+
+
 class RequestCollector:
     def __init__(self, service):
         self.service = service
         self.enabled = os.getenv("VKS_INTEGRATION_REQUESTS", "1") == "1"
+        self.request_days = retention_days("VKS_INTEGRATION_REQUEST_RETENTION_DAYS", 14)
+        self.hour_days = retention_days("VKS_INTEGRATION_HOUR_RETENTION_DAYS", 180)
         self.queue = Queue(maxsize=1024)
         self.stop = Event()
         self.lock = Lock()
@@ -147,28 +163,42 @@ class RequestCollector:
                     rows.extend(batch)
             except Empty:
                 pass
-            try:
-                if rows:
+            if rows:
+                try:
                     with transaction() as session:
-                        table = AccessRequest.__table__
-                        # Idempotent delivery of trusted gateway observations.
-                        # Aggregate from rows this transaction actually inserts.
-                        distinct = prepare_record_batch(session, rows)
-                        inserted = set(session.scalars(dialect_insert(session)(table).values(list(distinct.values()))
-                            .on_conflict_do_nothing(index_elements=["id"]).returning(table.c.id)))
-                        aggregate_attempts(session, [distinct[row_id] for row_id in inserted])
-                if monotonic() - last_cleanup > 300:
-                    last_cleanup = monotonic()
-                    cutoff = iso_before(timedelta(days=14))
-                    with transaction() as session:
-                        expired = select(AccessRequest.id).where(AccessRequest.created_at < cutoff).order_by(
-                            AccessRequest.created_at, AccessRequest.id,
-                        ).limit(1000)
-                        session.execute(delete(AccessRequest).where(AccessRequest.id.in_(expired)))
-                        session.execute(delete(AccessHour).where(AccessHour.hour < iso_before(timedelta(days=180))[:13]))
-            except (DomainError, OSError, SQLAlchemyError) as exc:
-                self.drop(rows)
-                logging.getLogger(__name__).warning("Integration observation flush failed (%s)", type(exc).__name__)
+                        persist_observations(session, rows)
+                except (DomainError, OSError, SQLAlchemyError) as exc:
+                    self.drop(rows)
+                    logging.getLogger(__name__).warning("Integration observation flush failed (%s)", type(exc).__name__)
+            if monotonic() - last_cleanup > 300:
+                last_cleanup = monotonic()
+                try:
+                    self.cleanup(transaction)
+                except (DomainError, OSError, SQLAlchemyError) as exc:
+                    logging.getLogger(__name__).warning("Integration observation cleanup failed (%s)", type(exc).__name__)
+
+    def cleanup(self, transaction, *, budget=0.25):
+        deadline = monotonic() + budget
+        batch_size = 1000
+        expired = select(AccessRequest.id).where(
+            AccessRequest.created_at < iso_before(timedelta(days=self.request_days)),
+        ).order_by(AccessRequest.created_at, AccessRequest.id).limit(batch_size)
+        hour_pk = (AccessHour.project_id, AccessHour.hour, AccessHour.origin, AccessHour.state)
+        old_hours = select(*hour_pk).where(
+            AccessHour.hour < iso_before(timedelta(days=self.hour_days))[:13],
+        ).order_by(AccessHour.hour, AccessHour.project_id, AccessHour.origin, AccessHour.state).limit(batch_size)
+        deletions = [
+            delete(AccessRequest).where(AccessRequest.id.in_(expired)),
+            delete(AccessHour).where(tuple_(*hour_pk).in_(old_hours)),
+        ]
+        while deletions and monotonic() < deadline and not self.stop.is_set():
+            for statement in deletions[:]:
+                with transaction() as session:
+                    count = session.execute(statement.execution_options(synchronize_session=False)).rowcount
+                if count < batch_size:
+                    deletions.remove(statement)
+                if monotonic() >= deadline:
+                    break
 
     @contextmanager
     def running(self):
@@ -219,6 +249,33 @@ def dialect_insert(session):
     return insert
 
 
+def persist_observations(session, rows):
+    table = AccessRequest.__table__
+    records = prepare_record_batch(session, rows)
+    parents = sorted({
+        row["parent_id"] or row["id"] for row in records.values()
+        if row["origin"] == "gateway" or (row["origin"] == "gateway_child" and row["sync_id"])
+    })
+    if session.bind.dialect.name == "postgresql":
+        # A parent and child can be flushed by separate API workers.
+        for parent in parents:
+            lock = int.from_bytes(sha256(f"vks-observation:{parent}".encode()).digest()[:8], "big", signed=True)
+            session.execute(text("SELECT pg_advisory_xact_lock(:lock)"), {"lock": lock})
+    inserted = set(session.scalars(dialect_insert(session)(table).values(list(records.values()))
+        .on_conflict_do_nothing(index_elements=["id"]).returning(table.c.id)))
+    aggregate_attempts(session, [records[row_id] for row_id in inserted])
+    if parents:
+        child = table.alias("child")
+        verified = select(func.min(child.c.sync_id)).where(
+            child.c.parent_id == table.c.id, child.c.project_id == table.c.project_id,
+            child.c.origin == "gateway_child", child.c.sync_id.is_not(None),
+        ).having(func.count(func.distinct(child.c.sync_id)) == 1).scalar_subquery()
+        session.execute(update(table).where(
+            table.c.id.in_(parents), table.c.origin == "gateway", table.c.parent_id.is_(None),
+            table.c.sync_id.is_(None), verified.is_not(None),
+        ).values(sync_id=verified))
+
+
 def aggregate_attempts(session, rows):
     totals = Counter(
         (row["project_id"], row["created_at"][:13], row["origin"], row["state"])
@@ -249,6 +306,8 @@ def identify(request, actor):
 
             if verified.name in TOOLS:
                 context.hosted = verified
+    operation = request.headers.get("x-vks-sync-operation")
+    optional = request.headers.get("x-vks-sync-optional")
     if reference := request.headers.get("x-vks-sync-session"):
         from .integration_sync import accepts_context
 
@@ -259,6 +318,15 @@ def identify(request, actor):
             context.sync = str(UUID(reference))
         except ValueError:
             raise DomainError("VKS_INVALID_INPUT", "同步会话标识无效", 422) from None
+        if (operation is not None and not SYNC_OPERATION_ID.fullmatch(operation)) or optional not in (None, "1"):
+            context.sync = None
+            raise DomainError("VKS_INVALID_INPUT", "同步操作标识或可选设置无效", 422)
+        context.write_scope = f"{request.method} {request.url.path}"
+        context.write_key = operation or request.headers.get("idempotency-key") or context.id
+        context.explicit_operation = operation is not None
+        context.optional = optional == "1"
+    elif operation is not None or optional is not None:
+        raise DomainError("VKS_INVALID_INPUT", "同步操作必须指定同步会话", 422)
 
 
 def binding(session, project, actor):
@@ -312,11 +380,13 @@ def observe_site(collector, operation):
         SITE_CALL.reset(token)
         if call.children:
             first = call.children[0]
+            sync_ids = {row["sync_id"] for row in call.children if row["sync_id"]}
             success = call.status < 400 and call.error_code is None
             collector.record([{
                 "id": call.id, "project_id": first["project_id"], "client_id": first["client_id"],
                 "_identity_ref": first["_identity_ref"],
-                "sync_id": first["sync_id"], "parent_id": None, "origin": "site", "operation": call.operation,
+                "sync_id": next(iter(sync_ids)) if len(sync_ids) == 1 else None,
+                "parent_id": None, "origin": "site", "operation": call.operation,
                 "created_at": call.started, "duration_ms": elapsed(call.clock), "http_status": call.status,
                 "error_code": call.error_code,
                 "state": ("accepted" if any(row["state"] == "accepted" for row in call.children) else "succeeded")

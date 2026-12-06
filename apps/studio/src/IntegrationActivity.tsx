@@ -30,7 +30,7 @@ type Client = {
 };
 type Observation = {
   id: string; operation: string; origin: string; created_at: string; state: string; client_id: string | null;
-  sync_id: string | null; client_label?: string; http_status: number | null; duration_ms: number; error_code: string | null;
+  sync_id: string | null; parent_id?: string | null; client_label?: string; http_status: number | null; duration_ms: number; error_code: string | null;
   children?: Observation[]; changes?: Change[];
 };
 type Change = {
@@ -46,6 +46,7 @@ type Overview = {
   clients: number; bins: { hour: string; state: string; count: number }[]; syncs: Sync[];
   collection_enabled: boolean; process_dropped: number;
   active_tasks?: number; checked_at?: string; recent_clients?: { id: string; label: string; last_seen: string }[];
+  request_window?: { since: string; until: string }; oldest_expired_request?: string;
 };
 const states: Record<string, string> = {
   succeeded: "成功", failed: "失败", accepted: "已受理", active: "进行中", interrupted: "失联待续",
@@ -71,6 +72,7 @@ function useActivity<T>(path: string, refresh = 0) {
     if (!path) return;
     const controller = new AbortController();
     apiPage<T>(path, { signal: controller.signal }).then(({ data, meta }) => {
+      if (controller.signal.aborted) return;
       setResult({ path, data, next: meta.next_cursor || "", manage: meta.can_manage === true,
         collection: typeof meta.collection_enabled === "boolean" ? meta.collection_enabled : undefined,
         dropped: Number(meta.process_dropped || 0) });
@@ -172,7 +174,7 @@ function OverviewPage({ prefix, route, navigate, showTasks }: Props) {
   if (!result?.data) return <p className="integration-status" role={result?.error ? "alert" : "status"}>
     {result?.error || "正在读取接入概览…"}
   </p>;
-  const { bins, syncs, recent_clients, active_tasks, checked_at, collection_enabled, process_dropped } = result.data;
+  const { bins, syncs, recent_clients, active_tasks, checked_at, collection_enabled, process_dropped, request_window } = result.data;
   const currentHour = Math.floor((checked_at ? Date.parse(checked_at) : Date.now()) / 3600000) * 3600000;
   const byHour = new Map(bins.map((row) => [`${row.hour}:${row.state}`, row.count]));
   const hours = Array.from({ length: 24 }, (_, index) => {
@@ -186,16 +188,23 @@ function OverviewPage({ prefix, route, navigate, showTasks }: Props) {
   const successful = bins.filter((row) => row.state === "succeeded").reduce((sum, row) => sum + row.count, 0);
   const peak = Math.max(1, ...hours.map((hour) => hour.total));
   function requests(state = "") {
+    const criteria = { ...request_window, ...(state && { state }) };
+    const inputs = { ...criteria };
+    if (request_window) {
+      for (const key of ["since", "until"] as const) {
+        const time = new Date(request_window[key]);
+        inputs[key] = new Date(time.getTime() - time.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+      }
+    }
     const position: RecordPosition = {
-      key: `${route.project}:requests:`, criteria: state ? { state } : {},
-      inputs: state ? { state } : {}, cursors: [""], scroll: 0,
+      key: `${route.project}:requests:`, criteria, inputs, cursors: [""], scroll: 0,
     };
     navigate({ integration_tab: "requests", integration_record: "", integration_client: "" }, false,
       { vksIntegrationPosition: position });
   }
   return <>
     {result.error && <p role="alert">{result.error}，仍显示上次读取的数据。</p>}
-    {checked_at && <p className="integration-overview-scope">最近 24 小时 · 更新于 {date(checked_at)}</p>}
+    {checked_at && <p className="integration-overview-scope">最近 24 小时（按整点统计） · 更新于 {date(checked_at)}</p>}
     <div className="integration-metrics integration-dashboard-metrics">
       <button type="button" onClick={() => requests()}><span><Activity size={17} />工具调用</span><strong>{total.toLocaleString("zh-CN")}</strong></button>
       <button type="button" onClick={() => requests("failed")}><span><HistoryIcon size={17} />失败</span><strong>{errors.toLocaleString("zh-CN")}</strong></button>
@@ -204,10 +213,13 @@ function OverviewPage({ prefix, route, navigate, showTasks }: Props) {
       <button type="button" onClick={showTasks} disabled={!showTasks}><span><Clock3 size={17} />执行中任务</span><strong>{active_tasks ?? "—"}</strong></button>
     </div>
     <CollectionNotice enabled={collection_enabled} dropped={process_dropped} />
+    {result.data.oldest_expired_request && <p className="integration-status" role="status">
+      最早待清理的请求为 {date(result.data.oldest_expired_request)}。
+    </p>}
     <div className="integration-overview-grid">
     <section className="integration-panel">
       <div className="integration-section-head"><h2>请求趋势</h2>
-        <button type="button" onClick={() => navigate({ integration_tab: "requests" })}>查看请求记录<ArrowRight size={15} /></button>
+        <button type="button" onClick={() => requests()}>查看请求记录<ArrowRight size={15} /></button>
       </div>
       {total === 0 ? <Empty icon={Activity} title="近 24 小时暂无已采集请求" /> : <>
         <div className="integration-legend">{outcomes.map((state) =>
@@ -397,24 +409,26 @@ function ChangeLinks({ changes, route, navigate, follow, relatedSync }: Props & 
         </details>}
       </li>;
     })}</ul>
-    {task && <TaskDetails project={route.project} id={task} navigate={follow || navigate} onClose={() => setTask("")} />}
+    {task && <TaskDetails project={route.project} id={task} auditSummary navigate={follow || navigate} onClose={() => setTask("")} />}
   </>;
 }
 
 type ExactDocument = { title: string; document_id: string; entity_revision_id: string; markdown: string };
 
-function SyncRecord({ sync, error, offset, setOffset, refresh, close, ...props }: Props & {
-  sync?: Sync; error?: string; offset: number; setOffset: (offset: number) => void;
-  refresh: () => void; close: () => void;
+type SyncOffsets = { events: number; changes: number };
+
+function SyncRecord({ sync, error, offsets, setOffsets, refresh, reload, close, ...props }: Props & {
+  sync?: Sync; error?: string; offsets: SyncOffsets; setOffsets: (offsets: SyncOffsets) => void;
+  refresh: () => void; reload: number; close: () => void;
 }) {
   const { prefix, route, navigate, projectName } = props;
   const revision = route.integration_revision;
   const document = useActivity<ExactDocument>(revision
-    ? `${prefix}/sync-sessions/${route.integration_record}/document-revisions/${revision}` : "");
+    ? `${prefix}/sync-sessions/${route.integration_record}/document-revisions/${revision}` : "", reload);
   const [callsCursor, setCallsCursor] = useState([""]);
   const cursor = callsCursor[callsCursor.length - 1];
   const search = new URLSearchParams({ sync_id: route.integration_record, ...(cursor && { cursor }) });
-  const calls = useActivity<Observation[]>(sync && !revision ? `${prefix}/requests?${search}` : "");
+  const calls = useActivity<Observation[]>(!revision ? `${prefix}/requests?${search}` : "", reload);
   const title = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
@@ -441,15 +455,12 @@ function SyncRecord({ sync, error, offset, setOffset, refresh, close, ...props }
   const modified = (kind: string) => new Set(changes.filter((item) => item.kind === kind &&
     ["created", "legacy_graph_saved", "named"].includes(item.role)).map((item) => item.stable_id || item.target_id)).size;
   const timeline = [
-    ...(offset === 0 && sync?.created_at ? [{ id: "start", time: sync.created_at, title: "开始同步", source: "VKS 记录" }] : []),
+    ...(offsets.events === 0 && sync?.created_at ? [{ id: "start", time: sync.created_at, title: "开始同步", source: "VKS 记录" }] : []),
     ...(sync?.events || []).map((event) => ({ id: event.id, time: event.created_at, title: event.phase,
       source: "客户端上报", done: event.done, total: event.total })),
-    ...changes.filter((change) => change.created_at && ["created", "legacy_graph_saved", "named"].includes(change.role))
-      .map((change) => ({ id: change.kind + change.target_id, time: change.created_at!,
-        title: `${kinds[change.kind] || change.kind}${change.title ? " · " + change.title : ""}`, source: "VKS 记录" })),
-    ...(sync?.closed_at && !sync.events_more && !sync.changes_more
+    ...(sync?.closed_at && !sync.events_more
       ? [{ id: "close", time: sync.closed_at, title: states[sync.state] || sync.state, source: "VKS 记录" }] : []),
-  ].sort((a, b) => a.time.localeCompare(b.time));
+  ];
 
   return <article className="integration-sync-page">
     <IntegrationTrail project={projectName} label="同步详情" />
@@ -463,11 +474,12 @@ function SyncRecord({ sync, error, offset, setOffset, refresh, close, ...props }
       <div>{sync && <State value={sync.state} />}
         <button type="button" onClick={refresh}><RefreshCw size={15} /> 刷新</button></div>
     </header>
-    {!sync && <p role={error ? "alert" : "status"}>{error || "正在读取同步详情…"}</p>}
+    {error && <p role="alert">{error}{sync && "，仍显示上次读取的数据。"}</p>}
+    {!sync && !error && <p role="status">正在读取同步详情…</p>}
     {sync && <div className="integration-sync-grid">
       <div className="integration-sync-primary">
         <section className="integration-panel">
-          <div className="integration-section-head"><h2>同步过程</h2></div>
+          <div className="integration-section-head"><h2>阶段记录</h2></div>
           {timeline.length ? <ol className="integration-timeline integration-sync-timeline">{timeline.map((item) => <li key={item.id}>
             <Check size={15} aria-hidden="true" />
             <div><strong>{item.title}</strong> <span className="integration-pill">{item.source}</span>
@@ -476,8 +488,9 @@ function SyncRecord({ sync, error, offset, setOffset, refresh, close, ...props }
               </div>}
             </div><time dateTime={item.time}>{date(item.time)}</time>
           </li>)}</ol> : <p className="integration-context">暂无可读阶段。</p>}
-          <Pages previous={offset > 0} next={!!(sync.events_more || sync.changes_more)}
-            onPrevious={() => setOffset(Math.max(0, offset - 30))} onNext={() => setOffset(offset + 30)} />
+          <Pages previous={offsets.events > 0} next={!!sync.events_more}
+            onPrevious={() => setOffsets({ ...offsets, events: Math.max(0, offsets.events - 30) })}
+            onNext={() => setOffsets({ ...offsets, events: offsets.events + 30 })} />
         </section>
         <section className="integration-panel">
           <div className="integration-section-head"><h2>关联工具调用</h2></div>
@@ -493,7 +506,7 @@ function SyncRecord({ sync, error, offset, setOffset, refresh, close, ...props }
       </div>
       <aside className="integration-sync-summary" aria-label="同步摘要">
         <section className="integration-panel">
-          <div className="integration-section-head"><h2>{offset || sync.changes_more ? "本页同步摘要" : "同步摘要"}</h2></div>
+          <div className="integration-section-head"><h2>{offsets.changes || sync.changes_more ? "本页同步摘要" : "同步摘要"}</h2></div>
           <dl className="integration-summary-counts">
             <div><dt>变更文档</dt><dd>{modified("document")}</dd></div>
             <div><dt>变更图谱</dt><dd>{modified("graph")}</dd></div>
@@ -509,6 +522,9 @@ function SyncRecord({ sync, error, offset, setOffset, refresh, close, ...props }
           <div className="integration-section-head"><h2><GitCommitHorizontal size={19} /> 关联版本和结果</h2></div>
           {changes.length ? <ChangeLinks {...props} changes={changes} />
             : <p className="integration-context">{sync.state === "no_changes" ? "本次同步没有产生变更。" : "暂无可读结果。"}</p>}
+          <Pages previous={offsets.changes > 0} next={!!sync.changes_more}
+            onPrevious={() => setOffsets({ ...offsets, changes: Math.max(0, offsets.changes - 30) })}
+            onNext={() => setOffsets({ ...offsets, changes: offsets.changes + 30 })} />
         </section>
       </aside>
     </div>}
@@ -544,7 +560,8 @@ function RequestRecord({ route, prefix, navigate, follow, projectName, request, 
       <div>{request && <State value={request.state} />}
         <button type="button" onClick={refresh}><RefreshCw size={15} />刷新</button></div>
     </header>
-    {!request && <p className="integration-status" role={error ? "alert" : "status"}>{error || "正在读取请求详情…"}</p>}
+    {error && <p className="integration-status" role="alert">{error}{request && "，仍显示上次读取的数据。"}</p>}
+    {!request && !error && <p className="integration-status" role="status">正在读取请求详情…</p>}
     {request && <div className="integration-detail-grid">
       <div className="integration-detail-column">
         <section className="integration-sheet">
@@ -573,11 +590,12 @@ function RequestRecord({ route, prefix, navigate, follow, projectName, request, 
               <div><dt>客户端</dt><dd>{request.client_label || "来源未知"}</dd></div>
             </dl>
             <div className="integration-tool-actions">
+              {request.parent_id && <button type="button" onClick={() => onChild(request.parent_id!)}>查看主调用 <ChevronRight size={15} /></button>}
               {syncId && <button type="button" onClick={() => navigate({
                 integration_tab: "sync", integration_record: syncId, integration_client: "",
               }, false, { vksIntegrationOpened: true, vksFromRequest: true })}>查看关联同步 <ChevronRight size={15} /></button>}
               {knownTool && <button type="button" onClick={() => navigate({
-                integration_tab: "catalog", integration_profile: "", integration_tool: request.operation, integration_record: "",
+                integration_tab: "catalog", integration_profile: request.origin === "site" ? "site" : "", integration_tool: request.operation, integration_record: "",
               }, false, { vksToolOrigin: true, vksFromRequest: true })}>查看工具说明 <ChevronRight size={15} /></button>}
             </div>
           </div>
@@ -607,19 +625,20 @@ function History({ prefix, route, navigate, follow, projectName, tab }: Props & 
   const [criteria, setCriteria] = useState<Record<string, string>>(position?.criteria || {});
   const [filterError, setFilterError] = useState("");
   const [operations, setOperations] = useState<string[]>([]);
-  const [offset, setOffset] = useState(0);
+  const [offsets, setOffsets] = useState<SyncOffsets>({ events: 0, changes: 0 });
   const formRef = useRef<HTMLFormElement>(null);
   const frame = useRef<HTMLElement>(null);
   const restored = useRef(false);
   const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const filters = new URLSearchParams({ ...criteria, ...(client && { client }), ...(cursor && { cursor }) });
   const list = useActivity<Sync[] | Observation[]>(id ? "" : `${prefix}/${name}?${filters}`, refresh);
-  const detail = useActivity<Sync | Observation>(id ? `${prefix}/${name}/${id}${isSync ? "?offset=" + offset : ""}` : "", refresh);
+  const syncPaging = `?events_offset=${offsets.events}&changes_offset=${offsets.changes}`;
+  const detail = useActivity<Sync | Observation>(id ? `${prefix}/${name}/${id}${isSync ? syncPaging : ""}` : "", refresh);
   const clients = useActivity<Client[]>(!id ? prefix + "/clients?limit=100" : "");
   const availableClients = clients?.data ?? [];
   const hasCriteria = Object.keys(criteria).length > 0;
 
-  useEffect(() => setOffset(0), [id]);
+  useEffect(() => setOffsets({ events: 0, changes: 0 }), [id]);
   useEffect(() => () => clearTimeout(searchTimer.current), []);
   useEffect(() => {
     if (isSync || !list?.data?.length) return;
@@ -658,7 +677,7 @@ function History({ prefix, route, navigate, follow, projectName, tab }: Props & 
 
   const shared = { prefix, route, navigate, follow, projectName, close, refresh: () => setRefresh((value) => value + 1) };
   if (id) return isSync
-    ? <SyncRecord key={id} {...shared} sync={detail?.data as Sync | undefined} error={detail?.error} {...{ offset, setOffset }} />
+    ? <SyncRecord key={id} {...shared} sync={detail?.data as Sync | undefined} error={detail?.error} reload={refresh} {...{ offsets, setOffsets }} />
     : <RequestRecord key={id} {...shared} request={detail?.data as Observation | undefined} error={detail?.error}
         onChild={(child) => navigate({ integration_record: child }, false, { vksIntegrationOpened: true, vksFromRequestDetail: true })} />;
 

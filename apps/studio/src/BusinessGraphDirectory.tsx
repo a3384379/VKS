@@ -190,7 +190,7 @@ export default function BusinessGraphDirectory({
             <button type="button" key={value} aria-current={tab === value ? "page" : undefined}
               onClick={() => { if (tab !== value) onTab(value, capturePosition()); }}>{label}</button>)}
         </nav>
-        {tab && overview && <GraphBuildProgress key={tab} project={project} scope={scope} overview={overview}
+        {tab && overview && <GraphBuildProgress key={`${key}:${tab}`} project={project} scope={scope} overview={overview}
           construction={construction.phase === "ready" ? construction.data : undefined}
           mode={tab} onOpen={(task) => onTask(task, capturePosition())}
           onNavigate={onNavigate} onRecords={() => onTab("records", capturePosition())}

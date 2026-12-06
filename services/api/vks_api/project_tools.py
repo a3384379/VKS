@@ -514,6 +514,9 @@ def install_project_tools(app, service, actor, envelope, assistant):
         a: ActorDep,
         idempotency_key: str = Header(..., min_length=1, max_length=128),
     ):
+        from .integration_sync import bind_write_target
+
+        bind_write_target(payload.analysis_set_id, payload.document_id)
         return envelope(request, tools.save_document(a, pid, payload, idempotency_key))
 
     @app.post(prefix + "/export", response_model=PrototypeEnvelope[dict], status_code=202)

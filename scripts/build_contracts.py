@@ -63,12 +63,26 @@ def build() -> dict:
     if len({tool["name"] for tool in catalog["tools"]}) != len(catalog["tools"]):
         raise ValueError("Duplicate MCP tool name")
     sys.path.insert(0, str(ROOT / "packages/vks-connect/src"))
-    from vks_connect.sync import SYNC_WRITE_TOOLS
+    from vks_connect.sync import SYNC_OPERATION_PATTERN, SYNC_WRITE_TOOLS
 
     catalog["schema_version"] = extension["schema_version"]
     for tool in catalog["tools"]:
         if tool["name"] in SYNC_WRITE_TOOLS:
-            tool["inputSchema"]["properties"]["sync_session_id"] = {"type": "string", "format": "uuid"}
+            schema = tool["inputSchema"]
+            schema["properties"].update({
+                "sync_session_id": {"type": "string", "format": "uuid"},
+                "sync_operation_id": {
+                    "type": "string", "pattern": "^" + SYNC_OPERATION_PATTERN + "$",
+                    "description": "同一必要步骤重试时沿用此标识。修改业务参数时使用新的业务幂等键。",
+                },
+                "sync_optional": {
+                    "type": "boolean",
+                    "description": "该步骤可跳过或失败而不改变同步总结果，默认属于必要步骤。",
+                },
+            })
+            schema.setdefault("dependentRequired", {}).update({
+                "sync_operation_id": ["sync_session_id"], "sync_optional": ["sync_session_id"],
+            })
     search = next(item for item in catalog["tools"] if item["name"] == "search_knowledge")
     additions = json.loads((CONTRACTS / "mcp_tools.v4.json").read_text())["search_properties"]
     search["inputSchema"]["properties"].update(resolve_schema(additions["properties"], additions))

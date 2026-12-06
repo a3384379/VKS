@@ -23,6 +23,8 @@ export type Task = {
   source_release_id?: string;
   analysis_set_id?: string;
   preview_id?: string;
+  preview_stale?: boolean;
+  diagnostics_restricted?: boolean;
   adopted_revision_id?: string;
   adopted_commit_id?: string;
 };
@@ -52,7 +54,7 @@ const active = new Set(["queued", "running", "cancelling", "retry_wait"]);
 
 export function useTaskPage(project: string, query: string, enabled: boolean, poll: boolean, refresh: number) {
   const key = `${project}/${query}`;
-  const [snapshot, setSnapshot] = useState<{ key: string; rows: Task[]; next: string; error?: string; latest?: Task[]; activeCount?: number }>();
+  const [snapshot, setSnapshot] = useState<{ key: string; rows: Task[]; next: string; error?: string; latest?: Task[]; activeCount?: number; canAudit?: boolean }>();
   useEffect(() => {
     if (!project || !enabled) return;
     let abort: AbortController | undefined;
@@ -69,7 +71,8 @@ export function useTaskPage(project: string, query: string, enabled: boolean, po
         if (!signal.aborted) {
           const latest = Array.isArray(result.meta.latest_builds) ? result.meta.latest_builds as Task[] : undefined;
           const activeCount = typeof result.meta.active_count === "number" ? result.meta.active_count : undefined;
-          setSnapshot({ key, rows: result.data, latest, activeCount, next: result.meta.next_cursor || "" });
+          setSnapshot({ key, rows: result.data, latest, activeCount, next: result.meta.next_cursor || "",
+            canAudit: result.meta.can_audit_tasks === true });
           if (activeCount || result.data.some((row) => active.has(row.state))) delay = 2500;
         }
       } catch (error) {
@@ -80,6 +83,7 @@ export function useTaskPage(project: string, query: string, enabled: boolean, po
             next: !accessChanged && previous?.key === key ? previous.next : "",
             latest: !accessChanged && previous?.key === key ? previous.latest : undefined,
             activeCount: !accessChanged && previous?.key === key ? previous.activeCount : undefined,
+            canAudit: !accessChanged && previous?.key === key ? previous.canAudit : undefined,
             error: error instanceof ApiError && error.status === 404 ? "当前服务未提供项目任务入口。"
               : error instanceof Error ? error.message : "任务连接中断",
           }));
@@ -131,32 +135,61 @@ type JobDetail = {
   result?: JobOutput;
 };
 
-export function TaskDetails({ project, id, navigate, onClose, subject }: {
+export function TaskDetails({ project, id, navigate, onClose, subject, auditSummary }: {
   project: string; id: string; navigate: (target: Partial<Route>) => void; onClose: () => void; subject?: string;
+  auditSummary?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [result, setResult] = useState<{ job?: JobDetail; error?: string }>();
+  const [refresh, setRefresh] = useState(0);
   useEffect(() => {
     const node = dialog.current;
     node?.showModal();
     return () => node?.close();
   }, []);
   useEffect(() => {
-    const controller = new AbortController();
+    let controller: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout>;
+    let stopped = false;
     async function load() {
+      if (stopped || document.hidden || controller) return;
+      controller = new AbortController();
+      const signal = controller.signal;
+      let next = 0;
       try {
-        const job = await api<JobDetail>(`/jobs/${id}?project_id=${project}`, { signal: controller.signal });
-        if (controller.signal.aborted) return;
+        const query = new URLSearchParams({ project_id: project, ...(auditSummary && { summary: "true" }) });
+        const job = await api<JobDetail>(`/jobs/${id}?${query}`, { signal });
+        if (signal.aborted) return;
         setResult({ job });
-        if (active.has(job.state)) timer = setTimeout(load, document.hidden ? 15000 : 2500);
+        if (active.has(job.state)) next = 2500;
       } catch (error) {
-        if (!controller.signal.aborted) setResult({ error: error instanceof Error ? error.message : "任务详情无法读取。" });
+        if (signal.aborted) return;
+        const restricted = error instanceof ApiError && [401, 403, 404].includes(error.status);
+        setResult((previous) => ({
+          job: restricted ? undefined : previous?.job,
+          error: error instanceof Error ? error.message : "任务详情无法读取。",
+        }));
+        if (!restricted) next = 10000;
+      } finally {
+        controller = undefined;
+        if (!stopped && next && !document.hidden) timer = setTimeout(load, next);
       }
     }
+    function visibility() {
+      clearTimeout(timer);
+      if (document.hidden) controller?.abort();
+      else if (controller) timer = setTimeout(load, 100);
+      else void load();
+    }
     void load();
-    return () => { controller.abort(); clearTimeout(timer); };
-  }, [id, project]);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      stopped = true;
+      controller?.abort();
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, [id, project, auditSummary, refresh]);
 
   const job = result?.job;
   const output = !job?.diagnostics_restricted && job?.state === "succeeded" ? job.result : undefined;
@@ -175,7 +208,8 @@ export function TaskDetails({ project, id, navigate, onClose, subject }: {
       <button type="button" onClick={onClose}>关闭详情</button>
     </header>
     {!result && <p role="status">正在读取任务详情…</p>}
-    {result?.error && <p role="alert">{result.error}</p>}
+    {result?.error && <div role="alert"><p>{result.error}</p>
+      <button type="button" onClick={() => setRefresh((n) => n + 1)}>重新读取</button></div>}
     {job && <>
       <dl className="studio-task-facts">
         <div><dt>状态</dt><dd>{stateLabels[job.state] || job.state}</dd></div>
@@ -252,7 +286,7 @@ export function TaskList({ project, rows, onOpen, onRefresh, onNavigate, graphLa
     {rows.map((task) => <li key={task.id}>
       <div><strong>{task.graph_key ? graphLabels?.get(task.graph_key) || task.graph_key : kindLabels[task.kind] || task.kind}</strong>
         <small>{task.graph_key ? "图谱构建 · " : ""}{date(task.created_at)}</small></div>
-      <div><span className="studio-task-state" data-state={task.state}>{task.adopted_revision_id ? "已保存" : task.preview_id ? "预览就绪" : stateLabels[task.state] || task.state}</span>
+      <div><span className="studio-task-state" data-state={task.state}>{task.adopted_revision_id ? "已保存" : task.preview_stale ? "预览已过期" : task.preview_id ? "预览就绪" : stateLabels[task.state] || task.state}</span>
         {stageLabels[task.stage] && <small>{stageLabels[task.stage]}</small>}
         {task.state === "running" && task.started_at && <TaskTiming timing={{ started_at: task.started_at }} state={task.state} elapsedOnly />}
       </div>
@@ -263,12 +297,13 @@ export function TaskList({ project, rows, onOpen, onRefresh, onNavigate, graphLa
         </button>}
         {task.can_cancel && <button type="button" disabled={pending === task.id} onClick={() => void interact(task, "cancel")}>取消</button>}
         {task.can_retry && <button type="button" disabled={pending === task.id} onClick={() => void interact(task, "retry")}>重试</button>}
-        <button type="button" onClick={() => setSelected(task)}>{task.state === "failed" ? "失败原因" : "任务详情"}</button>
+        <button type="button" onClick={() => setSelected(task)}>{task.diagnostics_restricted ? "任务摘要" : task.state === "failed" ? "失败原因" : "任务详情"}</button>
       </div>
       {detail?.id === task.id && <p role="status">{detail.message}</p>}
     </li>)}
   </ul>
   {selected && <TaskDetails project={project} id={selected.id}
+    auditSummary={selected.diagnostics_restricted}
     subject={selected.graph_key ? graphLabels?.get(selected.graph_key) || selected.graph_key : undefined}
     navigate={onNavigate} onClose={() => setSelected(undefined)} />}
   </>;
@@ -283,17 +318,22 @@ export function ProjectTasks({ project, onOpen, onNavigate, openRequest }: {
   const [mode, setMode] = useState("active");
   const [refresh, setRefresh] = useState(0);
   const [cursor, setCursor] = useState("");
+  const [visibility, setVisibility] = useState("mine");
   const query = new URLSearchParams({ active: String(mode === "active"), ...(cursor && { cursor }),
-    ...((mode === "succeeded" || mode === "failed") && { state: mode }) }).toString();
+    ...((mode === "succeeded" || mode === "failed") && { state: mode }),
+    ...(visibility === "project" && { visibility }),
+  }).toString();
   const summary = useTaskPage(project, "active=true&limit=25", true, true, refresh);
-  const history = useTaskPage(project, query, open && (mode !== "active" || !!cursor), !cursor, refresh);
-  const snapshot = mode === "active" && !cursor ? summary : history;
+  const usesSummary = mode === "active" && !cursor && visibility === "mine";
+  const history = useTaskPage(project, query, open && !usesSummary, !cursor, refresh);
+  const snapshot = usesSummary ? summary : history;
   const count = summary?.rows.length || 0;
   const lastOpen = useRef(openRequest);
   useEffect(() => {
     if (lastOpen.current === openRequest) return;
     lastOpen.current = openRequest;
     setMode("active");
+    setVisibility("project");
     setCursor("");
     setOpen(true);
     dialog.current?.showModal();
@@ -314,6 +354,9 @@ export function ProjectTasks({ project, onOpen, onNavigate, openRequest }: {
       {open && <>
         <header><h2 id="studio-task-title">项目任务</h2><button type="button" onClick={close}>关闭</button></header>
         <div className="studio-task-actions">
+          {summary?.canAudit && <select aria-label="任务范围" value={visibility} onChange={(event) => {
+            setVisibility(event.target.value); setCursor("");
+          }}><option value="mine">我发起的任务</option><option value="project">项目内任务</option></select>}
           <button type="button" aria-pressed={mode === "active"} onClick={() => { setMode("active"); setCursor(""); }}>执行中</button>
           <button type="button" aria-pressed={mode === "history"} onClick={() => { setMode("history"); setCursor(""); }}>全部任务</button>
           <button type="button" aria-pressed={mode === "succeeded"} onClick={() => { setMode("succeeded"); setCursor(""); }}>已完成</button>
@@ -338,10 +381,21 @@ export function GraphBuildProgress({ project, scope, overview, construction, mod
   onOpen: (task: Task) => void; onNavigate: (target: Partial<Route>) => void;
   onGraph: (key: string) => void; onRecords: () => void;
 }) {
-  const [cursor, setCursor] = useState("");
-  const [state, setState] = useState("");
+  const scopeId = "release_id" in scope ? scope.release_id : scope.analysis_set_id;
+  const storageKey = `${project}:${scopeId}:${mode}`;
+  const [filters, setFilters] = useState(() => {
+    const saved = window.history.state?.vksGraphBuildPosition;
+    return saved?.key === storageKey
+      ? { cursor: String(saved.cursor || ""), state: String(saved.state || ""), search: String(saved.search || "") }
+      : { cursor: "", state: "", search: "" };
+  });
+  const { cursor, state, search } = filters;
   const [refresh, setRefresh] = useState(0);
-  const [search, setSearch] = useState("");
+  function updateFilters(patch: Partial<typeof filters>) {
+    const next = { ...filters, ...patch };
+    setFilters(next);
+    window.history.replaceState({ ...window.history.state, vksGraphBuildPosition: { key: storageKey, ...next } }, "");
+  }
   const query = new URLSearchParams({
     ...scope, graph_only: "true", ...(mode === "progress" && { limit: "4", build_summary: "true" }),
     ...(cursor && { cursor }), ...(state === "active" && { active: "true" }),
@@ -359,7 +413,7 @@ export function GraphBuildProgress({ project, scope, overview, construction, mod
   if (mode === "records") return <section className="graph-build" aria-label="构建记录">
     <div className="graph-build-section-head">
       <h2>构建记录</h2>
-      <label>任务状态 <select value={state} onChange={(event) => { setState(event.target.value); setCursor(""); }}>
+      <label>任务状态 <select value={state} onChange={(event) => updateFilters({ state: event.target.value, cursor: "" })}>
         <option value="">全部状态</option><option value="active">执行中</option>
         <option value="succeeded">已完成</option><option value="failed">失败</option>
       </select></label>
@@ -369,8 +423,8 @@ export function GraphBuildProgress({ project, scope, overview, construction, mod
     {!snapshot && <p role="status">正在读取构建记录…</p>}
     {snapshot && <TaskList {...{ project, onOpen, onNavigate, graphLabels }} rows={snapshot.rows} onRefresh={refreshTasks} />}
     <div className="studio-task-actions">
-      {cursor && <button type="button" onClick={() => setCursor("")}>返回首页</button>}
-      {snapshot?.next && <button type="button" onClick={() => setCursor(snapshot.next)}>下一页</button>}
+      {cursor && <button type="button" onClick={() => updateFilters({ cursor: "" })}>返回首页</button>}
+      {snapshot?.next && <button type="button" onClick={() => updateFilters({ cursor: snapshot.next })}>下一页</button>}
     </div>
   </section>;
 
@@ -404,7 +458,7 @@ export function GraphBuildProgress({ project, scope, overview, construction, mod
     <section className="graph-build-panel">
       <div className="graph-build-section-head"><h2>菜单与图谱</h2>
         <input aria-label="查找构建菜单" type="search" placeholder="搜索菜单、模块或场景"
-          value={search} onChange={(event) => setSearch(event.target.value)} />
+          value={search} onChange={(event) => updateFilters({ search: event.target.value })} />
       </div>
       {menuRows.length ? <div className="graph-build-table"><table>
         <thead><tr><th scope="col">菜单</th><th scope="col">业务模块</th><th scope="col">保存情况</th>
@@ -421,7 +475,7 @@ export function GraphBuildProgress({ project, scope, overview, construction, mod
                 <small>来源 · {module.source_release_no}</small>}</td>
             <td>
               {task && <span className="studio-task-state" data-state={task.state}>
-                {task.adopted_revision_id ? "已采用" : task.preview_id ? "预览就绪" :
+                {task.adopted_revision_id ? "已采用" : task.preview_stale ? "预览已过期" : task.preview_id ? "预览就绪" :
                   stateLabels[task.state] || task.state}</span>}
               {dependency && <small>{dependency === "changed" ? "资料有变动" : dependency === "current" ? "引用资料一致" : "无法核对引用资料"}</small>}
               {gapCount > 0 && <small>{gapCount} 处资料缺口</small>}

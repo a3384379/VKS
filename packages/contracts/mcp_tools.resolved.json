@@ -12041,6 +12041,12 @@
           ],
           "section_identity_map": [
             "expected_selection_version"
+          ],
+          "sync_operation_id": [
+            "sync_session_id"
+          ],
+          "sync_optional": [
+            "sync_session_id"
           ]
         },
         "properties": {
@@ -12558,6 +12564,15 @@
           "sync_session_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "sync_operation_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,90}$",
+            "description": "同一必要步骤重试时沿用此标识。修改业务参数时使用新的业务幂等键。"
+          },
+          "sync_optional": {
+            "type": "boolean",
+            "description": "该步骤可跳过或失败而不改变同步总结果，默认属于必要步骤。"
           }
         },
         "required": [
@@ -14828,6 +14843,15 @@
           "sync_session_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "sync_operation_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,90}$",
+            "description": "同一必要步骤重试时沿用此标识。修改业务参数时使用新的业务幂等键。"
+          },
+          "sync_optional": {
+            "type": "boolean",
+            "description": "该步骤可跳过或失败而不改变同步总结果，默认属于必要步骤。"
           }
         },
         "required": [
@@ -14837,7 +14861,15 @@
           "idempotency_key"
         ],
         "title": "SaveMaterialVersion",
-        "type": "object"
+        "type": "object",
+        "dependentRequired": {
+          "sync_operation_id": [
+            "sync_session_id"
+          ],
+          "sync_optional": [
+            "sync_session_id"
+          ]
+        }
       },
       "outputSchema": {
         "properties": {
@@ -17154,6 +17186,15 @@
           "sync_session_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "sync_operation_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,90}$",
+            "description": "同一必要步骤重试时沿用此标识。修改业务参数时使用新的业务幂等键。"
+          },
+          "sync_optional": {
+            "type": "boolean",
+            "description": "该步骤可跳过或失败而不改变同步总结果，默认属于必要步骤。"
           }
         },
         "required": [
@@ -17164,7 +17205,15 @@
           "graph_key"
         ],
         "title": "GraphAuthoringSave",
-        "type": "object"
+        "type": "object",
+        "dependentRequired": {
+          "sync_operation_id": [
+            "sync_session_id"
+          ],
+          "sync_optional": [
+            "sync_session_id"
+          ]
+        }
       },
       "outputSchema": {
         "properties": {
@@ -18085,6 +18134,15 @@
           "sync_session_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "sync_operation_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,90}$",
+            "description": "同一必要步骤重试时沿用此标识。修改业务参数时使用新的业务幂等键。"
+          },
+          "sync_optional": {
+            "type": "boolean",
+            "description": "该步骤可跳过或失败而不改变同步总结果，默认属于必要步骤。"
           }
         },
         "required": [
@@ -18094,7 +18152,15 @@
           "project_id"
         ],
         "title": "InlineGraphSupplementRequest",
-        "type": "object"
+        "type": "object",
+        "dependentRequired": {
+          "sync_operation_id": [
+            "sync_session_id"
+          ],
+          "sync_optional": [
+            "sync_session_id"
+          ]
+        }
       },
       "outputSchema": {
         "properties": {
@@ -36697,6 +36763,34 @@
             "title": "Offset",
             "type": "integer"
           },
+          "events_offset": {
+            "anyOf": [
+              {
+                "maximum": 10000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Events Offset"
+          },
+          "changes_offset": {
+            "anyOf": [
+              {
+                "maximum": 10000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Changes Offset"
+          },
           "project_id": {
             "type": "string",
             "format": "uuid"
@@ -42017,6 +42111,15 @@
           "sync_session_id": {
             "type": "string",
             "format": "uuid"
+          },
+          "sync_operation_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,90}$",
+            "description": "同一必要步骤重试时沿用此标识。修改业务参数时使用新的业务幂等键。"
+          },
+          "sync_optional": {
+            "type": "boolean",
+            "description": "该步骤可跳过或失败而不改变同步总结果，默认属于必要步骤。"
           }
         },
         "required": [
@@ -42026,7 +42129,15 @@
           "idempotency_key"
         ],
         "title": "Name",
-        "type": "object"
+        "type": "object",
+        "dependentRequired": {
+          "sync_operation_id": [
+            "sync_session_id"
+          ],
+          "sync_optional": [
+            "sync_session_id"
+          ]
+        }
       },
       "outputSchema": {
         "properties": {

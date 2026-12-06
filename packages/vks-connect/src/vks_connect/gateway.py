@@ -53,7 +53,7 @@ from .sync import SYNC_TOOLS, SYNC_WRITE_TOOLS, merge_context
 
 VERSION = "5.2.0"
 HTTP_TOKEN: ContextVar[str | None] = ContextVar("vks_mcp_http_token", default=None)
-SYNC_CONTEXT: ContextVar[str | None] = ContextVar("vks_sync_context", default=None)
+SYNC_CONTEXT: ContextVar[tuple[str, str | None, bool] | None] = ContextVar("vks_sync_context", default=None)
 CATALOG: dict = {}
 TOOLS: dict = {}
 
@@ -223,8 +223,13 @@ class APIBridge:
         observation = HOSTED_CALL.get()
         if observation and (pairing := secret()):
             headers[CALL_HEADER] = observation.header(pairing, token)
-        if reference := SYNC_CONTEXT.get():
+        if sync := SYNC_CONTEXT.get():
+            reference, operation, optional = sync
             headers["X-VKS-Sync-Session"] = reference
+            if operation:
+                headers["X-VKS-Sync-Operation"] = operation
+            if optional:
+                headers["X-VKS-Sync-Optional"] = "1"
         if key:
             headers["Idempotency-Key"] = key
         if if_match is not None:
@@ -280,8 +285,14 @@ class APIBridge:
 
     async def dispatch(self, name: str, arguments: dict):
         payload = dict(arguments)
-        reference = payload.pop("sync_session_id", None) if name in SYNC_WRITE_TOOLS else None
-        token = SYNC_CONTEXT.set(reference)
+        sync = None
+        if name in SYNC_WRITE_TOOLS:
+            reference = payload.pop("sync_session_id", None)
+            operation = payload.pop("sync_operation_id", None)
+            optional = payload.pop("sync_optional", False)
+            if reference:
+                sync = (reference, operation, optional)
+        token = SYNC_CONTEXT.set(sync)
         try:
             return await self._dispatch(name, payload)
         finally:
@@ -300,7 +311,7 @@ class APIBridge:
                 return await self.request("POST", path, body=a, key=key)
             path += "/" + a.pop("sync_session_id")
             if name == "get_sync_session":
-                return await self.request("GET", path, params=a)
+                return await self.request("GET", path, params={k: v for k, v in a.items() if v is not None})
             suffix = "events" if name == "report_sync_progress" else "complete"
             return await self.request("POST", f"{path}/{suffix}", body=a)
         if name == "get_project_version_context":
@@ -404,7 +415,7 @@ class APIBridge:
         if name == "import_business_graph_supplements":
             return await self.request(
                 "POST", f"/api/v3/projects/{project}/business-graphs/supplements/inline",
-                body={**a, "idempotency_key": key},
+                body={**a, "idempotency_key": key}, key=key,
             )
         if name == "export_workspace_documents":
             return await self.request("POST", interactive + "/tools/export", body=a, key=key)
@@ -701,8 +712,7 @@ def create_server(bridge: APIBridge, profile=FULL, *, default_project_id=None, s
                 if has_selector and "release_id" in arguments:
                     raise tool_error("VKS_INVALID_SCOPE", "保存版本 ID 与选择方式只能选择一个")
             metadata = server.request_context.meta
-            if metadata is not None:
-                arguments = merge_context(name, arguments, metadata.model_dump())
+            arguments = merge_context(name, arguments, metadata.model_dump() if metadata else None)
             if not validators[name].is_valid(arguments):
                 raise tool_error("VKS_INVALID_INPUT", "参数不符合工具契约")
             if readonly and name == "get_project_version_context" and not any(

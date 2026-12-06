@@ -250,12 +250,12 @@ export default function BusinessGraphGeneration({
       try {
         const job = await api<{
           state: string; stage: string; timing?: { started_at?: string };
-          result?: { preview_id: string; source_release_id: string; analysis_set_id?: string; operation: "append" | "replace" };
+          result?: { preview_id: string; source_release_id: string; analysis_set_id?: string; operation: "append" | "replace"; preview_stale?: boolean };
           error?: { message: string };
         }>(`/jobs/${jobId}?project_id=${route.project}`, { signal: controller.signal });
         setJobStage(job.stage);
         if (job.timing?.started_at) setRunningSince(job.timing.started_at);
-        if (job.state === "succeeded" && job.result) {
+        if (job.result && (job.state === "succeeded" || job.result.preview_stale)) {
           const info = job.result;
           const generated = await api<GraphGenerationPreview>(`${endpoint}/previews/${info.preview_id}`,
             { signal: controller.signal });
