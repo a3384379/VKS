@@ -238,23 +238,6 @@ def install_client_routes(app, service, actor, envelope, collector):
         with reading.db() as session:
             service.require(session, a, pid, "audit:read")
             query = select(AccessRequest).where(AccessRequest.project_id == pid, AccessRequest.parent_id.is_(None))
-            if sync_id:
-                # Older full gateway rows may still have the session only on their
-                # verified REST children. Use the same parent ID in either case.
-                child = aliased(AccessRequest)
-                direct = select(child.id).where(child.project_id == pid, child.sync_id == str(sync_id), child.parent_id.is_(None))
-                parent = aliased(AccessRequest)
-                unlinked_parent = select(parent.id).where(
-                    parent.id == child.parent_id, parent.project_id == child.project_id,
-                    parent.parent_id.is_(None), parent.sync_id.is_(None), parent.origin == "gateway",
-                ).correlate(child).exists()
-                legacy = select(child.parent_id).where(
-                    child.project_id == pid, child.sync_id == str(sync_id), child.origin == "gateway_child",
-                    unlinked_parent,
-                )
-                # Both branches already fence the project and parent-only scope.
-                # Fetch their IDs directly instead of scanning all project parents.
-                query = select(AccessRequest).where(AccessRequest.id.in_(direct.union(legacy)))
             if client:
                 query = query.where(AccessRequest.client_id == str(client))
             if request_id:
@@ -277,7 +260,40 @@ def install_client_routes(app, service, actor, envelope, collector):
             scope = cursor_scope(pid, a.id, "requests", client, tool, state, since, until,
                                  *((sync_id, request_id) if sync_id or request_id or search else ()),
                                  *((search,) if search else ()))
-            rows = list(session.scalars(bounded_page(query, AccessRequest, cursor, limit, scope)))
+            if sync_id:
+                reference = str(sync_id)
+                candidates = query.with_only_columns(AccessRequest.id, AccessRequest.created_at)
+                direct = bounded_page(candidates.where(AccessRequest.sync_id == reference),
+                                      AccessRequest, cursor, limit, scope).subquery()
+                # Unnormalized historical gateway calls have the verified session on a child.
+                # Look only at children of this session. Apply parent filters before taking each page.
+                child = aliased(AccessRequest)
+                legacy_ids = select(child.parent_id.label("id")).where(
+                    child.project_id == pid, child.sync_id == reference,
+                    child.parent_id.is_not(None), child.origin == "gateway_child",
+                ).distinct().subquery()
+                # Probe each distinct legacy parent by primary key. An ordered IN
+                # query can scan the whole project to find a few historical parents.
+                parent_time = bounded_page(query.with_only_columns(AccessRequest.created_at).where(
+                    AccessRequest.id == legacy_ids.c.id, AccessRequest.sync_id.is_(None),
+                    AccessRequest.origin == "gateway",
+                ), AccessRequest, cursor, None, scope).order_by(None).correlate(legacy_ids).scalar_subquery()
+                legacy = select(legacy_ids.c.id, parent_time.label("created_at")).where(
+                    parent_time.is_not(None),
+                ).order_by(parent_time.desc(), legacy_ids.c.id.desc()).limit(limit + 1).subquery()
+                # The two branches are disjoint. Sort only their bounded candidates.
+                combined = select(direct.c.id, direct.c.created_at).union_all(
+                    select(legacy.c.id, legacy.c.created_at),
+                ).subquery()
+                page = select(combined.c.id, combined.c.created_at).order_by(
+                    combined.c.created_at.desc(), combined.c.id.desc(),
+                ).limit(limit + 1).subquery()
+                query = select(AccessRequest).join(page, AccessRequest.id == page.c.id).order_by(
+                    page.c.created_at.desc(), page.c.id.desc(),
+                )
+            else:
+                query = bounded_page(query, AccessRequest, cursor, limit, scope)
+            rows = list(session.scalars(query))
             known = {row.client_id for row in rows[:limit] if row.client_id}
             labels = dict(session.execute(select(ExternalClient.id, ExternalClient.label).where(
                 ExternalClient.project_id == pid, ExternalClient.id.in_(known),
@@ -289,21 +305,43 @@ def install_client_routes(app, service, actor, envelope, collector):
                             collection_enabled=collector.enabled, process_dropped=collector.dropped(pid))
 
     @app.get(requests + "/{rid}")
-    def request_detail(pid: str, rid: UUID, request: Request, a=actor_dependency):
+    def request_detail(
+        pid: str, rid: UUID, request: Request, children_cursor: str = Query("", max_length=110),
+        changes_cursor: str = Query("", max_length=110), a=actor_dependency,
+    ):
         with reading.db() as session:
             service.require(session, a, pid, "audit:read")
             row = session.get(AccessRequest, str(rid))
             if not row or row.project_id != pid:
                 raise not_found()
-            children = list(session.scalars(select(AccessRequest).where(
-                AccessRequest.project_id == pid, AccessRequest.parent_id == row.id,
-            ).order_by(AccessRequest.created_at, AccessRequest.id).limit(32)))
-            links = session.scalars(select(OperationLink).where(
+            child_limit, change_limit = 32, 30
+            children_scope = cursor_scope(pid, a.id, row.id, "children")
+            changes_scope = cursor_scope(pid, a.id, row.id, "changes")
+            children_query = select(AccessRequest).where(AccessRequest.project_id == pid, AccessRequest.parent_id == row.id)
+            children = list(session.scalars(bounded_page(
+                children_query, AccessRequest, children_cursor, child_limit, children_scope, ascending=True,
+            )))
+            links = session.scalars(bounded_page(select(OperationLink).where(
                 OperationLink.project_id == pid, (OperationLink.request_id == row.id) | (OperationLink.call_id == row.id),
-            ).limit(30))
-            visible = [change_view(session, item) for item in links if visible_link(service, session, a, item)]
-            sync_id = row.sync_id or next((child.sync_id for child in children if child.sync_id), None)
+            ), OperationLink, changes_cursor, None, changes_scope, ascending=True).execution_options(yield_per=64))
+            try:
+                visible = []
+                for link in links:
+                    if visible_link(service, session, a, link):
+                        visible.append(link)
+                        if len(visible) > change_limit:
+                            break
+            finally:
+                links.close()
+            sync_id = row.sync_id or session.scalar(children_query.with_only_columns(AccessRequest.sync_id).where(
+                AccessRequest.sync_id.is_not(None),
+            ).order_by(AccessRequest.created_at, AccessRequest.id).limit(1))
             client_row = session.get(ExternalClient, row.client_id) if row.client_id else None
             label = client_row.label if client_row and client_row.project_id == pid else None
-            return envelope(request, {**request_view(row, label), "sync_id": sync_id, "children": [request_view(child, label) for child in children],
-                                      "changes": visible})
+            return envelope(request, {
+                **request_view(row, label), "sync_id": sync_id,
+                "children": [request_view(child, label) for child in children[:child_limit]],
+                "changes": [change_view(service, session, a, link) for link in visible[:change_limit]],
+                "children_next_cursor": next_cursor(children, child_limit, children_scope),
+                "changes_next_cursor": next_cursor(visible, change_limit, changes_scope),
+            })

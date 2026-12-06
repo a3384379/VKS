@@ -103,6 +103,18 @@
                 "default": null,
                 "title": "Title"
               },
+              "original_sync_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Original Sync Id"
+              },
               "created_at": {
                 "title": "Created At",
                 "type": "string"
@@ -180,6 +192,60 @@
             "title": "EventView",
             "type": "object"
           },
+          "FailedOperationView": {
+            "properties": {
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "action": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Action"
+              },
+              "target_ids": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Target Ids",
+                "type": "array"
+              },
+              "graph_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Graph Key"
+              },
+              "error_code": {
+                "title": "Error Code",
+                "type": "string"
+              },
+              "updated_at": {
+                "title": "Updated At",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "error_code",
+              "updated_at"
+            ],
+            "title": "FailedOperationView",
+            "type": "object"
+          },
           "SyncView": {
             "properties": {
               "id": {
@@ -247,6 +313,18 @@
               "changes_more": {
                 "default": false,
                 "title": "Changes More",
+                "type": "boolean"
+              },
+              "failures": {
+                "items": {
+                  "$ref": "#/$defs/FailedOperationView"
+                },
+                "title": "Failures",
+                "type": "array"
+              },
+              "failures_more": {
+                "default": false,
+                "title": "Failures More",
                 "type": "boolean"
               }
             },
@@ -552,6 +630,18 @@
                 "default": null,
                 "title": "Title"
               },
+              "original_sync_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Original Sync Id"
+              },
               "created_at": {
                 "title": "Created At",
                 "type": "string"
@@ -629,6 +719,60 @@
             "title": "EventView",
             "type": "object"
           },
+          "FailedOperationView": {
+            "properties": {
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "action": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Action"
+              },
+              "target_ids": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Target Ids",
+                "type": "array"
+              },
+              "graph_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Graph Key"
+              },
+              "error_code": {
+                "title": "Error Code",
+                "type": "string"
+              },
+              "updated_at": {
+                "title": "Updated At",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "error_code",
+              "updated_at"
+            ],
+            "title": "FailedOperationView",
+            "type": "object"
+          },
           "SyncView": {
             "properties": {
               "id": {
@@ -696,6 +840,18 @@
               "changes_more": {
                 "default": false,
                 "title": "Changes More",
+                "type": "boolean"
+              },
+              "failures": {
+                "items": {
+                  "$ref": "#/$defs/FailedOperationView"
+                },
+                "title": "Failures",
+                "type": "array"
+              },
+              "failures_more": {
+                "default": false,
+                "title": "Failures More",
                 "type": "boolean"
               }
             },
@@ -786,6 +942,20 @@
             "default": null,
             "title": "Changes Offset"
           },
+          "failures_offset": {
+            "anyOf": [
+              {
+                "maximum": 10000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Failures Offset"
+          },
           "project_id": {
             "type": "string",
             "format": "uuid"
@@ -867,6 +1037,18 @@
                 "default": null,
                 "title": "Title"
               },
+              "original_sync_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Original Sync Id"
+              },
               "created_at": {
                 "title": "Created At",
                 "type": "string"
@@ -944,6 +1126,60 @@
             "title": "EventView",
             "type": "object"
           },
+          "FailedOperationView": {
+            "properties": {
+              "id": {
+                "title": "Id",
+                "type": "string"
+              },
+              "action": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Action"
+              },
+              "target_ids": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Target Ids",
+                "type": "array"
+              },
+              "graph_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Graph Key"
+              },
+              "error_code": {
+                "title": "Error Code",
+                "type": "string"
+              },
+              "updated_at": {
+                "title": "Updated At",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "error_code",
+              "updated_at"
+            ],
+            "title": "FailedOperationView",
+            "type": "object"
+          },
           "SyncView": {
             "properties": {
               "id": {
@@ -1011,6 +1247,18 @@
               "changes_more": {
                 "default": false,
                 "title": "Changes More",
+                "type": "boolean"
+              },
+              "failures": {
+                "items": {
+                  "$ref": "#/$defs/FailedOperationView"
+                },
+                "title": "Failures",
+                "type": "array"
+              },
+              "failures_more": {
+                "default": false,
+                "title": "Failures More",
                 "type": "boolean"
               }
             },

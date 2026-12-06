@@ -1809,11 +1809,14 @@ class ReadingService:
                 raise DomainError("VKS_NOT_FOUND", "未找到任务", 404)
             if "error" in dto:
                 dto["error"] = {key: val for key, val in dto["error"].items() if key != "details"}
-            from .graph_preview_jobs import legacy_stale_preview, preview_result
+            from .graph_preview_jobs import preview_result, recoverable_preview
             from .integration_models import GraphPreviewCheckpoint
 
-            if legacy_stale_preview(job) and s.get(GraphPreviewCheckpoint, job.id):
-                dto["result"] = dict(preview_result(job), preview_stale=True)
+            if recoverable_preview(s, job) and s.get(GraphPreviewCheckpoint, job.id):
+                dto["result"] = dict(
+                    preview_result(job), preview_recoverable=True,
+                    preview_stale=job.error_json.get("code") == "VKS_VERSION_CONFLICT",
+                )
             dto["progress_mode"] = "stage_only"
             return dto
         version_job_scope = {

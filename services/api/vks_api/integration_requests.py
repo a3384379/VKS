@@ -50,6 +50,9 @@ class RequestContext:
     error_code: str | None = None
     hosted: HostedCall | None = None
     write_scope: str | None = None
+    write_action: str | None = None
+    write_targets: tuple[str, ...] = ()
+    write_graph: str | None = None
     write_key: str | None = None
     explicit_operation: bool = False
     optional: bool = False
@@ -309,10 +312,11 @@ def identify(request, actor):
     operation = request.headers.get("x-vks-sync-operation")
     optional = request.headers.get("x-vks-sync-optional")
     if reference := request.headers.get("x-vks-sync-session"):
-        from .integration_sync import accepts_context
+        from .integration_sync import SYNC_PATHS
 
         path = getattr(request.scope.get("route"), "path", "")
-        if not accepts_context(request.method, path) or not context.project:
+        action = SYNC_PATHS.get((request.method, path))
+        if not action or not context.project:
             raise DomainError("VKS_INVALID_INPUT", "此操作不接受同步会话", 422)
         try:
             context.sync = str(UUID(reference))
@@ -322,6 +326,8 @@ def identify(request, actor):
             context.sync = None
             raise DomainError("VKS_INVALID_INPUT", "同步操作标识或可选设置无效", 422)
         context.write_scope = f"{request.method} {request.url.path}"
+        context.write_action = action
+        context.write_graph = request.path_params.get("graph_key")
         context.write_key = operation or request.headers.get("idempotency-key") or context.id
         context.explicit_operation = operation is not None
         context.optional = optional == "1"

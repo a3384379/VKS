@@ -43,17 +43,26 @@ def task_views(s, actor, rows, *, full_sources=False):
     from .ai_gateway import ModelUsage
 
     own_failed = [j for j in rows if j.created_by == actor.id and j.kind == KIND and j.state in ("failed", "cancelled")]
-    legacy_previews = set(s.scalars(select(GraphPreviewCheckpoint.job_id).join(Job, Job.id == GraphPreviewCheckpoint.job_id)
-        .where(Job.id.in_([j.id for j in own_failed]), Job.state == "failed",
-               Job.error_json["code"].as_string() == "VKS_VERSION_CONFLICT"))) if own_failed else set()
-    usage_ids = {j.input_json.get("_graph_usage_id") for j in own_failed if j.input_json.get("_graph_sent")}
+    checkpoint_errors = dict(s.execute(select(GraphPreviewCheckpoint.job_id, Job.error_json["code"].as_string())
+        .join(Job, Job.id == GraphPreviewCheckpoint.job_id).where(
+            Job.id.in_([j.id for j in own_failed]), Job.state == "failed", Job.cancel_requested.is_(False),
+            Job.error_json["code"].as_string().in_(("VKS_VERSION_CONFLICT", "VKS_MODEL_NOT_CONFIGURED")),
+        )).all()) if own_failed else {}
+    usage_ids = {j.input_json.get("_graph_usage_id") for j in own_failed}
     usage_ids.discard(None)
-    unsent = set(s.scalars(select(ModelUsage.id).where(
-        ModelUsage.id.in_(usage_ids), ModelUsage.state == "not_sent",
-    ))) if usage_ids else set()
+    usage = {uid: (state, pid) for uid, state, pid in s.execute(select(
+        ModelUsage.id, ModelUsage.state, ModelUsage.project_id,
+    ).where(ModelUsage.id.in_(usage_ids))).all()} if usage_ids else {}
+    legacy_previews = {
+        j.id: checkpoint_errors[j.id] for j in own_failed
+        if checkpoint_errors.get(j.id) == "VKS_VERSION_CONFLICT" or (
+            checkpoint_errors.get(j.id) == "VKS_MODEL_NOT_CONFIGURED"
+            and usage.get(j.input_json.get("_graph_usage_id")) == ("succeeded", j.project_id)
+        )
+    }
     return [
-        task_view(j, full_sources=full_sources, legacy_preview=j.id in legacy_previews,
-                  proven_unsent=j.input_json.get("_graph_usage_id") in unsent)
+        task_view(j, full_sources=full_sources, legacy_preview=legacy_previews.get(j.id),
+                  proven_unsent=usage.get(j.input_json.get("_graph_usage_id")) == ("not_sent", j.project_id))
         if j.created_by == actor.id else audit_task_view(j)
         for j in rows
     ]
@@ -118,7 +127,7 @@ def install_project_jobs(app, service, actor, envelope):
             )
 
 
-def task_view(job, *, full_sources=False, legacy_preview=False, proven_unsent=False):
+def task_view(job, *, full_sources=False, legacy_preview=None, proven_unsent=False):
     # A history page should not open every AI preview's candidate artifacts.
     # That task's dedicated endpoint applies its per-item checks on demand.
     graph = job.kind == KIND
@@ -127,14 +136,15 @@ def task_view(job, *, full_sources=False, legacy_preview=False, proven_unsent=Fa
         "progress": None if graph else job.progress, "created_at": job.created_at, "updated_at": job.updated_at,
         "started_at": job.input_json.get("_run_started_at"), "can_cancel": job.state in {"queued", "running", "retry_wait", "paused"},
         "can_retry": job.state in {"failed", "cancelled"} and graph
-        and (proven_unsent or not job.input_json.get("_graph_sent")),
+        and (bool(legacy_preview) or proven_unsent or not job.input_json.get("_graph_sent")),
     }
     if graph:
         result.update({
             "graph_key": job.input_json["graph_key"], "source_release_id": job.input_json["source_release_id"],
             "analysis_set_id": job.input_json["form"].get("analysis_set_id"),
             "preview_id": job.id if legacy_preview else job.result_json.get("preview_id"),
-            "preview_stale": legacy_preview or job.result_json.get("preview_stale", False),
+            "preview_stale": legacy_preview == "VKS_VERSION_CONFLICT" or job.result_json.get("preview_stale", False),
+            "preview_recoverable": bool(legacy_preview),
             "adopted_revision_id": job.result_json.get("adopted_revision_id"),
             "adopted_commit_id": job.result_json.get("adopted_commit_id"),
         })

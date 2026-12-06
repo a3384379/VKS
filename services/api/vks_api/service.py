@@ -1430,7 +1430,7 @@ class Service:
             from .versioning.library_exports import FIXED, validate
 
             fixed_export = j.kind == "export" and FIXED in j.input_json
-            if fixed_export:
+            if fixed_export or j.kind == "graph_generation_preview":
                 s.scalar(select(Project.id).where(Project.id == j.project_id).with_for_update())
             if j.kind == "prototype_preview":
                 from .prototype_previews import require_idle_preview
@@ -1444,8 +1444,10 @@ class Service:
             if j.state not in ("cancelled", "failed"):
                 raise DomainError("VKS_STATE_CONFLICT", "只有失败或取消的任务可重试", 409)
             if j.kind == "graph_generation_preview":
-                from .graph_preview_jobs import model_submission_unknown
+                from .graph_preview_jobs import model_submission_unknown, recover
 
+                if recover(self, s, actor, j):
+                    return self.job_dto(j)
                 if model_submission_unknown(s, j):
                     raise DomainError("VKS_STATE_CONFLICT", "模型请求已发出，请核对结果后创建新的生成任务", 409)
                 j.input_json = dict(j.input_json, _graph_sent=False)
