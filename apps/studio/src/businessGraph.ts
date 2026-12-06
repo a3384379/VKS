@@ -205,6 +205,8 @@ export type GraphGapOverview = {
   closed_gap_count?: number;
   modules: GraphGapModule[];
   versioned?: boolean;
+  can_analyze?: boolean;
+  can_replay?: boolean;
 };
 
 type GraphEntry = {

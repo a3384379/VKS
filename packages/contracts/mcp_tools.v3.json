@@ -3804,6 +3804,30 @@
                 "default": null,
                 "title": "Versioned"
               },
+              "can_analyze": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Can Analyze"
+              },
+              "can_replay": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Can Replay"
+              },
               "analysis_set_id": {
                 "anyOf": [
                   {

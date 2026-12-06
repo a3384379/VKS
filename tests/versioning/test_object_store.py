@@ -1,10 +1,13 @@
 import hashlib
 import io
 import os
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
+from vks_api import object_store
 from vks_api.object_store import ContentUnavailable, CorruptObject, ObjectCatalog, ObjectLimitExceeded
 from vks_api.service import DomainError, Service
 from vks_api.storage_audit import summarize
@@ -82,6 +85,37 @@ def test_store_reuses_legacy_bytes_and_rejects_corruption(instance):
             store.read(key, session=s)
         with pytest.raises(CorruptObject):
             store.put(s, raw)
+
+
+@pytest.mark.parametrize("location", ["legacy", "file"])
+def test_publishing_rechecks_bytes_even_if_the_file_stat_is_unchanged(instance, monkeypatch, location):
+    store = instance.objects
+    raw = b"Integrity sample" * (1 if location == "legacy" else 5000)
+    key = instance._put_object(raw) if location == "legacy" else hashlib.sha256(raw).hexdigest()
+    with instance.db() as s:
+        store.put(s, raw)
+        row = s.get(ObjectCatalog, key)
+        path = store._catalogued_path(row)
+        assert row.location == location
+
+    original_stat = path.stat()
+    cached_stat = SimpleNamespace(
+        st_dev=original_stat.st_dev, st_ino=original_stat.st_ino, st_size=original_stat.st_size,
+        st_mtime_ns=1_000_000_001, st_ctime_ns=1_000_000_001,
+    )
+    open_regular = object_store._open_regular
+
+    @contextmanager
+    def same_stat(candidate):
+        with open_regular(candidate) as (stream, info):
+            yield stream, cached_stat if candidate == path else info
+
+    monkeypatch.setattr(object_store, "_open_regular", same_stat)
+    with instance.db() as s:
+        assert store.read(key, session=s) == raw
+    path.write_bytes(b"x" * cached_stat.st_size)
+    with instance.db() as s, pytest.raises(CorruptObject):
+        store.put(s, raw)
 
 
 def test_rollback_and_bad_encoding_do_not_return_new_content(instance):

@@ -28,6 +28,9 @@ SYNC_PATHS = {
     ("POST", "/api/v3/projects/{pid}/business-graphs/supplements/inline"): "graph_supplement",
     ("POST", "/api/v3/projects/{pid}/business-graphs/{graph_key}/generation/jobs"): "graph_preview",
     ("POST", "/api/v3/projects/{pid}/business-graphs/{graph_key}/generation/confirm"): "graph_confirm",
+    ("POST", "/api/v5/projects/{pid}/graph-evolution/proposals/{proposal_id}/apply"): "graph_evolution",
+    ("POST", "/api/v5/projects/{pid}/graph-evolution/offline-replays"): "graph_replay",
+    ("POST", "/api/v5/projects/{pid}/graph-evolution/offline-replays/{operation_id}/retry"): "graph_replay",
 }
 JobPending = {"queued", "running", "retry_wait", "paused", "cancelling", "waiting"}
 ProgressNumber = Annotated[int, Field(ge=0, le=1_000_000)]
@@ -259,16 +262,17 @@ def attach_transaction(service, session):
 
 
 def finish_operation(session, operation, failure):
-    if failure is not None and operation.state == "succeeded":
+    deferred = session.info.pop("vks_sync_pending_error", None)
+    if (failure is not None or deferred) and operation.state == "succeeded":
         # A later rejection cannot undo a previously committed write or replay.
         return
     _, operation.request_id, operation.call_id = session.info["vks_sync_receipt"]
     context = REQUEST.get()
     operation.write_target = {"action": context.write_action, "ids": context.write_targets, "graph": context.write_graph}
-    operation.state = "failed" if failure is not None else "succeeded"
     operation.error_code = (
-        (code_or_none(getattr(failure, "code", None)) or "VKS_INTERNAL_ERROR") if failure is not None else None
+        (code_or_none(getattr(failure, "code", None)) or "VKS_INTERNAL_ERROR") if failure is not None else deferred
     )
+    operation.state = "failed" if operation.error_code else "succeeded"
     operation.updated_at = now()
     session.add(operation)
 

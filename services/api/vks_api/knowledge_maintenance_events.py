@@ -40,4 +40,7 @@ def record_document_change(
         inputs_json=inputs,
     )
     s.add(event)
+    from .graph_evolution_schedule import record_event
+
+    record_event(s, analysis.project_id, kind)
     return event.id

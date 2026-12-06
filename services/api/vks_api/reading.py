@@ -17,7 +17,7 @@ from operator import itemgetter
 from threading import RLock
 
 from sqlalchemy import Text, case, cast, func, literal, or_, select
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import defer, load_only
 
 from .models import Analysis, Artifact, Entity, Evidence, Relation, Release, Revision, Selection
 from .object_store import ObjectCatalog
@@ -1025,7 +1025,7 @@ class ReadingService:
             if not frontier:
                 break
 
-    def revision_rows(self, s, ids):
+    def revision_rows(self, s, ids, *, metadata_only=False):
         ids = list(dict.fromkeys(ids))
         retained = s.info.get("vks_prefetched", {})
         known = {rid: row for rid in ids if isinstance(
@@ -1033,6 +1033,7 @@ class ReadingService:
         )}
         rows = list(known.values())
         batch_projection = s.info.get("vks_read_batch") or s.info.get("vks_completion_batch")
+        options = (defer(Revision.inline_content),) if metadata_only else ()
         for batch in chunks(rid for rid in ids if rid not in known):
             if batch_projection:
                 # Binding preparation and commit both inspect artifact policy.
@@ -1043,6 +1044,7 @@ class ReadingService:
                     .outerjoin(Entity, Entity.id == Revision.entity_id)
                     .outerjoin(Artifact, Artifact.id == Revision.artifact_id)
                     .where(Revision.id.in_(batch))
+                    .options(*options)
                 )
                 retained = s.info.setdefault("vks_prefetched", {})
                 for revision, entity, artifact in s.execute(query):
@@ -1052,7 +1054,7 @@ class ReadingService:
                     if artifact:
                         retained[(Artifact, artifact.id)] = artifact
             else:
-                rows.extend(s.scalars(select(Revision).where(Revision.id.in_(batch))))
+                rows.extend(s.scalars(select(Revision).where(Revision.id.in_(batch)).options(*options)))
         self.preload(s, rows)
         return rows
 
@@ -1798,7 +1800,7 @@ class ReadingService:
                 for scope in ("knowledge:read", "knowledge:edit", "source:read", "trace:read")
             ):
                 dto["result"] = {key: value for key, value in dto["result"].items() if key != "repair"}
-        if job.kind == "graph_generation_preview":
+        if job.kind in ("graph_generation_preview", "graph_evolution_scan"):
             ceiling = set(job.input_json.get("_authorization", {}).get("scopes", ()))
             if actor.id != job.created_by or not self.service._can(s, actor, job.project_id, "knowledge:edit") or any(
                 scope in ceiling and not self.service._can(s, actor, job.project_id, scope)
@@ -1809,6 +1811,9 @@ class ReadingService:
                 raise DomainError("VKS_NOT_FOUND", "未找到任务", 404)
             if "error" in dto:
                 dto["error"] = {key: val for key, val in dto["error"].items() if key != "details"}
+            dto["progress_mode"] = "stage_only"
+            if job.kind == "graph_evolution_scan":
+                return dto
             from .graph_preview_jobs import preview_result, recoverable_preview
             from .integration_models import GraphPreviewCheckpoint
 
@@ -1817,7 +1822,6 @@ class ReadingService:
                     preview_result(job), preview_recoverable=True,
                     preview_stale=job.error_json.get("code") == "VKS_VERSION_CONFLICT",
                 )
-            dto["progress_mode"] = "stage_only"
             return dto
         version_job_scope = {
             "historical_vector_index": "project:manage",

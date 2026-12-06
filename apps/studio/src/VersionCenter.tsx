@@ -1,3 +1,4 @@
+import { GraphReplayExport } from "./BusinessGraphOfflineReplay";
 import {
   lazy,
   Suspense,
@@ -22,6 +23,7 @@ import {
 } from "lucide-react";
 import { ApiError, api, bytes, date, mutation } from "../../web/src/api";
 import { FileDownloadLink } from "./FileDownloadLink";
+import BusinessGraphRestore from "./BusinessGraphRestore";
 import { exactLocationUrl, type Route } from "./studioNavigation";
 import { MarkdownReadingContext, RichMarkdown } from "./RichMarkdown";
 import type { HistoricalPackage } from "./HistoricalPrototype";
@@ -174,6 +176,7 @@ const messages: Record<string, string> = {
   "graph.archive_legacy": "归档历史图谱",
   "graph.adopt": "接入关联图谱",
   "graph.update": "更新关联图谱",
+  "graph.offline_replay": "重放图谱离线修订",
   "graph.gap_status": "记录图谱资料缺口",
   "restore.graph": "恢复关联图谱",
   "restore.project": "恢复项目",
@@ -1598,6 +1601,7 @@ function VersionReading({
   onBack,
   onReturnOrigin,
   onRestore,
+  onGraphRestored,
 }: {
   base: string;
   item: Version;
@@ -1608,6 +1612,7 @@ function VersionReading({
   navigate: RouteChange;
   onBack?: (id: string) => void;
   onReturnOrigin?: () => void;
+  onGraphRestored?: (graph: string) => void;
   onRestore?: (
     item: Version,
     object?: string,
@@ -1635,6 +1640,7 @@ function VersionReading({
   const [indexError, setIndexError] = useState("");
   const [indexStarting, setIndexStarting] = useState(false);
   const [showLinks, setShowLinks] = useState(false);
+  const [restoreGraph, setRestoreGraph] = useState<{ key: string; revision: string }>();
   const query = scopeQuery(item);
   const vectors = useRequest<{
     state: "disabled" | "empty" | "pending" | "ready";
@@ -1750,6 +1756,8 @@ function VersionReading({
       graph_key: string;
       title: string;
       source_release_no?: string;
+      revision_id?: string;
+      offline_replay?: boolean;
       scenarios?: GraphScenario[];
     }[];
   }>(tab === "graphs" ? base + "/graphs?" + query : "");
@@ -2162,6 +2170,16 @@ function VersionReading({
           {tab === "graphs" && graph && (
             <>
               <h2>{graph.title}</h2>
+              {graph.offline_replay && graph.revision_id && item.commit_id && <GraphReplayExport
+                key={graph.revision_id} project={project} graph={graph.graph_key} revision={graph.revision_id} commit={item.commit_id} />}
+              {onGraphRestored && graph.revision_id && <button type="button" onClick={() =>
+                setRestoreGraph({ key: graph.graph_key, revision: graph.revision_id! })}>以此版本生成恢复变更</button>}
+              {restoreGraph && onGraphRestored && <BusinessGraphRestore project={project}
+                graph={restoreGraph.key} revision={restoreGraph.revision} commit={item.commit_id}
+                release={item.release_id} onClose={() => setRestoreGraph(undefined)} onApplied={() => {
+                  setRestoreGraph(undefined);
+                  onGraphRestored(restoreGraph.key);
+                }} />}
               {scene ? (
                 <>
                   <label>
@@ -2231,7 +2249,7 @@ export default function VersionCenter({
   account: string;
   historyObjectLabel?: string;
   onReturnOrigin?: () => void;
-  onOpenDomain?: (domain: "documents" | "prototypes" | "graphs") => void;
+  onOpenDomain?: (domain: "documents" | "prototypes" | "graphs", object?: string) => void;
 }) {
   const base = "/api/v5/projects/" + encodeURIComponent(route.project);
   const [revision, refresh] = useState(0);
@@ -2881,6 +2899,11 @@ export default function VersionCenter({
           onBack={generation === undefined ? undefined : onBack}
           onReturnOrigin={onReturnOrigin}
           onRestore={generation === undefined || packageId && !packageActive ? undefined : prepare}
+          onGraphRestored={generation === undefined ? undefined : (graph) => {
+            refresh((value) => value + 1);
+            onRestored();
+            onOpenDomain?.("graphs", graph);
+          }}
           project={route.project}
           account={account}
         />
@@ -3088,12 +3111,15 @@ export default function VersionCenter({
                       <button type="button" disabled={working || !!restoreJob}
                         onClick={() => prepare(focused, packageId, "document_package")}>恢复此资料包</button>
                     )
-                  ) : (domain === "documents" || domain === "prototypes" || domain === "graphs") ? (
+                  ) : domain === "graphs" && focused.after_ref !== null ? (
+                    <button type="button" disabled={working || !!restoreJob} onClick={() => choose(focused, true)}>
+                      查看图谱恢复差异
+                    </button>
+                  ) : (domain === "documents" || domain === "prototypes") ? (
                     <button type="button" disabled={working || !!restoreJob} onClick={() =>
-                      prepare(focused, route.history_object, domain === "graphs" ? "graph" :
-                        domain === "prototypes" ? "prototype" : "document")
+                      prepare(focused, route.history_object, domain === "prototypes" ? "prototype" : "document")
                     }>
-                      {domain === "graphs" ? "恢复此图谱" : domain === "prototypes" ? "恢复此原型包" : "恢复此文档"}
+                      {domain === "prototypes" ? "恢复此原型包" : "恢复此文档"}
                     </button>
                   ) : null
                 )}

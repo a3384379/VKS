@@ -1,3 +1,4 @@
+import BusinessGraphEvolution, { evolutionPath, type EvolutionFacts } from "./BusinessGraphEvolution";
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   ArrowLeft,
@@ -755,6 +756,8 @@ function ScenarioGaps({ scene, gaps }: {
 export default function BusinessGraphView({
   route,
   generationAnalysis,
+  canEditGraph = false,
+  onEvolutionApplied,
   refreshKey = 0,
   assessmentRevision,
   onNavigate,
@@ -771,6 +774,8 @@ export default function BusinessGraphView({
 }: {
   route: Route;
   generationAnalysis: string;
+  canEditGraph?: boolean;
+  onEvolutionApplied?: () => void;
   refreshKey?: number;
   assessmentRevision?: number;
   onNavigate: (patch: Partial<Route>, position: GraphReadPosition) => void;
@@ -788,6 +793,8 @@ export default function BusinessGraphView({
   const [retry, setRetry] = useState(0);
   const [exportResult, setExportResult] = useState<{ target: string; status: "loading" | "complete" | "failed" }>();
   const [generationGraph, setGenerationGraph] = useState("");
+  const [evolutionGraph, setEvolutionGraph] = useState("");
+  const [factsGraph, setFactsGraph] = useState("");
   const [readingMode, setReadingMode] = useState(restorePosition?.readingMode ?? "canvas");
   const compact = useSyncExternalStore(subscribeToCompactGraph, isCompactGraph, () => false);
   const panel = graphPanel(route);
@@ -803,6 +810,11 @@ export default function BusinessGraphView({
   const query = new URLSearchParams(scope);
   if (route.graph_revision) query.set("revision_id", route.graph_revision);
   const graphPath = `${base}?${query}`;
+  const canEvolve = canEditGraph && !!route.analysis && !route.release && !route.graph_revision;
+  const factResult = useGraphResource<EvolutionFacts | null>(
+    factsGraph === graphPath && !route.graph_revision ? `${evolutionPath(route.project)}/facts/${encodeURIComponent(route.graph)}?${query}` : "",
+    `${refreshKey}:${retry}`,
+  );
   const initialGraphPath = useRef(graphPath);
   const settledPosition = useRef("");
   const requestKey = `${refreshKey}:${retry}`;
@@ -1000,8 +1012,13 @@ export default function BusinessGraphView({
                   <Clock3 size={15} aria-hidden="true" /> 图谱历史
                 </button>
               )}
+              {canEvolve && !!summary.scenarios.length && (
+                <button type="button" className="primary" disabled={!scene} onClick={() => setEvolutionGraph(graphPath)}>
+                  分析资料变化
+                </button>
+              )}
               {canGenerate && (
-                <button type="button" className="primary" onClick={() => setGenerationGraph(graphPath)}>
+                <button type="button" className={canEvolve && summary.scenarios.length ? undefined : "primary"} onClick={() => setGenerationGraph(graphPath)}>
                   <Sparkles size={15} aria-hidden="true" />
                   AI 生成图谱
                 </button>
@@ -1221,8 +1238,45 @@ export default function BusinessGraphView({
                 onPreview={preview}
               />
             ))}
+            {selectedStep && !route.graph_revision && (
+              <details onToggle={(event) => setFactsGraph(event.currentTarget.open ? graphPath : "")}>
+                <summary>节点变更记录</summary>
+                {factResult.phase === "loading" && <p role="status">正在读取变更…</p>}
+                {factResult.phase === "failed" && <p role="alert">当前无法读取变更记录。</p>}
+                {factResult.phase === "ready" && (() => {
+                  const groups = factResult.data?.groups?.filter(({ change, evidence_review: review }) =>
+                    ("step_key" in change && change.step_key === selectedStep.key) ||
+                    review?.affected.some((field) => field.kind === "step" && field.key === selectedStep.key));
+                  return groups?.length ? groups.map((group) => (
+                    <section key={group.id}>
+                      <h4>{group.document_label} · {group.section_label}</h4>
+                      <p>{group.after}</p>
+                      <blockquote>{group.change.source?.quote || group.evidence_review?.quote}</blockquote>
+                      {factResult.data?.conflict_resolutions?.filter((decision) => decision.group_id === group.id)
+                        .map((decision) => <div key={decision.group_id}>
+                          <p>适用依据及理由：{decision.reason}</p>
+                          {factResult.data?.alternative_groups?.filter((alternative) =>
+                            group.conflict_with.includes(alternative.id)).map((alternative) => <blockquote key={alternative.id}>
+                            <strong>{alternative.document_label} · {alternative.section_label}</strong>
+                            <p>{alternative.change.source?.quote}</p>
+                          </blockquote>)}
+                        </div>)}
+                    </section>
+                  )) : <p>当前图谱修订没有此节点的增量变更记录。</p>;
+                })()}
+              </details>
+            )}
           </aside>
         </div>
+        {canEvolve && evolutionGraph === graphPath && scene && (
+          <BusinessGraphEvolution key={`${graphPath}:${scene.key}`} project={route.project} analysis={route.analysis}
+            graph={route.graph} scene={scene} initialStep={selectedStep?.key}
+            onClose={() => setEvolutionGraph("")} onApplied={(step) => {
+              setEvolutionGraph("");
+              onNavigate({ step, edge: "", effect: "", impact: "" }, readingPosition());
+              onEvolutionApplied?.();
+            }} />
+        )}
         {generationOpen && summary && (
           <BusinessGraphGeneration
             key={route.graph_job || graphPath}

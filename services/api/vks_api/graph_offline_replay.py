@@ -1,0 +1,497 @@
+"""Transfer one exact, applied graph revision between copies of the same project."""
+
+import os
+from collections import defaultdict
+from types import SimpleNamespace
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import Depends, Query, Request
+from pydantic import Field, ValidationError
+from sqlalchemy import select
+
+from .business_graph_contracts import GraphDigest, GraphKey, GraphRecord
+from .business_graph_generation import StoredGraphProposal
+from .business_graphs import MAX_GRAPH_BYTES
+from .graph_evolution_contracts import GraphEvolutionSnapshot
+from .graph_evolution_models import GraphEvolutionFactTarget, GraphOfflineReplay
+from .graph_evolution_projection import claim_passages
+from .graph_evolution_repairs import affected_fields
+from .graph_evolution_revert import historical_sources, read_record
+from .integration_requests import REQUEST
+from .integration_sync import record
+from .models import Release, now
+from .object_store import ContentUnavailable
+from .prototype_contracts import PrototypeEnvelope
+from .service import Actor, DomainError, canonical, sha
+from .versioning.commits import locked_head, working_analysis
+from .versioning.graphs import (
+    graph_revision,
+    graph_selection_dependencies,
+    graph_selection_record,
+    graph_workspace,
+    update_graph_workspace,
+)
+from .versioning.models import CommitChange, ProjectCommit, RetentionRoot
+from .versioning.service import VersionService
+from .versioning.state_tree import StateTree, encode
+from .versioning.storage import write_fence
+
+MAX_SNAPSHOT_BYTES = 1_048_576
+ReplayDependency = Literal["workspace", "source_version", "previous_revision", "history_revision",
+                           "history_commit", "linked_graph", "prototype_menu"]
+
+
+class GraphReplayVersion(GraphRecord):
+    id: UUID
+    root_sha256: GraphDigest
+
+
+class GraphReplayPacket(GraphRecord):
+    format: Literal["vks.graph-replay.v1"]
+    project_id: UUID
+    graph_key: GraphKey
+    operation_id: UUID
+    source_commit_id: UUID
+    release_id: UUID
+    release_sha256: GraphDigest
+    selection_sha256: GraphDigest
+    previous_graph_ref: GraphDigest | None = None
+    history_graph_refs: list[GraphDigest] = Field(default_factory=list, max_length=4)
+    versions: list[GraphReplayVersion] = Field(default_factory=list, max_length=64)
+    graph_sha256: GraphDigest
+    facts_sha256: GraphDigest
+    graph_archive: str = Field(min_length=1, max_length=MAX_GRAPH_BYTES)
+    facts_archive: str = Field(min_length=1, max_length=MAX_SNAPSHOT_BYTES)
+
+    def decode(self):
+        try:
+            graph = self.graph_archive.encode("utf-8")
+            facts = self.facts_archive.encode("utf-8")
+            if len(graph) > MAX_GRAPH_BYTES or len(facts) > MAX_SNAPSHOT_BYTES:
+                raise DomainError("VKS_LIMIT_EXCEEDED", "离线图谱修订内容超过上限", 413)
+            if (sha(graph), sha(facts)) != (self.graph_sha256, self.facts_sha256):
+                raise invalid("离线图谱修订内容与摘要不一致")
+            archive = StoredGraphProposal.model_validate_json(graph)
+            snapshot = GraphEvolutionSnapshot.model_validate_json(facts)
+        except (UnicodeError, ValidationError):
+            raise invalid("离线图谱修订格式无效") from None
+        if (archive.preview_id, archive.graph.project_id, archive.graph.graph_key, archive.graph.release_id) != (
+            self.operation_id, self.project_id, self.graph_key, self.release_id,
+        ) or archive.origin != "authored" or archive.inputs != archive.graph.evidence:
+            raise invalid("离线图谱修订身份与载荷不匹配")
+        if len(set(self.history_graph_refs)) != len(self.history_graph_refs):
+            raise invalid("离线图谱历史依赖重复")
+        return archive, snapshot
+
+
+class GraphReplayReceipt(GraphRecord):
+    operation_id: UUID
+    graph_key: GraphKey
+    source_commit_id: UUID
+    selection_sha256: GraphDigest
+    state: Literal["waiting", "conflict", "applied"]
+    pending: list[ReplayDependency] = Field(default_factory=list)
+    commit_id: UUID | None = None
+    updated_at: str
+
+
+def missing():
+    return DomainError("VKS_NOT_FOUND", "未找到可读取的离线图谱修订", 404)
+
+
+def invalid(message):
+    return DomainError("VKS_INVALID_INPUT", message, 422)
+
+
+def replayed_source_commit(versions, s, pid, change, retained_refs=()):
+    original = str(change.source_commit_id)
+    if s.get(ProjectCommit, original) is not None:
+        return versions._commit(s, pid, original)
+    replay = s.get(GraphOfflineReplay, (pid, str(change.source_revision_id)))
+    if replay and replay.source_commit_id == original and replay.graph_key == change.graph_key and replay.local_commit_id:
+        return versions._commit(s, pid, replay.local_commit_id)
+    if retained_refs:
+        # A source checkpoint can include unrelated edits. Its graph is
+        # recoverable from the exact retained selection in a local commit.
+        tree = StateTree(versions.service.objects, s)
+        matching = []
+        for ref in retained_refs:
+            archived = tree.record(ref)
+            if (archived.get("project_id"), archived.get("graph_key"), archived.get("revision_id")) == (
+                pid, change.graph_key, str(change.source_revision_id),
+            ):
+                matching.append(ref)
+        if len(matching) == 1 and (local := _graph_commit(s, pid, change.graph_key, matching[0])):
+            return versions._commit(s, pid, local)
+    return versions._commit(s, pid, original)
+
+
+def _graph_commit(s, pid, key, ref):
+    return s.scalar(select(CommitChange.commit_id).where(
+        CommitChange.project_id == pid, CommitChange.collection == "graphs",
+        CommitChange.stable_id == key, CommitChange.after_ref == ref,
+        select(RetentionRoot.owner_id).where(
+            RetentionRoot.kind == "commit", RetentionRoot.owner_id == CommitChange.commit_id,
+        ).exists(),
+    ).order_by(CommitChange.sequence).limit(1))
+
+
+def _revision_bytes(service, s, digest, limit):
+    return service.objects.read(digest, session=s, limit=limit).decode("utf-8")
+
+
+def _release_ids(primary, facts):
+    ids = {primary, *(item.origin_release_id for item in facts.evidence_transfers)}
+    for group in (*facts.groups, *facts.alternative_groups):
+        if group.change.kind == "revert" and group.change.source_release_id:
+            ids.add(group.change.source_release_id)
+        for field in group.revert_fields:
+            ids.update(citation.release_id for citation in (field.before_citation, field.after_citation) if citation)
+    return ids
+
+
+def _require_passages(evolution, s, actor, pid, choices, passages):
+    passages = list(passages)
+    ids = {str(rid) for item in passages for rid in (item.document_revision_id, item.section_revision_id)}
+    chapters = {(doc.id, chapter.id): chapter for doc, _, chapter in
+                evolution._sources(s, actor, pid, choices, ids)} if ids else {}
+    for item in passages:
+        chapter = chapters.get((str(item.document_revision_id), str(item.section_revision_id)))
+        if chapter is None or chapter.content[item.start:item.end] != item.quote:
+            raise DomainError("VKS_INVALID_EVIDENCE", "离线修订引用与准确章节原文不一致", 422)
+
+
+class GraphReplay:
+    def __init__(self, evolution):
+        self.evolution = evolution
+        self.service = evolution.service
+        self.versions = VersionService(self.service)
+
+    def export(self, actor, pid, graph_key, commit_id, revision_id):
+        with self.evolution.graphs.reading.db() as s:
+            self.versions.authorize_read_scope(s, actor, pid, None)
+            commit = self.versions._commit(s, pid, str(commit_id))
+            tree = StateTree(self.service.objects, s)
+            ref = tree.find(pid, commit.root_hash, "graphs", graph_key)
+            if not ref:
+                raise missing()
+            source = read_record(self.evolution, s, actor, pid, tree, ref, graph_key, revision_id=revision_id)
+            selected = source.record
+            self.evolution.authoring._validate_links(
+                s, actor, pid, source.origin, source.graph, existing=True, selection=(tree, commit.root_hash),
+            )
+            facts = self.evolution._snapshot(s, selected)
+            if facts is None:
+                raise missing()
+            self._verify_snapshot(s, actor, pid, source.origin.choices, facts, set(selected.get("history_graph_refs", ())))
+            if replay := s.get(GraphOfflineReplay, (pid, str(revision_id))):
+                source_id = replay.source_commit_id if replay.local_commit_id and replay.selection_sha256 == ref else None
+            else:
+                source_id = None
+            source_id = source_id or _graph_commit(s, pid, graph_key, ref)
+            if not source_id:
+                raise missing()
+            versions = []
+            for rid in sorted(_release_ids(UUID(source.origin.release.id), facts)):
+                row = self.versions._named(s, pid, str(rid))
+                if row.storage_format == "state_root":
+                    versions.append(GraphReplayVersion(id=rid, root_sha256=row.root_hash))
+            return GraphReplayPacket(
+                format="vks.graph-replay.v1", project_id=pid, graph_key=graph_key, operation_id=revision_id,
+                source_commit_id=source_id, release_id=source.origin.release.id,
+                release_sha256=source.origin.release.manifest_sha256,
+                selection_sha256=ref, previous_graph_ref=selected.get("previous_graph_ref"),
+                history_graph_refs=selected.get("history_graph_refs", []), versions=versions,
+                graph_sha256=selected["payload_hash"], facts_sha256=selected["evolution_hash"],
+                graph_archive=_revision_bytes(self.service, s, selected["payload_hash"], MAX_GRAPH_BYTES),
+                facts_archive=_revision_bytes(self.service, s, selected["evolution_hash"], MAX_SNAPSHOT_BYTES),
+            )
+
+    def _verify_snapshot(self, s, actor, pid, choices, facts, history_refs):
+        groups = [*facts.groups, *facts.alternative_groups]
+        passages = [passage for group in groups for passage in claim_passages(group.change)]
+        passages.extend(item.passage for group in groups for item in group.supplementary_sources)
+        transfers = defaultdict(list)
+        for row in facts.evidence_transfers:
+            transfers[row.origin_release_id].append(row)
+            if row.current_passage:
+                passages.append(row.current_passage)
+        _require_passages(self.evolution, s, actor, pid, choices, passages)
+        self.evolution._visible(s, actor, pid, choices, self.evolution._refs(groups))
+        for rid, rows in transfers.items():
+            _, _, original_choices = self.evolution._release(s, actor, pid, rid)
+            self.evolution._visible(s, actor, pid, original_choices, [item.original for item in rows])
+            _require_passages(self.evolution, s, actor, pid, original_choices,
+                              (item.previous_passage for item in rows if item.previous_passage))
+        cited = defaultdict(list)
+        for group in groups:
+            for field in group.revert_fields:
+                for citation in (field.before_citation, field.after_citation):
+                    if citation and citation.passage:
+                        cited[citation.release_id].append(citation.passage)
+        for rid, excerpts in cited.items():
+            _, _, original_choices = self.evolution._release(s, actor, pid, rid)
+            _require_passages(self.evolution, s, actor, pid, original_choices, excerpts)
+        used = set()
+        for group in groups:
+            if group.change.kind != "revert":
+                continue
+            matched = historical_sources(
+                self.evolution, s, actor, pid, group.change, references=True, retained_refs=history_refs,
+            )
+            used.update(item.ref for item in matched if item)
+        if used != history_refs:
+            raise invalid("离线图谱修订缺少准确的历史来源")
+
+    def _authorize(self, s, actor, pid):
+        self.versions._authorize(s, actor, pid, "knowledge:edit")
+
+    def _row(self, s, actor, pid, identity):
+        row = s.get(GraphOfflineReplay, (pid, str(identity)))
+        if row is None or row.actor_id != actor.id:
+            raise missing()
+        return row
+
+    @staticmethod
+    def _result(row, state, *, pending=(), commit_id=None):
+        return GraphReplayReceipt(
+            operation_id=row.operation_id, graph_key=row.graph_key, source_commit_id=row.source_commit_id,
+            selection_sha256=row.selection_sha256, state=state, pending=list(pending), commit_id=commit_id, updated_at=now(),
+        ).model_dump(mode="json")
+
+    def get(self, actor, pid, identity):
+        with self.evolution.graphs.reading.db() as s:
+            self._authorize(s, actor, pid)
+            return self._row(s, actor, pid, identity).result
+
+    def history(self, actor, pid, limit):
+        with self.evolution.graphs.reading.db() as s:
+            self._authorize(s, actor, pid)
+            rows = s.scalars(select(GraphOfflineReplay).where(
+                GraphOfflineReplay.project_id == pid, GraphOfflineReplay.actor_id == actor.id,
+            ).order_by(GraphOfflineReplay.updated_at.desc(), GraphOfflineReplay.operation_id.desc()).limit(limit))
+            return [row.result for row in rows]
+
+    def submit(self, actor, pid, packet):
+        with self.evolution.authoring.generator._write_session(pid) as s:
+            self._authorize(s, actor, pid)
+            if str(packet.project_id) != pid:
+                raise invalid("离线图谱修订属于另一个项目")
+            locked_head(s, pid)
+            write_fence(s)
+            value = packet.model_dump(mode="json")
+            digest = sha(canonical(value))
+            identity = str(packet.operation_id)
+            row = s.get(GraphOfflineReplay, (pid, identity))
+            if row:
+                if row.actor_id != actor.id:
+                    raise missing()
+                if row.packet_sha256 != digest:
+                    raise DomainError("VKS_IDEMPOTENCY_CONFLICT", "离线操作编号已绑定其他内容", 409)
+                if row.local_commit_id:
+                    return row.result
+            else:
+                row = GraphOfflineReplay(
+                    project_id=pid, operation_id=identity, actor_id=actor.id, graph_key=packet.graph_key,
+                    source_commit_id=str(packet.source_commit_id), selection_sha256=packet.selection_sha256,
+                    packet_sha256=digest, packet=value,
+                )
+                s.add(row)
+            return self._attempt(s, actor, pid, row, packet)
+
+    def retry(self, actor, pid, identity):
+        with self.evolution.authoring.generator._write_session(pid) as s:
+            self._authorize(s, actor, pid)
+            locked_head(s, pid)
+            write_fence(s)
+            row = self._row(s, actor, pid, identity)
+            if row.local_commit_id:
+                return row.result
+            return self._attempt(s, actor, pid, row, GraphReplayPacket.model_validate(row.packet))
+
+    def _release_dependencies(self, s, actor, pid, packet, facts):
+        ids = _release_ids(packet.release_id, facts)
+        versions = {version.id: version for version in packet.versions}
+        if len(versions) != len(packet.versions) or not versions.keys() <= ids:
+            raise invalid("离线包包含重复或无关的资料版本")
+        missing_versions = []
+        for rid in sorted(ids):
+            row = s.get(Release, str(rid))
+            details = versions.get(rid)
+            if row is not None:
+                if row.project_id != pid or (details and row.root_hash != details.root_sha256):
+                    raise invalid("离线图谱资料依赖的项目或摘要不一致")
+                continue
+            if details is None:
+                return False
+            if rid == packet.release_id and details.root_sha256 != packet.release_sha256:
+                raise invalid("离线图谱来源保存版摘要不一致")
+            commit_id = s.scalar(select(ProjectCommit.id).join(
+                RetentionRoot, (RetentionRoot.kind == "commit") & (RetentionRoot.owner_id == ProjectCommit.id),
+            ).where(ProjectCommit.project_id == pid, ProjectCommit.root_hash == details.root_sha256)
+                .order_by(ProjectCommit.sequence).limit(1))
+            if commit_id is None:
+                return False
+            missing_versions.append((details, commit_id))
+        for details, commit_id in missing_versions:
+            rid = str(details.id)
+            s.add(Release(
+                id=rid, project_id=pid, release_no=f"v5-{rid}", change_note="离线图谱依据版本",
+                published_by=actor.id, storage_format="state_root", commit_id=commit_id, root_hash=details.root_sha256,
+            ))
+            s.add(RetentionRoot(kind="release", owner_id=rid, root_hash=details.root_sha256))
+            record(s, pid, "release", rid, role="named", digest=details.root_sha256)
+        if missing_versions:
+            s.flush()
+        return True
+
+    def _attempt(self, s, actor, pid, row, packet):
+        archive, facts = packet.decode()
+        with s.begin_nested() as publication:
+            outcome = self._replay(s, actor, pid, row, packet, archive, facts)
+            if outcome["state"] != "applied":
+                publication.rollback()
+        if outcome["state"] != "applied":
+            s.info["vks_sync_pending_error"] = (
+                "VKS_DEPENDENCY_UNAVAILABLE" if outcome["state"] == "waiting" else "VKS_VERSION_CONFLICT"
+            )
+        row.result = outcome
+        row.updated_at = outcome["updated_at"]
+        row.local_commit_id = outcome["commit_id"]
+        if row.local_commit_id:
+            row.packet = None
+        return outcome
+
+    def _replay(self, s, actor, pid, row, packet, archive, facts):
+        if os.getenv("VKS_GRAPH_EVOLUTION_APPLY", "1") == "0":
+            raise DomainError("VKS_STATE_CONFLICT", "关联图谱变更应用已暂停", 409)
+        head = locked_head(s, pid)
+        analysis = working_analysis(s, pid)
+        tree = StateTree(self.service.objects, s)
+        root = s.get(ProjectCommit, head.head_commit_id).root_hash if head else None
+
+        def waiting(dependency):
+            return self._result(row, "waiting", pending=[dependency])
+
+        if analysis is None or not graph_workspace(tree, pid, root):
+            return waiting("workspace")
+        if not self._release_dependencies(s, actor, pid, packet, facts):
+            return waiting("source_version")
+        origin_analysis, release, choices = self.evolution._release(s, actor, pid, packet.release_id)
+        if packet.release_sha256 != release.manifest_sha256 or archive.graph.manifest_sha256 != release.manifest_sha256:
+            raise invalid("离线图谱来源保存版摘要不一致")
+        for ref in set(packet.history_graph_refs) | ({packet.previous_graph_ref} if packet.previous_graph_ref else set()):
+            try:
+                read_record(self.evolution, s, actor, pid, tree, ref, packet.graph_key)
+            except ContentUnavailable:
+                return waiting("previous_revision" if ref == packet.previous_graph_ref else "history_revision")
+        for group in facts.groups:
+            if group.change.kind != "revert" or not group.change.source_commit_id:
+                continue
+            try:
+                replayed_source_commit(self.versions, s, pid, group.change, packet.history_graph_refs)
+            except DomainError as error:
+                if error.status == 404 or error.code == "VKS_CONTENT_PRUNED":
+                    return waiting("history_commit")
+                raise
+        graph = archive.graph
+        selected = graph_selection_record(pid, archive, packet.graph_sha256)
+        selected.update(menu=graph.menu.model_dump(mode="json", exclude={"kind"}), evolution_hash=packet.facts_sha256)
+        if packet.previous_graph_ref:
+            selected["previous_graph_ref"] = packet.previous_graph_ref
+        if packet.history_graph_refs:
+            selected["history_graph_refs"] = packet.history_graph_refs
+        origin_row = s.get(Release, str(packet.release_id))
+        verify = {"format": "vks.record.v1", "value": selected,
+                  "dependencies": sorted(set(graph_selection_dependencies(selected, origin_row)))}
+        if sha(encode(verify)) != packet.selection_sha256:
+            raise invalid("离线图谱选择摘要不一致")
+
+        self._verify_snapshot(s, actor, pid, choices, facts, set(packet.history_graph_refs))
+        if commit_id := _graph_commit(s, pid, packet.graph_key, packet.selection_sha256):
+            return self._result(row, "applied", commit_id=commit_id)
+        current = tree.find(pid, root, "graphs", packet.graph_key)
+        if current != packet.previous_graph_ref:
+            return self._result(row, "conflict")
+        if any(not tree.find(pid, root, "graphs", item.target_graph_key)
+               for item in graph.impacts if item.target_graph_key != graph.graph_key):
+            return waiting("linked_graph")
+        target = SimpleNamespace(analysis=origin_analysis, release=release, choices=choices)
+        page = self.evolution.graphs._menu_page(s, actor, pid, choices, graph.menu)
+        active = self.evolution.graphs._active_choices(s, actor, pid)
+        active_pages = self.evolution.graphs.previews._html_pages(
+            s, actor, pid, active, package_key=str(graph.menu.package_key),
+        )
+        if page is None or sum(self.evolution.graphs._same_menu_slot(item, page) for item in active_pages) != 1:
+            return waiting("prototype_menu")
+        self.evolution.authoring._validate_links(s, actor, pid, target, graph, selection=(tree, root))
+        self.evolution._visible(s, actor, pid, active, graph.evidence)
+        if current is None:
+            for key, other in tree.records(pid, root, "graphs"):
+                if key == graph.graph_key:
+                    continue
+                menu = graph_revision(self.service, s, pid, other).graph.menu
+                if menu.package_key != graph.menu.package_key:
+                    continue
+                _, _, other_choices = self.evolution._release(s, actor, pid, other["release_id"])
+                other_page = self.evolution.graphs._menu_page(s, actor, pid, other_choices, menu)
+                if other_page is not None and self.evolution.graphs._same_menu_slot(other_page, page):
+                    return self._result(row, "conflict")
+
+        for content in (packet.graph_archive, packet.facts_archive):
+            self.service.objects.put(s, content.encode("utf-8"))
+        fields = affected_fields(graph)
+        for link in facts.fact_targets:
+            element = fields.get((link.element_kind, link.element_key))
+            if element is None or link.evidence_key not in element.remaining_evidence_keys:
+                raise invalid("离线事实映射与图谱元素或证据不一致")
+            s.add(GraphEvolutionFactTarget(
+                project_id=pid, graph_revision_id=row.operation_id, graph_key=packet.graph_key,
+                fact_id=link.fact.id, fact_digest=link.fact.digest, element_kind=link.element_kind,
+                element_key=link.element_key, field_path=link.field_path,
+            ))
+        receipt = update_graph_workspace(
+            self.service, s, pid, actor.id, [selected], kind="graph.offline_replay", operation_id=row.operation_id,
+        )
+        record(s, pid, "graph", row.operation_id, stable_id=packet.graph_key, scope_id=release.id, digest=packet.graph_sha256)
+        self.service.audit(s, actor, pid, "graph.offline_replay", row.operation_id, metadata={
+            "source_commit_id": row.source_commit_id, "selection_sha256": row.selection_sha256,
+        })
+        return self._result(row, "applied", commit_id=receipt["commit_id"])
+
+
+def bind_replay_operation(pid, identity):
+    if (context := REQUEST.get()) and context.sync:
+        context.write_scope = f"POST /api/v5/projects/{pid}/graph-evolution/offline-replays/{identity}"
+        if not context.explicit_operation:
+            context.write_key = str(identity)
+
+
+def install_graph_replay(app, evolution, actor, envelope, prefix):
+    service = GraphReplay(evolution)
+    Principal = Annotated[Actor, Depends(actor)]
+    routes = prefix + "/offline-replays"
+
+    @app.get(prefix + "/revisions/{revision_id}/offline-package", response_model=PrototypeEnvelope[GraphReplayPacket])
+    def export_graph_replay(pid: UUID, revision_id: UUID, request: Request, a: Principal,
+                            commit_id: UUID, graph_key: Annotated[GraphKey, Query()]):
+        return envelope(request, service.export(a, str(pid), graph_key, commit_id, revision_id))
+
+    @app.post(routes, response_model=PrototypeEnvelope[GraphReplayReceipt])
+    def stage_graph_replay(pid: UUID, form: GraphReplayPacket, request: Request, a: Principal):
+        bind_replay_operation(pid, form.operation_id)
+        return envelope(request, service.submit(a, str(pid), form))
+
+    @app.get(routes, response_model=PrototypeEnvelope[list[GraphReplayReceipt]])
+    def list_graph_replays(pid: UUID, request: Request, a: Principal, limit: Annotated[int, Query(ge=1, le=50)] = 25):
+        return envelope(request, service.history(a, str(pid), limit))
+
+    @app.get(routes + "/{operation_id}", response_model=PrototypeEnvelope[GraphReplayReceipt])
+    def read_graph_replay(pid: UUID, operation_id: UUID, request: Request, a: Principal):
+        return envelope(request, service.get(a, str(pid), operation_id))
+
+    @app.post(routes + "/{operation_id}/retry", response_model=PrototypeEnvelope[GraphReplayReceipt])
+    def retry_graph_replay(pid: UUID, operation_id: UUID, request: Request, a: Principal):
+        bind_replay_operation(pid, operation_id)
+        return envelope(request, service.retry(a, str(pid), operation_id))

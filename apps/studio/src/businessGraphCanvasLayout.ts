@@ -90,18 +90,15 @@ function mainSteps(
   byKey: Map<string, GraphStep>,
   transitions: GraphTransition[],
 ) {
+  const forwardPairs = new Set(transitions.filter((edge) => !feedbackTransition(edge))
+    .map((edge) => `${edge.from_step}\0${edge.to_step}`));
   const path: string[] = [];
   for (const step of scene.main_path) {
     if (!byKey.has(step)) break;
     const previous = path.at(-1);
     if (
       previous
-        ? !transitions.some(
-            (edge) =>
-              !feedbackTransition(edge) &&
-              edge.from_step === previous &&
-              edge.to_step === step,
-          )
+        ? !forwardPairs.has(`${previous}\0${step}`)
         : step !== scene.start_step
     )
       break;

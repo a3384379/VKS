@@ -22,6 +22,7 @@ const fields = [
   "graph_job",
   "graph_revision",
   "graph_tab",
+  "graph_run",
   "scenario",
   "panel",
   "step",
@@ -104,6 +105,7 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
     (!!route.integration_revision && (route.integration_tab !== "sync" ||
       !uuid.test(route.integration_revision) || !uuid.test(route.integration_record))) ||
     (!!route.graph_tab && (route.view !== "business-graphs" || !["progress", "records"].includes(route.graph_tab))) ||
+    (!!route.graph_run && (route.view !== "business-graphs" || !route.analysis || !uuid.test(route.graph_run))) ||
     (!!route.graph_revision && (!route.release || !!route.graph_job || !uuid.test(route.graph_revision))) ||
     (!!route.integration_tab && !integrationTabs.includes(route.integration_tab)) ||
     (!!route.integration_profile && !toolProfiles.includes(route.integration_profile)) ||
@@ -276,6 +278,8 @@ export function useStudioNavigation() {
       for (const field of referenceFields) next[field] = "";
     if (next.view !== "business-graphs" || previous.project !== next.project || !sameWorkspace(previous, next))
       next.graph_tab = patch.graph_tab || "";
+    if (next.view !== "business-graphs" || previous.project !== next.project || !sameWorkspace(previous, next))
+      next.graph_run = patch.graph_run || "";
     if (previous.graph !== next.graph || !sameWorkspace(previous, next))
       next.graph_revision = patch.graph_revision || "";
     if (next.view !== "business-graph")

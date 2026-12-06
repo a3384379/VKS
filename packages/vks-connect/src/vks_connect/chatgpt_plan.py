@@ -389,7 +389,7 @@ class PlanSession:
         except (httpx.HTTPError, CredentialError) as exc:
             raise PlanError("VKS_CHATGPT_NETWORK", "无法读取当前账号的 ChatGPT 模型。", 503) from exc
 
-    def generate(self, profile_id, body, *, check=lambda: None, preview=None):
+    def generate(self, profile_id, body, *, check=lambda: None, preview=None, before_send=None):
         check()
         try:
             token = self.bearer(profile_id)
@@ -400,7 +400,10 @@ class PlanSession:
         events, parts = [], []
         deadline = time.monotonic() + 120
         try:
-            with self.http.stream("POST", RESOURCE + "/responses", headers=headers, json=responses_body(body)) as reply:
+            payload = responses_body(body)
+            if before_send:
+                before_send()
+            with self.http.stream("POST", RESOURCE + "/responses", headers=headers, json=payload) as reply:
                 if not reply.is_success:
                     body = bytearray()
                     for chunk in reply.iter_bytes():

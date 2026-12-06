@@ -254,6 +254,8 @@ class GraphGapOverviewModule(GraphRecord):
 
 class GraphGapOverview(GraphRecord):
     versioned: bool | None = None
+    can_analyze: bool | None = None
+    can_replay: bool | None = None
     analysis_set_id: UUID | None = None
     release_id: UUID | None = None
     release_no: GraphLabel | None = None

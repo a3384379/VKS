@@ -21,6 +21,21 @@ const V5_INTEGRATION_ROUTES = new Map([
   ["GET", /^(?:overview|catalog(?:\/tools\/[A-Za-z0-9_-]+)?|clients|requests(?:\/[A-Za-z0-9_-]+)?|sync-sessions(?:\/[A-Za-z0-9_-]+(?:\/document-revisions\/[A-Za-z0-9_-]+)?)?)$/],
   ["PATCH", /^clients\/[A-Za-z0-9_-]+$/],
 ]);
+const V5_GRAPH_EVOLUTION_ROUTES = new Map([
+  ["GET", [
+    /^(?:workspace|menus|schedule|runs|sources|proposals|issues|offline-replays)$/,
+    /^(?:evidence-changes|facts|proposals|offline-replays)\/[A-Za-z0-9_-]+$/,
+    /^(?:sources\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+|issues\/[A-Za-z0-9_-]+\/history|revisions\/[A-Za-z0-9_-]+\/(?:facts|offline-package))$/,
+    /^runs\/[A-Za-z0-9_-]+(?:\/discoveries(?:\/targets\/[a-z0-9_-]+|\/[A-Za-z0-9_-]+\/[a-f0-9]{64}\/source)?)?$/,
+  ]],
+  ["POST", [
+    /^(?:runs(?:\/preview)?|proposals|issues|offline-replays)$/,
+    /^(?:proposals\/[A-Za-z0-9_-]+\/(?:apply|rebase)|revisions\/[A-Za-z0-9_-]+\/revert-preview|offline-replays\/[A-Za-z0-9_-]+\/retry)$/,
+    /^runs\/[A-Za-z0-9_-]+\/(?:cancel|resume|discoveries\/(?:proposal|scenario|impact))$/,
+  ]],
+  ["PATCH", [/^(?:issues\/[A-Za-z0-9_-]+|runs\/[A-Za-z0-9_-]+\/discoveries\/decisions)$/]],
+  ["PUT", [/^schedule$/]],
+]);
 const V5_INSTANCE_ROUTES = new Map([
   ["GET", /^\/api\/v5\/(?:storage\/summary|backups(?:\/schedule)?)$/],
   ["POST", /^\/api\/v5\/(?:storage\/(?:gc-plans(?:\/[A-Za-z0-9_-]+\/apply)?|gc\/sweep)|backups(?:\/[A-Za-z0-9_-]+\/restore-plans)?)$/],
@@ -42,12 +57,14 @@ export function isStudioApi(path, method) {
   const knowledge = path.match(KNOWLEDGE_PREFIX)?.[1];
   const v5 = path.match(V5_PROJECT)?.[1];
   const integration = v5?.match(/^integrations\/(.+)$/)?.[1];
+  const graphEvolution = v5?.match(/^graph-evolution\/(.+)$/)?.[1];
   return (
     (API.test(path) || (path === COLLECTOR_ARCHIVE && (method === "GET" || method === "HEAD")) ||
       (method === "POST" && V4_DOCUMENT_REFERENCE.test(path)) ||
       (method === "GET" && V4_MAP.test(path)) || !!(knowledge && V4_KNOWLEDGE.get(method)?.test(knowledge)) ||
       !!(v5 && V5_PROJECT_ROUTES.get(method)?.test(v5)) ||
       !!(integration && V5_INTEGRATION_ROUTES.get(method)?.test(integration)) ||
+      !!(graphEvolution && V5_GRAPH_EVOLUTION_ROUTES.get(method)?.some((route) => route.test(graphEvolution))) ||
       !!V5_INSTANCE_ROUTES.get(method)?.test(path)) &&
     !path.includes("//") &&
     path.replace(/\/$/, "") !== internalMcpPath &&
@@ -134,7 +151,7 @@ async function upstream(request, env, url, api, mcp) {
   });
   const passthrough = mcp
     ? ["accept", "content-type", "mcp-protocol-version"]
-    : ["accept", "content-type", "if-match", "if-none-match", "idempotency-key", "range", "x-csrf-token", "x-document-version", "x-vks-model-access", "x-vks-prototype-cache", "x-vks-prototype-encoding"];
+    : ["accept", "content-type", "if-match", "if-none-match", "idempotency-key", "range", "x-csrf-token", "x-document-version", "x-vks-graph-window", "x-vks-model-access", "x-vks-prototype-cache", "x-vks-prototype-encoding"];
   for (const name of passthrough) {
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
