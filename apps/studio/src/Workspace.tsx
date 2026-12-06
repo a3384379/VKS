@@ -73,6 +73,7 @@ import {
 } from "./referenceModel";
 import { useDocumentReferencePreview } from "./useDocumentReferencePreview";
 import { hostedStudio } from "./prototypeCache";
+import { prototypeStartupUrl, type preparePrototypeStartup } from "./prototypeStartup";
 import { RenderBoundary } from "../../../packages/markdown-runtime/src/RenderBoundary";
 import "./style.css";
 import { DocumentCache } from "./DocumentCache";
@@ -252,7 +253,7 @@ type Related = {
   retrieval?: "keyword" | "hybrid" | "binding";
   vector_available?: boolean;
 };
-type Catalog = {
+export type Catalog = {
   prototype_only?: boolean;
   entry_page?: (RegisteredPage & { menu_group?: string }) | null;
   entry_binding_id?: string | null;
@@ -382,12 +383,13 @@ function Panel({ children }: { children: React.ReactNode }) {
 }
 
 export default function Workspace({
-  accountId, navigation, checkingSession, onLogout,
+  accountId, navigation, checkingSession, onLogout, initialPrototype,
 }: {
   accountId: string;
   navigation: ReturnType<typeof useStudioNavigation>;
   checkingSession: boolean;
   onLogout: () => Promise<void>;
+  initialPrototype?: ReturnType<typeof preparePrototypeStartup>;
 }) {
   const {
     route, invalid, generation, pageBinding, directory, external, navigate, isCurrent,
@@ -397,6 +399,7 @@ export default function Workspace({
   } = navigation;
   const inPrototype = !route.view || route.view === "prototype";
   const inPrototypeDirectory = route.view === "prototypes";
+  const prefetchedPrototype = useRef(initialPrototype);
   const inDocuments = route.view === "documents";
   const inBusinessGraph = route.view === "business-graph";
   const [projectTasksOpen, setProjectTasksOpen] = useState(0);
@@ -1142,16 +1145,13 @@ export default function Workspace({
       if (cancelled || !route.project || route.release || workspaceAlreadyOpened || inFixedVersion || inStorage) return;
       // An explicit draft can be read concurrently. Opening may adopt legacy
       // material, so only use the catalog if it matches the resulting selection.
-      const entryParams = new URLSearchParams(scope);
-      entryParams.set("separate_graph_material", "true");
-      if (["", "prototype"].includes(route.view) && (route.view === "prototype" || route.package || route.binding || route.page_ref)) {
-        entryParams.set("prototype_entry", route.package || "");
-        if (route.page_ref) entryParams.set("page_ref", route.page_ref);
-        if (route.binding) entryParams.set("entry_binding", route.binding);
-      }
-      const candidate = route.analysis && (hostedStudio || entryParams.has("prototype_entry"))
-        ? api<Catalog>(`${prefix}/catalog?${entryParams}`, { signal: requests.signal }).catch(() => null)
-        : null;
+      const entryUrl = prototypeStartupUrl(route);
+      const catalogUrl = entryUrl || (hostedStudio && route.analysis
+        ? `${prefix}/catalog?${scope}&separate_graph_material=true` : undefined);
+      const prefetched = prefetchedPrototype.current;
+      prefetchedPrototype.current = undefined;
+      const candidate = catalogUrl && prefetched?.url === catalogUrl
+        ? prefetched.result : catalogUrl ? api<Catalog>(catalogUrl, { signal: requests.signal }).catch(() => null) : null;
       const workspace = await api<{ analysis_set_id: string; selection_version: number; editable: boolean }>(
         `/api/v3/projects/${route.project}/materials/open`,
         { ...mutation("POST", { analysis_set_id: route.analysis || null }), signal: requests.signal },
