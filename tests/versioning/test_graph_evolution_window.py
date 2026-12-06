@@ -97,6 +97,7 @@ def test_window_requires_the_original_tab_and_login_and_keeps_the_initial_scope(
     started = accepted(request(client, path, headers, "create-window", form))
     assert accepted(request(client, path, headers, "create-window", form)) == started
     assert started["execution_mode"] == "window" and started["state"] == "partial" and started["cursor"]
+    assert started["stop_reason"] == "window_required" and "completed_at" not in started
     endpoint = path + f"/{started['id']}/resume"
     with case["service"].Session() as s:
         job = s.get(Job, started["job_id"])
@@ -156,6 +157,7 @@ def test_unsent_window_failure_can_resume_but_an_unknown_send_is_not_repeated(no
     plan.run_provider = unknown
     sent = accepted(request(client, endpoint, headers, "send-with-lost-reply"))
     assert sent["coverage"]["outcome_unknown"] == 1 and sent["coverage"]["queued"] == 1
+    assert sent["stop_reason"] == "model_outcome_unknown"
     assert len(plan.calls) == 1
     plan.run_provider = None
     done = accepted(request(client, endpoint, headers, "finish-other-source"))

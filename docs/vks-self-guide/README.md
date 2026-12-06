@@ -27,6 +27,8 @@ python3 docs/vks-self-guide/pack.py .vks/self-guide/packs
 
 ## 每次更新如何同步
 
+日常预览升级时可用 `--previous-preview` 指向上一版的 `apps/studio/dist`。新预览继续提供旧标签页要加载的指纹资源，入口和同名资源使用新构建。
+
 升级日常实例时，在原启动参数后追加 `--self-guide-build "$VKS_BUILD_ID"`，或给该次启动设置 `VKS_SELF_GUIDE_BUILD`。Studio 就绪后会自动运行同一同步命令，报告写入实例数据目录的 `self-guide/sync.json`。以实际部署的版本标签或提交标识填写构建参数。Studio 已经运行时，可直接使用以下命令。
 
 ```sh

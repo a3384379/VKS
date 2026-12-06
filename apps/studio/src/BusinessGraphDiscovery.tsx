@@ -11,6 +11,16 @@ const scheduleStates = { off: "已关闭", pending: "等待核对", queued: "任
   access_changed: "执行权限已变化", needs_attention: "需要核对设置或任务" };
 const stages = { queued: "排队中", extracting: "提取资料", matching: "整理事实", ready: "分析完成",
   partial: "部分完成", cancelled: "已取消", failed: "分析失败" };
+const stopReasons = {
+  cancelled: "分析已取消。已处理的章节仍可核对。",
+  job_failed: "分析任务失败。可在项目任务查看故障详情。",
+  no_readable_chapters: "当前范围没有可分析资料。",
+  window_required: "还有章节待处理。请在原 Studio 窗口继续分析。",
+  batch_remaining: "已达到本批章节上限。可继续处理下一批。",
+  model_outcome_unknown: "有已发送的模型请求未收到结果。可续跑其他章节。",
+  chapters_limited: "有章节因资料范围、模型授权或处理上限未完整分析。",
+  chapters_failed: "有章节分析失败。可核对已处理部分的发现。",
+};
 const coverageLabels = { total: "可读章节", analyzed: "已分析", reused: "复用", queued: "待处理", limited: "受限",
   failed: "失败", outcome_unknown: "模型结果待核对", removed: "已移出范围" };
 const classifications = { unassigned: "未归属", suggested: "有候选步骤", ambiguous: "需人工定位", mapped: "已定位",
@@ -38,6 +48,8 @@ type Run = {
   coverage: Record<keyof typeof coverageLabels, number>;
   cursor: string | null;
   created_at: string;
+  completed_at?: string;
+  stop_reason?: keyof typeof stopReasons;
   automatic?: boolean;
   shared?: boolean;
   execution_mode?: "background" | "window";
@@ -439,6 +451,7 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
   const [after, setAfter] = useState("");
   const [state, setState] = useState<DiscoveryState | "">("");
   const [selected, setSelected] = useState<Discovery>();
+  const firstDiscovery = useRef("");
   const [source, setSource] = useState<{
     document_label: string; section_label: string; release_id: string | null; commit_id: string | null;
     passage: Passage; text: string; offset: number;
@@ -464,6 +477,7 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
   const path = `${base}/runs/${runId}`;
   const discoveryPath = path + "/discoveries";
   const reviewScope = canReview ? `${path}:${runVisibility}` : "";
+  const latestSuccess = [...history, ...(run ? [run] : [])].map((item) => item.completed_at || "").sort().at(-1);
   const activeReviewScope = useRef("");
   activeReviewScope.current = reviewScope;
   const schedulePath = `${base}/schedule?${options}`;
@@ -552,8 +566,11 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
     if (state) parameters.set("state", state);
     void api<DiscoveryPage>(`${discoveryPath}?${parameters}`, { signal: controller.signal }).then((result) => {
       if (controller.signal.aborted) return;
+      const first = !state && !after && result.items.length > 0 && firstDiscovery.current !== runId;
+      if (first) firstDiscovery.current = runId;
       setPage(result);
-      setSelected((current) => current ? result.items.find((item) => item.id === current.id) : undefined);
+      setSelected((current) => current ? result.items.find((item) => item.id === current.id) :
+        first ? result.items[0] : undefined);
     }).catch(report);
     return () => controller.abort();
   }, [discoveryPath, runId, runState, runVisibility, resultCounts, after, state]);
@@ -645,6 +662,7 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
 
   function openRun(item: Run) {
     stopWindow();
+    if (item.id !== runId) firstDiscovery.current = "";
     setRun(item);
     setAfter("");
     setState("");
@@ -769,6 +787,7 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
         {item.shared ? "项目共享扫描" : item.automatic ? "自动扫描" : modes[item.mode]} · {new Date(item.created_at).toLocaleString("zh-CN")}
       </option>)}
     </select></label>}
+    {latestSuccess && <p>最近完成 <time dateTime={latestSuccess}>{new Date(latestSuccess).toLocaleString("zh-CN")}</time></p>}
     {error && <p role="alert">{error}</p>}
     {run && <>
       <div className="graph-evolution-scope">
@@ -779,6 +798,7 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
         {!run.shared && (isRunning(run) || windowRunning ? <button type="button" disabled={busy} onClick={() => void control("cancel")}>取消分析</button> :
           run.cursor && <button type="button" disabled={busy} onClick={() => void control("resume")}>继续分析</button>)}
       </div>
+      {!windowRunning && run.stop_reason && <p>{stopReasons[run.stop_reason]}</p>}
       {run.execution_mode === "window" && run.cursor && <p>
         模型分析需要保持当前 Studio 窗口打开。关闭面板后，可在同一窗口继续已保存的分析记录。
       </p>}
@@ -799,7 +819,8 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
       </select></label>}
       <div className="graph-evolution-grid">
         <section className="graph-evolution-catalog" aria-label="项目发现列表">
-          {page && !page.items.length && <p>当前范围没有符合筛选条件的发现。</p>}
+          {page && !page.items.length && run.coverage.total > 0 && <p>{state ? "当前筛选条件没有发现。" :
+            run.state === "ready" ? "这次分析没有发现新事实。" : "已处理的章节没有发现。"}</p>}
           {page?.items.map((item) => <button type="button" key={item.id} aria-pressed={selected?.id === item.id}
             onClick={() => setSelected(item)}>
             <strong>{item.section_label}</strong><span>{classifications[item.state]} · {item.passage.quote.slice(0, 72)}</span>

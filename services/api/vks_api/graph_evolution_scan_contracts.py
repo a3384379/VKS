@@ -13,6 +13,10 @@ RunEngine = Literal["rules", "model"]
 ScheduleMode = Literal["off", "shadow", "review"]
 DiscoveryState = Literal["unassigned", "suggested", "ambiguous", "mapped", "ignored", "evidence_changed", "verification_needed"]
 WorkState = Literal["queued", "analyzed", "reused", "limited", "failed", "outcome_unknown", "removed"]
+ScanStopReason = Literal[
+    "cancelled", "job_failed", "no_readable_chapters", "window_required", "batch_remaining",
+    "model_outcome_unknown", "chapters_limited", "chapters_failed",
+]
 
 
 class GraphRunInput(GraphRecord):
@@ -91,6 +95,8 @@ class GraphRunView(GraphRunInput):
     coverage: GraphRunCoverage
     cursor: UUID | None = None
     created_at: str
+    completed_at: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    stop_reason: ScanStopReason | None = Field(default=None, exclude_if=lambda value: value is None)
     automatic: bool = Field(default=False, exclude_if=lambda value: not value)
     shared: bool = Field(default=False, exclude_if=lambda value: not value)
     execution_mode: Literal["background", "window"] = Field(default="background", exclude_if=lambda value: value == "background")

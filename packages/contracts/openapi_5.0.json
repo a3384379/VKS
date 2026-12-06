@@ -10763,6 +10763,38 @@
             "type": "string",
             "title": "Created At"
           },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "stop_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "cancelled",
+                  "job_failed",
+                  "no_readable_chapters",
+                  "window_required",
+                  "batch_remaining",
+                  "model_outcome_unknown",
+                  "chapters_limited",
+                  "chapters_failed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Reason"
+          },
           "automatic": {
             "type": "boolean",
             "title": "Automatic",

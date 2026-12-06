@@ -320,6 +320,8 @@ def test_project_discovery_and_issue_entry_in_browser(notification, tmp_path, mo
             assert len(response.request.all_headers()["if-match"]) == 66
             case["service"].process_job(response.json()["data"]["job_id"])
             expect(dialog.get_by_role("status").filter(has_text="分析完成")).to_be_visible()
+            expect(dialog.get_by_text("最近完成", exact=False)).to_be_visible()
+            expect(dialog.locator(".graph-evolution-detail")).to_be_visible()
             dialog.get_by_label("发现状态").select_option("verification_needed")
             result = dialog.get_by_role("button", name="制度要求", exact=False)
             expect(result).to_be_visible()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import secrets
 import shutil
 import signal
@@ -22,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STUDIO = ROOT / "apps/studio"
 VITE = ROOT / "node_modules/vite/bin/vite.js"
 STUDIO_STATE = ROOT / ".vks/studio-preview"
+FINGERPRINTED_ASSET = re.compile(r"[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.[A-Za-z0-9.]+")
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -69,6 +71,17 @@ def configure_preview_runtime(index: Path, port: int):
         html.replace("</head>", f'<meta name="vks-runtime-port" content="{port}"></head>', 1),
         encoding="utf-8",
     )
+
+
+def keep_previous_preview_assets(previous: Path, snapshot: Path):
+    previous_assets = previous / "assets"
+    if not (previous / "index.html").is_file() or not previous_assets.is_dir():
+        raise ValueError("上一版 Studio 构建缺少入口或静态资源")
+    assets = snapshot / "assets"
+    for source in previous_assets.iterdir():
+        target = assets / source.name
+        if FINGERPRINTED_ASSET.fullmatch(source.name) and source.is_file() and not source.is_symlink() and not target.exists():
+            shutil.copyfile(source, target)
 
 
 def find_node(explicit):
@@ -145,6 +158,7 @@ def main(argv=None):
     parser.add_argument("--node", type=Path)
     parser.add_argument("--env-file", type=Path)
     parser.add_argument("--preview", action="store_true", default=os.getenv("VKS_STUDIO_PREVIEW") == "1")
+    parser.add_argument("--previous-preview", type=Path, help="上一版 Studio 的构建目录，用于保留旧标签页载入的静态资源")
     parser.add_argument("--self-guide-build", default=os.getenv("VKS_SELF_GUIDE_BUILD"), help="启动后同步 VKS 手册的构建标识")
     args = parser.parse_args(argv)
     stopped = False
@@ -170,6 +184,8 @@ def main(argv=None):
             raise ValueError("请先在仓库执行 npm ci")
         if args.preview and not (STUDIO / "dist/index.html").is_file():
             raise ValueError("请先构建 Studio，再使用 --preview")
+        if args.previous_preview and not args.preview:
+            raise ValueError("--previous-preview 需要和 --preview 一起使用")
         studio_url = f"http://127.0.0.1:{args.studio_port}"
         api_url = f"http://127.0.0.1:{args.api_port}"
         runtime_url = f"http://127.0.0.1:{args.runtime_port}"
@@ -222,6 +238,8 @@ def main(argv=None):
             if args.preview:
                 snapshot = stack.enter_context(TemporaryDirectory(prefix="vks-preview-"))
                 shutil.copytree(STUDIO / "dist", snapshot, dirs_exist_ok=True)
+                if args.previous_preview:
+                    keep_previous_preview_assets(args.previous_preview, Path(snapshot))
                 configure_preview_runtime(Path(snapshot) / "index.html", args.runtime_port)
                 studio.extend(("preview", "--outDir", snapshot))
             studio.extend(("--host", "127.0.0.1", "--port", args.studio_port, "--strictPort"))

@@ -43,6 +43,7 @@ from .graph_evolution_scan_contracts import (
     GraphRunView,
     GraphScheduleInput,
     GraphScheduleView,
+    ScanStopReason,
 )
 from .graph_evolution_window import (
     park_window_job,
@@ -115,6 +116,24 @@ def _planned_sources(runs, s, actor, pid, form, choices):
 def _source_fingerprint(form, sources):
     chapters = sorted((doc.id, entity.id, section.id) for doc, entity, section in sources)
     return sha(canonical([form.model_dump(mode="json"), chapters]))
+
+
+def scan_stop_reason(status, coverage, *, window=False) -> ScanStopReason | None:
+    if status == "cancelled":
+        return "cancelled"
+    if status == "failed":
+        return "job_failed"
+    if status in {"ready", "partial"} and not coverage.total:
+        return "no_readable_chapters"
+    if status != "partial":
+        return None
+    if coverage.outcome_unknown:
+        return "model_outcome_unknown"
+    if coverage.queued:
+        return "window_required" if window else "batch_remaining"
+    if coverage.limited:
+        return "chapters_limited"
+    return "chapters_failed" if coverage.failed else None
 
 
 class GraphScanService:
@@ -351,6 +370,7 @@ class GraphScanService:
         incomplete = any(counts[key] for key in ("queued", "failed", "limited", "outcome_unknown"))
         grants = [name for name in ("source:read", "trace:read") if self.service._can(s, actor, pid, name)]
         visibility = sha(canonical([readable, grants]))
+        completed_at = None
         if shared:
             # The worker's overall progress includes chapters that the reviewer
             # may never see. Present only progress within the readable projection.
@@ -365,14 +385,18 @@ class GraphScanService:
                 "cancelling": "cancelled", "cancelled": "cancelled", "failed": "failed",
                 "succeeded": "partial" if incomplete else "ready",
             }[job.state]
+            if status == "ready":
+                completed_at = job.updated_at
         coverage = GraphRunCoverage(total=sum(counts.values()), **{
             name: counts[name] for name in GraphRunCoverage.model_fields if name != "total"
         })
+        window = bool(row.scope.get("window"))
         return GraphRunView(
             **form.model_dump(), id=row.id, job_id=job_id, scope_fingerprint=visibility if shared else row.scope_hash,
             visibility_fingerprint=visibility, state=status, coverage=coverage, cursor=None if shared else next_chapter,
-            created_at=row.created_at, automatic=bool(automatic), shared=shared, review_allowed=review_allowed(s, row),
-            execution_mode="window" if row.scope.get("window") else "background",
+            created_at=row.created_at, completed_at=completed_at, automatic=bool(automatic), shared=shared,
+            stop_reason=scan_stop_reason(status, coverage, window=window), review_allowed=review_allowed(s, row),
+            execution_mode="window" if window else "background",
         )
 
     def read(self, actor, pid, run_id):
