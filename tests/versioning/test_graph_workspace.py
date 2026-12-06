@@ -39,7 +39,7 @@ def test_graph_snapshot_reuses_selections_and_loads_relations_on_demand(pilot, m
     assert reads == ["entities", "relations"]
 
 
-def test_graph_adoption_keeps_old_roots_and_restores_one_revision(pilot):
+def test_graph_adoption_keeps_old_roots_and_restores_one_revision(pilot, monkeypatch):
     raw = pilot["raw"]
     pid, aid = raw["project_id"], pilot["aid"]
     service, owner, web = pilot["service"], pilot["owner"], pilot["web"]
@@ -103,6 +103,18 @@ def test_graph_adoption_keeps_old_roots_and_restores_one_revision(pilot):
     assert data(web.get(prefix + "/example", params={"analysis_set_id": aid}))["title"] == raw["title"]
     [modified] = data(web.get(base + "/graphs", params={"commit_id": head}))["items"]
     assert modified["title"] == changed["title"]
+
+    original_items = StateTree.items
+
+    def without_graph_scan(tree, project, root, collection):
+        assert collection != "graphs"
+        yield from original_items(tree, project, root, collection)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(StateTree, "items", without_graph_scan)
+        assert data(web.get(base + "/graphs", params={"commit_id": head, "graph_id": "example"}))["items"] == [modified]
+        assert data(web.get(base + "/graphs", params={**graph_scope, "graph_id": "example"}))["items"] == [frozen]
+        assert data(web.get(base + "/graphs", params={**graph_scope, "graph_id": "absent"}))["items"] == []
 
     job = accepted(queue(web, base + "/exports", graph_scope, "adopted-graph-export", csrf, modules=["graphs"]))
     payload, _ = job_output(web, service, pid, job)

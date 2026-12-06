@@ -204,3 +204,81 @@ def test_recent_changes_opens_exact_object_on_later_page(materials, tmp_path, mo
             page.get_by_role("button", name="取消比较", exact=True).click()
             expect(page.get_by_role("alert").filter(has_text=re.compile("取消|已结束"))).to_be_visible()
             assert versions.context(owner, pid)["commit_id"] == current
+
+
+def test_history_graph_difference_previews_fixed_canvases_and_keeps_record(pilot, tmp_path, monkeypatch):
+    from copy import deepcopy
+
+    from tests.interactive import test_business_graph_authoring as authoring
+    from tests.versioning.test_fixed_library_export import data, login
+
+    web, service, owner = pilot["web"], pilot["service"], pilot["owner"]
+    raw, aid = pilot["raw"], pilot["aid"]
+    pid, source = raw["project_id"], raw["release_id"]
+    service.catalogue_writes = True
+    versions = VersionService(service)
+    pilot["path"].unlink()
+    versions.save_workspace(owner, pid, {"name": "接入前", "analysis_set_id": aid}, "preview-before-adoption")
+    test_business_graphs.private_json(pilot["path"], raw)
+    test_business_graphs.private_json(pilot["path"].parent / "projects" / f"{pid}.json", {
+        "schema_version": 1, "project_id": pid,
+        "menus": [{"graph_key": "example", "menu": raw["menu"], "source_release_id": source}],
+    })
+    csrf = login(web)
+    endpoint = f"/api/v5/projects/{pid}/graphs/adoption"
+    plan = data(web.get(endpoint))
+    adopted = data(web.post(endpoint, json={"fingerprint": plan["fingerprint"]},
+                            headers={"X-CSRF-Token": csrf, "Idempotency-Key": "preview-adopt"}))
+
+    writer = authoring.writer(pilot)
+    editable = authoring.authoring(pilot, writer, source)
+    changed = deepcopy(editable["graph"])
+    changed["title"] = "新版图谱用于历史预览"
+    step = next(step for step in changed["steps"] if step["key"] == "after")
+    original_label = step["label"]
+    step["label"] = "新节点名称用于比较"
+    assert authoring.save(pilot, writer, editable, changed).is_success
+    head = versions.context(owner, pid)["commit_id"]
+
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
+        with playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser:
+            page = browser.new_page(viewport={"width": 1440, "height": 940})
+            requests = []
+            page.on("request", lambda request: requests.append(request.url) if "/graphs?" in request.url else None)
+            page.goto(url + f"/#project={pid}&analysis={aid}&view=versions&version_tab=history&selected_commit={head}")
+            page.get_by_label("密码", exact=True).fill("owner")
+            page.get_by_role("button", name="打开交互工作台", exact=True).click()
+            overview = page.get_by_role("region", name="本次记录的变化")
+            opener = overview.get_by_role("button", name="查看差异 · 新版图谱用于历史预览", exact=True)
+            expect(opener).to_be_visible()
+            assert not requests
+            original_url = page.url
+            opener.click()
+            dialog = page.get_by_role("dialog", name="新版图谱用于历史预览")
+            expect(dialog.get_by_role("region", name="业务流程节点画布")).to_have_count(2)
+            assert page.url == original_url
+            assert {parse_qs(request.split("?", 1)[1])["commit_id"][0] for request in requests} == {
+                adopted["commit_id"], head,
+            }
+            assert all(parse_qs(request.split("?", 1)[1])["graph_id"] == ["example"] for request in requests)
+            dialog.get_by_role("button", name="结构差异").click()
+            dialog.get_by_text("节点变化 · 1 项", exact=True).click()
+            expect(dialog.get_by_role("region", name="图谱结构变化")).to_contain_text(original_label)
+            expect(dialog.get_by_role("region", name="图谱结构变化")).to_contain_text("新节点名称用于比较")
+
+            page.set_viewport_size({"width": 390, "height": 844})
+            dialog.get_by_role("button", name="图谱预览").click()
+            expect(dialog.get_by_role("article", name="变更前图谱")).to_be_visible()
+            assert dialog.evaluate("dialog => dialog.scrollWidth <= dialog.clientWidth + 1")
+            page.keyboard.press("Escape")
+            expect(dialog).to_have_count(0)
+            expect(opener).to_be_focused()
+            assert page.url == original_url
+
+            opener.click()
+            dialog.get_by_role("button", name="打开完整对比").click()
+            expect(page.get_by_role("region", name="差异详情")).to_contain_text("新版图谱用于历史预览")
+            query = parse_qs(page.url.split("#", 1)[1])
+            assert query["from_commit"] == [adopted["commit_id"]] and query["to_commit"] == [head]
+            assert query["history_object"] == ["example"]
+            assert versions.context(owner, pid)["commit_id"] == head

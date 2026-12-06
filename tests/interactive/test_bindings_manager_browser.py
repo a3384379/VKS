@@ -149,6 +149,12 @@ def test_association_pagination_filters_and_background_refresh_preserve_current_
             panel.get_by_label("搜索关联", exact=True).fill("示例关联02")
             expect(rows).to_have_count(1)
             expect(nav).to_contain_text("第 1 / 1 页")
+            for width, height in ((1440, 900), (390, 720)):
+                page.set_viewport_size({"width": width, "height": height})
+                assert abs(nav.bounding_box()["y"] - rows.last.evaluate(
+                    "row => row.getBoundingClientRect().bottom"
+                )) <= 4
+            page.set_viewport_size({"width": 1440, "height": 900})
             panel.get_by_label("搜索关联", exact=True).fill("")
             nav.get_by_role("button", name="下一页", exact=True).click()
             panel.get_by_role("group", name="关联状态筛选").get_by_role("button", name=re.compile("^待处理")).click()

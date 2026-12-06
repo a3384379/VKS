@@ -346,3 +346,64 @@
     gap: 8px;
   }
 }
+
+.version-center .version-difference-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(1240px, calc(100% - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: clamp(12px, 2vw, 24px);
+}
+
+.version-difference-dialog > h2 {
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+}
+
+.version-difference-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--version-border);
+}
+
+.version-difference-dialog .version-difference-toolbar .version-actions {
+  justify-content: flex-start;
+  margin: 0;
+}
+
+.version-compare-graph-preview article > header h3 {
+  margin: 0;
+  line-height: 1.35;
+}
+
+.version-compare-graph-preview article > header small {
+  display: block;
+  margin-top: 3px;
+  color: var(--version-muted);
+}
+
+.version-center .version-compare-graph-preview .business-graph-canvas-pane {
+  height: clamp(245px, 42dvh, 420px);
+  min-height: 0;
+}
+
+.version-compare-switch .version-field {
+  flex: 1 0 min(180px, 100%);
+  max-width: 320px;
+}
+
+@media (max-width: 736px) {
+  .version-center .version-difference-dialog {
+    width: calc(100% - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+}
