@@ -94,10 +94,12 @@ function prototypeFrameUrl(instance: string) {
 }
 
 type MaterialStatus = (message: string) => void;
+type PortalPart = "shell" | "resources";
 
 async function verifiedMaterial(
   url: string, digest: string, signal: AbortSignal, compressed = false,
   accountId?: string, priority?: RequestPriority, readCache = true, status?: MaterialStatus,
+  part?: PortalPart, onSplit?: () => void,
 ) {
   const idle = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -108,11 +110,13 @@ async function verifiedMaterial(
   const cache = accountId && "caches" in window
     ? await caches.open(prototypeCacheName).catch(() => undefined)
     : undefined;
-  const key = accountId ? prototypeCacheKey(accountId, digest) : "";
+  const variant = part === "resources"
+    ? "resources:" + new URL(url, location.origin).searchParams.get("resource_ids") : part;
+  const key = accountId ? prototypeCacheKey(accountId, digest, variant) : "";
   const tag = 'W/"' + digest + '"';
   let cachedKey = key;
   let candidate = readCache ? await cache?.match(key).catch(() => undefined) : undefined;
-  if (readCache && cache && accountId && !candidate) {
+  if (readCache && cache && accountId && !candidate && !part) {
     cachedKey = prototypeCacheKey(accountId);
     candidate = await cache.match(cachedKey, { ignoreVary: true }).catch(() => undefined);
   }
@@ -155,7 +159,14 @@ async function verifiedMaterial(
   }));
   const stream = gzip && measured ? measured.pipeThrough(new DecompressionStream("gzip")) : measured;
   let bytes: ArrayBuffer;
+  const partDigest = part && network.headers.get("X-Content-SHA256");
   try {
+    if (part && network.status === 304 &&
+      partDigest !== response.headers.get("X-Content-SHA256"))
+      throw new Error("原型分段缓存与当前版本不一致");
+    if ((partDigest || part === "resources") &&
+      (!partDigest || !/^[a-f0-9]{64}$/.test(partDigest) || response.headers.get("etag") !== tag))
+      throw new Error("原型分段与当前版本不一致");
     bytes = await (stream ? new Response(stream) : response).arrayBuffer();
     clearTimeout(timer);
     status?.("正在校验原型资料…");
@@ -164,11 +175,12 @@ async function verifiedMaterial(
       (byte) => byte.toString(16).padStart(2, "0"),
     ).join("");
     if (signal.aborted) throw new DOMException("Aborted", "AbortError");
-    if (hash !== digest) throw new Error("资料摘要校验失败");
+    if (hash !== (partDigest || digest)) throw new Error("资料摘要校验失败");
+    if (part === "shell" && partDigest) onSplit?.();
   } catch (error) {
     if (!signal.aborted && network.status === 304 && cache) {
       await cache.delete(cachedKey, { ignoreVary: true }).catch(() => {});
-      return verifiedMaterial(url, digest, signal, compressed, accountId, priority, false, status);
+      return verifiedMaterial(url, digest, signal, compressed, accountId, priority, false, status, part, onSplit);
     }
     throw idle.signal.aborted && !signal.aborted ? idle.signal.reason : error;
   } finally {
@@ -176,7 +188,7 @@ async function verifiedMaterial(
   }
   const upgradeCache = cachedKey !== key && network.status === 304;
   if (accountId && cache && (save || upgradeCache)) {
-    void storePrototype(cache, accountId, key, tag, bytes, signal)
+    void storePrototype(cache, accountId, key, tag, bytes, signal, partDigest || undefined)
       .then(() => {
         if (upgradeCache && !signal.aborted)
           return cache.delete(cachedKey, { ignoreVary: true });
@@ -193,16 +205,34 @@ export class PrototypeMaterial {
   private pending?: Promise<ArrayBuffer>;
   private status = "正在下载原型…";
   private listeners = new Set<MaterialStatus>();
-  constructor(private url: string, private digest: string, private accountId?: string) {}
+  private split = false;
+  constructor(
+    private url: string, private digest: string, private accountId?: string, private splitSupported = false,
+  ) {}
+  get isSplit() { return this.split; }
+  private partUrl(part: PortalPart, ids?: number[]) {
+    return this.url + (this.url.includes("?") ? "&" : "?") + "portal=" + part +
+      (ids ? "&resource_ids=" + ids.join(",") : "");
+  }
   load(priority?: RequestPriority) {
-    return (this.pending ??= verifiedMaterial(this.url, this.digest, this.controller.signal, !!this.accountId, this.accountId, priority, true, (status) => {
+    const update = (status: string) => {
       this.status = status;
       for (const listener of this.listeners) listener(status);
-    })
+    };
+    return (this.pending ??= (this.splitSupported
+      ? verifiedMaterial(this.partUrl("shell"), this.digest, this.controller.signal, !!this.accountId,
+        this.accountId, priority, true, update, "shell", () => { this.split = true; })
+      : verifiedMaterial(this.url, this.digest, this.controller.signal, !!this.accountId,
+        this.accountId, priority, true, update))
       .catch((error) => {
         this.pending = undefined;
         throw error;
       }));
+  }
+  readParts(ids: number[], signal: AbortSignal, status: MaterialStatus) {
+    return verifiedMaterial(this.partUrl("resources", [...ids].sort((a, b) => a - b)), this.digest,
+      AbortSignal.any([signal, this.controller.signal]), !!this.accountId,
+      this.accountId, undefined, true, status, "resources");
   }
   watch(listener: MaterialStatus) {
     this.listeners.add(listener);
@@ -222,6 +252,7 @@ export function OriginalRuntime({
   storageScope,
   networkOrigins = [],
   prefetchedMaterial,
+  initialRoute,
   inventoryOnly = false,
   previewOnly = false,
   onEvent,
@@ -235,6 +266,7 @@ export function OriginalRuntime({
   storageScope: RuntimeStorageScope;
   networkOrigins?: string[];
   prefetchedMaterial?: PrototypeMaterial;
+  initialRoute?: string;
   inventoryOnly?: boolean;
   previewOnly?: boolean;
   onEvent: (e: RuntimeEvent) => void;
@@ -245,10 +277,12 @@ export function OriginalRuntime({
   const iframe = useRef<HTMLIFrameElement>(null),
     eventRef = useRef(onEvent),
     failureRef = useRef(onFailure),
-    materialRef = useRef(prefetchedMaterial);
+    materialRef = useRef(prefetchedMaterial),
+    routeRef = useRef(initialRoute);
   eventRef.current = onEvent;
   failureRef.current = onFailure;
   materialRef.current = prefetchedMaterial;
+  routeRef.current = initialRoute;
   const [identity] = useState(() => crypto.randomUUID());
   const [status, setStatus] = useState("正在读取原始资料…");
   const statusRef = useRef(onStatus);
@@ -278,6 +312,8 @@ export function OriginalRuntime({
     setStatus("正在读取原始资料…");
     if (iframe.current) iframe.current.src = "about:blank";
     let runtimeTimer: ReturnType<typeof setTimeout> | undefined;
+    let opened = false;
+    let readingParts = 0;
     let runtimeFailed = false;
     const failed = (error: unknown) => {
       if (disposed) return;
@@ -343,7 +379,7 @@ export function OriginalRuntime({
           try {
             const verified = await bytes;
             if (disposed || runtimeFailed) return;
-            const raw = prefetchedMaterial ? verified.slice(0) : verified;
+            const raw = material ? verified.slice(0) : verified;
             if (kind === "prototype") setStatus("正在初始化原型画面…");
             if (kind === "prototype")
               runtimeTimer = setTimeout(() => failed(new Error("原型画面初始化超时，请重试")), 25000);
@@ -352,7 +388,7 @@ export function OriginalRuntime({
                 protocol_version: 1,
                 runtime_instance_id: instance,
                 type: "material.load",
-                payload: { bytes: raw },
+                payload: { bytes: raw, portalSplit: material?.isSplit, portalStart: routeRef.current },
               },
               [raw],
             );
@@ -360,7 +396,41 @@ export function OriginalRuntime({
             // The verified material request reports failures itself.
           }
         }
+        if (data.type === "portal.resources" && material?.isSplit) {
+          const ids: unknown = data.payload?.ids;
+          if (typeof data.request_id !== "string" || data.request_id.length > 80 ||
+            !Array.isArray(ids) || ids.length < 1 || ids.length > 64 ||
+            ids.some((id) => !Number.isSafeInteger(id) || id < 0 || id > 99999) ||
+            new Set(ids).size !== ids.length || readingParts >= 8) return;
+          readingParts++;
+          if (!opened) clearTimeout(runtimeTimer);
+          const reply = (bytes?: ArrayBuffer) => {
+            if (!disposed && !runtimeFailed) port?.postMessage({
+              protocol_version: 1,
+              runtime_instance_id: instance,
+              type: "portal.resources.result",
+              request_id: data.request_id,
+              payload: bytes ? { bytes } : {},
+            }, bytes ? [bytes] : []);
+          };
+          try {
+            const bytes = await material.readParts(ids, controller.signal, (message) => { if (!opened) progress(message); });
+            reply(hostedStudio ? bytes.slice(0) : bytes);
+          } catch (error) {
+            reply();
+            if (!opened) failed(error);
+          } finally {
+            readingParts--;
+            if (!opened && !disposed && !runtimeFailed && readingParts === 0) {
+              setStatus("正在初始化原型画面…");
+              runtimeTimer = setTimeout(() => failed(new Error("原型画面初始化超时，请重试")), 25000);
+            }
+          }
+          return;
+        }
+        if (data.type === "context.changed" && material?.isSplit && !data.payload?.module) return;
         if (kind === "prototype" ? data.type === "context.changed" : data.type === "material.loaded") {
+          opened = true;
           clearTimeout(runtimeTimer);
           setStatus("");
         }

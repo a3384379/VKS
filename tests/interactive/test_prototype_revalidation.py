@@ -1,5 +1,6 @@
 """Measure conditional package response bytes on the real API and Mac gateway."""
 
+import json
 import os
 import random
 import shutil
@@ -73,6 +74,89 @@ def live_gateway(api, tmp_path):
 def material_bytes(size):
     prefix = b"<title>Original prototype</title><button>synthetic action</button><!--"
     return prefix + b"a" * (size - len(prefix) - 3) + b"-->"
+
+
+def test_portal_derivative_revalidates_under_the_original_scope(materials, monkeypatch):
+    from vks_api import interactive as endpoint
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    raw = b"<title>Original portal</title>"
+    shell = b"<title>Portal shell</title>"
+    encoded = b64encode(b"page resource").decode()
+    monkeypatch.setattr(endpoint, "split_portal", lambda body: (shell, {7: encoded}) if body == raw else None)
+    pack = test_materials.stage(service, owner, manager, pid, aid, "prototype", raw)
+    test_materials.activate(service, owner, manager, pid, aid, [pack])
+    path = f"/api/v3/projects/{pid}/interactive/packages/{pack['artifact_id']}/content"
+    owner_cookie, _ = service.login(service.bootstrap_token)
+    web.cookies.set("vks_session", owner_cookie)
+    query = {"analysis_set_id": aid}
+    original = web.get(path, params=query)
+    assert original.content == raw and "X-Content-SHA256" not in original.headers
+    tag = f'W/"{sha256(raw).hexdigest()}"'
+    assert original.headers["ETag"] == tag
+    for part, expected in [
+        ({"portal": "shell"}, shell),
+        ({"portal": "resources", "resource_ids": "7"}, f'{{"7":"{encoded}"}}'.encode()),
+    ]:
+        selected = {**query, **part}
+        response = web.get(path, params=selected)
+        assert response.content == expected and response.headers["ETag"] == tag
+        digest = sha256(expected).hexdigest()
+        assert response.headers["X-Content-SHA256"] == digest
+        assert response.headers["Cache-Control"] == "no-store"
+        unchanged = web.get(path, params=selected, headers={"If-None-Match": tag})
+        assert unchanged.status_code == 304 and unchanged.content == b""
+        assert unchanged.headers["X-Content-SHA256"] == digest
+        other = web.get(path, params={**selected, "analysis_set_id": projects[1][1]})
+        assert other.status_code == 404 and "X-Content-SHA256" not in other.headers
+    assert web.get(path, params={**query, "portal": "resources", "resource_ids": "8"}).status_code == 404
+    web.cookies.clear()
+    denied = web.get(path, params={**query, "portal": "shell"}, headers={"If-None-Match": tag})
+    assert denied.status_code == 401 and "X-Content-SHA256" not in denied.headers
+
+
+def test_portal_shell_keeps_chrome_and_batches_css_dependencies(monkeypatch):
+    from vks_api import prototype_portal as portal
+
+    bootstrap = """if (!source) throw Error('缺少内嵌资源：' + id);
+        let content = decode(source.textContent.trim());
+        urls.set(id, result); source.remove(); metrics.loaded.push(id);
+    const imageUrls = Object.fromEntries(await Promise.all(Object.entries(repoAssets).map(async ([name, id]) => [name, await url(id)])));
+    try { await Promise.all(ids.map(url)); }"""
+    monkeypatch.setattr(portal, "_BOOT_DIGEST", sha256(bootstrap.encode()).hexdigest())
+    resources = {
+        0: b"body{background:url(__PACK_DATA_1__)}",
+        1: b"large image placeholder" * 25000,
+        2: b"menu data",
+        3: b"menu setup",
+        4: portal._DEFAULT_TAB.encode(),
+    }
+    manifest = {
+        "pages": {},
+        "resources": [{"type": "text/css"} if i == 0 else {"type": "text/javascript"} for i in resources],
+        "repoAssets": {"logo.png": 1},
+    }
+    payload = b64encode(compress(json.dumps(manifest).encode())).decode()
+    chunks = {
+        i: b64encode(compress(data) if i == 4 else data).decode() for i, data in resources.items()
+    }
+    html = "".join(
+        f'<script id="prototypePackResource-{i}" type="application/octet-stream">{data}</script>'
+        for i, data in chunks.items()
+    )
+    html += f'<script id="prototypePackPayload" type="application/octet-stream">{payload}</script>'
+    html += f"<script>{bootstrap}</script>"
+    raw = html.encode()
+    shell, parts = portal.split_portal(raw)
+    assert parts == {0: chunks[0], 1: chunks[1]}
+    assert b'const cssAssets = {"0":[1]}' in shell
+    assert b"__vksPortalAssetURL" in shell
+    assert b'id="prototypePackResource-2"' in shell
+    assert b'id="prototypePackResource-4"' in shell
+    assert b'id="prototypePackResource-1"' not in shell
+    assert len(shell) < 4096
+    assert portal.split_portal(raw.replace(b"metrics.loaded.push", b"metrics.loaded.unshift")) is None
 
 
 @pytest.mark.parametrize("stale_catalog", [False, True])

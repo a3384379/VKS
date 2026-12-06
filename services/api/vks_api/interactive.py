@@ -40,6 +40,7 @@ from .prototype_edit import (
     ordered_citation_edges,
     version,
 )
+from .prototype_portal import split_portal
 from .prototype_read import PrototypeReader, missing, selected_id
 from .reading import artifact_policy, chunks
 from .service import Actor, DomainError, canonical, sha
@@ -1162,6 +1163,8 @@ def install_interactive(app, service, actor, envelope):
         a: ActorDep,
         analysis_set_id: str | None = None,
         release_id: str | None = None,
+        portal: Literal["shell", "resources"] | None = None,
+        resource_ids: Annotated[str | None, Query(max_length=400, pattern=r"^[0-9]{1,5}(?:,[0-9]{1,5}){0,63}$")] = None,
     ):
         raw, digest = shared.verified_content(a, pid, package_id, analysis_set_id, release_id)
         headers = {
@@ -1169,7 +1172,25 @@ def install_interactive(app, service, actor, envelope):
             "Content-Security-Policy": "default-src 'none'; sandbox",
             "ETag": f'W/"{digest}"',
         }
-        if _matches_package_etag(",".join(request.headers.getlist("if-none-match")), digest):
+        conditional = ",".join(request.headers.getlist("if-none-match"))
+        if portal:
+            parts = split_portal(raw)
+            if parts:
+                shell, resources = parts
+                if portal == "shell":
+                    raw = shell
+                else:
+                    ids = sorted({int(i) for i in (resource_ids or "").split(",") if i})
+                    if not ids or not all(i in resources for i in ids):
+                        raise missing()
+                    raw = json.dumps({i: resources[i] for i in ids}, separators=(",", ":")).encode()
+                headers["X-Content-SHA256"] = sha(raw)
+                if _matches_package_etag(conditional, digest):
+                    return Response(status_code=304, headers=headers)
+                return Response(raw, media_type="application/octet-stream", headers=headers)
+            if portal == "resources":
+                raise missing()
+        if _matches_package_etag(conditional, digest):
             return Response(status_code=304, headers=headers)
         return Response(raw, media_type="application/octet-stream", headers=headers)
 

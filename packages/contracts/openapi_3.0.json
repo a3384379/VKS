@@ -2395,6 +2395,44 @@
               ],
               "title": "Release Id"
             }
+          },
+          {
+            "name": "portal",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "shell",
+                    "resources"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Portal"
+            }
+          },
+          {
+            "name": "resource_ids",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 400,
+                  "pattern": "^[0-9]{1,5}(?:,[0-9]{1,5}){0,63}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Resource Ids"
+            }
           }
         ],
         "responses": {

@@ -128,6 +128,7 @@ function ReadOnlyPrototype({ contentUrl, digest, material, account, project, pac
         kind="prototype"
         previewOnly
         prefetchedMaterial={material}
+        initialRoute={target.route}
         storageScope={{ accountId: account, projectId: project, packageId }}
         handle={runtime}
         onStatus={onStatus}

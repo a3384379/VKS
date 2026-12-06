@@ -658,7 +658,9 @@ export default function Workspace({
     if (!pack?.sha256) return undefined;
     let content = prototypeMaterials.get(pack.id);
     if (!content) {
-      content = new PrototypeMaterial(prototypeContentUrl(pack), pack.sha256, hostedStudio ? accountId : undefined);
+      content = new PrototypeMaterial(
+        prototypeContentUrl(pack), pack.sha256, hostedStudio ? accountId : undefined, pack.format === "charge-prototype",
+      );
       prototypeMaterials.set(pack.id, content);
     }
     return content;
@@ -4166,6 +4168,7 @@ export default function Workspace({
                   digest={runtimePackage.sha256}
                   kind="prototype"
                   prefetchedMaterial={prototypeMaterial}
+                  initialRoute={bindingId ? linkedBinding?.target.route : page?.route}
                   storageScope={{
                     accountId,
                     projectId: route.project,
