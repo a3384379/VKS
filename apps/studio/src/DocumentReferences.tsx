@@ -118,14 +118,15 @@ export function ReferenceTable({
         {total_count} 条引用{total_count > 0 && ` · 当前 ${first}–${last} 条`}
       </div>
       {total_count > 0 && (
-        <div className="reference-table-scroll" tabIndex={0} aria-label="引用结果">
-          <table className="binding-table reference-table">
-            <thead>
-              <tr>{columns.map((column) => <th key={column} scope="col">{column}</th>)}</tr>
-            </thead>
-            <tbody>{children}</tbody>
-          </table>
-        </div>
+        <table className="reference-table" role="table" aria-label="引用结果">
+          <colgroup>
+            {columns.map((column) => <col key={column} />)}
+          </colgroup>
+          <thead role="rowgroup">
+            <tr role="row">{columns.map((column) => <th key={column} scope="col">{column}</th>)}</tr>
+          </thead>
+          <tbody role="rowgroup">{children}</tbody>
+        </table>
       )}
       <nav className="binding-pagination reference-pagination" aria-label="引用分页">
         <span>第 {total_pages ? page : 0} / {total_pages} 页</span>
@@ -305,8 +306,8 @@ export function DocumentReferences({
               const target = referenceLocation(item, direction);
               const problem = item.resolution_status !== "resolved" || item.content_status === "changed" || item.excluded;
               return (
-                <tr key={item.reference_id}>
-                  <td>
+                <tr key={item.reference_id} role="row">
+                  <td role="cell">
                     <button type="button" className="reference-item-title" onClick={() => onPreview(target, item)}>
                       <strong>{target?.document_title || item.link_text || "查看引用"}</strong>
                       {target && displayPath(target) && <span>{displayPath(target)}</span>}
@@ -314,8 +315,8 @@ export function DocumentReferences({
                     {item.excerpt && <p className="reference-row-excerpt">{item.excerpt}</p>}
                     {referencePosition(item) && <small className="reference-muted">{referencePosition(item)}</small>}
                   </td>
-                  <td><ReferenceStatus item={item} /></td>
-                  <td>
+                  <td role="cell"><ReferenceStatus item={item} /></td>
+                  <td role="cell">
                     {onCheck && problem ? (
                       <button type="button" onClick={() => onCheck(item)}>查看问题</button>
                     ) : (

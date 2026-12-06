@@ -549,42 +549,44 @@
 }
 
 .reference-table-panel {
+  container-type: inline-size;
   margin-block: 12px;
 }
 
-.reference-table-scroll {
-  max-width: 100%;
-  overflow-x: auto;
-}
-
 .reference-table {
-  min-width: 680px;
+  width: 100%;
+  border-collapse: collapse;
   table-layout: fixed;
+  text-align: left;
   font-size: 13px;
 }
 
-.reference-table th:first-child {
-  width: 60%;
+.reference-table col:nth-child(2) {
+  width: 10rem;
 }
-.reference-table th:last-child {
-  width: 20%;
+.reference-table col:last-child {
+  width: 7rem;
 }
-.reference-table:has(th:nth-child(4)) th:first-child {
-  width: 45%;
+.reference-table:has(col:nth-child(4)) col:nth-child(3) {
+  width: 22%;
 }
-.reference-table:has(th:nth-child(4)) th:nth-child(2) {
-  width: 16%;
-}
-.reference-table:has(th:nth-child(4)) th:last-child {
-  width: 24%;
+.reference-table:has(col:nth-child(4)) col:last-child {
+  width: 12.5rem;
 }
 
+.reference-table th,
 .reference-table td {
-  overflow-wrap: anywhere;
+  padding: 10px 12px;
+  border-top: 1px solid #edf1ee;
 }
-
-.reference-table td:last-child {
-  min-width: 7rem;
+.reference-table th {
+  color: #526b5e;
+  background: #f6f9f7;
+  font-weight: 600;
+}
+.reference-table td {
+  vertical-align: middle;
+  overflow-wrap: anywhere;
 }
 
 .reference-table tr[data-current],
@@ -650,21 +652,41 @@
   margin-inline-start: 8px;
 }
 
-.reference-sidebar .reference-table,
-.reference-mobile-drawer .reference-table {
-  min-width: 0;
-}
-
-.reference-sidebar .reference-table td,
-.reference-sidebar .reference-table th,
-.reference-mobile-drawer .reference-table td,
-.reference-mobile-drawer .reference-table th {
-  padding-inline: 6px;
-}
-
-.reference-sidebar .reference-table td:last-child,
-.reference-mobile-drawer .reference-table td:last-child {
-  min-width: 0;
+@container (max-width: 45rem) {
+  .reference-table,
+  .reference-table tbody {
+    display: block;
+  }
+  .reference-table colgroup {
+    display: none;
+  }
+  .reference-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .reference-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+    align-items: center;
+    gap: 8px 10px;
+    padding: 10px 12px;
+    border-top: 1px solid #edf1ee;
+  }
+  .reference-table td {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+  }
+  .reference-table td:first-child,
+  .reference-table tr:has(td:nth-child(4)) td:nth-child(2) {
+    grid-column: 1 / -1;
+  }
+  .reference-table td:last-child {
+    justify-self: end;
+  }
 }
 
 @media (max-width: 700px) {

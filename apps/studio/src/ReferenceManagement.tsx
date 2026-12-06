@@ -443,16 +443,16 @@ function ReferenceProblems({
           const target = referenceLocation(item, "outgoing");
           const source = referenceLocation(item, "incoming");
           return (
-            <tr key={item.reference_id} data-current={item.reference_id === highlighted || undefined}>
-              <td>
+            <tr key={item.reference_id} role="row" data-current={item.reference_id === highlighted || undefined}>
+              <td role="cell">
                 <button type="button" className="reference-item-title" onClick={() => onPreview(source)}>
                   <strong>{item.link_text || item.source_document_title || "查看来源"}</strong>
                   {source && <span>{[source.document_title, displayPath(source), referencePosition(item)].filter(Boolean).join(" · ")}</span>}
                 </button>
                 {item.excerpt && <p className="reference-row-excerpt">{item.excerpt}</p>}
               </td>
-              <td><ReferenceStatus item={item} /></td>
-              <td>
+              <td role="cell"><ReferenceStatus item={item} /></td>
+              <td role="cell">
                 {target ? (
                   <button type="button" className="reference-item-title" onClick={() => onPreview(target, item)}>
                     <strong>{target.document_title}</strong>
@@ -460,7 +460,7 @@ function ReferenceProblems({
                   </button>
                 ) : <small className="reference-muted reference-target-path">{item.raw_href === "(unavailable)" ? "—" : item.raw_href}</small>}
               </td>
-              <td>
+              <td role="cell">
                 <div className="reference-actions">
                   {editable && canSuggestReference(item) && (
                     <button type="button" className="primary" onClick={() => onRepair(item, true)}>AI 匹配</button>
