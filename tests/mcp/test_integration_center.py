@@ -492,8 +492,15 @@ def test_gateway_call_observations_reconcile_once_and_overview_drilldown_matches
     })
     headers = {"Authorization": "Bearer " + credential["token"]}
     prefix = f"/api/v5/projects/{pid}/integrations"
-    sid = web.post(prefix + "/sync-sessions", headers={**headers, "Idempotency-Key": "late-observation"},
-                   json={"title": "late observation"}).json()["data"]["id"]
+    sync = web.post(prefix + "/sync-sessions", headers={**headers, "Idempotency-Key": "late-observation"},
+                    json={"title": "late observation"}).json()["data"]
+    sid = sync["id"]
+    other_token = service.create_token(owner, pid, {
+        "name": "other fixture", "scopes": ["knowledge:read", "knowledge:edit"],
+    })["token"]
+    other = web.post(prefix + "/sync-sessions", headers={
+        "Authorization": "Bearer " + other_token, "Idempotency-Key": "other-observation",
+    }, json={"title": "other observation"}).json()["data"]
     hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
 
     def stamp(delta):
@@ -501,7 +508,7 @@ def test_gateway_call_observations_reconcile_once_and_overview_drilldown_matches
 
     recent = stamp(timedelta(hours=-23))
     common = {
-        "project_id": pid, "client_id": None, "_identity_ref": service.authenticate(credential["token"]).credential_id,
+        "project_id": pid, "client_id": sync["client_id"],
         "operation": "save_workspace_document", "created_at": recent, "duration_ms": 10,
         "http_status": 412, "state": "failed", "error_code": "VKS_VERSION_CONFLICT",
     }
@@ -516,11 +523,19 @@ def test_gateway_call_observations_reconcile_once_and_overview_drilldown_matches
         persist_observations(db, [parent, child, old])
         assert db.get(AccessRequest, root_id).sync_id == sid
         assert db.scalar(select(func.sum(AccessHour.attempts)).where(AccessHour.project_id == pid)) == 2
-    matched = web.get(prefix + "/requests", headers=headers, params={"sync_id": sid}).json()["data"]
+    def matching_requests(**params):
+        result = web.get(prefix + "/requests", headers=headers, params=params)
+        assert result.is_success, result.text
+        return result.json()["data"]
+
+    matched = matching_requests(sync_id=sid)
     assert [row["id"] for row in matched] == [root_id]
+    assert matching_requests(sync_id=sid, client=sync["client_id"]) == matched
+    assert matching_requests(sync_id=sid, client=other["client_id"]) == []
     with service.db() as db:
         db.get(AccessRequest, root_id).sync_id = None  # A retained pre-upgrade parent.
-    assert web.get(prefix + "/requests", headers=headers, params={"sync_id": sid}).json()["data"] == matched
+    assert matching_requests(sync_id=sid, client=sync["client_id"]) == matched
+    assert matching_requests(sync_id=sid, client=other["client_id"]) == []
     overview = web.get(prefix + "/overview", headers=headers).json()["data"]
     assert sum(row["count"] for row in overview["bins"] if row["state"] == "failed") == 1
     narrowed = web.get(prefix + "/requests", headers=headers, params={**overview["request_window"], "state": "failed"})

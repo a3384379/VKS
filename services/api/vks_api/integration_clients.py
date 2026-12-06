@@ -238,8 +238,6 @@ def install_client_routes(app, service, actor, envelope, collector):
         with reading.db() as session:
             service.require(session, a, pid, "audit:read")
             query = select(AccessRequest).where(AccessRequest.project_id == pid, AccessRequest.parent_id.is_(None))
-            if client:
-                query = query.where(AccessRequest.client_id == str(client))
             if sync_id:
                 # Older full gateway rows may still have the session only on their
                 # verified REST children. Use the same parent ID in either case.
@@ -257,6 +255,8 @@ def install_client_routes(app, service, actor, envelope, collector):
                 # Both branches already fence the project and parent-only scope.
                 # Fetch their IDs directly instead of scanning all project parents.
                 query = select(AccessRequest).where(AccessRequest.id.in_(direct.union(legacy)))
+            if client:
+                query = query.where(AccessRequest.client_id == str(client))
             if request_id:
                 parent = select(AccessRequest.parent_id).where(
                     AccessRequest.project_id == pid, AccessRequest.id == str(request_id),
