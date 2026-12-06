@@ -971,6 +971,26 @@ class GraphGenerator:
                 s.scalar(select(ai_gateway.ModelPolicy).where(ai_gateway.ModelPolicy.project_id == pid).with_for_update())
             yield s
 
+    def _saved_preview_target(self, s, actor, pid, key, job, proposal):
+        form = GraphGenerationRequest.model_validate(job.input_json["form"])
+        release_id = str(proposal.graph.release_id)
+        try:
+            target = self._read(s, actor, pid, key, form)
+        except DomainError as error:
+            if not form.analysis_set_id or error.status not in (404, 409, 412):
+                raise
+            target = None
+        moved = target is None or str(target.release.id) != release_id
+        if moved:
+            target = self._read(s, actor, pid, key, GraphGenerationScope(release_id=proposal.graph.release_id))
+        for evidence in (proposal.inputs, proposal.graph.evidence):
+            if len(self.graphs._evidence(s, actor, pid, target.choices, evidence)) != len(evidence):
+                raise DomainError("VKS_FORBIDDEN", "当前授权无法读取生成所用的资料", 403)
+        stale = moved or (
+            not job.result_json.get("adopted_revision_id") and target.existing_version != proposal.existing_version
+        )
+        return target, stale
+
     def resume_preview(self, actor, pid, key, preview_id):
         from .business_graphs import missing
         from .graph_preview_jobs import load_checkpoint
@@ -980,27 +1000,15 @@ class GraphGenerator:
             if checkpoint is None:
                 raise missing()
             job, proposal = checkpoint
-            form = GraphGenerationRequest.model_validate(job.input_json["form"])
-            stale = False
-            try:
-                target = self._read(s, actor, pid, key, form)
-                if str(target.release.id) != str(proposal.graph.release_id):
-                    raise DomainError("VKS_VERSION_CONFLICT", "依据版本已变化", 412)
-                if not job.result_json.get("adopted_revision_id"):
-                    self._verify_current(s, actor, pid, key, target, proposal.input_fingerprint, proposal.existing_version)
-            except DomainError as error:
-                if error.status not in (409, 412):
-                    raise
-                stale = True
-                target = self._read(s, actor, pid, key, GraphGenerationScope(release_id=proposal.graph.release_id))
-            if len(self.graphs._evidence(s, actor, pid, target.choices, proposal.inputs)) != len(proposal.inputs):
-                raise DomainError("VKS_FORBIDDEN", "当前授权无法读取生成所用的资料", 403)
+            target, stale = self._saved_preview_target(s, actor, pid, key, job, proposal)
             return self._project(s, actor, pid, target, proposal).model_copy(update={"stale": stale})
 
     def confirm(self, actor, pid, key, form):
         from .business_graphs import load_graph_file, missing
         from .graph_preview_jobs import load_checkpoint
+        from .integration_sync import bind_write_target
 
+        bind_write_target(form.release_id or form.analysis_set_id)
         with self._write_session(pid) as s:
             target = self._read(s, actor, pid, key, form)
             checkpoint = load_checkpoint(self, s, actor, pid, key, form.preview_id)

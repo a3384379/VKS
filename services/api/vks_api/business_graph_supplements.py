@@ -361,10 +361,12 @@ class GraphSupplements:
         return accepted, [{"filename": filename, "reason": reason} for filename, reason in skipped.items()]
 
     def bind_inline(self, actor, pid, form):
+        from .integration_sync import bind_write_target
         from .materials import ROOT, MaterialEffective, root
 
         materials = MaterialService(self.service)
         aid = str(form.analysis_set_id)
+        bind_write_target(aid)
         with self.service.db() as s:
             project = self.service.require(s, actor, pid, "knowledge:edit")
             for scope in ("source:import", "source:read", "trace:read"):

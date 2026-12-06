@@ -24,6 +24,10 @@ def ensure_sqlite_query_indexes(connection):
     from .models import Base
 
     tables = set(inspect(connection).get_table_names())
+    if "integration_sync_operation" in tables and "write_target" not in {
+        column["name"] for column in inspect(connection).get_columns("integration_sync_operation")
+    }:
+        connection.exec_driver_sql("ALTER TABLE integration_sync_operation ADD COLUMN write_target JSON")
     if "job" in tables:
         task_index = next(index for index in Base.metadata.tables["job"].indexes if index.name == "ix_job_project_creator_time")
         task_index.create(connection, checkfirst=True)

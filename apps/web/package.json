@@ -7,7 +7,7 @@
     "dev": "vite --host 127.0.0.1 --port 5173",
     "build": "tsc -b && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4173",
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --import ../../scripts/test-temp.mjs --test tests/*.test.mjs"
   },
   "dependencies": {
     "@plantuml/core": "1.2026.9",

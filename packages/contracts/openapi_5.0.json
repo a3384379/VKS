@@ -568,6 +568,28 @@
               "format": "uuid",
               "title": "Rid"
             }
+          },
+          {
+            "name": "children_cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 110,
+              "default": "",
+              "title": "Children Cursor"
+            }
+          },
+          {
+            "name": "changes_cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 110,
+              "default": "",
+              "title": "Changes Cursor"
+            }
           }
         ],
         "responses": {
@@ -974,6 +996,18 @@
                 }
               ],
               "title": "Changes Offset"
+            }
+          },
+          {
+            "name": "failures_offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 10000,
+              "minimum": 0,
+              "default": 0,
+              "title": "Failures Offset"
             }
           }
         ],
@@ -4610,6 +4644,17 @@
             ],
             "title": "Title"
           },
+          "original_sync_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Sync Id"
+          },
           "created_at": {
             "type": "string",
             "title": "Created At"
@@ -5162,6 +5207,58 @@
           "document_revision_id"
         ],
         "title": "ExpectedReferenceTarget"
+      },
+      "FailedOperationView": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
+          "target_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Target Ids"
+          },
+          "graph_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Graph Key"
+          },
+          "error_code": {
+            "type": "string",
+            "title": "Error Code"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "error_code",
+          "updated_at"
+        ],
+        "title": "FailedOperationView"
       },
       "GraphAdoptionInput": {
         "properties": {
@@ -7892,6 +7989,18 @@
           "changes_more": {
             "type": "boolean",
             "title": "Changes More",
+            "default": false
+          },
+          "failures": {
+            "items": {
+              "$ref": "#/components/schemas/FailedOperationView"
+            },
+            "type": "array",
+            "title": "Failures"
+          },
+          "failures_more": {
+            "type": "boolean",
+            "title": "Failures More",
             "default": false
           }
         },
