@@ -176,7 +176,21 @@ def test_recent_changes_opens_exact_object_on_later_page(materials, tmp_path, mo
                 overview.get_by_role("button", name="下一批", exact=True).click(timeout=12000)
                 expect(overview.get_by_text(re.compile(f"^{(index + 1) * 10 + 1}–"))).to_be_visible()
             row = overview.get_by_role("row", name=re.compile("^" + re.escape(target["title"]) + " 文档 "))
+            original_url = page.url
             row.get_by_role("cell", name="新增", exact=True).click()
+            assert page.url == original_url
+            expect(page.get_by_role("dialog")).to_have_count(0)
+            opener = row.get_by_role("button", name="查看差异 · " + target["title"], exact=True)
+            opener.click()
+            dialog = page.get_by_role("dialog", name=target["title"], exact=True)
+            expect(dialog.get_by_role("button", name="原文预览", exact=True)).to_be_visible()
+            assert dialog.bounding_box()["width"] >= 1200
+            assert dialog.bounding_box()["height"] >= 480
+            assert page.url == original_url
+            dialog.get_by_role("button", name="关闭预览", exact=True).click()
+            expect(opener).to_be_focused()
+            opener.click()
+            dialog.get_by_role("button", name="打开完整对比", exact=True).click()
 
             query = parse_qs(page.url.split("#", 1)[1])
             assert query["compare_offset"] == [str(detail_offset)]
@@ -253,6 +267,9 @@ def test_history_graph_difference_previews_fixed_canvases_and_keeps_record(pilot
             expect(opener).to_be_visible()
             assert not requests
             original_url = page.url
+            overview.get_by_role("cell", name="修改", exact=True).click()
+            assert page.url == original_url
+            expect(page.get_by_role("dialog")).to_have_count(0)
             opener.click()
             dialog = page.get_by_role("dialog", name="新版图谱用于历史预览")
             expect(dialog.get_by_role("region", name="业务流程节点画布")).to_have_count(2)
@@ -269,6 +286,7 @@ def test_history_graph_difference_previews_fixed_canvases_and_keeps_record(pilot
             page.set_viewport_size({"width": 390, "height": 844})
             dialog.get_by_role("button", name="图谱预览").click()
             expect(dialog.get_by_role("article", name="变更前图谱")).to_be_visible()
+            assert 370 <= dialog.bounding_box()["width"] <= 390
             assert dialog.evaluate("dialog => dialog.scrollWidth <= dialog.clientWidth + 1")
             page.keyboard.press("Escape")
             expect(dialog).to_have_count(0)

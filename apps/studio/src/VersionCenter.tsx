@@ -1310,7 +1310,7 @@ function VersionComparison({
         </details>
       )}
       {summary && onCompare && !!detail?.total && (
-        <button type="button" onClick={() => onCompare(undefined, domain, comparisonPageOffset(offset))}>查看差异</button>
+        <button type="button" onClick={() => onCompare(undefined, domain, comparisonPageOffset(offset))}>打开完整对比</button>
       )}
     </div>
   );
@@ -1356,10 +1356,7 @@ function VersionComparison({
             <thead><tr><th scope="col">对象</th><th scope="col">变化</th>
               {onCompare && <th scope="col">详情</th>}</tr></thead>
             <tbody>{summaryRows.map(({ item, index }) => (
-              <tr key={comparisonItemKey(item)} onClick={(event) => {
-                if (!(event.target as Element).closest("button"))
-                  onCompare?.(item.stable_id, domain, comparisonPageOffset(offset + index));
-              }}>
+              <tr key={comparisonItemKey(item)}>
                 <td><strong>{comparisonItemTitle(item)}</strong><small>{comparisonItemType(item)}</small></td>
                 <td><small data-change-kind={item.change_kind}>{changes[item.change_kind]}</small></td>
                 {onCompare && <td><button type="button"

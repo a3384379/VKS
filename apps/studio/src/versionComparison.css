@@ -347,13 +347,14 @@
   }
 }
 
-.version-center .version-difference-dialog {
+.version-center .version-dialog.version-difference-dialog {
   position: fixed;
   inset: 0;
   margin: auto;
-  width: min(1240px, calc(100% - 32px));
+  width: min(1560px, calc(100dvw - 40px));
   max-width: none;
-  max-height: calc(100dvh - 32px);
+  min-height: min(480px, calc(100dvh - 40px));
+  max-height: calc(100dvh - 40px);
   overflow: auto;
   overscroll-behavior: contain;
   padding: clamp(12px, 2vw, 24px);
@@ -402,8 +403,9 @@
 }
 
 @media (max-width: 736px) {
-  .version-center .version-difference-dialog {
-    width: calc(100% - 16px);
+  .version-center .version-dialog.version-difference-dialog {
+    width: calc(100dvw - 16px);
+    min-height: 0;
     max-height: calc(100dvh - 16px);
   }
 }

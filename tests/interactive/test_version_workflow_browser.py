@@ -75,10 +75,10 @@ def test_version_workbench_history_naming_comparison_and_restore(materials, tmp_
                 mobile.goto(page.url)
                 expect(mobile.get_by_text("自「收费规则确认版」以来", exact=True)).to_be_visible()
                 expect(mobile.get_by_role("navigation", name="项目工作区")).to_have_count(1)
-                expect(mobile.get_by_role("button", name="查看差异", exact=True).first).to_be_visible()
+                expect(mobile.get_by_role("button", name="打开完整对比", exact=True).first).to_be_visible()
                 mobile.screenshot(path=out / "vks-version-recent-mobile.png", animations="disabled")
                 mobile.close()
-            page.get_by_role("button", name="查看差异", exact=True).first.click()
+            page.get_by_role("button", name="打开完整对比", exact=True).first.click()
             compared = parse_qs(urlsplit(page.url).fragment)
             assert compared["from_release"] == [original["release_id"]]
             assert compared["to_commit"] == [head["commit_id"]]
