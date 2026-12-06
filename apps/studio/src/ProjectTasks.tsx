@@ -4,6 +4,7 @@ import { ApiError, api, apiPage, date, mutation } from "../../web/src/api";
 import { groupGraphModules, matchGraphModules, type GraphGapOverview, type GraphScope } from "./businessGraph";
 import type { Route } from "./studioNavigation";
 import { TaskTiming } from "./TaskTiming";
+import { OutcomeCounts, TaskExecution, type JobOutput } from "./TaskExecution";
 import "./ProjectTasks.css";
 
 export type Task = {
@@ -17,6 +18,7 @@ export type Task = {
   progress: number | null;
   can_cancel: boolean;
   can_retry: boolean;
+  outcome_counts?: Record<string, number>;
   graph_key?: string;
   source_release_id?: string;
   analysis_set_id?: string;
@@ -32,12 +34,19 @@ const stateLabels: Record<string, string> = {
 const stageLabels: Record<string, string> = {
   GRAPH_EVIDENCE: "正在检索证据", GRAPH_MODEL: "模型生成中", GRAPH_VALIDATE: "正在校验图谱及证据",
   GRAPH_MODEL_UNKNOWN: "模型请求结果未知", AUTHORIZATION_FAILED: "任务授权已变化",
+  VALIDATE: "校验任务范围", PREPARE: "准备处理", ASSOCIATE: "匹配关联", EXPLAIN: "生成讲解",
+  COMPLETE: "已完成", FAILED: "执行中断", CANCELLED: "已停止",
 };
 const kindLabels: Record<string, string> = {
   graph_generation_preview: "AI 图谱生成", import: "资料导入", import_preview: "导入预检",
   associate_all: "批量关联", reassociation_preview: "重新关联预览", explanation_batch: "批量讲解",
   material_migrate: "资料迁移", version_compare: "版本对比", version_restore: "版本恢复", export: "导出",
   index: "资料索引", knowledge_task: "知识任务", instance_backup: "实例备份",
+  document_reference_rebuild: "文档引用检查与修复",
+  knowledge_change_prepare: "知识变更准备", knowledge_change_batch_prepare: "批量变更准备",
+  knowledge_maintenance_run: "知识维护", generate_documents: "生成文档", suggest_links: "推荐关联",
+  detect_drift: "资料变化检查", capture: "运行证据采集", prototype_preview: "原型预览采集",
+  historical_vector_index: "固定版本向量索引",
 };
 const active = new Set(["queued", "running", "cancelling", "retry_wait"]);
 
@@ -113,16 +122,13 @@ export function taskDestination(task: Task): Partial<Route> {
 
 type JobDetail = {
   kind: string; state: string; stage: string; created_at: string; updated_at: string; progress: number;
-  timing?: { started_at?: string };
+  timing?: { started_at?: string; updated_at?: string };
+  attempt?: number;
   progress_mode?: string;
   diagnostics_restricted?: boolean;
+  outcome_counts?: Record<string, number>;
   error?: { message?: string; code?: string };
-  result?: {
-    release_id?: string; commit_id?: string; adopted_commit_id?: string;
-    download_url?: string; download_until?: string;
-    from?: { commit_id?: string; release_id?: string };
-    to?: { commit_id?: string; release_id?: string };
-  };
+  result?: JobOutput;
 };
 
 export function TaskDetails({ project, id, navigate, onClose, subject }: {
@@ -174,13 +180,19 @@ export function TaskDetails({ project, id, navigate, onClose, subject }: {
       <dl className="studio-task-facts">
         <div><dt>状态</dt><dd>{stateLabels[job.state] || job.state}</dd></div>
         <div><dt>提交时间</dt><dd>{date(job.created_at)}</dd></div>
+        {job.timing?.started_at && <div><dt>开始时间</dt><dd>{date(job.timing.started_at)}</dd></div>}
         <div><dt>最近更新</dt><dd>{date(job.updated_at)}</dd></div>
-        {stageLabels[job.stage] && <div><dt>当前阶段</dt><dd>{stageLabels[job.stage]}</dd></div>}
+        {!!job.attempt && job.attempt > 1 && <div><dt>尝试次数</dt><dd>{job.attempt}</dd></div>}
+        {active.has(job.state) && stageLabels[job.stage] && <div><dt>当前阶段</dt><dd>{stageLabels[job.stage]}</dd></div>}
       </dl>
       {job.timing?.started_at && active.has(job.state) && <TaskTiming timing={job.timing} state={job.state} elapsedOnly />}
       {active.has(job.state) && job.progress_mode !== "stage_only" && job.progress > 0 &&
         <progress aria-label="任务进度" value={job.progress} max={100} />}
-      {job.error && <p role="status">{job.error.message} {job.error.code && <code>{job.error.code}</code>}</p>}
+      {job.error && <p className="studio-task-failure" role="status">
+        <strong>任务异常</strong> {job.error.message} {job.error.code && <code>{job.error.code}</code>}
+      </p>}
+      <TaskExecution key={id} project={project} id={id} kind={job.kind} state={job.state}
+        updated={job.updated_at} result={job.result} counts={job.outcome_counts} restricted={job.diagnostics_restricted} />
       {canDownload && <a className="studio-task-result" href={download}>下载导出结果 <ArrowRight size={15} /></a>}
       {hasComparison && <button type="button" onClick={() => {
         navigate({ view: "versions", version_tab: "compare", selected_commit: "", selected_release: "",
@@ -244,6 +256,7 @@ export function TaskList({ project, rows, onOpen, onRefresh, onNavigate, graphLa
         {stageLabels[task.stage] && <small>{stageLabels[task.stage]}</small>}
         {task.state === "running" && task.started_at && <TaskTiming timing={{ started_at: task.started_at }} state={task.state} elapsedOnly />}
       </div>
+      <OutcomeCounts counts={task.outcome_counts} kind={task.kind} compact />
       <div className="studio-task-actions">
         {task.graph_key && (task.preview_id || task.can_cancel) && <button type="button" onClick={() => onOpen(task)}>
           {task.adopted_revision_id ? "查看图谱" : task.preview_id ? "查看预览" : "查看进度"}

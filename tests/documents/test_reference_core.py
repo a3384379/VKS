@@ -1128,11 +1128,15 @@ def test_rebuild_result_counts_only_references_repaired_by_this_run(workspace, m
     service.process_job(pending["job_id"])
     reply = service.get_job(actor, pending["job_id"])
     assert reply["state"] == "succeeded"
-    assert reply["result"]["repair"] == {
-        "repaired_count": 1, "remaining": {"missing_document": 1, "unsupported": 1},
-    }
+    repair = reply["result"]["repair"]
+    assert repair["repaired_count"] == 1
+    assert repair["remaining"] == {"missing_document": 1, "unsupported": 1}
+    assert (repair["checked_count"], repair["resolved_count"], repair["excluded_count"]) == (3, 1, 0)
+    assert sorted(item["status"] for item in repair["items"]) == ["missing_document", "resolved", "unsupported"]
+    assert reply["outcome_counts"] == {"repaired": 1, "remaining": 2, "checked": 3, "resolved": 1, "excluded": 0}
 
     monkeypatch.setattr(core, "REBUILD_INLINE_LIMIT", 2_000)
-    assert references.rebuild(actor, pid, aid)["repair"] == {
-        "repaired_count": 0, "remaining": {"missing_document": 1, "unsupported": 1},
-    }
+    repeated = references.rebuild(actor, pid, aid)["repair"]
+    assert repeated["repaired_count"] == 0
+    assert repeated["remaining"] == repair["remaining"]
+    assert all(item["status"] != "resolved" for item in repeated["items"])

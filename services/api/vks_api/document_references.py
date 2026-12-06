@@ -2183,17 +2183,42 @@ def _rebuild_repair_summary(service, s, actor, analysis, refs, details):
         and not visible_ref["excluded"]
         and visible_ref["resolution_status"] not in {"resolved", "unavailable"}
     }
-    repaired, remaining = 0, Counter()
+    repaired = checked = resolved = excluded = 0
+    remaining = Counter()
+    samples = {"repaired": [], "remaining": []}
     for row in refs:
-        current = _visible_reference(row, visible, details.get(row["id"]))
-        if not current or current["excluded"]:
+        detail = details.get(row["id"], {})
+        current = _visible_reference(row, visible, detail)
+        if not current:
+            continue
+        checked += 1
+        if current["excluded"]:
+            excluded += 1
             continue
         status = current["resolution_status"]
         if status == "resolved":
-            repaired += current["id"] in formerly_unresolved
+            resolved += 1
+            if current["id"] not in formerly_unresolved:
+                continue
+            repaired += 1
+            group = "repaired"
         else:
             remaining[status] += 1
-    return {"repaired_count": repaired if state in {"ready", "partial"} else None, "remaining": dict(remaining)}
+            group = "remaining"
+        if len(samples[group]) < 12:
+            source = visible[current["source"]["document_revision_id"]]
+            target = visible.get(current["target"]["section_revision_id"] or current["target"]["document_revision_id"])
+            samples[group].append({
+                "label": "文档引用" if _unavailable_sidecar(current) else (detail.get("link_text") or "文档引用")[:160],
+                "source_title": source.name[:240], "status": status,
+                **({"target_title": target.name[:240]} if target else {}),
+            })
+    return {
+        "repaired_count": repaired if state in {"ready", "partial"} else None,
+        "remaining": dict(remaining),
+        "checked_count": checked, "resolved_count": resolved, "excluded_count": excluded,
+        "items": [*samples["repaired"], *samples["remaining"]],
+    }
 
 
 def _install_rebuild(service, s, analysis, prepared, *, actor):

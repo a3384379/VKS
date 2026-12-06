@@ -1,5 +1,6 @@
 """Durable preview batches. Generating/reviewing candidates never selects knowledge."""
 
+from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from copy import deepcopy
 from datetime import datetime
@@ -392,6 +393,7 @@ class ReassociationBatchService:
             status_filter = filters.status if filters else "all"
             needle = filters.q.strip().casefold() if filters else ""
             unresolved = 0
+            counts = Counter()
             prepared = []
             for item in visible:
                 identity = item["item_id"]
@@ -403,6 +405,7 @@ class ReassociationBatchService:
                     preview_id, status = None, "insufficient"
                 else:
                     status = "generated" if preview_id else outcome.get("status", "pending")
+                counts[status] += 1
                 needs_attention = not preview_id
                 unresolved += needs_attention
                 if status_filter == "needs_attention":
@@ -456,6 +459,7 @@ class ReassociationBatchService:
             "timing": timing,
             "processed": done,
             "total": len(visible),
+            "counts": {status: counts[status] for status in ("generated", "failed", "insufficient", "pending")},
             "items": rows,
             "next_offset": offset + limit if offset + limit < len(prepared) else None,
             **({"failure_message": failure_message} if failure_message else {}),

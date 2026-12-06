@@ -7,7 +7,7 @@ from datetime import datetime
 from math import ceil, floor
 from typing import Annotated
 
-from fastapi import Depends, Header, Request
+from fastapi import Depends, Header, Query, Request
 from pydantic import Field
 from sqlalchemy import func, select
 
@@ -242,6 +242,18 @@ def latest(s, pid, aid, owner):
     ).first()
 
 
+def _visible_batch_items(links, s, actor, pid, job):
+    items = job.input_json["items"]
+    caps = readable_capabilities(links.service, s, actor, pid)
+    if caps["allowed_source"] and caps["allowed_trace"]:
+        return set(items)
+    return {
+        row["id"]
+        for row in links.bindings(actor, pid, job.input_json["analysis_set_id"], session=s)
+        if row["id"] in items and binding_reference(row) == items[row["id"]]
+    }
+
+
 def install_explanation_batches(app, service, actor, envelope):
     links = InteractiveKnowledgeService(service)
     ActorDep = Annotated[object, Depends(actor)]
@@ -313,26 +325,45 @@ def install_explanation_batches(app, service, actor, envelope):
             job = latest(s, pid, analysis.id, a.id)
             if not job:
                 return envelope(request, None)
-            items = set(job.input_json["items"])
-            # A narrowed grant must not see progress attributable to sources it
-            # can no longer read. Full project access needs no list projection.
             caps = readable_capabilities(service, s, a, pid)
-            if not (caps["allowed_source"] and caps["allowed_trace"]):
-                items.intersection_update(
-                    row["id"]
-                    for row in links.bindings(a, pid, analysis.id, session=s)
-                    if row["id"] in items
-                    and all(
-                        value == job.input_json["items"][row["id"]][key]
-                        for key, value in binding_reference(row).items()
-                    )
-                )
+            items = _visible_batch_items(links, s, a, pid, job)
             model_id = (
                 current_model(s, pid)
                 if (job.input_json.get("_history_range") and caps["allowed_source"] and caps["allowed_trace"])
                 else None
             )
             return envelope(request, batch_state(job, items, model_id=model_id))
+
+
+    @app.get(prefix + "/{job_id}", response_model=PrototypeEnvelope[dict])
+    def details(
+        pid: str, request: Request, a: ActorDep, job_id: Ref,
+        offset: int = Query(default=0, ge=0), limit: int = Query(default=10, ge=1, le=50),
+    ):
+        with ReadingService(service).db() as s:
+            service.require(s, a, pid, "knowledge:edit")
+            job = s.get(Job, str(job_id))
+            if not job or job.kind != KIND or job.project_id != pid or job.created_by != a.id:
+                raise DomainError("VKS_NOT_FOUND", "未找到讲解任务", 404)
+            links.reader.scope(s, a, pid, job.input_json["analysis_set_id"], None)
+            visible = _visible_batch_items(links, s, a, pid, job)
+            outcomes = job.result_json.get("items", {})
+            codes = job.result_json.get("failure_codes", {})
+            # Preserve submission order within each status, with uncompleted work first.
+            ordered = sorted(
+                (key for key in job.input_json["items"] if key in visible),
+                key=lambda key: {"failed": 0, "pending": 1, "saved": 2, "reused": 3}.get(outcomes.get(key, "pending"), 4),
+            )
+            rows = [
+                {"item_id": key, "label": job.input_json["items"][key]["target"]["label"],
+                 "status": outcomes.get(key, "pending"), **({"error_code": codes[key]} if key in codes else {})}
+                for key in ordered[offset : offset + limit]
+            ]
+            return envelope(request, {
+                **batch_state(job, visible),
+                "items": rows,
+                "next_offset": offset + len(rows) if offset + len(rows) < len(ordered) else None,
+            })
 
 
 def batch_state(job, visible, *, model_id=None):
@@ -370,6 +401,7 @@ def run_explanation_batch(service, jid):
         pid, owner, attempt = job.project_id, job.created_by, job.attempt
         payload = job.input_json
         outcomes = dict(job.result_json.get("items", {}))
+        failure_codes = dict(job.result_json.get("failure_codes", {}))
 
     aid = payload["analysis_set_id"]
 
@@ -395,7 +427,7 @@ def run_explanation_batch(service, jid):
         with reading.db() as s:
             actor, _ = fence(s)
             if saved_explanations(service, s, pid, [item], readable_capabilities(service, s, actor, pid)):
-                return "reused", None
+                return "reused", None, None
         target = item["target"]
         form = ExplanationInput(
             analysis_set_id=aid,
@@ -424,7 +456,7 @@ def run_explanation_batch(service, jid):
                 ASSOCIATION_PRESSURE.throttled()
             if exc.code in {"VKS_CANCELLED", "VKS_VERSION_CONFLICT", "VKS_FORBIDDEN", "VKS_UNAUTHENTICATED"}:
                 raise
-            return "failed", None
+            return "failed", None, exc.code
         citations = [row["revision_id"] for row in answer["sections"]]
         if (
             not citations
@@ -432,33 +464,39 @@ def run_explanation_batch(service, jid):
             or not answer["explanation"].strip()
             or not set(citations) <= set(item["section_ids"])
         ):
-            return "failed", None
+            return "failed", None, "VKS_INVALID_EVIDENCE"
         return "saved", {
             **{key: answer[key] for key in ("title", "explanation", "unknowns", "confidence", "model_id")},
             "section_ids": citations,
-        }
+        }, None
 
     def locked_job(s):
         s.scalar(select(Project.id).where(Project.id == pid).with_for_update())
         s.scalar(select(Job.id).where(Job.id == jid).with_for_update())
         return fence(s)
 
-    def record(job, updates):
+    def record(job, updates, errors=None):
         outcomes.update(updates)
+        for key in updates:
+            failure_codes.pop(key, None)
+        failure_codes.update(errors or {})
         job.result_json = result()
         job.progress = min(99, int(len(outcomes) * 100 / len(payload["items"])))
         job.stage = "EXPLAIN"
         job.updated_at = now()
 
-    def persist(item, status, data):
+    def persist(item, status, data, error_code):
         with service.db() as s:
             actor, job = locked_job(s)
             if data and not store_bound_explanation(service, s, actor, pid, item, data):
                 status = "reused"
-            record(job, {item["id"]: status})
+            record(job, {item["id"]: status}, {item["id"]: error_code} if error_code else None)
 
     def result():
-        return {"items": dict(outcomes), "processed": len(outcomes), "total": len(payload["items"])}
+        return {
+            "items": dict(outcomes), "failure_codes": dict(failure_codes),
+            "processed": len(outcomes), "total": len(payload["items"]),
+        }
 
     def outstanding():
         pending = (item for item in payload["items"].values() if item["id"] not in outcomes)

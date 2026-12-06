@@ -295,9 +295,20 @@ class ReferenceIndex(BaseModel):
     job_id: UUID | None = None
 
 
+class ReferenceRepairItem(BaseModel):
+    label: str
+    source_title: str
+    status: ResolutionStatus
+    target_title: str | None = None
+
+
 class ReferenceRepairSummary(BaseModel):
     repaired_count: int | None = Field(ge=0)
     remaining: dict[ResolutionStatus, int]
+    checked_count: int | None = Field(default=None, ge=0)
+    resolved_count: int | None = Field(default=None, ge=0)
+    excluded_count: int | None = Field(default=None, ge=0)
+    items: list[ReferenceRepairItem] | None = None
 
 
 class ReferenceRebuildResult(ReferenceIndex):

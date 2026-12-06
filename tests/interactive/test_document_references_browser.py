@@ -591,3 +591,47 @@ def test_reference_table_pagination_and_ai_suggestion_confirmation(materials, tm
         receipt.get_by_role("button", name="找不到目标文档 21").click()
         expect(inspector.get_by_role("combobox", name="问题类型")).to_have_value("missing_document")
         expect(inspector).to_contain_text("21 条引用 · 当前 1–20 条")
+
+
+def test_task_drawer_displays_exact_reference_receipt_and_old_history(materials, tmp_path, monkeypatch):
+    from vks_api import document_references as core
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    material = test_materials.stage(
+        service, owner, manager, pid, aid, "documents",
+        "# 指引\n\n[本章](#指引)\n\n[缺失资料](absent.md)", filename="guide.md",
+    )
+    test_materials.activate(service, owner, manager, pid, aid, [material])
+    with service.db() as s:
+        older = service._new_job(s, owner, pid, "document_reference_rebuild", {"analysis_set_id": aid})
+        older.state = "succeeded"
+        older.result_json = {"index_state": "ready"}
+    monkeypatch.setattr(core, "REBUILD_INLINE_LIMIT", 0)
+    job = DocumentReferenceService(service).rebuild(owner, pid, aid)
+    service.process_job(job["job_id"])
+
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as p,
+        p.chromium.launch(executable_path=chromium_path(p), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 390, "height": 880})
+        page.goto(f"{url}/#project={pid}&analysis={aid}&view=links&reference_tab=check")
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        page.get_by_role("button", name="项目任务").click()
+        drawer = page.get_by_role("dialog", name="项目任务")
+        drawer.get_by_role("button", name="已完成", exact=True).click()
+        cards = drawer.get_by_role("listitem").filter(has_text="文档引用检查与修复")
+        expect(cards).to_have_count(2)
+        expect(cards.first.get_by_role("definition")).to_have_text(["0", "1", "2", "1"])
+        cards.first.get_by_role("button", name="任务详情").click()
+        detail = page.get_by_role("dialog", name="文档引用检查与修复")
+        expect(detail.get_by_role("region", name="执行结果")).to_contain_text("缺失资料")
+        expect(detail).to_contain_text("找不到目标文档 1 条")
+        assert detail.evaluate("el => el.scrollWidth <= el.clientWidth")
+        detail.get_by_role("button", name="关闭详情").click()
+        cards.last.get_by_role("button", name="任务详情").click()
+        expect(detail).to_contain_text("此历史任务保留了索引状态")
+        expect(detail.get_by_role("region", name="执行结果").get_by_role("definition")).to_have_count(0)

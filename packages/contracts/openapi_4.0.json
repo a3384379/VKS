@@ -7163,6 +7163,49 @@
         ],
         "title": "ReferenceRebuildResult"
       },
+      "ReferenceRepairItem": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "source_title": {
+            "type": "string",
+            "title": "Source Title"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "resolved",
+              "missing_document",
+              "missing_section",
+              "ambiguous",
+              "out_of_scope",
+              "unavailable",
+              "unsupported"
+            ],
+            "title": "Status"
+          },
+          "target_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Title"
+          }
+        },
+        "type": "object",
+        "required": [
+          "label",
+          "source_title",
+          "status"
+        ],
+        "title": "ReferenceRepairItem"
+      },
       "ReferenceRepairSummary": {
         "properties": {
           "repaired_count": {
@@ -7194,6 +7237,56 @@
             },
             "type": "object",
             "title": "Remaining"
+          },
+          "checked_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked Count"
+          },
+          "resolved_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved Count"
+          },
+          "excluded_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excluded Count"
+          },
+          "items": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ReferenceRepairItem"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Items"
           }
         },
         "type": "object",

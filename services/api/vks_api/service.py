@@ -1359,6 +1359,12 @@ class Service:
                 from .versions import VersionService
 
                 dto["result"] = VersionService(self).public_report(actor, j.project_id, dto["result"], s)
+            if not dto.get("diagnostics_restricted"):
+                from .task_outcomes import task_outcome_counts
+
+                counts = task_outcome_counts(j.kind, dto.get("result", {}))
+                if counts:
+                    dto["outcome_counts"] = counts
             return dto
 
     def cancel_job(self, actor, jid, reason="用户取消", pid=None):

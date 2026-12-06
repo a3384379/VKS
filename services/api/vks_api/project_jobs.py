@@ -11,6 +11,7 @@ from .integration_sync import JobPending, bounded_page, cursor_scope, next_curso
 from .models import Job
 from .reading import ReadingService
 from .service import JOB_SCOPES, DomainError
+from .task_outcomes import task_outcome_counts
 
 ACTIVE = JobPending - {"paused"}
 
@@ -73,10 +74,16 @@ def install_project_jobs(app, service, actor, envelope):
                 raise DomainError("VKS_INVALID_INPUT", "未知的任务状态筛选", 422)
             scope = cursor_scope(pid, a.id, "tasks", active, graph_only, release_id, analysis_set_id, *([state] if state else []))
             rows = list(s.scalars(bounded_page(query, Job, cursor, limit, scope)))
-            return envelope(request, [task_view(job) for job in rows[:limit]], next_cursor=next_cursor(rows, limit, scope), **metadata)
+            full_sources = all(service._can(s, a, pid, cap) for cap in ("source:read", "trace:read"))
+            return envelope(
+                request, [task_view(job, full_sources=full_sources) for job in rows[:limit]],
+                next_cursor=next_cursor(rows, limit, scope), **metadata,
+            )
 
 
-def task_view(job):
+def task_view(job, *, full_sources=False):
+    # A history page should not open every AI preview's candidate artifacts.
+    # That task's dedicated endpoint applies its per-item checks on demand.
     graph = job.kind == KIND
     result = {
         "id": job.id, "kind": job.kind, "state": job.state, "stage": job.stage,
@@ -92,4 +99,20 @@ def task_view(job):
             "adopted_revision_id": job.result_json.get("adopted_revision_id"),
             "adopted_commit_id": job.result_json.get("adopted_commit_id"),
         })
+    if full_sources:
+        if job.kind == "explanation_batch":
+            from .explanation_batches import batch_state
+
+            batch = batch_state(job, set(job.input_json.get("items", {})))
+            batch["unprocessed"] = max(0, batch["total"] - batch["processed"])
+            counts = task_outcome_counts(job.kind, batch)
+        elif job.kind in {
+            "document_reference_rebuild", "associate_all", "material_migrate", "import", "import_preview",
+            "version_compare",
+        }:
+            counts = task_outcome_counts(job.kind, job.result_json or {})
+        else:
+            counts = {}
+        if counts:
+            result["outcome_counts"] = counts
     return result

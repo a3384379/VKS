@@ -747,7 +747,7 @@ class BulkAssociationService:
 
             return self.service.idem(s, actor, pid, "associations.batch", key, request, create)
 
-    def details(self, actor, pid, jid, offset=0, limit=100, *, q="", status="all"):
+    def details(self, actor, pid, jid, offset=0, limit=100, *, q="", status="all", summary=False):
         from .jobs import Checkpoint
 
         with ReadingService(self.service).db() as s:
@@ -780,6 +780,12 @@ class BulkAssociationService:
                 )
                 | result_status.in_(("linked", "reused", "manual", "excluded", "skipped")),
             ]
+            counts = {}
+            if summary:
+                counts = dict(s.execute(
+                    select(result_status, func.count()).select_from(Checkpoint)
+                    .where(*conditions).group_by(result_status)
+                ).all())
             if filters[status]:
                 conditions.append(result_status.in_(filters[status]))
             if q.strip():
@@ -805,6 +811,8 @@ class BulkAssociationService:
                 "offset": offset,
                 "total": total,
                 "has_more": offset + len(rows) < total,
+                **({"counts": {key: counts.get(key, 0) for key in ("failed", "insufficient")}}
+                   if summary and counts else {}),
             }
 
 
@@ -926,6 +934,8 @@ def run_batch(service, jid, *, preserve_processed=False):
             "excluded": counts["excluded"],
             "skipped": counts["skipped"],
             "pending": pending,
+            "failed": counts["failed"],
+            "insufficient": counts["insufficient"],
             "details_truncated": len(outcomes) > 200,
             "operation_groups": len(payload["groups"]),
             "coverage": payload["coverage"],
@@ -1396,10 +1406,11 @@ def install_bulk_association(app, service, actor, envelope):
         limit: int = 100,
         q: str = Query(default="", max_length=200),
         status: Literal["all", "linked", "insufficient", "failed", "manual", "excluded", "skipped"] = "all",
+        summary: bool = False,
     ):
         if offset < 0 or not 1 <= limit <= 200:
             raise DomainError("VKS_INVALID_INPUT", "分页范围无效", 422)
-        return envelope(request, shared.details(a, pid, job_id, offset, limit, q=q, status=status))
+        return envelope(request, shared.details(a, pid, job_id, offset, limit, q=q, status=status, summary=summary))
 
     @app.get(prefix, response_model=PrototypeEnvelope[dict])
     def status(pid: str, analysis_set_id: str, request: Request, a: ActorDep):

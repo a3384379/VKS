@@ -290,7 +290,7 @@ def test_preview_list_counts_and_job_results_recheck_input_permissions(assistant
     receipt = post(web, pid, grant, "/reassociate/batch-preview", {"analysis_set_id": aid, "items": [body]})
     execute_job(service, receipt["job_id"])
     data = get(web, pid, grant, "/reassociate/batch-preview/" + receipt["job_id"])
-    assert data["total"] == 1
+    assert data["total"] == 1 and data["counts"]["generated"] == 1
     from vks_api.models import Revision
 
     with service.db() as s:
@@ -298,6 +298,7 @@ def test_preview_list_counts_and_job_results_recheck_input_permissions(assistant
         artifact.sensitivity = "confidential"
     hidden = get(web, pid, grant, "/reassociate/batch-preview/" + receipt["job_id"])
     assert hidden["total"] == 0 and hidden["processed"] == 0 and hidden["items"] == []
+    assert sum(hidden["counts"].values()) == 0
     from vks_api.reading import ReadingService
 
     actor = service.authenticate(grant["token"], "token")
