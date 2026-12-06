@@ -284,16 +284,20 @@ def selector(href, current_path):
     return {"path": "/".join(parts), "fragment": fragment or None}
 
 
+_HEADING_ID = re.compile(r"<!--\s*heading-id:\s*([^\s<>#]{1,512})\s*-->")
+
+
 def heading_aliases(heading):
-    plain = "".join(
-        child.content
-        for token in MarkdownIt("commonmark").parseInline(heading)
-        for child in token.children or ()
-        if child.type in {"text", "code_inline"}
-    )
+    children = [child for token in MarkdownIt("commonmark").parseInline(heading) for child in token.children or ()]
+    explicit = {
+        unicodedata.normalize("NFC", match[1])
+        for child in children
+        if child.type == "html_inline" and (match := _HEADING_ID.fullmatch(child.content))
+    }
+    plain = "".join(child.content for child in children if child.type in {"text", "code_inline"})
     normalized = unicodedata.normalize("NFC", plain or heading).strip()
     slug = "".join(char for char in normalized.casefold() if char.isalnum() or char in {" ", "-", "_"})
-    return {normalized, "-".join(slug.split())} - {""}
+    return explicit, {normalized, "-".join(slug.split())} - {""}
 
 
 class _Destination(str):

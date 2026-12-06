@@ -25,7 +25,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ReferenceQuery"
+                "$ref": "#/components/schemas/StudioReferenceQuery"
               }
             }
           }
@@ -36,7 +36,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PrototypeEnvelope_ReferencePage_"
+                  "$ref": "#/components/schemas/PrototypeEnvelope_StudioReferencePage_"
                 }
               }
             }
@@ -74,7 +74,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ReferenceCheck"
+                "$ref": "#/components/schemas/StudioReferenceCheck"
               }
             }
           }
@@ -85,7 +85,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PrototypeEnvelope_ReferenceCheckPage_"
+                  "$ref": "#/components/schemas/PrototypeEnvelope_StudioReferenceCheckPage_"
                 }
               }
             }
@@ -5946,24 +5946,6 @@
         ],
         "title": "PrototypeEnvelope[QueryPage]"
       },
-      "PrototypeEnvelope_ReferenceCheckPage_": {
-        "properties": {
-          "data": {
-            "$ref": "#/components/schemas/ReferenceCheckPage"
-          },
-          "meta": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Meta"
-          }
-        },
-        "type": "object",
-        "required": [
-          "data",
-          "meta"
-        ],
-        "title": "PrototypeEnvelope[ReferenceCheckPage]"
-      },
       "PrototypeEnvelope_ReferenceComparison_": {
         "properties": {
           "data": {
@@ -5999,24 +5981,6 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[ReferenceIndex]"
-      },
-      "PrototypeEnvelope_ReferencePage_": {
-        "properties": {
-          "data": {
-            "$ref": "#/components/schemas/ReferencePage"
-          },
-          "meta": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Meta"
-          }
-        },
-        "type": "object",
-        "required": [
-          "data",
-          "meta"
-        ],
-        "title": "PrototypeEnvelope[ReferencePage]"
       },
       "PrototypeEnvelope_SavedViewPage_": {
         "properties": {
@@ -6071,6 +6035,42 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[SectionIdentityPreviewResult]"
+      },
+      "PrototypeEnvelope_StudioReferenceCheckPage_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/StudioReferenceCheckPage"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[StudioReferenceCheckPage]"
+      },
+      "PrototypeEnvelope_StudioReferencePage_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/StudioReferencePage"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[StudioReferencePage]"
       },
       "PrototypeEnvelope_list_MaintenanceIssue__": {
         "properties": {
@@ -6311,255 +6311,6 @@
           "groups"
         ],
         "title": "QueryPage"
-      },
-      "ReferenceCheck": {
-        "oneOf": [
-          {
-            "required": [
-              "release_id"
-            ]
-          },
-          {
-            "required": [
-              "analysis_set_id"
-            ]
-          }
-        ],
-        "properties": {
-          "release_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Release Id"
-          },
-          "analysis_set_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Analysis Set Id"
-          },
-          "resolution_status": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string",
-                  "enum": [
-                    "resolved",
-                    "missing_document",
-                    "missing_section",
-                    "ambiguous",
-                    "out_of_scope",
-                    "unavailable",
-                    "unsupported"
-                  ]
-                },
-                "type": "array",
-                "maxItems": 7,
-                "minItems": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Resolution Status"
-          },
-          "content_status": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string",
-                  "enum": [
-                    "unchanged",
-                    "changed",
-                    "unknown"
-                  ]
-                },
-                "type": "array",
-                "maxItems": 3,
-                "minItems": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Content Status"
-          },
-          "include_excluded": {
-            "type": "boolean",
-            "title": "Include Excluded",
-            "default": false
-          },
-          "limit": {
-            "type": "integer",
-            "maximum": 50.0,
-            "minimum": 1.0,
-            "title": "Limit",
-            "default": 20
-          },
-          "cursor": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 2048,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Cursor"
-          },
-          "document_ids": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string",
-                  "format": "uuid"
-                },
-                "type": "array",
-                "maxItems": 100,
-                "minItems": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Document Ids"
-          },
-          "reference_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9_.:-]{1,96}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reference Id"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "title": "ReferenceCheck"
-      },
-      "ReferenceCheckPage": {
-        "properties": {
-          "scope": {
-            "$ref": "#/components/schemas/ReferenceScope"
-          },
-          "generation": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Generation"
-          },
-          "index_state": {
-            "type": "string",
-            "enum": [
-              "ready",
-              "partial",
-              "building",
-              "error",
-              "not_available"
-            ],
-            "title": "Index State"
-          },
-          "reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reason"
-          },
-          "job_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Job Id"
-          },
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/ReferenceItem"
-            },
-            "type": "array",
-            "title": "Items"
-          },
-          "next_cursor": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Next Cursor"
-          },
-          "truncated": {
-            "type": "boolean",
-            "title": "Truncated"
-          },
-          "comparison": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ReferenceComparison"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "summary": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ReferenceSummary"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "type": "object",
-        "required": [
-          "scope",
-          "generation",
-          "index_state",
-          "items",
-          "next_cursor",
-          "truncated",
-          "summary"
-        ],
-        "title": "ReferenceCheckPage"
       },
       "ReferenceCompare": {
         "oneOf": [
@@ -7282,100 +7033,38 @@
         ],
         "title": "ReferenceItem"
       },
-      "ReferencePage": {
+      "ReferencePagination": {
         "properties": {
-          "scope": {
-            "$ref": "#/components/schemas/ReferenceScope"
+          "page": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Page"
           },
-          "generation": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Generation"
+          "page_size": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Page Size"
           },
-          "index_state": {
-            "type": "string",
-            "enum": [
-              "ready",
-              "partial",
-              "building",
-              "error",
-              "not_available"
-            ],
-            "title": "Index State"
+          "total_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total Count"
           },
-          "reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reason"
-          },
-          "job_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Job Id"
-          },
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/ReferenceItem"
-            },
-            "type": "array",
-            "title": "Items"
-          },
-          "next_cursor": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Next Cursor"
-          },
-          "truncated": {
-            "type": "boolean",
-            "title": "Truncated"
-          },
-          "comparison": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ReferenceComparison"
-              },
-              {
-                "type": "null"
-              }
-            ]
+          "total_pages": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total Pages"
           }
         },
         "type": "object",
         "required": [
-          "scope",
-          "generation",
-          "index_state",
-          "items",
-          "next_cursor",
-          "truncated"
+          "page",
+          "page_size",
+          "total_count",
+          "total_pages"
         ],
-        "title": "ReferencePage"
+        "title": "ReferencePagination"
       },
       "ReferencePatch": {
         "if": {
@@ -7448,208 +7137,6 @@
           "expected_source_declaration_sha256"
         ],
         "title": "ReferencePatch"
-      },
-      "ReferenceQuery": {
-        "oneOf": [
-          {
-            "required": [
-              "release_id"
-            ]
-          },
-          {
-            "required": [
-              "analysis_set_id"
-            ]
-          }
-        ],
-        "if": {
-          "properties": {
-            "include_comparison": {
-              "const": true
-            }
-          },
-          "required": [
-            "include_comparison"
-          ]
-        },
-        "then": {
-          "properties": {
-            "reference_id": {
-              "type": "string"
-            },
-            "direction": {
-              "enum": [
-                "both",
-                "outgoing"
-              ]
-            },
-            "cursor": {
-              "type": "null"
-            }
-          },
-          "required": [
-            "reference_id"
-          ]
-        },
-        "properties": {
-          "release_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Release Id"
-          },
-          "analysis_set_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Analysis Set Id"
-          },
-          "resolution_status": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string",
-                  "enum": [
-                    "resolved",
-                    "missing_document",
-                    "missing_section",
-                    "ambiguous",
-                    "out_of_scope",
-                    "unavailable",
-                    "unsupported"
-                  ]
-                },
-                "type": "array",
-                "maxItems": 7,
-                "minItems": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Resolution Status"
-          },
-          "content_status": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string",
-                  "enum": [
-                    "unchanged",
-                    "changed",
-                    "unknown"
-                  ]
-                },
-                "type": "array",
-                "maxItems": 3,
-                "minItems": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Content Status"
-          },
-          "include_excluded": {
-            "type": "boolean",
-            "title": "Include Excluded",
-            "default": false
-          },
-          "limit": {
-            "type": "integer",
-            "maximum": 50.0,
-            "minimum": 1.0,
-            "title": "Limit",
-            "default": 20
-          },
-          "cursor": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 2048,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Cursor"
-          },
-          "document_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Document Id"
-          },
-          "revision_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Revision Id"
-          },
-          "section_revision_ids": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string",
-                  "format": "uuid"
-                },
-                "type": "array",
-                "maxItems": 32,
-                "minItems": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "uniqueItems": true,
-            "title": "Section Revision Ids"
-          },
-          "direction": {
-            "type": "string",
-            "enum": [
-              "outgoing",
-              "incoming",
-              "both"
-            ],
-            "title": "Direction",
-            "default": "both"
-          },
-          "reference_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9_.:-]{1,96}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reference Id"
-          },
-          "include_comparison": {
-            "type": "boolean",
-            "title": "Include Comparison",
-            "default": false
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "document_id",
-          "revision_id"
-        ],
-        "title": "ReferenceQuery"
       },
       "ReferenceRebuild": {
         "properties": {
@@ -7726,6 +7213,30 @@
           "project_id"
         ],
         "title": "ReferenceScope"
+      },
+      "ReferenceSuggestion": {
+        "properties": {
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SuggestedReferenceTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "target",
+          "reason"
+        ],
+        "title": "ReferenceSuggestion"
       },
       "ReferenceSummary": {
         "properties": {
@@ -8450,6 +7961,683 @@
           "unit"
         ],
         "title": "SourceSpan"
+      },
+      "StudioReferenceCheck": {
+        "oneOf": [
+          {
+            "required": [
+              "release_id"
+            ]
+          },
+          {
+            "required": [
+              "analysis_set_id"
+            ]
+          }
+        ],
+        "properties": {
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "analysis_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Set Id"
+          },
+          "resolution_status": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "resolved",
+                    "missing_document",
+                    "missing_section",
+                    "ambiguous",
+                    "out_of_scope",
+                    "unavailable",
+                    "unsupported"
+                  ]
+                },
+                "type": "array",
+                "maxItems": 7,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution Status"
+          },
+          "content_status": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "unchanged",
+                    "changed",
+                    "unknown"
+                  ]
+                },
+                "type": "array",
+                "maxItems": 3,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Status"
+          },
+          "include_excluded": {
+            "type": "boolean",
+            "title": "Include Excluded",
+            "default": false
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 20
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
+          "document_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array",
+                "maxItems": 100,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Ids"
+          },
+          "reference_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.:-]{1,96}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "StudioReferenceCheck"
+      },
+      "StudioReferenceCheckPage": {
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/ReferenceScope"
+          },
+          "generation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation"
+          },
+          "index_state": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "partial",
+              "building",
+              "error",
+              "not_available"
+            ],
+            "title": "Index State"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ReferenceItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceComparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pagination": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferencePagination"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "scope",
+          "generation",
+          "index_state",
+          "items",
+          "next_cursor",
+          "truncated",
+          "summary"
+        ],
+        "title": "StudioReferenceCheckPage"
+      },
+      "StudioReferencePage": {
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/ReferenceScope"
+          },
+          "generation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation"
+          },
+          "index_state": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "partial",
+              "building",
+              "error",
+              "not_available"
+            ],
+            "title": "Index State"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ReferenceItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated"
+          },
+          "comparison": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceComparison"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pagination": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferencePagination"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceSuggestion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "scope",
+          "generation",
+          "index_state",
+          "items",
+          "next_cursor",
+          "truncated"
+        ],
+        "title": "StudioReferencePage"
+      },
+      "StudioReferenceQuery": {
+        "oneOf": [
+          {
+            "required": [
+              "release_id"
+            ]
+          },
+          {
+            "required": [
+              "analysis_set_id"
+            ]
+          }
+        ],
+        "if": {
+          "properties": {
+            "include_comparison": {
+              "const": true
+            }
+          },
+          "required": [
+            "include_comparison"
+          ]
+        },
+        "then": {
+          "properties": {
+            "reference_id": {
+              "type": "string"
+            },
+            "direction": {
+              "enum": [
+                "both",
+                "outgoing"
+              ]
+            },
+            "cursor": {
+              "type": "null"
+            }
+          },
+          "required": [
+            "reference_id"
+          ]
+        },
+        "properties": {
+          "page": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "analysis_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Set Id"
+          },
+          "resolution_status": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "resolved",
+                    "missing_document",
+                    "missing_section",
+                    "ambiguous",
+                    "out_of_scope",
+                    "unavailable",
+                    "unsupported"
+                  ]
+                },
+                "type": "array",
+                "maxItems": 7,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution Status"
+          },
+          "content_status": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "unchanged",
+                    "changed",
+                    "unknown"
+                  ]
+                },
+                "type": "array",
+                "maxItems": 3,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Status"
+          },
+          "include_excluded": {
+            "type": "boolean",
+            "title": "Include Excluded",
+            "default": false
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 20
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cursor"
+          },
+          "document_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Id"
+          },
+          "revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Revision Id"
+          },
+          "section_revision_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array",
+                "maxItems": 32,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "uniqueItems": true,
+            "title": "Section Revision Ids"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "outgoing",
+              "incoming",
+              "both"
+            ],
+            "title": "Direction",
+            "default": "both"
+          },
+          "reference_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_.:-]{1,96}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Id"
+          },
+          "include_comparison": {
+            "type": "boolean",
+            "title": "Include Comparison",
+            "default": false
+          },
+          "suggest_for_selection_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggest For Selection Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_id",
+          "revision_id"
+        ],
+        "title": "StudioReferenceQuery"
+      },
+      "SuggestedReferenceTarget": {
+        "properties": {
+          "document_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          },
+          "content_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Sha256"
+          },
+          "href": {
+            "type": "string",
+            "title": "Href"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "document_title": {
+            "type": "string",
+            "title": "Document Title"
+          },
+          "section_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Title"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_revision_id",
+          "href",
+          "label",
+          "document_title"
+        ],
+        "title": "SuggestedReferenceTarget"
       },
       "ValidationError": {
         "properties": {

@@ -120,7 +120,21 @@ export type ReferencePage = {
   reason?: string | null;
   checked_at?: string | null;
   summary?: ReferenceSummary | null;
+  suggestion?: {
+    target: (ReferenceLocation & { href: string; label: string }) | null;
+    reason: string;
+  } | null;
+  pagination?: {
+    page: number;
+    page_size: number;
+    total_count: number;
+    total_pages: number;
+  } | null;
 };
+
+export function canSuggestReference(item: DocumentReference) {
+  return !item.excluded && ["missing_document", "missing_section", "ambiguous"].includes(item.resolution_status);
+}
 
 export const referenceStatus: Record<ResolutionStatus, string> = {
   resolved: "可定位",

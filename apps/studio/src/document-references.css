@@ -371,3 +371,114 @@
 .section-identity-row select {
   width: 100%;
 }
+
+.reference-table-panel {
+  margin-block: 12px;
+}
+
+.reference-table-scroll {
+  overflow-x: auto;
+}
+
+.reference-table {
+  min-width: 680px;
+  font-size: 13px;
+}
+
+.reference-table td:first-child {
+  width: 48%;
+}
+
+.reference-table td {
+  overflow-wrap: anywhere;
+}
+
+.reference-table td:last-child {
+  min-width: 7rem;
+}
+
+.reference-table tr[data-current],
+.reference-table tbody tr:hover {
+  background: #eef6f1;
+}
+
+.reference-table .reference-actions {
+  gap: 6px;
+}
+
+.reference-table .reference-actions button {
+  white-space: nowrap;
+}
+
+.reference-row-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin: 4px 3px;
+  color: #4e645a;
+}
+
+.reference-target-path {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+.reference-status {
+  display: inline-block;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #f7f0e2;
+  color: #704e1c;
+}
+
+.reference-status[data-resolved="true"] {
+  background: #e8f1eb;
+  color: #2b6249;
+}
+
+.reference-table-panel .binding-list-caption,
+.reference-pagination {
+  color: #4e645a;
+}
+
+.reference-pagination .binding-pagination-controls {
+  flex-wrap: wrap;
+}
+
+.reference-pagination .batch-result-jump input {
+  width: 5.25rem;
+}
+
+.reference-suggestion {
+  margin-block: 12px;
+}
+
+.reference-suggestion span {
+  margin-inline-start: 8px;
+}
+
+.reference-sidebar .reference-table,
+.reference-mobile-drawer .reference-table {
+  min-width: 0;
+}
+
+.reference-sidebar .reference-table td,
+.reference-sidebar .reference-table th,
+.reference-mobile-drawer .reference-table td,
+.reference-mobile-drawer .reference-table th {
+  padding-inline: 6px;
+}
+
+.reference-sidebar .reference-table td:last-child,
+.reference-mobile-drawer .reference-table td:last-child {
+  min-width: 0;
+}
+
+@media (max-width: 700px) {
+  .reference-pagination .binding-pagination-controls {
+    margin-inline-start: 0;
+  }
+}

@@ -3,13 +3,17 @@ import { api, date, mutation } from "../../web/src/api";
 import {
   DocumentReferences,
   ReferenceIndexNotice,
+  ReferenceStatus,
+  ReferenceTable,
   useReferencePage,
   type OpenReference,
 } from "./DocumentReferences";
-import { ReferenceExcerpt, useReferenceDocument } from "./ReferencePreview";
+import { useReferenceDocument } from "./ReferencePreview";
 import {
+  canSuggestReference,
   displayPath,
   referenceLocation,
+  referencePosition,
   referenceStatus,
   type DocumentReference,
   type LoadReferenceDocument,
@@ -41,7 +45,7 @@ export function ReferenceManagement({
   editable: boolean;
   check: boolean;
   onPreview: OpenReference;
-  onRepair: (item: DocumentReference) => void;
+  onRepair: (item: DocumentReference, suggest?: boolean) => void;
   onRefresh: () => void;
   onReturn?: () => void;
 }) {
@@ -186,7 +190,7 @@ function ReferenceProblems({
   highlighted?: string;
   editable: boolean;
   onPreview: OpenReference;
-  onRepair: (item: DocumentReference) => void;
+  onRepair: (item: DocumentReference, suggest?: boolean) => void;
   onRefresh: () => void;
 }) {
   const [filter, setFilter] = useState<"all" | "unresolved" | "changed">("all");
@@ -195,6 +199,7 @@ function ReferenceProblems({
   const [showAllProblems, setShowAllProblems] = useState(false);
   const [rebuilding, setRebuilding] = useState(false);
   const [rebuildError, setRebuildError] = useState("");
+  const [rebuildNotice, setRebuildNotice] = useState("");
   const rebuildRequest = useRef<AbortController | null>(null);
   const scopeId =
     "release_id" in context.scope
@@ -223,6 +228,7 @@ function ReferenceProblems({
       return;
     setRebuilding(true);
     setRebuildError("");
+    setRebuildNotice("");
     const request = new AbortController();
     rebuildRequest.current = request;
     try {
@@ -252,6 +258,7 @@ function ReferenceProblems({
       if (request.signal.aborted) return;
       query.refresh();
       onRefresh();
+      setRebuildNotice("引用索引已更新，已匹配可确定的引用。");
     } catch (failure) {
       if (request.signal.aborted) return;
       setRebuildError(
@@ -334,6 +341,15 @@ function ReferenceProblems({
         <button type="button" onClick={query.refresh}>
           重新检查
         </button>
+        {editable && (
+          <button type="button" disabled={rebuilding || !page} onClick={() => void rebuild()}>
+            {rebuilding
+              ? "正在检查并修复…"
+              : page?.index_state === "ready" || page?.index_state === "partial"
+                ? "批量修复可确定引用"
+                : "更新引用索引"}
+          </button>
+        )}
       </div>
       {query.busy && <p role="status">正在检查引用…</p>}
       {query.error && (
@@ -345,18 +361,8 @@ function ReferenceProblems({
         </p>
       )}
       {page && <ReferenceIndexNotice page={page} />}
-      {editable &&
-        page &&
-        ["not_available", "error", "building"].includes(page.index_state) && (
-          <button
-            type="button"
-            disabled={rebuilding}
-            onClick={() => void rebuild()}
-          >
-            {rebuilding ? "正在更新引用索引…" : "更新引用索引"}
-          </button>
-        )}
       {rebuildError && <p role="alert">{rebuildError}</p>}
+      {rebuildNotice && <p role="status">{rebuildNotice}</p>}
       {summary && (
         <p className="reference-muted" role="status">
           {page?.index_state === "partial" ? "已检查部分" : "已检查"}{" "}
@@ -383,70 +389,44 @@ function ReferenceProblems({
               : "没有符合筛选条件的引用问题。"}
         </p>
       )}
-      <ul className="reference-list reference-problem-list">
+      <ReferenceTable query={query} columns={["引用 / 来源", "状态", "目标", "操作"]}>
         {items.map((item) => {
           const target = referenceLocation(item, "outgoing");
+          const source = referenceLocation(item, "incoming");
           return (
-            <li
-              key={item.reference_id}
-              data-current={item.reference_id === highlighted || undefined}
-            >
-              <div>
-                <h3>
-                  {item.excluded
-                    ? "已排除"
-                    : item.resolution_status === "resolved"
-                      ? "可定位 · 内容已变化"
-                      : referenceStatus[item.resolution_status]}
-                </h3>
-                <ReferenceExcerpt item={item} />
-                {target && (
-                  <p className="reference-muted">
-                    当前目标 ·{" "}
-                    {[target.document_title, displayPath(target)]
-                      .filter(Boolean)
-                      .join(" / ")}
-                  </p>
-                )}
-              </div>
-              <div className="reference-actions">
-                <button
-                  type="button"
-                  onClick={() => onPreview(referenceLocation(item, "incoming"))}
-                >
-                  查看来源
+            <tr key={item.reference_id} data-current={item.reference_id === highlighted || undefined}>
+              <td>
+                <button type="button" className="reference-item-title" onClick={() => onPreview(source)}>
+                  <strong>{item.link_text || item.source_document_title || "查看来源"}</strong>
+                  {source && <span>{[source.document_title, displayPath(source), referencePosition(item)].filter(Boolean).join(" · ")}</span>}
                 </button>
-                {target && (
-                  <button type="button" onClick={() => onPreview(target, item)}>
-                    预览目标
+                {item.excerpt && <p className="reference-row-excerpt">{item.excerpt}</p>}
+              </td>
+              <td><ReferenceStatus item={item} /></td>
+              <td>
+                {target ? (
+                  <button type="button" className="reference-item-title" onClick={() => onPreview(target, item)}>
+                    <strong>{target.document_title}</strong>
+                    {displayPath(target) && <span>{displayPath(target)}</span>}
                   </button>
-                )}
-                {editable && (
-                  <button
-                    type="button"
-                    className="primary"
-                    onClick={() => onRepair(item)}
-                  >
-                    {item.excluded ? "恢复" : "选择目标"}
-                  </button>
-                )}
-              </div>
-            </li>
+                ) : <small className="reference-muted reference-target-path">{item.raw_href === "(unavailable)" ? "—" : item.raw_href}</small>}
+              </td>
+              <td>
+                <div className="reference-actions">
+                  {editable && canSuggestReference(item) && (
+                    <button type="button" className="primary" onClick={() => onRepair(item, true)}>AI 匹配</button>
+                  )}
+                  {editable ? (
+                    <button type="button" onClick={() => onRepair(item)}>{item.excluded ? "恢复" : "手动修复"}</button>
+                  ) : (
+                    <button type="button" onClick={() => onPreview(target, item)}>预览</button>
+                  )}
+                </div>
+              </td>
+            </tr>
           );
         })}
-      </ul>
-      <div className="reference-actions">
-        {query.firstPage && (
-          <button type="button" onClick={query.firstPage}>
-            返回首页
-          </button>
-        )}
-        {query.nextPage && (
-          <button type="button" onClick={query.nextPage}>
-            下一页
-          </button>
-        )}
-      </div>
+      </ReferenceTable>
     </>
   );
 }

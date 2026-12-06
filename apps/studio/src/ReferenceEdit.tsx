@@ -20,6 +20,7 @@ import {
   type SectionIdentityMapping,
 } from "./SectionIdentityEditor";
 import {
+  canSuggestReference,
   errorMessage,
   markdownReference,
   referenceQuery,
@@ -548,13 +549,14 @@ export function DraftDocumentEditor({
 export function RepairReference({
   context: initialContext,
   item: initialItem,
+  autoSuggest = false,
   documents,
   packages,
   load,
   onSaved,
   onClose,
   onRefresh,
-}: SharedProps & { item: DocumentReference }) {
+}: SharedProps & { item: DocumentReference; autoSuggest?: boolean }) {
   const [baseline, setBaseline] = useState<{
     context: ReferenceContext;
     item: DocumentReference;
@@ -577,6 +579,42 @@ export function RepairReference({
   );
   const declaration = item.source_declaration_sha256 ?? item.declaration_sha256;
   const source = baseline.document || read?.document;
+  const [suggestionAttempt, setSuggestionAttempt] = useState(autoSuggest ? 1 : 0);
+  const [suggestionResult, setSuggestionResult] = useState<{ attempt: number; reason: string; error?: boolean }>();
+  const eligibleForAI = canSuggestReference(item) && context.version != null && "analysis_set_id" in context.scope;
+  const suggesting = eligibleForAI && suggestionAttempt > 0 && suggestionResult?.attempt !== suggestionAttempt;
+  useEffect(() => {
+    if (!eligibleForAI || !suggestionAttempt) return;
+    const controller = new AbortController();
+    // A disposed dialog must cancel its pending request, including in Strict Mode.
+    const timer = window.setTimeout(() => {
+      void referenceQuery(context, "query", {
+        document_id: item.source_document_id,
+        revision_id: item.source_document_revision_id,
+        direction: "outgoing",
+        reference_id: item.reference_id,
+        suggest_for_selection_version: context.version,
+      }, controller.signal).then(
+        (data) => {
+          if (controller.signal.aborted) return;
+          const suggestion = data.suggestion;
+          setValue(suggestion?.target ?? undefined);
+          setPickerVersion((version) => version + 1);
+          setSuggestionResult({ attempt: suggestionAttempt, reason: suggestion?.reason || "没有找到可用的候选目标。" });
+        },
+        (failure) => {
+          if (!controller.signal.aborted) {
+            setSuggestionResult({ attempt: suggestionAttempt, reason: errorMessage(failure), error: true });
+          }
+        },
+      );
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [eligibleForAI, suggestionAttempt, context, item]);
+
   const canSave = !!(
     source &&
     source.content !== undefined &&
@@ -584,6 +622,7 @@ export function RepairReference({
     source.row_version != null &&
     declaration &&
     !saving &&
+    !suggesting &&
     !conflict
   );
   function apply(op: RepairOperation) {
@@ -660,6 +699,22 @@ export function RepairReference({
         </p>
       )}
       <ReferenceComparison context={context} item={item} />
+      {eligibleForAI && (
+        <div className="reference-suggestion">
+          <button
+            type="button"
+            disabled={suggesting || saving || !!conflict}
+            onClick={() => setSuggestionAttempt((attempt) => attempt + 1)}
+          >
+            {suggesting ? "AI 正在匹配…" : suggestionResult ? "重新 AI 匹配" : "AI 匹配目标"}
+          </button>
+          {suggesting && <span role="status">正在查找候选文档和章节…</span>}
+          {!suggesting && suggestionResult?.reason && (
+            <p role={suggestionResult.error ? "alert" : "status"}>{suggestionResult.reason}</p>
+          )}
+        </div>
+      )}
+
       {!item.excluded && (
         <ReferenceTargetPicker
           documents={documents}
@@ -668,7 +723,10 @@ export function RepairReference({
           candidates={item.candidates || undefined}
           load={load}
           value={value}
-          onChange={setValue}
+          onChange={(choice) => {
+            if (suggesting) setSuggestionAttempt(0);
+            setValue(choice);
+          }}
         />
       )}
       {error && <p role="alert">{error}</p>}
@@ -699,6 +757,8 @@ export function RepairReference({
                 "引用声明或目标已有变化。请核对最新引用，重新选择要绑定的目标。",
               );
             }
+            setSuggestionAttempt(0);
+            setSuggestionResult(undefined);
             setBaseline({ ...latest, item: current });
             clearConflict();
           }}

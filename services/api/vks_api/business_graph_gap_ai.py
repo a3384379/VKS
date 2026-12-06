@@ -124,7 +124,7 @@ def _batches(config, materials, *, structured=False):
     return batches
 
 
-def _output(protocol, response, *, structured=False):
+def structured_model_data(protocol, response):
     if protocol == "responses":
         if response.get("status") not in (None, "completed"):
             raise ValueError("Incomplete response")
@@ -139,8 +139,12 @@ def _output(protocol, response, *, structured=False):
         raw = choice["message"]["content"]
     data = json.loads(raw, object_pairs_hook=unique_object)
     json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    return data
+
+
+def _output(protocol, response, *, structured=False):
     schema = StructuredGapJudgments if structured else GapJudgments
-    return schema.model_validate(data).decisions
+    return schema.model_validate(structured_model_data(protocol, response)).decisions
 
 
 def _judgments(protocol, response, items):

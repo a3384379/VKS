@@ -30,7 +30,7 @@ export function ReferenceTargetPicker({
 }) {
   const [query, setQuery] = useState("");
   const [pack, setPack] = useState("");
-  const [picked, setPicked] = useState<ReferenceLocation>();
+  const [picked, setPicked] = useState<ReferenceLocation | undefined>(value);
   const [retry, setRetry] = useState(0);
   const read = useReferenceDocument(picked?.document_revision_id, load, retry);
   const selected = read?.document;

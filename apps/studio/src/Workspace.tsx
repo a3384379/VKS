@@ -2680,7 +2680,7 @@ export default function Workspace({
   const [documentEditor, setDocumentEditor] = useState<{
     workspace: string; document: Document; context: ReferenceContext; embed?: ResolvedEmbed;
   }>();
-  const [referenceRepair, setReferenceRepair] = useState<{ workspace: string; item: DocumentReference; context: ReferenceContext }>();
+  const [referenceRepair, setReferenceRepair] = useState<{ workspace: string; item: DocumentReference; context: ReferenceContext; suggest?: boolean }>();
   const [referenceSaved, setReferenceSaved] = useState<{ workspace: string; result: ReferenceSaveResult; undo?: ReferenceUndo }>();
   const rememberReadingPosition = useCallback(() => {
     const position = getRoute();
@@ -3948,15 +3948,6 @@ export default function Workspace({
               ))}
             </select>
           )}
-          {currentView === "prototype" && p && (
-            <button type="button" id="studio-prototype-history" className="workspace-history-action"
-              disabled={editing || picking}
-              onClick={() => openObjectHistory("prototypes", p.package_key || p.id, p.name, "studio-prototype-history", {
-                vksHistoryPrototypeKey: p.package_key || p.id,
-              })}>
-              <Clock3 size={14} aria-hidden="true" /> 原型历史
-            </button>
-          )}
           {currentView === "prototype" && picking && (
             <button
               className="picker-active"
@@ -4058,7 +4049,7 @@ export default function Workspace({
               <ListChecks size={15} aria-hidden="true" /> 图谱资料缺口
             </button>
           )}
-          {inPrototype && ((route.release && (canCopyBinding || canCopyPage)) || (p && knownRuntimePosition)) && (
+          {inPrototype && (p || (route.release && (canCopyBinding || canCopyPage))) && (
             <details
               className="prototype-more"
               onBlur={(event) => {
@@ -4075,8 +4066,23 @@ export default function Workspace({
                 }
               }}
             >
-              <summary>更多 <ChevronRight size={13} aria-hidden="true" /></summary>
+              <summary id="studio-prototype-history">更多 <ChevronRight size={13} aria-hidden="true" /></summary>
               <div className="prototype-more-options">
+                {p && (
+                  <button
+                    type="button"
+                    disabled={editing || picking}
+                    onClick={(event) => {
+                      const more = event.currentTarget.closest("details");
+                      if (more) more.open = false;
+                      openObjectHistory("prototypes", p.package_key || p.id, p.name, "studio-prototype-history", {
+                        vksHistoryPrototypeKey: p.package_key || p.id,
+                      });
+                    }}
+                  >
+                    <Clock3 size={14} aria-hidden="true" /> 原型历史
+                  </button>
+                )}
                 {route.release && (canCopyBinding || canCopyPage) && (
                   <button type="button" onClick={copyPosition}>
                     <Copy size={14} aria-hidden="true" /> 复制准确位置
@@ -4590,7 +4596,7 @@ export default function Workspace({
               load={(revision) => documentCache.load(revision)}
               initialDocument={route.reference_document} highlighted={route.reference_problem}
               check={associationTab === "check"} editable={!!catalog.editable && !route.release && !associationBlocked}
-              onPreview={showReference} onRepair={(item) => setReferenceRepair({ workspace: workspaceReferenceKey, item, context: referenceContext })}
+              onPreview={showReference} onRepair={(item, suggest) => setReferenceRepair({ workspace: workspaceReferenceKey, item, context: referenceContext, suggest })}
               onRefresh={refreshReferenceWorkspace} onReturn={history.state?.vksReferenceOrigin ? returnFromReference : undefined}
             />
           </Panel>
@@ -4687,7 +4693,7 @@ export default function Workspace({
       )}
       {catalog && referenceRepair?.workspace === workspaceReferenceKey && currentView === "links" && (
         <Panel>
-          <RepairReference item={referenceRepair.item} context={referenceRepair.context} documents={catalog.documents} packages={catalog.packages} load={(revision) => documentCache.load(revision)} onClose={() => setReferenceRepair(undefined)} onSaved={(result, undo) => void referenceChanged(result, undo)} onRefresh={refreshDraftDocument} />
+          <RepairReference autoSuggest={referenceRepair.suggest} item={referenceRepair.item} context={referenceRepair.context} documents={catalog.documents} packages={catalog.packages} load={(revision) => documentCache.load(revision)} onClose={() => setReferenceRepair(undefined)} onSaved={(result, undo) => void referenceChanged(result, undo)} onRefresh={refreshDraftDocument} />
         </Panel>
       )}
       {referencePanelOpen && !originalBook && referenceGraph === referenceGraphKey && viewDoc && referenceContext && (

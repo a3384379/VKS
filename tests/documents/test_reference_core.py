@@ -1048,3 +1048,58 @@ def test_math_and_currency_have_reader_boundaries_and_exact_unicode_ranges():
     assert [(row["href"], row["raw_href"], row["link_text"]) for row in links if row["href"] == href] == [
         (href, href, href), (href, href, href),
     ]
+
+
+def test_heading_id_resolves_at_import_without_treating_literal_code_as_an_anchor(workspace):
+    install(workspace, {
+        "source.md": "# Source\n\n[exact](target.md#old-heading) [literal](target.md#unused-id) [duplicate](target.md#dup)",
+        "target.md": (
+            "# Target\n\n## Renamed<!-- heading-id: old-heading -->\n\nExact body.\n"
+            "\n## Literal `<!-- heading-id: unused-id -->`\n\nLiteral code.\n"
+            "\n## One <!-- heading-id: dup -->\n\n## Two <!-- heading-id: dup -->"
+        ),
+    })
+    source = documents(workspace)["Source"]
+    rows = reference_query(workspace, source, direction="outgoing")["items"]
+    assert rows[0]["target_section_title"].startswith("Renamed")
+    assert [row["resolution_status"] for row in rows] == ["resolved", "missing_section", "ambiguous"]
+
+
+def test_numbered_reference_totals_follow_filters_and_clamp_after_results_shrink(workspace):
+    service, actor, pid, aid, _ = workspace
+    install(workspace, {"source.md": "# Source\n\n" + "\n\n".join(
+        f"[Rule {i}](missing-{i}.md)" for i in range(23)
+    ) + "\n\n[Local](#Source)"})
+    source = documents(workspace)["Source"]
+    first = reference_query(workspace, source, direction="outgoing", page=1, limit=10)
+    assert first["pagination"] == {"page": 1, "page_size": 10, "total_count": 24, "total_pages": 3}
+    assert first["next_cursor"] is None and not first["truncated"]
+    check = DocumentReferenceService(service).check(actor, pid, {
+        "analysis_set_id": aid, "page": 3, "limit": 10, "resolution_status": ["missing_document"],
+    })
+    assert check["pagination"] == {"page": 3, "page_size": 10, "total_count": 23, "total_pages": 3}
+    assert [item["link_text"] for item in check["items"]] == ["Rule 20", "Rule 21", "Rule 22"]
+    last = reference_query(workspace, source, direction="outgoing", page=99, limit=10)
+    assert last["pagination"]["page"] == 3
+    assert last["items"][-1]["link_text"] == "Local"
+
+
+def test_legacy_handbook_paths_do_not_cross_unrelated_or_duplicate_materials():
+    from types import SimpleNamespace
+
+    from vks_api.document_references import Resolver
+
+    def doc(key, namespace, path):
+        return SimpleNamespace(
+            entity=SimpleNamespace(stable_key=key), revision=SimpleNamespace(name=key),
+            namespace=namespace, path=path,
+        )
+
+    source = doc("source", "charge-offline-handbook", "handbook/cases/source.md")
+    path = "handbook/rules/target.md"
+    target = doc("target", "material.b55c6368-3320-4569-82e0-59ff17a64bee", path)
+    other = doc("other", "unrelated-source", path)
+    declaration = {"href": "../rules/target.md", "binding": None}
+    assert Resolver([source, target]).resolve(source, declaration)[:3] == ("resolved", "document", target)
+    assert Resolver([source, other]).resolve(source, declaration)[0] == "missing_document"
+    assert Resolver([source, target, other]).resolve(source, declaration)[0] == "missing_document"

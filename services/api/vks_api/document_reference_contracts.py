@@ -87,6 +87,33 @@ class ReferenceCheck(ReferenceFilter):
     reference_id: ReferenceId | None = None
 
 
+class NumberedStudioReferences(BaseModel):
+    page: int | None = Field(default=None, ge=1, strict=True)
+
+    @model_validator(mode="after")
+    def pagination_mode(self):
+        if self.page is not None and self.cursor is not None:
+            raise ValueError("页码和游标只能选择一种")
+        return self
+
+
+class StudioReferenceQuery(ReferenceQuery, NumberedStudioReferences):
+    suggest_for_selection_version: int | None = Field(default=None, ge=1, strict=True)
+
+    @model_validator(mode="after")
+    def suggestion_identity(self):
+        if self.suggest_for_selection_version is not None and (
+            not self.analysis_set_id or not self.reference_id or self.direction == "incoming"
+            or self.cursor or self.page is not None or self.include_comparison
+        ):
+            raise ValueError("AI 匹配需要草稿中的准确正向引用")
+        return self
+
+
+class StudioReferenceCheck(ReferenceCheck, NumberedStudioReferences):
+    pass
+
+
 class ReferenceCompare(ReferenceBaseline):
     document_id: UUID
     revision_id: UUID
@@ -268,11 +295,35 @@ class ReferenceIndex(BaseModel):
     job_id: UUID | None = None
 
 
+class ReferencePagination(BaseModel):
+    page: int = Field(ge=1)
+    page_size: int = Field(ge=1, le=50)
+    total_count: int = Field(ge=0)
+    total_pages: int = Field(ge=0)
+
+
+class SuggestedReferenceTarget(ExpectedReferenceTarget):
+    href: str
+    label: str
+    document_title: str
+    section_title: str | None = None
+
+
+class ReferenceSuggestion(BaseModel):
+    target: SuggestedReferenceTarget | None
+    reason: str
+
+
 class ReferencePage(ReferenceIndex):
     items: list[ReferenceItem]
     next_cursor: str | None
     truncated: bool
     comparison: ReferenceComparison | None = None
+
+
+class StudioReferencePage(ReferencePage):
+    pagination: ReferencePagination | None = None
+    suggestion: ReferenceSuggestion | None = None
 
 
 class ReferenceSummary(BaseModel):
@@ -284,3 +335,7 @@ class ReferenceSummary(BaseModel):
 
 class ReferenceCheckPage(ReferencePage):
     summary: ReferenceSummary | None
+
+
+class StudioReferenceCheckPage(ReferenceCheckPage):
+    pagination: ReferencePagination | None = None
