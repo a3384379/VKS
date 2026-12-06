@@ -24,6 +24,9 @@ SYNC_PATHS = {
     ("POST", "/api/v3/projects/{pid}/interactive/tools/document/save"),
     ("POST", "/api/v3/projects/{pid}/materials/versions"),
     ("POST", "/api/v5/projects/{pid}/versions"),
+    ("POST", "/api/v5/projects/{pid}/graph-evolution/proposals/{proposal_id}/apply"),
+    ("POST", "/api/v5/projects/{pid}/graph-evolution/offline-replays"),
+    ("POST", "/api/v5/projects/{pid}/graph-evolution/offline-replays/{operation_id}/retry"),
     ("PUT", "/api/v3/projects/{pid}/business-graphs/{graph_key}/authoring"),
     ("POST", "/api/v3/projects/{pid}/business-graphs/supplements/inline"),
     ("POST", "/api/v3/projects/{pid}/business-graphs/{graph_key}/generation/jobs"),
@@ -228,14 +231,15 @@ def attach_transaction(service, session):
 
 
 def finish_operation(session, operation, failure):
-    if failure is not None and operation.state == "succeeded":
+    deferred = session.info.pop("vks_sync_pending_error", None)
+    if (failure is not None or deferred) and operation.state == "succeeded":
         # A later rejection cannot undo a previously committed write or replay.
         return
     _, operation.request_id, operation.call_id = session.info["vks_sync_receipt"]
-    operation.state = "failed" if failure is not None else "succeeded"
     operation.error_code = (
-        (code_or_none(getattr(failure, "code", None)) or "VKS_INTERNAL_ERROR") if failure is not None else None
+        (code_or_none(getattr(failure, "code", None)) or "VKS_INTERNAL_ERROR") if failure is not None else deferred
     )
+    operation.state = "failed" if operation.error_code else "succeeded"
     operation.updated_at = now()
     session.add(operation)
 

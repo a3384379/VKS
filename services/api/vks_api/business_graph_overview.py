@@ -350,8 +350,12 @@ def gap_overview(
             GraphSupplements(graphs).apply_statuses(s, actor, pid, targets)
             project_assessment_states(graphs.previews.service, s, actor, pid, targets)
         closed = sum(gap.status == "已核实" for row in modules for gap in row.gaps)
+        can_analyze = bool(aid and graphs.links.service._can(s, actor, pid, "knowledge:edit"))
+        can_replay = can_analyze and all(graphs.links.service._can(s, actor, pid, scope)
+                                         for scope in ("source:read", "trace:read"))
         return GraphGapOverview(
             versioned=True if managed else None,
+            can_analyze=can_analyze or None, can_replay=can_replay or None,
             analysis_set_id=aid, release_id=release_id,
             release_no=named_label if named else (release.release_no if release else None),
             module_count=len(modules), available_count=sum(row.has_graph for row in modules),

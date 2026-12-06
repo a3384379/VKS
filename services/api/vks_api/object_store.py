@@ -170,21 +170,26 @@ class ObjectStore:
             raise CorruptObject("Object directory cannot be a symlink")
         return path / f"{key[2:]}.{generation}.{codec}"
 
-    def _verify(self, stream, info, digest, size):
+    def _verify(self, stream, info, digest, size, *, streaming_read=False):
         if info.st_size != size:
             raise CorruptObject("Object encoding size differs from its catalogue")
-        fingerprint = (digest, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-        with self._verification_lock:
-            if fingerprint in self._verification:
-                self._verification.move_to_end(fingerprint)
-                return
+        # Reading to EOF also checks the raw hash. Publication and reuse must
+        # verify the bytes independently of the filesystem timestamps.
+        fingerprint = None
+        if streaming_read and info.st_mtime_ns % 1_000_000_000 and info.st_ctime_ns % 1_000_000_000:
+            fingerprint = (digest, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            with self._verification_lock:
+                if fingerprint in self._verification:
+                    self._verification.move_to_end(fingerprint)
+                    return
         if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
             raise CorruptObject("Object encoding digest mismatch")
         stream.seek(0)
-        with self._verification_lock:
-            self._verification[fingerprint] = None
-            if len(self._verification) > COPY_CACHE_ENTRIES:
-                self._verification.popitem(last=False)
+        if fingerprint is not None:
+            with self._verification_lock:
+                self._verification[fingerprint] = None
+                if len(self._verification) > COPY_CACHE_ENTRIES:
+                    self._verification.popitem(last=False)
 
     def exists(self, key, *, session=None):
         if session is None and not self.legacy_path(key).is_file():
@@ -226,7 +231,7 @@ class ObjectStore:
                 yield stream, row.raw_size
             return
         with _open_regular(self._catalogued_path(row)) as (stream, info):
-            self._verify(stream, info, row.stored_sha256, row.stored_size)
+            self._verify(stream, info, row.stored_sha256, row.stored_size, streaming_read=True)
             if row.codec == "raw":
                 yield stream, row.raw_size
             elif row.codec == "zstd":

@@ -9,10 +9,18 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from sqlalchemy import select
 
 from ..business_graph_generation import (
-    LegacyGeneratedGraphArchive, LegacyGraphArchive, load_active_graph_revisions, load_generated_graph,
+    LegacyGeneratedGraphArchive,
+    LegacyGraphArchive,
+    active_graph_revisions_path,
+    load_active_graph_revisions,
+    load_generated_graph,
 )
 from ..business_graphs import (
-    MAX_GRAPH_ARCHIVE_BYTES, BusinessGraphService, add_impact_sidecar, load_impact_sidecar, load_saved_graph,
+    MAX_GRAPH_ARCHIVE_BYTES,
+    BusinessGraphService,
+    add_impact_sidecar,
+    load_impact_sidecar,
+    load_saved_graph,
 )
 from ..materials import MaterialTrash
 from ..models import Release
@@ -216,8 +224,8 @@ def graph_revision(service, s, pid, record):
 
 
 def graph_read_root(s, pid, release_id, aid):
-    from .models import ProjectCommit, ProjectHead
     from ..materials import StudioWorkspace
+    from .models import ProjectCommit, ProjectHead
 
     if release_id:
         release = s.get(Release, release_id)
@@ -236,11 +244,20 @@ def graph_selection_record(pid, proposal, payload_hash):
     }
 
 
-def put_graph_selection(tree, record, origin):
+def graph_selection_dependencies(record, origin):
     references = [record["payload_hash"]]
+    if record.get("evolution_hash"):
+        references.append(record["evolution_hash"])
+    if record.get("previous_graph_ref"):
+        references.append(record["previous_graph_ref"])
+    references.extend(record.get("history_graph_refs", ()))
     if origin.root_hash:
         references.append(origin.root_hash)
-    return tree.put_record(record, dependencies=references)
+    return references
+
+
+def put_graph_selection(tree, record, origin):
+    return tree.put_record(record, dependencies=graph_selection_dependencies(record, origin))
 
 
 def adoption_candidates(service, s, actor, pid, aid):
@@ -288,9 +305,26 @@ def read_existing_graph(service, s, origin, row):
     return read_graph_object(service.objects, s, origin, row.graph_key, row.revision_id, row.payload_hash)
 
 
+def can_initialize_empty_graph_workspace(graphs, s, pid):
+    """An empty marker may only be created when there are no old graphs to hide."""
+    trashed = select(MaterialTrash.target_id).where(
+        MaterialTrash.project_id == pid, MaterialTrash.kind.in_(("version", "purged_version")),
+    )
+    releases = list(s.scalars(select(Release).where(
+        Release.project_id == pid, normal_release(), Release.id.not_in(trashed),
+    )))
+    return not s.scalar(select(GraphSelection.graph_key).where(
+        GraphSelection.project_id == pid, GraphSelection.release_id.not_in(trashed),
+    ).limit(1)) and not any(
+        (graphs.directory / f"{release.id}.json").exists()
+        or active_graph_revisions_path(graphs.directory, release.id).exists()
+        or legacy_graph_keys(graphs.directory, release)
+        for release in releases
+    )
+
+
 def adopt_graph_workspace(versions, actor, pid, *, fingerprint=None, key=None):
-    from .commits import locked_head, publish
-    from .commits import working_analysis
+    from .commits import locked_head, publish, working_analysis
     from .state_tree import StateTree
     from .storage import write_fence
 
@@ -315,15 +349,19 @@ def adopt_graph_workspace(versions, actor, pid, *, fingerprint=None, key=None):
             if graph_workspace(tree, pid, root):
                 raise DomainError("VKS_STATE_CONFLICT", "当前工作区已启用版本化图谱", 409)
             records, skipped = adoption_candidates(service, s, actor, pid, analysis.id)
-            digest = sha(canonical([head.head_commit_id, [v[0] for _, v in sorted(records.items())], sorted(skipped)]))
-            return records, skipped, digest
+            empty = not records and can_initialize_empty_graph_workspace(BusinessGraphService(service), s, pid)
+            values = [head.head_commit_id, [v[0] for _, v in sorted(records.items())], sorted(skipped)]
+            if not records:
+                values.append(empty)
+            digest = sha(canonical(values))
+            return records, skipped, digest, empty
 
         def apply():
-            records, skipped, digest = plan()
+            records, skipped, digest, empty = plan()
             if digest != fingerprint:
                 raise DomainError("VKS_VERSION_CONFLICT", "图谱或工作区已变化，请重新预检", 409)
-            if not records:
-                raise DomainError("VKS_STATE_CONFLICT", "当前没有可接入的图谱", 409)
+            if not records and not empty:
+                raise DomainError("VKS_STATE_CONFLICT", "请先核对现有图谱，再接入版本管理", 409)
             current = s.get(ProjectCommit, head.head_commit_id)
             pointers = dict.fromkeys(identity for identity, _ in tree.items(pid, current.root_hash, "graphs"))
             with tree.batch():
@@ -344,11 +382,11 @@ def adopt_graph_workspace(versions, actor, pid, *, fingerprint=None, key=None):
 
         if write:
             return service.idem(s, actor, pid, "graph.adopt", key, {"fingerprint": fingerprint}, apply)
-        records, skipped, digest = plan()
-        return {"fingerprint": digest, "eligible": len(records), "skipped": skipped}
+        records, skipped, digest, empty = plan()
+        return {"fingerprint": digest, "eligible": len(records), "skipped": skipped, "empty_workspace": empty}
 
 
-def update_graph_workspace(service, s, pid, actor_id, proposals):
+def update_graph_workspace(service, s, pid, actor_id, proposals, *, kind="graph.update", operation_id=None):
     from .commits import locked_head, publish, working_analysis
     from .models import ProjectCommit
     from .state_tree import StateTree
@@ -369,7 +407,7 @@ def update_graph_workspace(service, s, pid, actor_id, proposals):
         records[record["graph_key"]] = put_graph_selection(tree, record, origin)
     receipt = publish(
         s, service.objects, actor_id, analysis, {"graphs": records},
-        expected=head.workspace_generation, kind="graph.update", tree=tree,
+        expected=head.workspace_generation, kind=kind, operation_id=operation_id, tree=tree,
     )
     s.info.setdefault("v5_captured_projects", set()).add(pid)
     return receipt

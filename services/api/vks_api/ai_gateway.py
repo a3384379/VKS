@@ -11,7 +11,7 @@ import http.client
 import json
 import math
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from urllib.parse import urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
@@ -235,10 +235,13 @@ def _request_model(config, body):
         from .chatgpt_plan import domain_error, runtime
         from vks_connect.chatgpt_plan import PlanError
 
+        callbacks = {"check": stream.check, "preview": stream.preview} if stream else {}
+        if before_send := config.get("_plan_before_send"):
+            callbacks["before_send"] = before_send
+            if check := config.get("_plan_check"):
+                callbacks["check"] = check
         try:
-            return runtime(os.getenv("VKS_CONNECT_CONFIG_DIR")).generate(
-                profile, body, **({"check": stream.check, "preview": stream.preview} if stream else {})
-            )
+            return runtime(os.getenv("VKS_CONNECT_CONFIG_DIR")).generate(profile, body, **callbacks)
         except PlanError as exc:
             raise domain_error(exc) from exc
     if stream is not None and config["protocol"] in {"responses", "chat_completions"}:
@@ -492,8 +495,8 @@ class AiService:
                 on_reserved(s, usage.id)
             return usage.id
 
-    def settle(self, usage_id, config, input_tokens, output_tokens, state, error=""):
-        with self.service.db() as s:
+    def settle(self, usage_id, config, input_tokens, output_tokens, state, error="", *, session=None):
+        with nullcontext(session) if session is not None else self.service.db() as s:
             usage = (
                 s.get(ModelUsage, usage_id)
                 if s.info.get("vks_completion_batch") and s.bind.dialect.name == "sqlite"

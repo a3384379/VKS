@@ -407,7 +407,7 @@ export default function Workspace({
   const inMaterials = route.view === "materials";
   const inStorage = route.view === "storage";
   const savedMaterials = inMaterials && !!route.release;
-  const openFirstGraph = inBusinessGraphDirectory && !route.graph_tab && history.state?.vksOpenFirstGraph === true;
+  const openFirstGraph = inBusinessGraphDirectory && !route.graph_tab && !route.graph_run && history.state?.vksOpenFirstGraph === true;
   const requestedGraphVersion = inBusinessGraphDirectory
     ? history.state?.vksRequestedGraphVersion as Pick<Route, "graph" | "scenario" | "panel"> | undefined
     : undefined;
@@ -1160,9 +1160,20 @@ export default function Workspace({
       const workspace = await api<{ analysis_set_id: string; selection_version: number; editable: boolean }>(
         `/api/v3/projects/${route.project}/materials/open`,
         { ...mutation("POST", { analysis_set_id: route.analysis || null }), signal: requests.signal },
-      );
+      ).catch((cause) => {
+        // Graph review can use a permission-filtered workspace even if the
+        // account may not manage the complete selection of materials.
+        if (route.view === "business-graphs" && route.analysis && cause instanceof ApiError && cause.status === 403) {
+          return undefined;
+        }
+        throw cause;
+      });
       const current = getRoute();
       if (cancelled || current.view === "storage" || !sameWorkspace(route, current)) return;
+      if (!workspace) {
+        setWorkspaceReady(`${current.project}:${current.analysis}`);
+        return;
+      }
       if (!workspace.editable && !current.analysis) {
         const version = await api<{ release_id?: string; storage_format: string }>(
           `/api/v5/projects/${current.project}/versioning/context?selector=default`,
@@ -4440,6 +4451,8 @@ export default function Workspace({
               response={graphNavigation}
               onRetry={retryGraphNavigation}
               requestedGraph={requestedGraphVersion}
+              discoveryRun={route.graph_run}
+              onCloseDiscovery={() => navigate({ graph_run: "" }, true)}
               onImport={() => openGraphImport()}
               tab={route.graph_tab === "progress" || route.graph_tab === "records" ? route.graph_tab : ""}
               onTab={(tab, position) => {
@@ -4489,6 +4502,11 @@ export default function Workspace({
                 key={`${accountId}:${route.project}`}
                 route={route}
                 generationAnalysis={graphGapsAnalysis}
+                canEditGraph={!!catalog?.editable}
+                onEvolutionApplied={() => {
+                  setGraphCatalogRevision((revision) => revision + 1);
+                  setNotice("图谱变更已应用到当前工作区");
+                }}
                 refreshKey={graphCatalogRevision}
                 assessmentRevision={graphAssessmentRevision}
                 onNavigate={(patch, position) => {

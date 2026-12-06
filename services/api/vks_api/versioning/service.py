@@ -529,9 +529,12 @@ class VersionService:
                     for view in freeze_saved_views(self.service, s, actor, pid, rid, refs, schema):
                         s.add(FrozenVersionView(release_id=rid, view_id=view["view_id"], definition=view))
                 self.service.audit(s, actor, pid, "version.name", rid)
+                from ..graph_evolution_schedule import record_event
                 from ..integration_sync import record
 
                 record(s, pid, "release", rid, role="named", scope_id=commit.id)
+                if (head := s.get(ProjectHead, pid)) and head.head_commit_id == commit.id:
+                    record_event(s, pid, "saved_version")
                 return _release_dto(row)
 
             return self.service.idem(

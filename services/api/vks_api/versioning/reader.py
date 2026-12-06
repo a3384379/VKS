@@ -465,7 +465,14 @@ class SnapshotReader:
                     lambda refs: graphs._evidence(s, actor, pid, source_choices, refs),
                     lambda menu: graphs._menu_page(s, actor, pid, source_choices, menu),
                 )
-                return (rid, graph_key, loaded[1]) if loaded else None
+                if not loaded:
+                    return None
+                projection = loaded[1]
+                revision_id = rev["revision_id"] if managed and len(projection.evidence) == len(full.graph.evidence) else None
+                offline = bool(revision_id and rev.get("evolution_hash") and all(
+                    self.service._can(s, actor, pid, access) for access in ("source:read", "trace:read")
+                ))
+                return rid, graph_key, projection, revision_id, offline
 
             identities = keys if keys is not None else (graph_id,)
 
@@ -490,7 +497,7 @@ class SnapshotReader:
                 loaded = load(identity)
                 if loaded is None:
                     continue
-                rid, graph_key, projection = loaded
+                rid, graph_key, projection, revision_id, offline = loaded
                 items.append({
                     "stable_id": identity,
                     "graph_key": graph_key,
@@ -498,5 +505,7 @@ class SnapshotReader:
                     "source_release_id": rid,
                     "source_release_no": sources[rid][0].release_no,
                     "scenarios": scenarios(rid, projection),
+                    **({"revision_id": revision_id} if revision_id else {}),
+                    **({"offline_replay": True} if offline else {}),
                 })
             return {"scope": facts, "items": items}

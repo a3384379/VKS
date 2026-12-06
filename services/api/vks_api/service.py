@@ -88,6 +88,7 @@ JOB_SCOPES = {
     "version_restore": "knowledge:edit",
     "version_compare": "knowledge:read",
     "graph_generation_preview": "knowledge:edit",
+    "graph_evolution_scan": "knowledge:edit",
 }
 RELATION_TYPES = {
     "contains",
@@ -153,6 +154,7 @@ class Service:
     def __init__(self, data_dir=None, database_url=None):
         from .knowledge_locator import studio_base_url
         from .object_store import ObjectStore
+        from . import graph_evolution_models  # noqa: F401 - register tables
         from . import integration_models  # noqa: F401 - register tables
         from .versioning import models as versioning_models  # noqa: F401 - register tables
 
@@ -1219,7 +1221,7 @@ class Service:
             "capabilities": ["readonly_import", "explicit_bindings", "java_spring_mybatis_ast"],
         }
 
-    def _new_job(self, s, actor, pid, kind, payload):
+    def _new_job(self, s, actor, pid, kind, payload, *, dispatch=True):
         # Reserved server context: callers cannot inject or widen this ceiling.
         authorization = {
             "version": 1,
@@ -1240,7 +1242,7 @@ class Service:
             id=uid(),
             project_id=pid,
             kind=kind,
-            state="queued",
+            state="queued" if dispatch else "paused",
             created_by=actor.id,
             input_json=job_input,
             attempt=0,
@@ -1250,7 +1252,8 @@ class Service:
         )
         s.add(j)
         s.flush()
-        s.add(Outbox(job_id=j.id, dispatched=False))
+        if dispatch:
+            s.add(Outbox(job_id=j.id, dispatched=False))
         self.audit(s, actor, pid, "job.create", j.id, metadata={"kind": kind})
         from .integration_sync import record
 
@@ -1441,6 +1444,8 @@ class Service:
             s.refresh(j, with_for_update=True)
             if j.created_by != actor.id and not self._can(s, actor, j.project_id, "project:manage"):
                 raise DomainError("VKS_FORBIDDEN", "只能重试自己发起的任务", 403)
+            if j.kind == "graph_evolution_scan" and j.input_json.get("_graph_window"):
+                raise DomainError("VKS_STATE_CONFLICT", "请在原 Studio 窗口打开项目发现并继续分析", 409)
             if j.state not in ("cancelled", "failed"):
                 raise DomainError("VKS_STATE_CONFLICT", "只有失败或取消的任务可重试", 409)
             if j.kind == "graph_generation_preview":

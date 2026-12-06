@@ -60,10 +60,10 @@ class GraphAuthoring:
             graph=graph,
         )
 
-    def _validate_links(self, s, actor, pid, target, graph, *, existing=False, importing=None):
+    def _validate_links(self, s, actor, pid, target, graph, *, existing=False, importing=None, selection=None):
         evidence = self.graphs._evidence(s, actor, pid, target.choices, graph.evidence)
         resolve, resolve_impact = self.graphs.reference_resolvers(
-            s, actor, pid, target.analysis, target.release, target.choices
+            s, actor, pid, target.analysis, target.release, target.choices, selection=selection,
         )
 
         def matches_impact(impact):

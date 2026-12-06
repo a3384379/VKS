@@ -157,6 +157,11 @@ def reconcile(service):
             .where(Job.state.in_(["running", "cancelling", "retry_wait"]), Job.lease_until < now())
             .with_for_update(skip_locked=True)
         ):
+            if job.kind == "graph_evolution_scan" and job.input_json.get("_graph_window"):
+                from .graph_evolution_window import park_window_job
+
+                park_window_job(s, job)
+                continue
             graph_sent = False
             if job.kind == "graph_generation_preview":
                 from .graph_preview_jobs import model_submission_unknown, recover_usage
@@ -224,8 +229,10 @@ def run_pending(service, *, run_pipeline=True):
         dispatch_pending(service)
         return
     from .knowledge_maintenance import dispatch_events
+    from .graph_evolution_schedule import dispatch_graph_events
 
     dispatch_events(service)
+    dispatch_graph_events(service)
     if run_pipeline:
         run_local_pipeline(service)
     with service.db() as s:
@@ -234,7 +241,7 @@ def run_pending(service, *, run_pipeline=True):
                 select(Job.id)
                 .where(
                     Job.state == "queued",
-                    Job.kind.not_in(("reassociation_preview", "explanation_batch", "knowledge_change_prepare", "graph_generation_preview")),
+                    Job.kind.not_in(("reassociation_preview", "explanation_batch", "knowledge_change_prepare", "graph_generation_preview", "graph_evolution_scan")),
                     (Job.kind != "associate_all") | Job.input_json["scan_pipeline"].as_boolean().is_not(True),
                 )
                 .order_by(Job.created_at)
@@ -273,7 +280,7 @@ def run_local_pipeline(service):
                         .where(
                             Job.state == "queued",
                             ((Job.kind == "associate_all") & Job.input_json["scan_pipeline"].as_boolean().is_(True))
-                            | Job.kind.in_(("reassociation_preview", "explanation_batch", "knowledge_change_prepare", "graph_generation_preview")),
+                            | Job.kind.in_(("reassociation_preview", "explanation_batch", "knowledge_change_prepare", "graph_generation_preview", "graph_evolution_scan")),
                             Job.id.not_in(list(service.pipeline_futures)),
                         )
                         .order_by(Job.created_at, Job.id)
@@ -309,11 +316,13 @@ def publish_job(job_id, kind):
 
 
 def dispatch_pending(service, publisher=None, limit=10):
+    from .graph_evolution_schedule import dispatch_graph_events
     from .knowledge_maintenance import dispatch_events
     from .models import Outbox
     from .service import future
 
     dispatch_events(service)
+    dispatch_graph_events(service)
     publisher = publisher or publish_job
     due = []
     with service.db() as s:
@@ -549,7 +558,7 @@ def _execute_job(service, jid):
 
     with service.db() as s:
         job = s.scalar(select(Job).where(Job.id == jid).with_for_update())
-        if not job or job.state != "queued":
+        if not job or job.state != "queued" or (job.kind == "graph_evolution_scan" and job.input_json.get("_graph_window")):
             return
         if job.input_json.get("scan_pipeline"):
             from .scan_pipeline import claim
@@ -709,6 +718,10 @@ def _execute_job(service, jid):
                     from .graph_preview_jobs import Execution
 
                     Execution(service, jid, attempt, pid, payload).prepare(principal)
+                if kind == "graph_evolution_scan":
+                    from .graph_evolution_runs import run_graph_analysis
+
+                    graph_analysis = run_graph_analysis(service, jid, attempt, pid, payload)
                 if kind == "version_compare":
                     from .versioning.comparison_jobs import build_comparison
 
@@ -889,6 +902,8 @@ def _execute_job(service, jid):
                     from .graph_preview_jobs import finish
 
                     result = finish(service, s, principal, job)
+                elif kind == "graph_evolution_scan":
+                    result = graph_analysis
                 elif kind == "version_compare":
                     from .versioning.comparison_jobs import complete_comparison
 

@@ -850,7 +850,7 @@ class GraphGenerator:
         except OSError as error:
             raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "图谱资料目录不可写", 503) from error
 
-    def _publish(self, pid, target, proposals, *, session, actor):
+    def _publish(self, pid, target, proposals, *, session, actor, evolution_hash=None, history_refs=None):
         from .business_graphs import load_graph_file
         from .integration_sync import record
 
@@ -896,7 +896,20 @@ class GraphGenerator:
                     stored.revision_id = str(proposal.preview_id)
                     stored.payload_hash = content_hash
                 self.service.audit(session, str(proposal.created_by), pid, "graph.save", str(proposal.preview_id))
-                selections.append(graph_selection_record(pid, proposal, content_hash))
+                selection = graph_selection_record(pid, proposal, content_hash)
+                if managed:
+                    selection["menu"] = proposal.graph.menu.model_dump(mode="json", exclude={"kind"})
+                    tree, root = managed
+                    previous = tree.find(pid, root, "graphs", key)
+                    if previous:
+                        record_before = tree.record(previous)
+                        if evolution_hash or record_before.get("evolution_hash") or record_before.get("previous_graph_ref"):
+                            selection["previous_graph_ref"] = previous
+                if evolution_hash is not None:
+                    selection["evolution_hash"] = evolution_hash
+                if history_refs:
+                    selection["history_graph_refs"] = list(dict.fromkeys(history_refs))
+                selections.append(selection)
                 record(session, pid, "graph", proposal.preview_id, stable_id=key, scope_id=release.id,
                        role="created" if managed else "legacy_graph_saved", digest=content_hash)
             return update_graph_workspace(self.service, session, pid, str(proposals[0].created_by), selections)

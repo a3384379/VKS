@@ -63,7 +63,13 @@ test("Mac gateway maps only the configured Site owner to a project credential", 
     const file = await fetch(new URL("/api/v1/projects/fixture/exports/job/download", url), { headers });
     assert.equal(file.headers.get("x-vks-file-size"), "4");
     assert.equal(await file.text(), "data");
-    assert.equal(received.length, 6);
+    const graphRun = "/api/v5/projects/fixture/graph-evolution/runs";
+    const fingerprint = '"' + "a".repeat(64) + '"';
+    assert.equal((await call(graphRun, { "If-Match": fingerprint, "X-VKS-Graph-Window": "window-id" })).status, 200);
+    assert.equal(received[6].headers["if-match"], fingerprint);
+    assert.equal(received[6].headers["x-vks-graph-window"], "window-id");
+    assert.equal((await call(graphRun + "/internal", {})).status, 404);
+    assert.equal(received.length, 7);
   } finally {
     lines.close();
     gateway.kill();
