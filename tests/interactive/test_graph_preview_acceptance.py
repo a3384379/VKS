@@ -1,15 +1,17 @@
 """Regression coverage for independent graph sync steps and durable previews."""
 
 from dataclasses import dataclass
+from hashlib import sha256
 
 import pytest
+from sqlalchemy import select
 
 from tests.interactive import test_business_graphs as fixtures
 from tests.interactive.test_business_graph_authoring import authoring, save
 from vks_api import ai_gateway
 from vks_api.ai_gateway import ModelUsage
 from vks_api.graph_preview_jobs import Execution
-from vks_api.integration_models import GraphPreviewCheckpoint
+from vks_api.integration_models import GraphPreviewCheckpoint, SyncOperation
 from vks_api.models import Job
 
 # 导入 pytest 夹具，包括自动隔离图谱数据目录的夹具。
@@ -94,6 +96,73 @@ def test_graph_retry_keeps_failures_on_the_original_saved_release(pilot, resolve
     observed = (complete.json()["data"]["state"], detail["state"])
     expected = "completed" if resolve_a else "partial"
     assert observed == (expected, expected), f"关闭和回读分别返回 {observed}"
+
+
+@pytest.mark.parametrize("identity_header", ["X-VKS-Sync-Operation", "Idempotency-Key"])
+def test_legacy_failed_graph_operation_can_bind_its_first_retry(pilot, identity_header):
+    service, web = pilot["service"], pilot["web"]
+    project = pilot["raw"]["project_id"]
+    release_a = pilot["scope"]["release_id"]
+    release_b = pilot["other_release"]["id"]
+    fixtures.private_json(pilot["path"].parent / "projects" / f"{project}.json", {
+        "schema_version": 1,
+        "project_id": project,
+        "menus": [{"graph_key": "example", "menu": pilot["raw"]["menu"], "source_release_id": release_a}],
+    })
+    credential = service.create_token(pilot["owner"], project, {
+        "name": "原版本同步重试测试",
+        "scopes": ["knowledge:read", "knowledge:edit", "source:read", "trace:read", "audit:read"],
+    })
+    headers = {"Authorization": "Bearer " + credential["token"]}
+    old = authoring(pilot, headers, release_a)
+    assert save(pilot, headers, old, {**old["graph"], "title": "另一次更新"}).status_code == 200
+
+    endpoint = f"/api/v5/projects/{project}/integrations/sync-sessions"
+    begin = web.post(endpoint, json={"title": "接续升级前的同步"},
+                     headers={**headers, "Idempotency-Key": "open-legacy-sync"})
+    assert begin.status_code == 201, begin.text
+    sid = begin.json()["data"]["id"]
+    key = "update-old"
+    context = {**headers, "X-VKS-Sync-Session": sid, identity_header: key}
+    graph = {**old["graph"], "title": "重试后的标题"}
+    assert save(pilot, context, old, graph).status_code == 412
+
+    # Reconstruct the persisted pre-upgrade row, which had only method and path.
+    old_scope = sha256(f"PUT {pilot['prefix']}/example/authoring".encode()).hexdigest()
+    with service.Session.begin() as db:
+        row = db.scalars(select(SyncOperation).where(SyncOperation.sync_id == sid)).one()
+        row.scope, row.write_target = old_scope, None
+        if identity_header == "Idempotency-Key":
+            row.operation_id = sha256(repr((old_scope, key)).encode()).hexdigest()
+        original_id = row.operation_id
+
+    # A stale retry still reaches authoring and pins A, so a second attempt can
+    # resolve the same operation after refreshing its base.
+    retry = save(pilot, context, old, graph)
+    assert retry.status_code == 412, retry.text
+    [failure] = web.get(f"{endpoint}/{sid}", headers=headers).json()["data"]["failures"]
+    assert failure["id"] == original_id and failure["target_ids"] == [release_a]
+
+    other = authoring(pilot, headers, release_b)
+    other_graph = {
+        **pilot["raw"], "release_id": release_b, "manifest_sha256": other["manifest_sha256"],
+        "menu": other["menu"], "title": "B 的独立更新",
+    }
+    cross = save(pilot, context, other, other_graph)
+    # Explicit IDs are pinned; implicit keys are scoped to separate operations.
+    assert cross.status_code == (409 if identity_header == "X-VKS-Sync-Operation" else 200), cross.text
+    assert web.get(f"{endpoint}/{sid}", headers=headers).json()["data"]["failures"] == [failure]
+
+    fresh = authoring(pilot, headers, release_a)
+    retry = save(pilot, context, fresh, {**fresh["graph"], "title": graph["title"]})
+    assert retry.status_code == 200, retry.text
+    with service.Session() as db:
+        original = db.get(SyncOperation, (sid, original_id))
+        assert original.state == "succeeded" and original.write_target["ids"] == [release_a]
+    complete = web.post(f"{endpoint}/{sid}/complete", headers=headers, json={"completion_key": "close"})
+    assert complete.status_code == 200, complete.text
+    assert complete.json()["data"]["state"] == "completed"
+    assert web.get(f"{endpoint}/{sid}", headers=headers).json()["data"]["failures"] == []
 
 
 @dataclass

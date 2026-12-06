@@ -198,7 +198,14 @@ def bind_write_target(*identities):
     context = REQUEST.get()
     if context and context.write_scope:
         context.write_targets = tuple(map(str, identities))
-        context.write_scope = repr((context.write_scope, *context.write_targets))
+
+
+def operation_key(scope, key):
+    return sha256(repr((scope, key)).encode()).hexdigest()
+
+
+def unbound_graph_failure(operation, old_scope):
+    return operation.state == "failed" and operation.scope == old_scope and operation.write_target is None
 
 
 def attach_transaction(service, session):
@@ -219,19 +226,34 @@ def attach_transaction(service, session):
     touched(row)
     if context.write_key is None:
         return None
-    scope = sha256(context.write_scope.encode()).hexdigest()
-    operation_id = sha256(repr((
-        "explicit" if context.explicit_operation else scope, context.write_key,
-    )).encode()).hexdigest()
+    old_scope = sha256(context.write_scope.encode()).hexdigest()
+    scoped_path = repr((context.write_scope, *context.write_targets)) if context.write_targets else context.write_scope
+    scope = sha256(scoped_path.encode()).hexdigest()
+    operation_id = operation_key("explicit" if context.explicit_operation else scope, context.write_key)
     operation = session.get(SyncOperation, (row.id, operation_id))
+    # These graph routes previously recorded the path but no version. An old failed
+    # attempt has no committed target to reuse. Pin its first accepted retry under
+    # the same session lock and keep its receipt identity.
+    has_old_graph_scope = bool(context.write_targets and context.write_action in {
+        "graph", "graph_supplement", "graph_preview", "graph_confirm",
+    })
+    if operation is None and has_old_graph_scope and not context.explicit_operation:
+        previous = session.get(SyncOperation, (row.id, operation_key(old_scope, context.write_key)))
+        if previous and (previous.scope == scope or unbound_graph_failure(previous, old_scope)):
+            operation = previous
     required = not context.optional
-    if operation and (operation.scope != scope or operation.required != required):
+    if operation and (
+        operation.required != required
+        or (operation.scope != scope and not (has_old_graph_scope and unbound_graph_failure(operation, old_scope)))
+    ):
         raise conflict("同步操作标识已用于其他写入或必要性设置")
     if operation is None:
         operation = SyncOperation(
             project_id=row.project_id, sync_id=row.id, operation_id=operation_id,
             scope=scope, required=required,
         )
+    else:
+        operation.scope = scope
     session.info["vks_sync_operation"] = operation
     return operation
 
