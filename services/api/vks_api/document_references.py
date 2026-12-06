@@ -10,7 +10,7 @@ from bisect import bisect_right
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from html import unescape
-from itertools import islice
+from itertools import chain, islice
 from pathlib import PurePosixPath
 from types import SimpleNamespace
 from urllib.parse import urlencode
@@ -2049,7 +2049,7 @@ class DocumentReferenceService:
                     "reason": "引用索引正在后台重建。",
                 }
             prepared = _prepare_rebuild(self.service, s, analysis, facts)
-            return _install_rebuild(self.service, s, analysis, prepared)
+            return _install_rebuild(self.service, s, analysis, prepared, actor=actor)
 
 
 def _rebuild_analysis(s, pid, aid, *, write=False):
@@ -2168,13 +2168,45 @@ def _apply_sidecars(service, s, analysis, update_metadata, refs, details, warnin
                 warning["source_document_revision_id"] = remapped[rid]
 
 
-def _install_rebuild(service, s, analysis, prepared):
+def _rebuild_repair_summary(service, s, actor, analysis, refs, details):
+    state, _, before, previous_details = _index_data(service, s, analysis, None)
+    # Compare the same occurrences before assigning any metadata-only revisions.
+    # Both the previous and proposed endpoints must be readable by this actor.
+    visible = _visible_endpoints(
+        service, s, actor, analysis.project_id,
+        chain(before, refs), chain(previous_details.values(), details.values()), load_body=False,
+    )
+    formerly_unresolved = {
+        visible_ref["id"]
+        for row in before
+        if (visible_ref := _visible_reference(row, visible, previous_details.get(row["id"])))
+        and not visible_ref["excluded"]
+        and visible_ref["resolution_status"] not in {"resolved", "unavailable"}
+    }
+    repaired, remaining = 0, Counter()
+    for row in refs:
+        current = _visible_reference(row, visible, details.get(row["id"]))
+        if not current or current["excluded"]:
+            continue
+        status = current["resolution_status"]
+        if status == "resolved":
+            repaired += current["id"] in formerly_unresolved
+        else:
+            remaining[status] += 1
+    return {"repaired_count": repaired if state in {"ready", "partial"} else None, "remaining": dict(remaining)}
+
+
+def _install_rebuild(service, s, analysis, prepared, *, actor):
     fingerprint, update_metadata, refs, details, warnings = prepared
     if fingerprint != _input_fingerprint(analysis, _selection_facts(s, analysis)):
         fail("VKS_VERSION_CONFLICT", "索引准备期间文档选择已变化，请重新重建", 412)
+    repair = _rebuild_repair_summary(service, s, actor, analysis, refs, details)
     _apply_sidecars(service, s, analysis, update_metadata, refs, details, warnings)
     header = refresh_index(service, s, analysis, force=True, prepared=(refs, details, warnings))
-    return {"scope": _scope(analysis, None), "generation": header.generation, "index_state": header.index_state}
+    return {
+        "scope": _scope(analysis, None), "generation": header.generation, "index_state": header.index_state,
+        "repair": repair,
+    }
 
 
 def prepare_rebuild_job(service, actor, pid, payload):
@@ -2189,4 +2221,4 @@ def finish_rebuild_job(service, s, actor, pid, payload, prepared):
     service.require(s, actor, pid, "knowledge:edit")
     analysis = _rebuild_analysis(s, pid, payload["analysis_set_id"], write=True)
     service._version(analysis.selection_version, payload["selection_version"])
-    return _install_rebuild(service, s, analysis, prepared)
+    return _install_rebuild(service, s, analysis, prepared, actor=actor)

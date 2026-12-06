@@ -183,7 +183,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PrototypeEnvelope_ReferenceIndex_"
+                  "$ref": "#/components/schemas/PrototypeEnvelope_ReferenceRebuildResult_"
                 }
               }
             }
@@ -5964,10 +5964,10 @@
         ],
         "title": "PrototypeEnvelope[ReferenceComparison]"
       },
-      "PrototypeEnvelope_ReferenceIndex_": {
+      "PrototypeEnvelope_ReferenceRebuildResult_": {
         "properties": {
           "data": {
-            "$ref": "#/components/schemas/ReferenceIndex"
+            "$ref": "#/components/schemas/ReferenceRebuildResult"
           },
           "meta": {
             "additionalProperties": true,
@@ -5980,7 +5980,7 @@
           "data",
           "meta"
         ],
-        "title": "PrototypeEnvelope[ReferenceIndex]"
+        "title": "PrototypeEnvelope[ReferenceRebuildResult]"
       },
       "PrototypeEnvelope_SavedViewPage_": {
         "properties": {
@@ -6412,66 +6412,6 @@
           "truncated"
         ],
         "title": "ReferenceComparison"
-      },
-      "ReferenceIndex": {
-        "properties": {
-          "scope": {
-            "$ref": "#/components/schemas/ReferenceScope"
-          },
-          "generation": {
-            "anyOf": [
-              {
-                "type": "string",
-                "pattern": "^[a-f0-9]{64}$"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Generation"
-          },
-          "index_state": {
-            "type": "string",
-            "enum": [
-              "ready",
-              "partial",
-              "building",
-              "error",
-              "not_available"
-            ],
-            "title": "Index State"
-          },
-          "reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reason"
-          },
-          "job_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "format": "uuid"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Job Id"
-          }
-        },
-        "type": "object",
-        "required": [
-          "scope",
-          "generation",
-          "index_state"
-        ],
-        "title": "ReferenceIndex"
       },
       "ReferenceItem": {
         "properties": {
@@ -7152,6 +7092,116 @@
           "analysis_set_id"
         ],
         "title": "ReferenceRebuild"
+      },
+      "ReferenceRebuildResult": {
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/ReferenceScope"
+          },
+          "generation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation"
+          },
+          "index_state": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "partial",
+              "building",
+              "error",
+              "not_available"
+            ],
+            "title": "Index State"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "repair": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReferenceRepairSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "scope",
+          "generation",
+          "index_state"
+        ],
+        "title": "ReferenceRebuildResult"
+      },
+      "ReferenceRepairSummary": {
+        "properties": {
+          "repaired_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repaired Count"
+          },
+          "remaining": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "resolved",
+                "missing_document",
+                "missing_section",
+                "ambiguous",
+                "out_of_scope",
+                "unavailable",
+                "unsupported"
+              ]
+            },
+            "type": "object",
+            "title": "Remaining"
+          }
+        },
+        "type": "object",
+        "required": [
+          "repaired_count",
+          "remaining"
+        ],
+        "title": "ReferenceRepairSummary"
       },
       "ReferenceScope": {
         "properties": {

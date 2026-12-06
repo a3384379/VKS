@@ -672,3 +672,31 @@
     margin-inline-start: 0;
   }
 }
+
+.reference-repair-result {
+  margin-block: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid #dce8e1;
+  border-radius: 8px;
+  background: #f7faf8;
+  color: #405b4f;
+  font-size: 13px;
+}
+.reference-repair-result p {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0;
+}
+.reference-repair-result strong {
+  color: #1b513f;
+}
+.reference-repair-result p + p,
+.reference-repair-result .reference-actions {
+  margin-top: 6px;
+}
+.reference-repair-result button {
+  padding: 4px 8px;
+  font-size: 12px;
+}

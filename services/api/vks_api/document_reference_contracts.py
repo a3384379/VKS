@@ -295,6 +295,15 @@ class ReferenceIndex(BaseModel):
     job_id: UUID | None = None
 
 
+class ReferenceRepairSummary(BaseModel):
+    repaired_count: int | None = Field(ge=0)
+    remaining: dict[ResolutionStatus, int]
+
+
+class ReferenceRebuildResult(ReferenceIndex):
+    repair: ReferenceRepairSummary | None = None
+
+
 class ReferencePagination(BaseModel):
     page: int = Field(ge=1)
     page_size: int = Field(ge=1, le=50)

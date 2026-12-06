@@ -5,16 +5,16 @@ from typing import Annotated
 from fastapi import Depends, Request
 
 from .document_reference_contracts import (
-    StudioReferenceCheck,
-    StudioReferenceCheckPage,
     ReferenceCompare,
     ReferenceComparison,
-    ReferenceIndex,
-    StudioReferencePage,
-    StudioReferenceQuery,
     ReferenceRebuild,
+    ReferenceRebuildResult,
     SectionIdentityPreview,
     SectionIdentityPreviewResult,
+    StudioReferenceCheck,
+    StudioReferenceCheckPage,
+    StudioReferencePage,
+    StudioReferenceQuery,
 )
 from .prototype_contracts import PrototypeEnvelope
 from .service import Actor
@@ -67,7 +67,7 @@ def install_document_reference_routes(app, service, actor, envelope):
 
         return envelope(request, compare(service, a, pid, form.model_dump(mode="json", exclude_none=True)))
 
-    @app.post(prefix + "/rebuild", response_model=PrototypeEnvelope[ReferenceIndex], response_model_exclude_unset=True)
+    @app.post(prefix + "/rebuild", response_model=PrototypeEnvelope[ReferenceRebuildResult], response_model_exclude_unset=True)
     def rebuild(pid: str, form: ReferenceRebuild, request: Request, a: Annotated[Actor, actor_dependency]):
         from .document_references import DocumentReferenceService
 

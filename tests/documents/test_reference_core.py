@@ -1103,3 +1103,36 @@ def test_legacy_handbook_paths_do_not_cross_unrelated_or_duplicate_materials():
     assert Resolver([source, target]).resolve(source, declaration)[:3] == ("resolved", "document", target)
     assert Resolver([source, other]).resolve(source, declaration)[0] == "missing_document"
     assert Resolver([source, target, other]).resolve(source, declaration)[0] == "missing_document"
+
+
+def test_rebuild_result_counts_only_references_repaired_by_this_run(workspace, monkeypatch):
+    from vks_api import document_references as core
+
+    service, actor, pid, aid, _ = workspace
+    original_aliases = core.heading_aliases
+
+    def old_aliases(name):
+        _, aliases = original_aliases(name)
+        return set(), aliases
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(core, "heading_aliases", old_aliases)
+        install(workspace, {
+            "source.md": "# Source\n\n[old chapter](target.md#old-id) [absent](absent.md) [external file](../src/external.md)",
+            "target.md": "# Target\n\n## Updated title <!-- heading-id: old-id -->\n\nExact body.",
+        })
+
+    references = DocumentReferenceService(service)
+    monkeypatch.setattr(core, "REBUILD_INLINE_LIMIT", 1)
+    pending = references.rebuild(actor, pid, aid)
+    service.process_job(pending["job_id"])
+    reply = service.get_job(actor, pending["job_id"])
+    assert reply["state"] == "succeeded"
+    assert reply["result"]["repair"] == {
+        "repaired_count": 1, "remaining": {"missing_document": 1, "unsupported": 1},
+    }
+
+    monkeypatch.setattr(core, "REBUILD_INLINE_LIMIT", 2_000)
+    assert references.rebuild(actor, pid, aid)["repair"] == {
+        "repaired_count": 0, "remaining": {"missing_document": 1, "unsupported": 1},
+    }

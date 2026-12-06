@@ -185,6 +185,11 @@ export function ReferenceManagement({
   );
 }
 
+type RepairSummary = {
+  repaired_count: number | null;
+  remaining: Partial<Record<ResolutionStatus, number>>;
+};
+
 const structural = Object.keys(referenceStatus).filter(
   (item) => item !== "resolved",
 ) as ResolutionStatus[];
@@ -215,7 +220,7 @@ function ReferenceProblems({
   const [showAllProblems, setShowAllProblems] = useState(false);
   const [rebuilding, setRebuilding] = useState(false);
   const [rebuildError, setRebuildError] = useState("");
-  const [rebuildNotice, setRebuildNotice] = useState("");
+  const [rebuildResult, setRebuildResult] = useState<RepairSummary | null>();
   const rebuildRequest = useRef<AbortController | null>(null);
   const scopeId =
     "release_id" in context.scope
@@ -244,14 +249,15 @@ function ReferenceProblems({
       return;
     setRebuilding(true);
     setRebuildError("");
-    setRebuildNotice("");
+    setRebuildResult(undefined);
     const request = new AbortController();
     rebuildRequest.current = request;
     try {
-      const rebuild = await api<{ job_id?: string }>(
+      const rebuild = await api<{ job_id?: string; repair?: RepairSummary }>(
         `/api/v4/projects/${context.project}/document-references/rebuild`,
         { ...mutation("POST", context.scope), signal: request.signal },
       );
+      let repair = rebuild.repair;
       if (rebuild.job_id) {
         query.refresh();
         const jobPath = `/jobs/${encodeURIComponent(rebuild.job_id)}?project_id=${encodeURIComponent(context.project)}`;
@@ -259,10 +265,14 @@ function ReferenceProblems({
           const job = await api<{
             state: string;
             error?: { message?: string };
+            result?: { repair?: RepairSummary };
           }>(jobPath, {
             signal: request.signal,
           });
-          if (job.state === "succeeded") break;
+          if (job.state === "succeeded") {
+            repair = job.result?.repair;
+            break;
+          }
           if (["failed", "cancelled", "paused"].includes(job.state)) {
             throw new Error(job.error?.message || "引用索引重建尚未完成。");
           }
@@ -274,7 +284,7 @@ function ReferenceProblems({
       if (request.signal.aborted) return;
       query.refresh();
       onRefresh();
-      setRebuildNotice("引用索引已更新，已匹配可确定的引用。");
+      setRebuildResult(repair ?? null);
     } catch (failure) {
       if (request.signal.aborted) return;
       setRebuildError(
@@ -302,6 +312,7 @@ function ReferenceProblems({
     { value: "changed", label: "内容变化", count: summary?.changed_reference_count },
   ] as const;
   const number = new Intl.NumberFormat("zh-CN");
+  const remainingCount = Object.values(rebuildResult?.remaining || {}).reduce((total, count) => total + count, 0);
   return (
     <>
       {heading(
@@ -378,7 +389,39 @@ function ReferenceProblems({
       )}
       {page && <ReferenceIndexNotice page={page} />}
       {rebuildError && <p role="alert">{rebuildError}</p>}
-      {rebuildNotice && <p role="status">{rebuildNotice}</p>}
+      {rebuildResult !== undefined && (
+        <aside className="reference-repair-result" aria-label="本次批量修复结果">
+          <p role="status">
+            <strong>{rebuildResult?.repaired_count != null
+              ? `本次修复 ${number.format(rebuildResult.repaired_count)} 条`
+              : "引用索引检查已完成"}</strong>
+            {rebuildResult && <span>项目草稿 · 剩余 {number.format(remainingCount)} 条需处理</span>}
+          </p>
+          {rebuildResult?.repaired_count === 0 && remainingCount > 0 && (
+            <p>剩余引用缺少可直接确认的目标。可按原因筛选，使用 AI 匹配或手动修复。</p>
+          )}
+          {remainingCount > 0 && (
+            <div className="reference-actions">
+              {structural.map((status) => {
+                const count = rebuildResult?.remaining[status];
+                return count ? (
+                  <button
+                    key={status}
+                    type="button"
+                    onClick={() => {
+                      setShowAllProblems(true);
+                      setFilter("unresolved");
+                      setReason(status);
+                    }}
+                  >
+                    {referenceStatus[status]} {number.format(count)}
+                  </button>
+                ) : null;
+              })}
+            </div>
+          )}
+        </aside>
+      )}
       {page?.index_state === "ready" && !items.length && (
         <p role="status">
           {exactReference
