@@ -679,8 +679,8 @@
 }
 /* Size the table to ten rows, then use the list to size the desktop reading frame. */
 .binding-manager .binding-workspace {
-  --binding-row-height: 3.875rem;
-  --binding-header-height: 2.25rem;
+  --binding-row-height: 62px;
+  --binding-header-height: 36px;
   --binding-table-height: calc(var(--binding-header-height) + 10 * var(--binding-row-height));
   grid-template-columns: minmax(0, 0.46fr) minmax(0, 0.54fr);
 }
@@ -706,8 +706,12 @@
 }
 .binding-manager .binding-table-wrap {
   min-height: 0;
+}
+.binding-manager .binding-table-wrap:has(tbody tr:nth-child(11)) {
   max-height: var(--binding-table-height);
   overflow: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
 }
 .binding-manager .binding-table {
   table-layout: fixed;
@@ -761,10 +765,6 @@
    wheel dead zones over its header and scroll chaining into the whole page. */
 .binding-manager .binding-detail-panel {
   overflow: auto;
-  scrollbar-gutter: stable;
-  overscroll-behavior: contain;
-}
-.binding-manager .binding-table-wrap {
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
 }

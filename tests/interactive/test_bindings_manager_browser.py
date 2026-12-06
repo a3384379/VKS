@@ -138,6 +138,10 @@ def test_association_pagination_filters_and_background_refresh_preserve_current_
             table = panel.locator(".binding-table-wrap")
             expect(rows).to_have_count(10)
             expect(nav).to_contain_text("第 1 / 3 页")
+            assert abs(nav.bounding_box()["y"] - rows.last.evaluate(
+                "row => row.getBoundingClientRect().bottom"
+            )) <= 1
+            assert table.evaluate("el => el.scrollHeight === el.clientHeight && el.scrollTop === 0")
             assert detail.bounding_box()["height"] < list_panel.bounding_box()["height"]
             rows.nth(1).get_by_role("button", name="查看关联详情：示例关联02").click()
             expect(detail).to_contain_text("第 30 段说明")
