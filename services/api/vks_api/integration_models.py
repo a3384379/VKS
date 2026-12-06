@@ -1,6 +1,6 @@
 """Operational metadata. These rows are independent of the content version tree."""
 
-from sqlalchemy import JSON, ForeignKey, ForeignKeyConstraint, Index, String, UniqueConstraint
+from sqlalchemy import JSON, ForeignKey, ForeignKeyConstraint, Index, String, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .models import Base, Identified, now
@@ -33,6 +33,7 @@ class SyncSession(Identified, Base):
         UniqueConstraint("project_id", "id"),
         ForeignKeyConstraint(["project_id", "client_id"], ["integration_client.project_id", "integration_client.id"]),
         Index("ix_integration_sync_project_time", "project_id", "created_at", "id"),
+        Index("ix_integration_sync_closing", "state", "close_requested_at", "id"),
     )
     project_id: Mapped[str] = mapped_column(ForeignKey("project.id"))
     client_id: Mapped[str] = mapped_column(String(36))
@@ -64,6 +65,24 @@ class SyncEvent(Identified, Base):
     total: Mapped[int | None]
 
 
+class SyncOperation(Base):
+    __tablename__ = "integration_sync_operation"
+    __table_args__ = (
+        ForeignKeyConstraint(["project_id", "sync_id"], ["integration_sync.project_id", "integration_sync.id"]),
+        Index("ix_integration_operation_state", "sync_id", "state", "required"),
+    )
+    sync_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    operation_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(36))
+    scope: Mapped[str] = mapped_column(String(64))
+    required: Mapped[bool]
+    state: Mapped[str] = mapped_column(String(12))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    request_id: Mapped[str] = mapped_column(String(36))
+    call_id: Mapped[str] = mapped_column(String(36))
+    updated_at: Mapped[str] = mapped_column(String(40), default=now)
+
+
 class OperationLink(Identified, Base):
     __tablename__ = "integration_operation_link"
     __table_args__ = (
@@ -90,8 +109,13 @@ class AccessRequest(Identified, Base):
         ForeignKeyConstraint(["project_id", "client_id"], ["integration_client.project_id", "integration_client.id"]),
         ForeignKeyConstraint(["project_id", "sync_id"], ["integration_sync.project_id", "integration_sync.id"]),
         Index("ix_integration_request_project_time", "project_id", "created_at", "id"),
+        Index("ix_integration_request_retention", "created_at", "id"),
         Index("ix_integration_request_client_time", "project_id", "client_id", "created_at", "id"),
         Index("ix_integration_request_parent", "project_id", "parent_id"),
+        Index(
+            "ix_integration_request_sync_time", "project_id", "sync_id", "parent_id", "created_at", "id",
+            sqlite_where=text("sync_id IS NOT NULL"), postgresql_where=text("sync_id IS NOT NULL"),
+        ),
     )
     project_id: Mapped[str] = mapped_column(ForeignKey("project.id"))
     client_id: Mapped[str | None] = mapped_column(String(36))

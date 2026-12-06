@@ -11,6 +11,7 @@ from .business_graph_generation import GraphGenerationRequest, GraphGenerator, S
 from .business_graphs import MAX_GRAPH_BYTES, BusinessGraphService, missing
 from .chatgpt_plan import current_selection
 from .integration_models import GraphPreviewCheckpoint
+from .integration_requests import REQUEST
 from .jobs import current_actor
 from .models import Job, Project, now
 from .service import DomainError, canonical, sha
@@ -44,9 +45,7 @@ def view(job):
 
 def queue(generator, actor, pid, key, form, request_key):
     service = generator.service
-    if not enabled() or current_selection(actor, pid):
-        raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "此模型渠道使用当前窗口生成", 409)
-    serialized = form.model_dump(mode="json")
+    payload = {"graph_key": key, "form": form.model_dump(mode="json")}
 
     def replay(s, wrapped):
         job = s.get(Job, wrapped["job_id"])
@@ -54,25 +53,42 @@ def queue(generator, actor, pid, key, form, request_key):
             raise missing()
         return view(job)
 
-    # Resolve inexpensive graph scope and a stable input fingerprint in a read
-    # transaction. All of it is verified again in the worker before model I/O.
-    with generator.graphs.reading.db() as s:
+    def inspect_request(s):
+        service.require(s, actor, pid, "knowledge:edit")
+        existing = service._idempotency_record(s, actor, pid, KIND, request_key, sha(canonical(payload)))
+        if existing:
+            return replay(s, existing.response_json), None
+        if not enabled() or current_selection(actor, pid):
+            raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "此模型渠道使用当前窗口生成", 409)
         target = generator._generation_target(s, actor, pid, key, form)
         _, config, _, _, fingerprint, _ = generator._prepare(s, actor, pid, key, target)
         if config.get("_chatgpt_plan"):
             raise DomainError("VKS_INVALID_SCOPE", "该模型渠道需要保留当前窗口", 409)
-        frozen = {
+        return None, {
             "source_release_id": str(target.release.id), "existing_version": target.existing_version,
             "input_fingerprint": fingerprint, "model_channel": channel(config),
         }
-    with service.db() as s:
+
+    def accept(s, frozen):
         service.require(s, actor, pid, "knowledge:edit")
 
         def create():
-            job = service._new_job(s, actor, pid, KIND, {"graph_key": key, "form": serialized, **frozen})
+            job = service._new_job(s, actor, pid, KIND, {**payload, **frozen})
             return {"job_id": job.id}
 
-        return replay(s, service.idem(s, actor, pid, KIND, request_key, {"graph_key": key, "form": serialized}, create))
+        return replay(s, service.idem(s, actor, pid, KIND, request_key, payload, create))
+
+    if (request := REQUEST.get()) and request.sync:
+        # A rejected preflight belongs to the same sync operation as the job.
+        with service.db() as s:
+            existing, frozen = inspect_request(s)
+            return existing if existing is not None else accept(s, frozen)
+    with generator.graphs.reading.db() as s:
+        existing, frozen = inspect_request(s)
+        if existing is not None:
+            return existing
+    with service.db() as s:
+        return accept(s, frozen)
 
 
 @dataclass
@@ -111,7 +127,7 @@ class Execution:
 
     def reserved(self, s, usage_id):
         job, _ = self.active(s)
-        job.input_json = dict(job.input_json, _graph_usage_id=usage_id)
+        job.input_json = dict(job.input_json, _graph_usage_id=usage_id, _graph_sent=False)
 
     def sent(self):
         with self.service.db() as s:
@@ -131,7 +147,7 @@ class Execution:
             job, _ = self.active(s)
             if s.get(GraphPreviewCheckpoint, job.id):
                 return
-            if job.input_json.get("_graph_sent"):
+            if model_submission_unknown(s, job):
                 raise DomainError("VKS_GRAPH_MODEL_UNKNOWN", "模型请求结果未知，请核对用量后重新生成", 409)
         self.stage("GRAPH_EVIDENCE")
         generator.generate(
@@ -146,7 +162,9 @@ def load_checkpoint(generator, s, actor, pid, key, preview_id, *, require_succes
         return None
     job = s.get(Job, checkpoint.job_id)
     if (not job or job.project_id != pid or job.kind != KIND or job.created_by != actor.id
-            or job.input_json["graph_key"] != key or (require_success and job.state != "succeeded")):
+            or job.input_json["graph_key"] != key):
+        raise missing()
+    if require_success and job.state != "succeeded" and not legacy_stale_preview(job):
         raise missing()
     generator.service.require(s, actor, pid, "knowledge:edit")
     proposal = StoredGraphProposal.model_validate(checkpoint.proposal)
@@ -166,10 +184,42 @@ def finish(service, s, actor, job):
         raise missing()
     _, proposal = checkpoint
     form = GraphGenerationRequest.model_validate(job.input_json["form"])
-    target = generator._read(s, actor, pid, key, form)
-    generator._verify_current(s, actor, pid, key, target, proposal.input_fingerprint, proposal.existing_version)
-    return {"preview_id": job.id, "source_release_id": str(proposal.graph.release_id), "graph_key": key,
-            "operation": form.operation, "analysis_set_id": str(form.analysis_set_id) if form.analysis_set_id else None}
+    stale = False
+    try:
+        target = generator._read(s, actor, pid, key, form)
+        generator._verify_current(s, actor, pid, key, target, proposal.input_fingerprint, proposal.existing_version)
+    except DomainError as error:
+        if error.code != "VKS_VERSION_CONFLICT":
+            raise
+        from .business_graph_generation import GraphGenerationScope
+
+        target = generator._read(s, actor, pid, key, GraphGenerationScope(release_id=proposal.graph.release_id))
+        if len(generator.graphs._evidence(s, actor, pid, target.choices, proposal.inputs)) != len(proposal.inputs):
+            raise DomainError("VKS_FORBIDDEN", "当前授权无法读取生成所用的资料", 403)
+        stale = True
+    return dict(preview_result(job), preview_stale=stale)
+
+
+def preview_result(job):
+    form = job.input_json["form"]
+    return {
+        "preview_id": job.id, "source_release_id": job.input_json["source_release_id"],
+        "graph_key": job.input_json["graph_key"], "operation": form.get("operation", "replace"),
+        "analysis_set_id": form.get("analysis_set_id"),
+    }
+
+
+def legacy_stale_preview(job):
+    return job.state == "failed" and job.error_json.get("code") == "VKS_VERSION_CONFLICT"
+
+
+def model_submission_unknown(s, job):
+    if not job.input_json.get("_graph_sent"):
+        return False
+    from .ai_gateway import ModelUsage
+
+    usage = s.get(ModelUsage, job.input_json.get("_graph_usage_id")) if job.input_json.get("_graph_usage_id") else None
+    return not usage or usage.state != "not_sent"
 
 
 def recover_usage(s, job):

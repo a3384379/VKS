@@ -1,6 +1,8 @@
 """Existing SQLite instances gain covering indexes without changing knowledge."""
 
 from sqlalchemy import inspect
+from vks_api.integration_models import AccessRequest
+from vks_api.models import uid
 from vks_api.query_indexes import INDEXES
 from vks_api.service import Service
 
@@ -20,15 +22,31 @@ def immutable_rows(connection):
             "artifact",
             "job",
             "job_checkpoint",
+            "integration_sync",
+            "integration_request",
         )
     }
 
 
 def test_existing_sqlite_upgrade_adds_only_indexes_and_is_repeatable(materials):
-    _web, service, owner, manager, projects = materials
+    web, service, owner, manager, projects = materials
     pid, aid = projects[0]
     prototype, _documents = test_materials.install(service, owner, manager, pid, aid)
     test_materials.bind(service, owner, pid, aid, prototype, model=True)
+    credential = service.create_token(owner, pid, {
+        "name": "index fixture", "scopes": ["knowledge:read", "knowledge:edit"],
+    })
+    sync = web.post(f"/api/v5/projects/{pid}/integrations/sync-sessions", headers={
+        "Authorization": "Bearer " + credential["token"], "Idempotency-Key": "index-fixture",
+    }, json={"title": "index fixture"})
+    assert sync.is_success, sync.text
+    with service.db() as db:
+        # SQLite omits statistics for empty indexes, including partial indexes
+        # over a project with no observed sync calls.
+        db.add(AccessRequest(
+            id=uid(), project_id=pid, sync_id=sync.json()["data"]["id"], origin="rest",
+            operation="fixture", state="succeeded", duration_ms=0,
+        ))
     with service.engine.begin() as connection:
         before = immutable_rows(connection)
         for name, _columns in INDEXES.values():

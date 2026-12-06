@@ -323,6 +323,7 @@ class Service:
             return
         with self.lock:
             self._check_data_volume()
+            failure = None
             try:
                 with self.Session.begin() as s:
                     if self.engine.dialect.name == "sqlite":
@@ -334,12 +335,26 @@ class Service:
 
                     tracking.start(s)
                     with self.objects.bound(s):
-                        from .integration_sync import attach_transaction
+                        from .integration_sync import attach_transaction, finish_operation
 
-                        attach_transaction(self, s)
-                        yield s
-                        self._check_data_volume()
-                        tracking.finish(self, s)
+                        operation = attach_transaction(self, s)
+                        if operation is None:
+                            yield s
+                            self._check_data_volume()
+                            tracking.finish(self, s)
+                        else:
+                            # Hold the session lock while rolling back a rejected business
+                            # write and persisting its outcome independently of observations.
+                            try:
+                                with s.begin_nested():
+                                    yield s
+                                    self._check_data_volume()
+                                    tracking.finish(self, s)
+                            except Exception as exc:
+                                failure = exc
+                            finish_operation(s, operation, failure)
+                if failure is not None:
+                    raise failure
             except StaleDataError as e:
                 raise DomainError("VKS_VERSION_CONFLICT", "当前内容已更新，请重新加载", 412) from e
             except IntegrityError as e:
@@ -477,9 +492,7 @@ class Service:
             )
             s.execute(text("SELECT pg_advisory_xact_lock(:lock_key)"), {"lock_key": lock_key})
 
-    def idem(self, s, actor, pid, operation, key, payload, fn):
-        self._idempotency_lock(s, actor, pid, operation, key)
-        h = sha(canonical(payload))
+    def _idempotency_record(self, s, actor, pid, operation, key, payload_hash):
         ready = s.info.get("vks_ready_idempotency", {}) if operation == "interactive.binding.save" else {}
         identity = (pid, actor.id, operation, key)
         row = ready[identity] if identity in ready else s.scalar(
@@ -490,9 +503,14 @@ class Service:
                 Idempotency.key == key,
             )
         )
-        if row:
-            if row.payload_hash != h:
-                raise DomainError("VKS_IDEMPOTENCY_CONFLICT", "相同幂等键对应不同内容", 409)
+        if row and row.payload_hash != payload_hash:
+            raise DomainError("VKS_IDEMPOTENCY_CONFLICT", "相同幂等键对应不同内容", 409)
+        return row
+
+    def idem(self, s, actor, pid, operation, key, payload, fn):
+        self._idempotency_lock(s, actor, pid, operation, key)
+        h = sha(canonical(payload))
+        if row := self._idempotency_record(s, actor, pid, operation, key, h):
             if operation == "snapshot.save":
                 release_id = row.response_json.get("id")
                 release = s.get(Release, release_id) if release_id else None
@@ -513,6 +531,8 @@ class Service:
             project_id=pid, actor_id=actor.id, operation=operation, key=key, payload_hash=h, response_json=result
         )
         s.add(row)
+        ready = s.info.get("vks_ready_idempotency", {}) if operation == "interactive.binding.save" else {}
+        identity = (pid, actor.id, operation, key)
         if identity in ready:
             ready[identity] = row
         return result
@@ -1210,8 +1230,12 @@ class Service:
         }
         job_input = dict(payload, _authorization=authorization)
         job_input.pop("_integration_sync_id", None)
+        job_input.pop("_integration_optional", None)
         if (receipt := s.info.get("vks_sync_receipt")) and receipt[0].project_id == pid:
             job_input["_integration_sync_id"] = receipt[0].id
+            operation = s.info.get("vks_sync_operation")
+            if operation is not None and not operation.required:
+                job_input["_integration_optional"] = True
         j = Job(
             id=uid(),
             project_id=pid,
@@ -1343,7 +1367,7 @@ class Service:
 
         return persist_bundle(self, s, pid, owner, bundle, analysis_id, actor=actor)
 
-    def get_job(self, actor, jid, pid=None):
+    def get_job(self, actor, jid, pid=None, *, summary=False):
         from .reading import ReadingService
 
         reading = ReadingService(self)
@@ -1352,6 +1376,11 @@ class Service:
             if not j or (pid and j.project_id != pid):
                 raise DomainError("VKS_NOT_FOUND", "未找到任务", 404)
             self.require(s, actor, j.project_id)
+            if summary and j.created_by != actor.id:
+                from .project_jobs import audit_task_view
+
+                self.require(s, actor, j.project_id, "audit:read")
+                return audit_task_view(j)
             if not self._can(s, actor, j.project_id, "knowledge:edit") and j.created_by != actor.id:
                 raise DomainError("VKS_NOT_FOUND", "未找到任务", 404)
             dto = reading.job_dto(s, actor, j)
@@ -1414,8 +1443,12 @@ class Service:
                 raise DomainError("VKS_FORBIDDEN", "只能重试自己发起的任务", 403)
             if j.state not in ("cancelled", "failed"):
                 raise DomainError("VKS_STATE_CONFLICT", "只有失败或取消的任务可重试", 409)
-            if j.kind == "graph_generation_preview" and j.input_json.get("_graph_sent"):
-                raise DomainError("VKS_STATE_CONFLICT", "模型请求已发出，请核对结果后创建新的生成任务", 409)
+            if j.kind == "graph_generation_preview":
+                from .graph_preview_jobs import model_submission_unknown
+
+                if model_submission_unknown(s, j):
+                    raise DomainError("VKS_STATE_CONFLICT", "模型请求已发出，请核对结果后创建新的生成任务", 409)
+                j.input_json = dict(j.input_json, _graph_sent=False)
             if j.kind == "prototype_preview":
                 require_idle_preview(s, j.project_id)
             if fixed_export:

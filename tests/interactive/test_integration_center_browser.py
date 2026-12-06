@@ -84,7 +84,7 @@ def test_sync_receipt_navigation_keeps_exact_revision_and_request_filter(materia
     sync = {
         "id": sync_id, "title": "开票同步验收", "client_label": "合成客户端", "state": "completed",
         "created_at": stamp, "closed_at": stamp, "last_activity_at": stamp,
-        "events": [{"id": "progress", "phase": "对照开票", "created_at": stamp, "source": "client"}],
+        "events": [{"id": f"progress-{i}", "phase": f"对照开票 {i}", "created_at": stamp, "source": "client"} for i in range(1, 32)],
         "changes": [
             {"kind": "document", "stable_id": document_id, "target_id": revision_id,
              "role": "created", "title": "开票说明", "created_at": stamp},
@@ -93,14 +93,22 @@ def test_sync_receipt_navigation_keeps_exact_revision_and_request_filter(materia
         ],
     }
 
+    calls_reads = []
+    fail_sync = False
+
     def fixture_response(route):
         path, query = urlsplit(route.request.url).path, parse_qs(urlsplit(route.request.url).query)
         if path.endswith("/requests"):
+            if query.get("sync_id") == [sync_id]:
+                calls_reads.append(len(calls_reads))
             data = [request] if query.get("search", [""])[0] in operation else []
         elif path.endswith("/requests/" + call_id):
             data = request
         elif path.endswith("/sync-sessions/" + sync_id):
-            data = sync
+            if fail_sync:
+                return route.fulfill(status=503, json={"error": {"message": "模拟同步读取中断"}})
+            offset = int(query.get("events_offset", ["0"])[0])
+            data = {**sync, "events": sync["events"][offset:offset + 30], "events_more": offset == 0}
         elif path.endswith("/document-revisions/" + revision_id):
             data = {"document_id": document_id, "entity_revision_id": revision_id,
                     "title": "开票说明", "markdown": "这是本次同步写入的原文。"}
@@ -130,8 +138,25 @@ def test_sync_receipt_navigation_keeps_exact_revision_and_request_filter(materia
 
             heading = page.get_by_role("heading", name=sync["title"], exact=True)
             expect(heading).to_be_visible()
-            expect(page.get_by_text("客户端上报", exact=True)).to_be_visible()
+            expect(page.get_by_text("客户端上报", exact=True).first).to_be_visible()
             assert page.get_by_text("VKS 记录", exact=True).count() > 0
+            stage = page.locator("section.integration-panel").filter(has=page.get_by_role("heading", name="阶段记录", exact=True))
+            expect(stage.get_by_text("对照开票 31", exact=True)).to_have_count(0)
+            stage.get_by_role("button", name="下一页").click()
+            expect(stage.get_by_text("对照开票 31", exact=True)).to_be_visible()
+            expect(stage.get_by_text("对照开票 1", exact=True)).to_have_count(0)
+            expect(page.get_by_role("link", name="打开图谱修订")).to_be_visible()
+            expect(page.get_by_role("button", name=operation, exact=True)).to_be_visible()
+            before_refresh = len(calls_reads)
+            fail_sync = True
+            page.get_by_role("button", name="刷新", exact=True).click()
+            expect(page.get_by_role("alert")).to_contain_text("模拟同步读取中断")
+            expect(stage.get_by_text("对照开票 31", exact=True)).to_be_visible()
+            expect(page.get_by_role("button", name=operation, exact=True)).to_be_visible()
+            assert len(calls_reads) > before_refresh
+            fail_sync = False
+            page.get_by_role("button", name="刷新", exact=True).click()
+            expect(page.get_by_role("alert")).to_have_count(0)
             expect(page.get_by_role("heading", name="关联工具调用")).to_be_visible()
             graph_link = page.get_by_role("link", name="打开图谱修订")
             params = parse_qs(urlsplit(graph_link.get_attribute("href")).fragment)

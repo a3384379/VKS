@@ -61,7 +61,35 @@
     const waiting = new Map();
     const requests = new Map();
     let sequence = 0;
+    let scheduled = false, closed = false;
+
+    function flush() {
+      scheduled = false;
+      while (!closed && waiting.size && requests.size < 8) {
+        const batch = [];
+        for (const entry of waiting) {
+          batch.push(entry);
+          waiting.delete(entry[0]);
+          if (batch.length === 64) break;
+        }
+        const request = "portal-" + ++sequence;
+        requests.set(request, batch);
+        send("portal.resources", { ids: batch.map(([id]) => id) }, request);
+      }
+    }
+
+    function close() {
+      closed = true;
+      const error = new Error("原型页面已关闭");
+      for (const batch of [waiting, ...requests.values()]) {
+        for (const [, subscribers] of batch) for (const { reject } of subscribers) reject(error);
+      }
+      waiting.clear();
+      requests.clear();
+    }
+    window.addEventListener("pagehide", close, { once: true });
     window.__vksReadPortalResource = (id) => {
+      if (closed) return Promise.reject(new Error("原型页面已关闭"));
       if (!Number.isSafeInteger(id) || id < 0 || id > 99999)
         return Promise.reject(new Error("原型资源索引无效"));
       if (preloaded?.[id]) {
@@ -70,22 +98,17 @@
         return Promise.resolve(bytes);
       }
       return new Promise((resolve, reject) => {
-        if (!waiting.size) queueMicrotask(() => {
-          const entries = [...waiting];
-          waiting.clear();
-          for (let start = 0; start < entries.length; start += 64) {
-            const batch = entries.slice(start, start + 64);
-            const request = "portal-" + ++sequence;
-            requests.set(request, batch);
-            send("portal.resources", { ids: batch.map(([id]) => id) }, request);
-          }
-        });
         const subscribers = waiting.get(id) || [];
         subscribers.push({ resolve, reject });
         waiting.set(id, subscribers);
+        if (!scheduled && requests.size < 8) {
+          scheduled = true;
+          queueMicrotask(flush);
+        }
       });
     };
     return (data) => {
+      if (data.type === "portal.resources.closed") return close();
       const batch = requests.get(data.request_id);
       if (!batch) return;
       requests.delete(data.request_id);
@@ -99,9 +122,10 @@
         const value = result?.[id];
         for (const { resolve, reject } of subscribers) {
           if (typeof value === "string" || value instanceof Uint8Array) resolve(value);
-          else reject(new Error("页面资源未能读取"));
+          else reject(new Error(data.payload?.error || "页面资源未能读取"));
         }
       }
+      flush();
     };
   }
   let receivePortalResources;
@@ -1437,13 +1461,15 @@
         data?.protocol_version !== 1
       )
         return;
-      if (data.type === "portal.resources.result") {
+      if (data.type === "portal.resources.result" || data.type === "portal.resources.closed") {
         receivePortalResources?.(data);
       } else if (
         data.type === "material.load" &&
         data.payload?.bytes instanceof ArrayBuffer &&
         data.payload.bytes.byteLength <= 80 * 1024 * 1024
       ) {
+        receivePortalResources?.({ type: "portal.resources.closed" });
+        receivePortalResources = undefined;
         ++inventoryGeneration;
         inventorySpec = null;
         materialWrapper = null;

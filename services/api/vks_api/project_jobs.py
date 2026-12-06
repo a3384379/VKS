@@ -1,12 +1,14 @@
 """A bounded task summary for the active Studio project."""
 
+from typing import Literal
 from uuid import UUID
 
 from fastapi import Depends, Query, Request
-from sqlalchemy import String, case, cast, func, select
+from sqlalchemy import String, and_, case, cast, func, or_, select
 from sqlalchemy.orm import defer
 
 from .graph_preview_jobs import KIND
+from .integration_models import GraphPreviewCheckpoint
 from .integration_sync import JobPending, bounded_page, cursor_scope, next_cursor
 from .models import Job
 from .reading import ReadingService
@@ -16,16 +18,45 @@ from .task_outcomes import task_outcome_counts
 ACTIVE = JobPending - {"paused"}
 
 
-def visible_tasks(service, session, actor, pid):
+def visible_tasks(service, session, actor, pid, *, project=False):
     kinds = [kind for kind, scope in JOB_SCOPES.items() if service._can(session, actor, pid, scope)]
-    query = select(Job).options(defer(Job.error_json)).where(
-        Job.project_id == pid, Job.created_by == actor.id, Job.kind.in_(kinds),
-    )
+    own = [Job.created_by == actor.id, Job.kind.in_(kinds)]
     for scope in ("source:read", "trace:read"):
         if not service._can(session, actor, pid, scope):
             auth = Job.input_json["_authorization"]["scopes"]
-            query = query.where(auth.is_not(None), ~cast(auth, String).like(f'%"{scope}"%'))
-    return query
+            own.extend((auth.is_not(None), ~cast(auth, String).like(f'%"{scope}"%')))
+    visibility = or_(and_(*own), Job.created_by != actor.id) if project else and_(*own)
+    return select(Job).options(defer(Job.error_json)).where(Job.project_id == pid, visibility)
+
+
+def audit_task_view(job):
+    return {
+        "id": job.id, "kind": job.kind, "state": job.state, "stage": job.stage,
+        "progress": None if job.kind == KIND else job.progress,
+        "created_at": job.created_at, "updated_at": job.updated_at,
+        "started_at": job.input_json.get("_run_started_at"),
+        "can_cancel": False, "can_retry": False, "diagnostics_restricted": True,
+    }
+
+
+def task_views(s, actor, rows, *, full_sources=False):
+    from .ai_gateway import ModelUsage
+
+    own_failed = [j for j in rows if j.created_by == actor.id and j.kind == KIND and j.state in ("failed", "cancelled")]
+    legacy_previews = set(s.scalars(select(GraphPreviewCheckpoint.job_id).join(Job, Job.id == GraphPreviewCheckpoint.job_id)
+        .where(Job.id.in_([j.id for j in own_failed]), Job.state == "failed",
+               Job.error_json["code"].as_string() == "VKS_VERSION_CONFLICT"))) if own_failed else set()
+    usage_ids = {j.input_json.get("_graph_usage_id") for j in own_failed if j.input_json.get("_graph_sent")}
+    usage_ids.discard(None)
+    unsent = set(s.scalars(select(ModelUsage.id).where(
+        ModelUsage.id.in_(usage_ids), ModelUsage.state == "not_sent",
+    ))) if usage_ids else set()
+    return [
+        task_view(j, full_sources=full_sources, legacy_preview=j.id in legacy_previews,
+                  proven_unsent=j.input_json.get("_graph_usage_id") in unsent)
+        if j.created_by == actor.id else audit_task_view(j)
+        for j in rows
+    ]
 
 
 def install_project_jobs(app, service, actor, envelope):
@@ -37,11 +68,16 @@ def install_project_jobs(app, service, actor, envelope):
         pid: str, request: Request, active: bool = False, graph_only: bool = False,
         release_id: UUID | None = None, analysis_set_id: UUID | None = None,
         cursor: str = Query("", max_length=110), limit: int = Query(25, ge=1, le=100), build_summary: bool = False,
-        state: str | None = None, a=actor_dependency,
+        state: str | None = None, visibility: Literal["mine", "project"] = "mine", a=actor_dependency,
     ):
         with reading.db() as s:
             service.require(s, a, pid)
-            query = visible_tasks(service, s, a, pid)
+            can_audit = service._can(s, a, pid, "audit:read")
+            if visibility == "project" and not can_audit:
+                raise DomainError("VKS_FORBIDDEN", "当前身份无法查看项目任务摘要", 403)
+            if visibility == "project" and (release_id or analysis_set_id or build_summary):
+                raise DomainError("VKS_INVALID_SCOPE", "项目任务摘要不按资料版本查询", 422)
+            query = visible_tasks(service, s, a, pid, project=visibility == "project")
             if release_id and analysis_set_id:
                 raise DomainError("VKS_INVALID_SCOPE", "请选择一个任务范围", 422)
             if graph_only or release_id or analysis_set_id or build_summary:
@@ -50,7 +86,7 @@ def install_project_jobs(app, service, actor, envelope):
                 query = query.where(Job.input_json["source_release_id"].as_string() == str(release_id))
             if analysis_set_id:
                 query = query.where(Job.input_json["form"]["analysis_set_id"].as_string() == str(analysis_set_id))
-            metadata = {}
+            metadata = {"can_audit_tasks": can_audit}
             if build_summary:
                 graph = Job.input_json["graph_key"].as_string()
                 scoped = query.with_only_columns(Job.id, func.row_number().over(
@@ -60,10 +96,10 @@ def install_project_jobs(app, service, actor, envelope):
                 latest = s.scalars(select(Job).options(defer(Job.error_json)).join(scoped, scoped.c.id == Job.id)
                                   .where(scoped.c.position == 1)
                                   .order_by(Job.created_at.desc(), Job.id.desc()).limit(512))
-                metadata = {
+                metadata.update({
                     "active_count": s.scalar(query.where(Job.state.in_(ACTIVE)).with_only_columns(func.count())),
-                    "latest_builds": [task_view(job) for job in latest],
-                }
+                    "latest_builds": task_views(s, a, list(latest)),
+                })
             if active:
                 query = query.where(Job.state.in_(ACTIVE))
             if state == "failed":
@@ -72,16 +108,17 @@ def install_project_jobs(app, service, actor, envelope):
                 query = query.where(Job.state == "succeeded")
             elif state:
                 raise DomainError("VKS_INVALID_INPUT", "未知的任务状态筛选", 422)
-            scope = cursor_scope(pid, a.id, "tasks", active, graph_only, release_id, analysis_set_id, *([state] if state else []))
+            scope = cursor_scope(pid, a.id, "tasks", active, graph_only, release_id, analysis_set_id,
+                                 *([state] if state else []), *([visibility] if visibility != "mine" else []))
             rows = list(s.scalars(bounded_page(query, Job, cursor, limit, scope)))
             full_sources = all(service._can(s, a, pid, cap) for cap in ("source:read", "trace:read"))
             return envelope(
-                request, [task_view(job, full_sources=full_sources) for job in rows[:limit]],
+                request, task_views(s, a, rows[:limit], full_sources=full_sources),
                 next_cursor=next_cursor(rows, limit, scope), **metadata,
             )
 
 
-def task_view(job, *, full_sources=False):
+def task_view(job, *, full_sources=False, legacy_preview=False, proven_unsent=False):
     # A history page should not open every AI preview's candidate artifacts.
     # That task's dedicated endpoint applies its per-item checks on demand.
     graph = job.kind == KIND
@@ -89,13 +126,15 @@ def task_view(job, *, full_sources=False):
         "id": job.id, "kind": job.kind, "state": job.state, "stage": job.stage,
         "progress": None if graph else job.progress, "created_at": job.created_at, "updated_at": job.updated_at,
         "started_at": job.input_json.get("_run_started_at"), "can_cancel": job.state in {"queued", "running", "retry_wait", "paused"},
-        "can_retry": job.state in {"failed", "cancelled"} and graph and not job.input_json.get("_graph_sent"),
+        "can_retry": job.state in {"failed", "cancelled"} and graph
+        and (proven_unsent or not job.input_json.get("_graph_sent")),
     }
     if graph:
         result.update({
             "graph_key": job.input_json["graph_key"], "source_release_id": job.input_json["source_release_id"],
-            "analysis_set_id": job.input_json["form"]["analysis_set_id"],
-            "preview_id": job.result_json.get("preview_id"),
+            "analysis_set_id": job.input_json["form"].get("analysis_set_id"),
+            "preview_id": job.id if legacy_preview else job.result_json.get("preview_id"),
+            "preview_stale": legacy_preview or job.result_json.get("preview_stale", False),
             "adopted_revision_id": job.result_json.get("adopted_revision_id"),
             "adopted_commit_id": job.result_json.get("adopted_commit_id"),
         })

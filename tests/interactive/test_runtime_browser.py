@@ -31,11 +31,11 @@ window.openMaterial=async options=>{
     events.push(data);
     if(data.type==='runtime.ready'){
      const raw=new TextEncoder().encode(options.material).buffer;
-     channel.port1.postMessage({protocol_version:1,runtime_instance_id:instance,type:'material.load',payload:{bytes:raw}},[raw]);
+     channel.port1.postMessage({protocol_version:1,runtime_instance_id:instance,type:'material.load',payload:{bytes:raw,portalSplit:options.portalSplit}},[raw]);
     }
     if(data.type==='material.loaded')resolve(registration.origin);
    };
-   window.command=(type,payload)=>channel.port1.postMessage({protocol_version:1,runtime_instance_id:instance,request_id:crypto.randomUUID(),type,payload});
+   window.command=(type,payload,request_id=crypto.randomUUID())=>channel.port1.postMessage({protocol_version:1,runtime_instance_id:instance,request_id,type,payload});
    iframe.contentWindow.postMessage({type:'vks.connect',instance},registration.origin,[channel.port2]);
   };
   window.addEventListener('message',listener);
@@ -693,5 +693,56 @@ def test_static_site_responsive_images_and_asset_fragments_resolve_offline(runti
             assert source.locator("#inline").get_attribute("srcset").startswith(inline + " 1x, blob:")
             assert source.locator("#symbol").get_attribute("href").startswith("blob:")
             assert source.locator("#symbol").get_attribute("href").endswith("#rule")
+        finally:
+            browser.close()
+
+
+def test_split_prototype_drains_queued_batches_and_releases_waiters(runtime_sites):
+    host_url, runtime, _ = runtime_sites
+    material = """<!doctype html><script id="prototypePackPayload" type="application/octet-stream"></script>
+        <iframe id="actualPage"></iframe><script>
+        window.readResources = (offset, count) => {
+          document.body.dataset.summary = "waiting";
+          return Promise.allSettled(Array.from({length: count}, (_, i) => parent.__vksReadPortalResource(i + offset)))
+            .then(results => {
+              const succeeded = results.filter(result => result.status === "fulfilled").length;
+              document.body.dataset.summary = succeeded + "/" + (results.length - succeeded);
+            });
+        };
+        readResources(0, 577);
+        </script>"""
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=chromium_path(pw))
+        try:
+            page = browser.new_page()
+            page.goto(host_url)
+            page.evaluate("options => openMaterial(options)", registration_options(
+                runtime, material, mode="prototype", portalSplit=True,
+            ))
+            runtime_frame = page.frame_locator("#runtime")
+            source = runtime_frame.frame_locator("#material")
+            page.wait_for_function("events.filter(row => row.type === 'portal.resources').length >= 8")
+            assert page.evaluate("events.filter(row => row.type === 'portal.resources').length") == 8
+
+            page.evaluate("""() => {
+              const reply = ({request_id, payload}) => {
+                if (window.replied.has(request_id)) return;
+                window.replied.add(request_id);
+                const contents = Object.fromEntries(payload.ids.map(id => [id, "asset-" + id]));
+                command("portal.resources.result", {bytes: new TextEncoder().encode(JSON.stringify(contents)).buffer}, request_id);
+              };
+              window.replied = new Set();
+              for (const event of events.filter(row => row.type === "portal.resources")) reply(event);
+              channel.addEventListener("message", ({data}) => {
+                if (data.type === "portal.resources" && data.payload.ids[0] < 1000) reply(data);
+              });
+            }""")
+            expect(source.locator("body")).to_have_attribute("data-summary", "577/0")
+            assert page.evaluate("events.filter(row => row.type === 'portal.resources').length") == 10
+
+            source.locator("body").evaluate("() => { readResources(1000, 577); }")
+            page.wait_for_function("events.filter(row => row.type === 'portal.resources').length === 18")
+            page.evaluate('() => command("portal.resources.closed", {})')
+            expect(source.locator("body")).to_have_attribute("data-summary", "0/577")
         finally:
             browser.close()

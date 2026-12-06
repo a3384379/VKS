@@ -12,9 +12,9 @@ from sqlalchemy import and_, func, or_, select
 
 from .integration_catalog import PREFIX
 from .integration_identity import observe_binding
-from .integration_models import ClientBinding, OperationLink, SyncEvent, SyncSession
-from .integration_requests import REQUEST, SITE_CALL, binding, iso_before
-from .models import Entity, Job, Revision, now, uid
+from .integration_models import ClientBinding, OperationLink, SyncEvent, SyncOperation, SyncSession
+from .integration_requests import REQUEST, SITE_CALL, binding, code_or_none, iso_before
+from .models import Entity, Job, Project, Revision, now, uid
 from .object_store import ContentUnavailable, CorruptObject
 from .prototype_contracts import PrototypeEnvelope
 from .reading import ReadingService
@@ -155,14 +155,17 @@ def jobs(session, row):
     ).where(OperationLink.sync_id == row.id, OperationLink.target_kind == "job")
 
 
-def pending_job(session, row):
-    query = select(OperationLink.id).outerjoin(
+def pending_jobs(sync_id):
+    return select(OperationLink.id).outerjoin(
         Job, and_(OperationLink.target_id == Job.id, OperationLink.project_id == Job.project_id),
     ).where(
-        OperationLink.sync_id == row.id, OperationLink.target_kind == "job",
+        OperationLink.sync_id == sync_id, OperationLink.target_kind == "job",
         or_(Job.id.is_(None), Job.state.in_(JobPending)),
     ).limit(1)
-    return session.scalar(query) is not None
+
+
+def pending_job(session, row):
+    return session.scalar(pending_jobs(row.id)) is not None
 
 
 def expired(session, row):
@@ -183,18 +186,58 @@ def touched(row):
     row.row_version += 1
 
 
+def bind_write_target(*identities):
+    context = REQUEST.get()
+    if context and context.write_scope:
+        context.write_scope = repr((context.write_scope, *map(str, identities)))
+
+
 def attach_transaction(service, session):
     context = REQUEST.get()
     if not context or not context.sync or not context.actor:
         return
     assigned = own_binding(service, session, context.actor, context.project)
+    if session.bind.dialect.name == "postgresql":
+        # Workers secure the project before attaching a sync receipt.
+        session.scalar(select(Project.id).where(Project.id == context.project).with_for_update())
     row = own_row(session, context.actor, context.project, context.sync, assigned, lock=True)
     verify_open(session, row)
     context.verified_sync = row.id
     site = SITE_CALL.get()
     parent = site or context.hosted
-    session.info["vks_sync_receipt"] = (row, context.id, parent.id if parent else context.id)
+    call_id = parent.id if parent else context.id
+    session.info["vks_sync_receipt"] = (row, context.id, call_id)
     touched(row)
+    if context.write_key is None:
+        return None
+    scope = sha256(context.write_scope.encode()).hexdigest()
+    operation_id = sha256(repr((
+        "explicit" if context.explicit_operation else scope, context.write_key,
+    )).encode()).hexdigest()
+    operation = session.get(SyncOperation, (row.id, operation_id))
+    required = not context.optional
+    if operation and (operation.scope != scope or operation.required != required):
+        raise conflict("同步操作标识已用于其他写入或必要性设置")
+    if operation is None:
+        operation = SyncOperation(
+            project_id=row.project_id, sync_id=row.id, operation_id=operation_id,
+            scope=scope, required=required,
+        )
+    session.info["vks_sync_operation"] = operation
+    return operation
+
+
+def finish_operation(session, operation, failure):
+    if failure is not None and operation.state == "succeeded":
+        # A later rejection cannot undo a previously committed write or replay.
+        return
+    _, operation.request_id, operation.call_id = session.info["vks_sync_receipt"]
+    operation.state = "failed" if failure is not None else "succeeded"
+    operation.error_code = (
+        (code_or_none(getattr(failure, "code", None)) or "VKS_INTERNAL_ERROR") if failure is not None else None
+    )
+    operation.updated_at = now()
+    session.add(operation)
 
 
 def attach_job_receipt(session, job):
@@ -246,10 +289,40 @@ def close_result(session, row):
         OperationLink.sync_id == row.id, OperationLink.target_kind != "job",
         OperationLink.role.in_(("created", "legacy_graph_saved", "named")),
     ).limit(1))
-    failed_job = session.scalar(jobs(session, row).where(Job.state.in_(("failed", "cancelled"))).limit(1))
-    if row.outcome in ("failed", "cancelled") or failed_job:
+    failed_job = session.scalar(jobs(session, row).where(
+        Job.state.in_(("failed", "cancelled")),
+        or_(Job.input_json["_integration_optional"].as_boolean().is_(None),
+            Job.input_json["_integration_optional"].as_boolean().is_(False)),
+    ).limit(1))
+    failed_operation = session.scalar(select(SyncOperation.operation_id).where(
+        SyncOperation.sync_id == row.id, SyncOperation.required.is_(True), SyncOperation.state == "failed",
+    ).limit(1))
+    if row.outcome in ("failed", "cancelled") or failed_job or failed_operation:
         return "partial" if changed else (row.outcome if row.outcome != "completed" else "failed")
     return "completed" if changed else "no_changes"
+
+
+def finalize_closing(session, row):
+    if row.state != "closing":
+        return
+    state = close_result(session, row)
+    if state != "closing":
+        row.state = state
+        row.closed_at = now()
+        touched(row)
+
+
+def reconcile_ready(service):
+    query = select(SyncSession).where(
+        SyncSession.state == "closing", ~pending_jobs(SyncSession.id).exists(),
+    ).order_by(SyncSession.close_requested_at, SyncSession.id).limit(50)
+    with ReadingService(service).db() as session:
+        if session.scalar(query.with_only_columns(SyncSession.id)) is None:
+            return
+    # Take only session locks here, after the job transaction has committed.
+    with service.db() as session:
+        for row in session.scalars(query.with_for_update(skip_locked=True)):
+            finalize_closing(session, row)
 
 
 def event_view(row):
@@ -281,7 +354,9 @@ def visible_link(service, session, actor, link):
         return bool(revision and service._visible_revision(session, actor, pid, revision, link.scope_id))
     if link.target_kind == "job":
         job = session.get(Job, link.target_id)
-        return bool(job and job.project_id == pid and job.created_by == actor.id)
+        return bool(job and job.project_id == pid and (
+            job.created_by == actor.id or service._can(session, actor, pid, "audit:read")
+        ))
     versions_allowed = all(service._can(session, actor, pid, scope) for scope in ("source:read", "trace:read"))
     if not versions_allowed:
         return False
@@ -315,10 +390,8 @@ def change_view(session, link):
     )
 
 
-def sync_view(service, session, actor, row, *, detail=False, offset=0):
+def sync_view(service, session, actor, row, *, detail=False, events_offset=0, changes_offset=0):
     state = "interrupted" if expired(session, row) else row.state
-    if state == "closing":
-        state = close_result(session, row)
     # A closing or finished outcome can disclose hidden work. Users without the
     # whole-project scope see the lifecycle and the independently visible links.
     if (
@@ -333,7 +406,7 @@ def sync_view(service, session, actor, row, *, detail=False, offset=0):
     )
     if detail:
         events = list(session.scalars(select(SyncEvent).where(SyncEvent.sync_id == row.id)
-                     .order_by(SyncEvent.sequence).offset(offset).limit(31)))
+                     .order_by(SyncEvent.sequence).offset(events_offset).limit(31)))
         result.events = [event_view(event) for event in events[:30]]
         result.events_more = len(events) > 30
         query = select(OperationLink).where(OperationLink.sync_id == row.id)
@@ -346,7 +419,7 @@ def sync_view(service, session, actor, row, *, detail=False, offset=0):
         for link in links:
             if not visible_link(service, session, actor, link):
                 continue
-            if skipped < offset:
+            if skipped < changes_offset:
                 skipped += 1
                 continue
             if len(result.changes) == 30:
@@ -448,12 +521,9 @@ def install_sync_routes(app, service, actor, envelope):
                 row.close_requested_at = now()
                 row.state = "closing"
                 touched(row)
+            finalize_closing(session, row)
             if row.state == "closing":
-                row.state = close_result(session, row)
-                if row.state != "closing":
-                    row.closed_at = now()
-                else:
-                    response.status_code = 202
+                response.status_code = 202
             return envelope(request, sync_view(service, session, a, row))
 
     @app.post(path + "/{sid}/resume", response_model=PrototypeEnvelope[SyncView])
@@ -478,18 +548,33 @@ def install_sync_routes(app, service, actor, envelope):
             touched(row)
             return envelope(request, sync_view(service, session, a, row))
 
+    def detail_row(session, actor, pid, sid, *, lock=False):
+        service.require(session, actor, pid)
+        row = get_row(session, pid, sid, lock)
+        if not service._can(session, actor, pid, "audit:read"):
+            assigned = binding(session, pid, actor)
+            if not assigned or assigned.inactive or assigned.client_id != row.client_id or row.identity_ref != actor.credential_id:
+                raise missing()
+        if context := REQUEST.get():
+            context.verified_sync = row.id
+        return row
+
     @app.get(path + "/{sid}", response_model=PrototypeEnvelope[SyncView])
-    def detail(pid: str, sid: UUID, request: Request, offset: int = Query(0, ge=0, le=10000), a=actor_dependency):
+    def detail(pid: str, sid: UUID, request: Request, offset: int = Query(0, ge=0, le=10000),
+               events_offset: int | None = Query(None, ge=0, le=10000),
+               changes_offset: int | None = Query(None, ge=0, le=10000), a=actor_dependency):
+        paging = {
+            "events_offset": offset if events_offset is None else events_offset,
+            "changes_offset": offset if changes_offset is None else changes_offset,
+        }
         with reading.db() as session:
-            service.require(session, a, pid)
-            row = get_row(session, pid, sid)
-            if not service._can(session, a, pid, "audit:read"):
-                assigned = binding(session, pid, a)
-                if not assigned or assigned.inactive or assigned.client_id != row.client_id or row.identity_ref != a.credential_id:
-                    raise missing()
-            if context := REQUEST.get():
-                context.verified_sync = row.id
-            return envelope(request, sync_view(service, session, a, row, detail=True, offset=offset))
+            row = detail_row(session, a, pid, sid)
+            if row.state != "closing" or pending_job(session, row):
+                return envelope(request, sync_view(service, session, a, row, detail=True, **paging))
+        with service.db() as session:
+            row = detail_row(session, a, pid, sid, lock=True)
+            finalize_closing(session, row)
+            return envelope(request, sync_view(service, session, a, row, detail=True, **paging))
 
     @app.get(path + "/{sid}/document-revisions/{rid}")
     def document_revision(pid: str, sid: UUID, rid: UUID, request: Request, a=actor_dependency):

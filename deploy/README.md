@@ -1,6 +1,6 @@
-# 部署与恢复
+# 旧版 Compose 部署与恢复
 
-默认Compose包含PostgreSQL17.6、RabbitMQ4.1、API、独立index/model Worker和Nginx工作台；`runner`与`mcp`为可选profile。数据库/队列不暴露主机端口，Web与MCP默认仅绑定本机。
+VKS 日常的单机 Studio 使用 SQLite 和本机任务执行器。下面记录的是仓库沿用的多进程 Compose 方案，其中包含 PostgreSQL 17.6、RabbitMQ 4.1、API、独立 index/model Worker 和 Nginx 工作台。`runner` 与 `mcp` 为可选 profile。数据库和队列不暴露主机端口，Web 与 MCP 默认仅绑定本机。
 
 ## Compose
 

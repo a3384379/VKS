@@ -84,6 +84,8 @@ def mcp_document():
     class SyncReference(Input):
         sync_session_id: UUID
         offset: int = Field(default=0, ge=0, le=10000)
+        events_offset: int | None = Field(default=None, ge=0, le=10000)
+        changes_offset: int | None = Field(default=None, ge=0, le=10000)
 
     class Progress(SyncProgress):
         sync_session_id: UUID

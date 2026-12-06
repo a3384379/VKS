@@ -592,6 +592,27 @@ def test_reference_table_pagination_and_ai_suggestion_confirmation(materials, tm
         expect(inspector.get_by_role("combobox", name="问题类型")).to_have_value("missing_document")
         expect(inspector).to_contain_text("21 条引用 · 当前 1–20 条")
 
+        tabs = page.get_by_role("navigation", name="关联管理分类")
+        tabs.get_by_role("button", name="文档引用", exact=True).click()
+        references = page.get_by_role("region", name="文档引用", exact=True)
+        references.get_by_role("combobox", name="文档", exact=True).select_option(label="引用原文")
+        table = references.get_by_role("table")
+        row = table.get_by_role("row").filter(has_text="收费规则").first
+        status = row.get_by_text("可定位", exact=True)
+        preview = row.get_by_role("button", name="预览", exact=True)
+        expect(status).to_be_visible()
+        expect(preview).to_be_visible()
+        status_box, preview_box = status.bounding_box(), preview.bounding_box()
+        assert status_box["width"] > status_box["height"] and status_box["x"] + status_box["width"] < preview_box["x"]
+
+        page.set_viewport_size({"width": 390, "height": 840})
+        expect(row).to_be_visible()
+        assert references.evaluate("node => node.getBoundingClientRect().left >= 0 && node.getBoundingClientRect().right <= innerWidth")
+        assert table.evaluate("node => node.scrollWidth <= node.parentElement.clientWidth + 1")
+        assert preview.evaluate("node => node.getBoundingClientRect().right <= innerWidth")
+        preview.click()
+        expect(page.get_by_role("dialog", name="引用预览")).to_be_visible()
+
 
 def test_task_drawer_displays_exact_reference_receipt_and_old_history(materials, tmp_path, monkeypatch):
     from vks_api import document_references as core
@@ -632,6 +653,11 @@ def test_task_drawer_displays_exact_reference_receipt_and_old_history(materials,
         expect(detail).to_contain_text("找不到目标文档 1 条")
         assert detail.evaluate("el => el.scrollWidth <= el.clientWidth")
         detail.get_by_role("button", name="关闭详情").click()
+        page.route(f"**/jobs/{older.id}?*", lambda route: route.fulfill(
+            status=503, json={"error": {"message": "任务详情暂不可用"}},
+        ), times=1)
         cards.last.get_by_role("button", name="任务详情").click()
+        expect(page.get_by_role("alert")).to_contain_text("任务详情暂不可用")
+        page.get_by_role("button", name="重新读取", exact=True).click()
         expect(detail).to_contain_text("此历史任务保留了索引状态")
         expect(detail.get_by_role("region", name="执行结果").get_by_role("definition")).to_have_count(0)

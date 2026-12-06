@@ -1057,3 +1057,101 @@ def test_malformed_graph_cannot_be_projected(pilot, problem):
         raw["menu"]["kind"] = "service"
     with pytest.raises(ValidationError):
         BusinessGraphInput.model_validate(raw)
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_background_graph_checkpoint_survives_newer_adoption(pilot, monkeypatch, restart):
+    from vks_api.business_graph_generation import GraphGenerator
+    from vks_api.jobs import execute_job, reconcile
+    from vks_api.models import Job
+
+    headers = configure_graph_model(pilot)
+    service, web, scope = pilot["service"], pilot["web"], pilot["scope"]
+    endpoint = f"{pilot['prefix']}/example/generation"
+    requests = []
+
+    def model(_config, body):
+        requests.append(body)
+        return graph_model_response(body)
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    accepted = web.post(endpoint + "/jobs", json=scope, headers={**headers, "Idempotency-Key": "stale"})
+    assert accepted.status_code == 202, accepted.text
+    job_id = accepted.json()["data"]["job_id"]
+    generate = GraphGenerator.generate
+
+    def adopt_newer(generator, actor, pid, key, form, *, execution=None):
+        preview = generate(generator, actor, pid, key, form, execution=execution)
+        if execution:
+            newer = web.post(endpoint, json=scope, headers=headers).json()["data"]
+            adopted = web.post(endpoint + "/confirm", headers=headers, json={
+                **scope, "preview_id": newer["preview_id"], "replace_existing": True,
+            })
+            assert adopted.status_code == 200, adopted.text
+            if restart:
+                with service.db() as db:
+                    db.get(Job, job_id).lease_until = "2000-01-01T00:00:00Z"
+        return preview
+
+    monkeypatch.setattr(GraphGenerator, "generate", adopt_newer)
+    execute_job(service, job_id)
+    if restart:
+        reconcile(service)
+        recovered = web.get(f"/api/v1/jobs/{job_id}").json()["data"]
+        assert recovered["state"] == "queued", str(recovered)
+        execute_job(service, job_id)
+    task = web.get(f"/api/v1/jobs/{job_id}").json()["data"]
+    assert task["state"] == "succeeded" and task["result"]["preview_stale"], str(task)
+    stale = web.get(f"{endpoint}/previews/{job_id}")
+    assert stale.status_code == 200 and stale.json()["data"]["stale"]
+    blocked = web.post(endpoint + "/confirm", headers=headers, json={
+        **scope, "preview_id": job_id, "replace_existing": True,
+    })
+    assert blocked.status_code == 412 and blocked.json()["error"]["code"] == "VKS_VERSION_CONFLICT"
+    assert len(requests) == 2
+
+
+def test_background_graph_replays_accepted_job_and_retries_proven_not_sent(pilot, monkeypatch):
+    from sqlalchemy import select
+
+    from vks_api.ai_gateway import ModelNotSent, ModelUsage
+    from vks_api.jobs import execute_job
+
+    headers = configure_graph_model(pilot)
+    service, web, scope = pilot["service"], pilot["web"], pilot["scope"]
+    pid = pilot["raw"]["project_id"]
+    endpoint = f"{pilot['prefix']}/example/generation/jobs"
+    keyed = {**headers, "Idempotency-Key": "not-sent"}
+    accepted = web.post(endpoint, json=scope, headers=keyed)
+    assert accepted.status_code == 202, accepted.text
+    job_id = accepted.json()["data"]["job_id"]
+    with service.db() as db:
+        policy = db.scalar(select(ModelPolicy).where(ModelPolicy.project_id == pid))
+        policy.settings = dict(policy.settings, enabled=False)
+    same = web.post(endpoint, json=scope, headers=keyed)
+    assert same.status_code == 202 and same.json()["data"]["job_id"] == job_id
+    wrong = web.post(endpoint, json={**scope, "instruction": "different"}, headers=keyed)
+    assert wrong.status_code == 409 and wrong.json()["error"]["code"] == "VKS_IDEMPOTENCY_CONFLICT"
+    assert web.post(endpoint, json=scope, headers={**headers, "Idempotency-Key": "new"}).status_code == 503
+    with service.db() as db:
+        policy = db.scalar(select(ModelPolicy).where(ModelPolicy.project_id == pid))
+        policy.settings = dict(policy.settings, enabled=True)
+    requests = []
+
+    def model(_config, body):
+        requests.append(body)
+        if len(requests) == 1:
+            raise ModelNotSent("VKS_DEPENDENCY_UNAVAILABLE", "fixture stopped before transport", 503)
+        return graph_model_response(body)
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    execute_job(service, job_id)
+    assert web.get(f"/api/v1/jobs/{job_id}").json()["data"]["state"] == "failed"
+    with service.db() as db:
+        [usage] = list(db.scalars(select(ModelUsage).where(ModelUsage.project_id == pid)))
+        assert (usage.state, usage.cost_micro) == ("not_sent", 0)
+    retry = web.post(f"/api/v1/jobs/{job_id}/retry", headers=headers)
+    assert retry.status_code == 202, retry.text
+    execute_job(service, job_id)
+    assert web.get(f"/api/v1/jobs/{job_id}").json()["data"]["state"] == "succeeded"
+    assert len(requests) == 2

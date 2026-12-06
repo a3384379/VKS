@@ -336,11 +336,15 @@ export function OriginalRuntime({
     let opened = false;
     let readingParts = 0;
     let runtimeFailed = false;
+    const closePortalResources = () => port?.postMessage({
+      protocol_version: 1, runtime_instance_id: instance, type: "portal.resources.closed",
+    });
     const failed = (error: unknown) => {
       if (disposed) return;
       clearTimeout(runtimeTimer);
       if (runtimeFailed) return;
       runtimeFailed = true;
+      closePortalResources();
       const message = error instanceof Error ? error.message : String(error);
       setStatus(message);
       failureRef.current?.(message);
@@ -421,21 +425,28 @@ export function OriginalRuntime({
         }
         if (data.type === "portal.resources" && material?.isSplit) {
           const ids: unknown = data.payload?.ids;
-          if (typeof data.request_id !== "string" || data.request_id.length > 80 ||
-            !Array.isArray(ids) || ids.length < 1 || ids.length > 64 ||
-            ids.some((id) => !Number.isSafeInteger(id) || id < 0 || id > 99999) ||
-            new Set(ids).size !== ids.length || readingParts >= 8) return;
-          readingParts++;
-          if (!opened) clearTimeout(runtimeTimer);
-          const reply = (bytes?: ArrayBuffer, packet = false) => {
+          if (typeof data.request_id !== "string" || data.request_id.length > 80) return;
+          const reply = (bytes?: ArrayBuffer, packet = false, error?: string) => {
             if (!disposed && !runtimeFailed) port?.postMessage({
               protocol_version: 1,
               runtime_instance_id: instance,
               type: "portal.resources.result",
               request_id: data.request_id,
-              payload: bytes ? { bytes, packet } : {},
+              payload: bytes ? { bytes, packet } : { error },
             }, bytes ? [bytes] : []);
           };
+          if (!Array.isArray(ids) || ids.length < 1 || ids.length > 64 ||
+            ids.some((id) => !Number.isSafeInteger(id) || id < 0 || id > 99999) ||
+            new Set(ids).size !== ids.length) {
+            reply(undefined, false, "原型资源请求无效");
+            return;
+          }
+          if (readingParts >= 8) {
+            reply(undefined, false, "原型资源读取繁忙，请重试");
+            return;
+          }
+          readingParts++;
+          if (!opened) clearTimeout(runtimeTimer);
           try {
             const { bytes, packet } = await material.readParts(ids, controller.signal, (message) => { if (!opened) progress(message); });
             reply(hostedStudio ? bytes.slice(0) : bytes, packet);
@@ -539,6 +550,7 @@ export function OriginalRuntime({
       unwatch?.();
       controller.abort();
       window.removeEventListener("message", listener);
+      closePortalResources();
       port?.close();
       if (handle.current?.instanceId === instance) handle.current = null;
     };
