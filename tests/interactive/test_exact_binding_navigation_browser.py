@@ -356,7 +356,7 @@ def test_registered_prototype_page_survives_new_snapshot_and_respects_revocation
             page.get_by_role("button", name="打开交互工作台", exact=True).click()
             material = page.frame_locator('iframe[title="原 HTML 原型"]').frame_locator("#material").frame_locator("#actualPage")
             expect(material.get_by_role("heading", name="Frozen terms")).to_be_visible()
-            expect(page.get_by_text("已打开原型页面", exact=True)).to_be_visible()
+            expect(page.locator(".navigation-feedback")).to_have_count(0)
             preview = page.get_by_role("button", name="更新当前页预览", exact=True)
             expect(preview).to_have_count(0)
             page.get_by_text("更多", exact=True).click()
@@ -369,7 +369,7 @@ def test_registered_prototype_page_survives_new_snapshot_and_respects_revocation
             page.evaluate("history.back()")
             expect(page).to_have_url(frozen_page["studio_url"])
             expect(material.get_by_role("button", name="Original form")).to_be_visible()
-            expect(page.get_by_text("已打开原型页面", exact=True)).to_be_visible()
+            expect(page.locator(".navigation-feedback")).to_have_count(0)
             page.screenshot(path=tmp_path / "exact-unbound-page.png")
 
             links = InteractiveKnowledgeService(service)

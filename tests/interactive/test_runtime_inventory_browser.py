@@ -471,6 +471,7 @@ def test_hosted_prototype_package_entry_and_exact_links_select_real_tabs(materia
         held_material[0].continue_()
         context.unroute("**/interactive/packages/*/content?*")
         portal = expect_tab(page, first)
+        expect(page.locator(".navigation-feedback")).to_have_count(0)
         portal.get_by_role("button", name="Choose home").click()
         portal = expect_tab(page, initial)
         draft = portal.frame_locator("#actualPage").get_by_label("Draft note")

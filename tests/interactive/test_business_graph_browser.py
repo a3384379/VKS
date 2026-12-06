@@ -756,7 +756,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(prototype.get_by_role("heading", name="收款详情", exact=True)).to_be_visible()
             assert len(prototype_requests) <= 1
             page.remove_listener("request", record_prototype)
-            expect(page.get_by_role("status").filter(has_text="已打开原型页面")).to_be_visible()
+            expect(page.locator(".navigation-feedback")).to_have_count(0)
             expect(entry).to_have_count(0)
             page.get_by_role("button", name="返回关联图谱", exact=True).click()
             expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
@@ -769,7 +769,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(page.get_by_role("status").filter(has_text="该模块暂无可查看的图谱资料")).to_be_visible()
             page.goto(location(url, same_name))
             expect(page.get_by_role("combobox", name="当前原型包")).to_have_value(same_name.package["package_key"])
-            expect(page.get_by_role("status").filter(has_text="已打开原型页面")).to_be_visible()
+            expect(page.locator(".navigation-feedback")).to_have_count(0)
             expect(entry).to_have_count(0)
             page.goto(location(url, exact, saved=True))
             expect(entry).to_be_visible()

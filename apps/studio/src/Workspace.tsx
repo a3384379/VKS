@@ -3387,6 +3387,8 @@ export default function Workspace({
     : navigationStatus || (trackingDestination
       ? { phase: "loading", message: "正在读取指定版本与位置…" }
       : undefined);
+  const showDestinationFeedback = !inPrototype || destinationFeedback?.phase !== "located" ||
+    (!!bindingId && !bindingPageOnly);
   const observedBinding = p && active && !active.excluded && active.package_id === p.id &&
     !bindingPageOnly && !pageRef &&
     knownRuntimePosition && samePage(knownRuntimePosition, active.target) &&
@@ -4099,7 +4101,7 @@ export default function Workspace({
           </span>
         </div>
       </div>
-      {destinationFeedback && (
+      {destinationFeedback && showDestinationFeedback && (
         <div
           className="navigation-feedback"
           data-phase={destinationFeedback.phase}
