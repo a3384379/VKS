@@ -129,6 +129,7 @@ def test_original_interaction_links_refresh_and_runtime_isolation(interactive, w
                         source.get_by_role("button", name="Close", exact=True).click()
                         options()
                         page.get_by_role("button", name="手动补充关联", exact=True).click()
+                        expect(page.get_by_text("请点击需要关联的原型控件；按 Esc 或点击取消结束", exact=True)).to_be_visible()
                         add.click()
                         page.get_by_label("业务说明", exact=True).fill("Persistent knowledge entered through Studio")
                         doc = page.get_by_label("关联文档", exact=True)

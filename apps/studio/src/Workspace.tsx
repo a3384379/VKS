@@ -483,8 +483,16 @@ export default function Workspace({
   const bindingPath = bindingNeedsAll || bindingTarget || bindingQuery.has("package_id") || graphPreviewBinding
     ? `${prefix}/bindings?${bindingQuery}`
     : "";
+  const desiredBindings = useRef(bindingPath);
+  desiredBindings.current = bindingPath;
+  const bindingRequest = useRef<{ path: string; controller: AbortController; result: Promise<Binding[]> } | undefined>(undefined);
+  const bindingsReady = !!bindingPath && loadedBindingPath === bindingPath;
+  const bindingScopeLoaded = useRef("");
+  if (bindingsReady) bindingScopeLoaded.current = bindingPath;
+  const bindings = catalog && bindingPath && bindingScopeLoaded.current === bindingPath ? loadedBindings : [];
   const preparedBinding = catalog?.entry_binding_id === exactBindingId;
-  const exactBindingPath = inPrototype && bindingId && catalog && !preparedBinding
+  const inventoryBinding = bindingId ? bindings.find((binding) => binding.id === bindingId) : undefined;
+  const exactBindingPath = inPrototype && bindingId && catalog && !preparedBinding && !inventoryBinding
     ? `${prefix}/bindings?${scope}&binding_id=${encodeURIComponent(bindingId)}` : "";
   const [exactLookup, setExactLookup] = useState<{ key: string; binding?: Binding }>();
   const exactKey = exactBindingPath ? `${exactBindingPath}:${catalog?.selection_version}:${generation}` : "";
@@ -498,13 +506,6 @@ export default function Workspace({
     });
     return () => controller.abort();
   }, [exactKey, exactBindingPath, exactBindingId]);
-  const desiredBindings = useRef(bindingPath);
-  desiredBindings.current = bindingPath;
-  const bindingRequest = useRef<{ path: string; controller: AbortController; result: Promise<Binding[]> } | undefined>(undefined);
-  const bindingsReady = !!bindingPath && loadedBindingPath === bindingPath;
-  const bindingScopeLoaded = useRef("");
-  if (bindingsReady) bindingScopeLoaded.current = bindingPath;
-  const bindings = catalog && bindingPath && bindingScopeLoaded.current === bindingPath ? loadedBindings : [];
   const readBindings = useCallback((path: string) => {
     if (!path) return Promise.resolve([] as Binding[]);
     if (bindingRequest.current?.path === path) return bindingRequest.current.result;
@@ -595,9 +596,8 @@ export default function Workspace({
   ) ? resolvedPage.page : null);
   const currentExactBinding = preparedBinding ? catalog?.entry_binding :
     exactLookup?.key === exactKey ? exactLookup?.binding : undefined;
-  const linkedBinding = bindings.find(
-    (binding) => binding.id === (route.binding || pageBinding) && !binding.excluded,
-  ) || (currentExactBinding?.excluded ? undefined : currentExactBinding);
+  const exactDestinationBinding = inventoryBinding || currentExactBinding;
+  const linkedBinding = exactDestinationBinding?.excluded ? undefined : exactDestinationBinding;
   function currentBindingForTarget(packageId: string | undefined, target: Target) {
     return bindingForTarget(bindings, packageId, target) ??
       (currentExactBinding && currentExactBinding.package_id === packageId &&
@@ -1531,11 +1531,14 @@ export default function Workspace({
   useEffect(() => {
     if (!viewDoc || !inDocuments || originalBook || (route.section &&
         !viewDoc.sections.some((section) => section.revision_id === route.section))) return;
-    let observer: IntersectionObserver | undefined;
+    const readingPane = reader.current;
+    if (!readingPane) return;
+    let visibility: IntersectionObserver | undefined;
     let timeout: ReturnType<typeof setTimeout> | undefined;
-    const frame = requestAnimationFrame(() => {
+    const locate = () => {
       if (!isCurrent(generation)) return;
-      const container = documentScrollRoot(reader.current);
+      const container = documentScrollRoot(readingPane);
+      const hasRenderedBody = !!readingPane.querySelector(".markdown");
       const saved = history.state?.vksReadingPosition as
         | ReadingPosition
         | undefined;
@@ -1548,7 +1551,11 @@ export default function Workspace({
         saved.route.reader === route.reader &&
         saved.route.book === route.book
       ) {
-        const chapter = document.getElementById("section-" + saved.chapter);
+        const chapter = readingPane.querySelector("#" + CSS.escape("section-" + saved.chapter));
+        if (saved.chapter && !chapter && !hasRenderedBody) return;
+        contentObserver.disconnect();
+        cancelAnimationFrame(frame);
+        clearTimeout(timeout);
         const top =
           chapter && saved.chapterOffset !== undefined
             ? container.scrollTop +
@@ -1562,10 +1569,13 @@ export default function Workspace({
       }
       const fragment = history.state?.vksDocumentFragment;
       const fragmentRequested = fragment?.revision === route.doc && typeof fragment.anchor === "string";
-      const anchor = fragmentRequested ? findMarkdownAnchor(reader.current, fragment.anchor) : undefined;
+      const anchor = fragmentRequested ? findMarkdownAnchor(readingPane, fragment.anchor) : undefined;
       const position = route.section
-        ? document.getElementById("section-" + route.section)
-        : anchor || reader.current?.querySelector(".document-title");
+        ? readingPane.querySelector("#" + CSS.escape("section-" + route.section))
+        : anchor || readingPane.querySelector(".document-title");
+      if (!position || fragmentRequested && !anchor && !hasRenderedBody) return;
+      contentObserver.disconnect();
+      cancelAnimationFrame(frame);
       if ((route.section || anchor) && position && container?.contains(position)) {
         const margin = Number.parseFloat(getComputedStyle(position).scrollMarginTop) || 0;
         container.scrollTo({
@@ -1577,25 +1587,31 @@ export default function Workspace({
         container?.scrollTo({ top: 0, behavior: "instant" });
       }
       if (fragmentRequested && !anchor) setNotice("已打开文档，未找到链接指定的位置");
-      if (position && window.IntersectionObserver) {
-        observer = new IntersectionObserver(([entry]) => {
+      if (window.IntersectionObserver) {
+        visibility = new IntersectionObserver(([entry]) => {
           if (!entry.isIntersecting) return;
-          observer?.disconnect();
+          visibility?.disconnect();
           clearTimeout(timeout);
           reportNavigation(generation, {
             phase: "located",
             message: route.section ? "已定位到指定章节" : anchor ? "已定位到文档链接" : "已打开指定文档修订",
           });
         }, { root: container });
-        observer.observe(position);
+        visibility.observe(position);
       }
-      timeout = setTimeout(() => reportNavigation(generation, {
-        phase: "failed", message: "未能在阅读区定位指定位置",
-      }), 5000);
-    });
+    };
+    const contentObserver = new MutationObserver(locate);
+    contentObserver.observe(readingPane, { childList: true, subtree: true });
+    const frame = requestAnimationFrame(locate);
+    timeout = setTimeout(() => {
+      contentObserver.disconnect();
+      visibility?.disconnect();
+      reportNavigation(generation, { phase: "failed", message: "未能在阅读区定位指定位置" });
+    }, 5000);
     return () => {
       cancelAnimationFrame(frame);
-      observer?.disconnect();
+      contentObserver.disconnect();
+      visibility?.disconnect();
       clearTimeout(timeout);
     };
   }, [viewDoc?.revision_id, route.section, inDocuments, originalBook, handbookReader, generation]);
@@ -2168,6 +2184,7 @@ export default function Workspace({
     }
     if (event.type === "context.changed") readyRuntime.current = event.runtime_instance_id;
     if (!isCurrent(generation)) return;
+    const locatingDestination = inPrototype && !!(bindingId || pageRef) && settledReveal.current !== generation;
     if (event.type === "material.loaded" && picking)
       prototype.current?.send("picker.start");
     if (event.type === "context.dismiss") {
@@ -2194,7 +2211,7 @@ export default function Workspace({
       )
         return;
       if (route.view && route.view !== "prototype") return;
-      if (pendingReveal.current && event.type === "control.activated") return;
+      if (event.type === "control.activated" && (pendingReveal.current || locatingDestination)) return;
       if (editing) {
         if (event.type !== "control.activated")
           setNotice("请先保存或取消当前编辑");
@@ -2265,7 +2282,7 @@ export default function Workspace({
       }
       if (
         pendingReveal.current ||
-        (inPrototype && (bindingId || pageRef) && settledReveal.current !== generation)
+        locatingDestination
       )
         return;
       assistEpoch.current++;
@@ -2315,6 +2332,8 @@ export default function Workspace({
           void assist(c.module, "documents", false, false);
       }
     }
+    if (event.type === "picker.started" && picking)
+      setNotice("请点击需要关联的原型控件；按 Esc 或点击取消结束");
     if (event.type === "picker.cancelled") setPicking(false);
     if (
       event.type === "command.result" &&
@@ -2384,7 +2403,7 @@ export default function Workspace({
       if (!p) return;
       beginBindingEdit(p.id, t, bindingForTarget(bindings, p.id, t));
       setNotice("已选中控件，请选择文档章节并保存说明");
-    } else if (!pinned && !editing && !pendingReveal.current) {
+    } else if (!pinned && !editing && !pendingReveal.current && !locatingDestination) {
       // Editable elements emit action.activated without control.activated.
       // Keep the displayed target and the assistant/chat context together.
       // Compare the synchronous ref so a richer preceding event is preserved.
@@ -2419,8 +2438,8 @@ export default function Workspace({
     setAssistantOptions(false);
     setKnowledge(false);
     prototype.current?.send("picker.start");
-    navigate({ view: "prototype" });
-    setNotice("请点击需要关联的原型控件；按 Esc 或点击取消结束");
+    if (!inPrototype) navigate({ view: "prototype" });
+    setNotice("正在准备选择原型控件…");
   }
   const openDoc = useCallback(
     (c: Citation, b?: Pick<Binding, "id">) => {

@@ -209,7 +209,7 @@ def test_native_handbook_home_controls_fake_ai_storage_reader_switch_and_exact_l
             refs_toggle.click()
             panel = page.get_by_role("complementary", name="文档引用")
             panel.get_by_role("button", name="被引用", exact=True).click()
-            expect(panel.get_by_role("listitem")).to_contain_text("Original entry home")
+            expect(panel.get_by_role("row").filter(has_text="Original entry home")).to_be_visible()
             page.keyboard.press("Escape")
             expect(refs_toggle).to_be_focused()
             expect(source.locator("#exact-rule")).to_be_in_viewport()

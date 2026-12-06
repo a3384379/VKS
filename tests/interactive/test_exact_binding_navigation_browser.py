@@ -252,7 +252,7 @@ def test_exact_package_edit_and_binding_bookmark_reveal(materials, tmp_path, mon
             race.route(content_b, lambda request: held.append(request))
             with race.expect_request(lambda request: f"/{packs[1]['artifact_id']}/content?" in request.url):
                 race.goto(url + bookmark(dialog_id))
-            expect(race.get_by_text("正在等待原型运行环境…", exact=True)).to_be_visible()
+            expect(race.locator('.navigation-feedback[data-phase="runtime"]')).to_be_visible()
             race.goto(url + bookmark(a_id))
             expect(frame(race).get_by_text("Package A details", exact=True)).to_be_visible()
             expect(frame(race).locator("#add")).to_be_focused()
