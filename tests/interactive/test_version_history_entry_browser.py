@@ -36,7 +36,7 @@ def test_project_and_object_history_return_to_the_original_studio_view(pilot, tm
     def route(url, **fields):
         return url + "/#" + urlencode({"project": pid, **fields})
 
-    def assert_origin(page, button, domain, object_id, origin):
+    def assert_origin(page, button, domain, object_id, origin, focus=None):
         history_path = f"/api/v5/projects/{pid}/objects/{object_id}/history"
         with page.expect_response(lambda response: urlsplit(response.url).path == history_path) as history:
             button.click()
@@ -55,7 +55,7 @@ def test_project_and_object_history_return_to_the_original_studio_view(pilot, tm
             expect(timeline.get_by_role("button", name="工作区基线", exact=False)).to_be_visible()
         page.get_by_role("button", name="返回原页面", exact=True).click()
         assert parse_qs(urlsplit(page.url).fragment) == parse_qs(urlsplit(origin).fragment)
-        expect(button).to_be_focused()
+        expect(focus if focus is not None else button).to_be_focused()
 
     with (
         native_studio(pilot["web"].app, tmp_path, monkeypatch) as url,
@@ -86,7 +86,12 @@ def test_project_and_object_history_return_to_the_original_studio_view(pilot, tm
         iframe = page.locator('iframe[title="原 HTML 原型"]')
         expect(iframe).to_be_visible()
         instance = iframe.element_handle()
-        assert_origin(page, page.get_by_role("button", name="原型历史", exact=True), "prototypes", prototype_id, proto_url)
+        more = page.locator(".prototype-more summary")
+        history = page.get_by_role("button", name="原型历史", exact=True)
+        expect(history).not_to_be_visible()
+        more.click()
+        expect(history).to_be_visible()
+        assert_origin(page, history, "prototypes", prototype_id, proto_url, focus=more)
         assert iframe.evaluate("(node, original) => node === original", instance)
 
         graph_url = route(url, release=saved_release, view="business-graph", graph="example", scenario="normal")

@@ -133,6 +133,18 @@ export function useKnowledgeChat(
   const identity = key;
   key = JSON.stringify([identity, sourceFingerprint]);
   const saved = useMemo(() => savedChat(key), [key]);
+  const retry = useRef<{
+    key: string;
+    question: string;
+    id: string;
+    setupProblem?: AssistantProblem;
+  } | null>(null);
+  // Settings can temporarily hide the original context. Restore its setup
+  // action only when both the conversation scope and its saved question match.
+  const savedSetupProblem =
+    retry.current?.key === key && retry.current.question === saved.draft
+      ? retry.current.setupProblem ?? null
+      : null;
   const [storageError, setStorageError] = useState("");
   const ownedTransition = useRef<{
     identity: string;
@@ -161,10 +173,7 @@ export function useKnowledgeChat(
             preview: "",
             draft: "",
           }
-        : { key, ...saved, pending: "", preview: "", error: null };
-  const retry = useRef<{ key: string; question: string; id: string } | null>(
-    null,
-  );
+        : { key, ...saved, pending: "", preview: "", error: savedSetupProblem };
   const activeKey = useRef(key),
     livePreview = useRef(""),
     serial = useRef(0),
@@ -184,7 +193,7 @@ export function useKnowledgeChat(
       draft: acceptsTransition ? "" : saved.draft,
       pending: "",
       preview: "",
-      error: null,
+      error: acceptsTransition ? null : savedSetupProblem,
     }));
     ownedTransition.current = null;
     return () => {
@@ -235,7 +244,9 @@ export function useKnowledgeChat(
       return;
     if (retry.current?.key !== key || retry.current.question !== question)
       retry.current = { key, question, id: crypto.randomUUID() };
-    const requestId = retry.current.id;
+    const attempt = retry.current;
+    attempt.setupProblem = undefined;
+    const requestId = attempt.id;
     const sequence = ++serial.current,
       abort = new AbortController();
     controller.current = abort;
@@ -323,7 +334,9 @@ export function useKnowledgeChat(
         }
       }
     } catch (error) {
-      if (sequence === serial.current && activeKey.current === key)
+      if (sequence === serial.current && activeKey.current === key) {
+        const problem = assistantProblem(error);
+        if (problem.setup) attempt.setupProblem = problem;
         update({
           turns: partial
             ? [...current.turns.slice(-19), unfinished(question, partial)]
@@ -331,8 +344,9 @@ export function useKnowledgeChat(
           pending: "",
           preview: "",
           draft: question,
-          error: assistantProblem(error),
+          error: problem,
         });
+      }
     } finally {
       clearTimeout(paint);
       if (inFlight.current?.sequence === sequence) inFlight.current = null;
@@ -365,6 +379,7 @@ export function useKnowledgeChat(
     setDraft: (draft: string) => update({ draft }),
     clear: () => {
       stop();
+      if (retry.current?.key === key) retry.current = null;
       livePreview.current = "";
       update({ turns: [], pending: "", preview: "", draft: "", error: null });
     },

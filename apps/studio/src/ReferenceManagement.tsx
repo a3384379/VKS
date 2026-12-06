@@ -1,15 +1,20 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { RefreshCw } from "lucide-react";
 import { api, date, mutation } from "../../web/src/api";
 import {
   DocumentReferences,
   ReferenceIndexNotice,
+  ReferenceStatus,
+  ReferenceTable,
   useReferencePage,
   type OpenReference,
 } from "./DocumentReferences";
-import { ReferenceExcerpt, useReferenceDocument } from "./ReferencePreview";
+import { useReferenceDocument } from "./ReferencePreview";
 import {
+  canSuggestReference,
   displayPath,
   referenceLocation,
+  referencePosition,
   referenceStatus,
   type DocumentReference,
   type LoadReferenceDocument,
@@ -41,7 +46,7 @@ export function ReferenceManagement({
   editable: boolean;
   check: boolean;
   onPreview: OpenReference;
-  onRepair: (item: DocumentReference) => void;
+  onRepair: (item: DocumentReference, suggest?: boolean) => void;
   onRefresh: () => void;
   onReturn?: () => void;
 }) {
@@ -62,76 +67,83 @@ export function ReferenceManagement({
       ? list.map((item) => item.id)
       : undefined;
   const knownPackageIds = new Set(documents.map((item) => item.package_id));
-  return (
-    <section
-      className="reference-management"
-      aria-label={check ? "引用检查" : "文档引用"}
-    >
-      <header className="reference-heading">
-        <div>
-          <h1>{check ? "引用检查" : "文档引用"}</h1>
-          <p className="reference-scope">{context.label}</p>
-        </div>
-        {onReturn && (
-          <button type="button" onClick={onReturn}>
-            返回阅读位置
-          </button>
-        )}
-      </header>
-      <div className="reference-filters">
-        {knownPackageIds.size > 1 && (
-          <label>
-            资料包
-            <select
-              aria-label="资料包"
-              value={pack}
-              onChange={(e) => {
-                setPack(e.target.value);
-                setDocument("");
-              }}
-            >
-              <option value="">全部资料包</option>
-              {packages
-                .filter((item) => knownPackageIds.has(item.id))
-                .map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-            </select>
-          </label>
-        )}
-        <label>
-          文档
+  const scopeFilters = (
+    <>
+      {knownPackageIds.size > 1 && (
+        <label className="reference-field">
+          <span>资料包</span>
           <select
-            aria-label="文档"
-            value={doc?.id ?? ""}
-            onChange={(e) => setDocument(e.target.value)}
+            aria-label="资料包"
+            value={pack}
+            onChange={(e) => {
+              setPack(e.target.value);
+              setDocument("");
+            }}
           >
-            {check && (
-              <option value="">
-                {pack ? "资料包内全部文档" : "项目内全部文档"}
-              </option>
-            )}
-            {!check && !doc && <option value="">当前范围没有文档</option>}
-            {list.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.name}
-                {(nameCounts.get(item.name) || 0) > 1
-                  ? ` · ${item.path || packages.find((p) => p.id === item.package_id)?.name || ""}`
-                  : ""}
-              </option>
-            ))}
+            <option value="">全部资料包</option>
+            {packages
+              .filter((item) => knownPackageIds.has(item.id))
+              .map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
+                </option>
+              ))}
           </select>
         </label>
+      )}
+      <label className="reference-field reference-field-document">
+        <span>文档</span>
+        <select
+          aria-label="文档"
+          value={doc?.id ?? ""}
+          onChange={(e) => setDocument(e.target.value)}
+        >
+          {check && (
+            <option value="">
+              {pack ? "资料包内全部文档" : "项目内全部文档"}
+            </option>
+          )}
+          {!check && !doc && <option value="">当前范围没有文档</option>}
+          {list.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.name}
+              {(nameCounts.get(item.name) || 0) > 1
+                ? ` · ${item.path || packages.find((p) => p.id === item.package_id)?.name || ""}`
+                : ""}
+            </option>
+          ))}
+        </select>
+      </label>
+    </>
+  );
+  const title = check ? "引用检查" : "文档引用";
+  const heading = (actions?: ReactNode) => (
+    <header className="reference-heading reference-management-heading">
+      <div className="reference-heading-title">
+        <h1>{title}</h1>
+        <span className="reference-scope-chip">{context.label}</span>
       </div>
+      {(onReturn || actions) && (
+        <div className="reference-actions">
+          {onReturn && <button type="button" onClick={onReturn}>返回阅读位置</button>}
+          {actions}
+        </div>
+      )}
+    </header>
+  );
+  return (
+    <section className="reference-management" aria-label={title}>
       {check ? (
         docIds && (!docIds.length || docIds.length > 100) ? (
-          <p role="status">
-            {docIds.length
-              ? "请选择一篇文档检查，此资料包超过单次可检查的文档数量。"
-              : "当前资料包没有可读文档。"}
-          </p>
+          <>
+            {heading()}
+            <div className="reference-filters">{scopeFilters}</div>
+            <p role="status">
+              {docIds.length
+                ? "请选择一篇文档检查，此资料包超过单次可检查的文档数量。"
+                : "当前资料包没有可读文档。"}
+            </p>
+          </>
         ) : (
           <ReferenceProblems
             context={context}
@@ -141,10 +153,14 @@ export function ReferenceManagement({
             onPreview={onPreview}
             onRepair={onRepair}
             onRefresh={onRefresh}
+            heading={heading}
+            scopeFilters={scopeFilters}
           />
         )
       ) : (
         <>
+          {heading()}
+          <div className="reference-filters">{scopeFilters}</div>
           {doc && !read && <p role="status">正在读取文档…</p>}
           {read?.error && (
             <p role="alert">
@@ -169,6 +185,11 @@ export function ReferenceManagement({
   );
 }
 
+type RepairSummary = {
+  repaired_count: number | null;
+  remaining: Partial<Record<ResolutionStatus, number>>;
+};
+
 const structural = Object.keys(referenceStatus).filter(
   (item) => item !== "resolved",
 ) as ResolutionStatus[];
@@ -180,14 +201,18 @@ function ReferenceProblems({
   onPreview,
   onRepair,
   onRefresh,
+  heading,
+  scopeFilters,
 }: {
   context: ReferenceContext;
   documentIds?: string[];
   highlighted?: string;
   editable: boolean;
   onPreview: OpenReference;
-  onRepair: (item: DocumentReference) => void;
+  onRepair: (item: DocumentReference, suggest?: boolean) => void;
   onRefresh: () => void;
+  heading: (actions?: ReactNode) => ReactNode;
+  scopeFilters: ReactNode;
 }) {
   const [filter, setFilter] = useState<"all" | "unresolved" | "changed">("all");
   const [reason, setReason] = useState<ResolutionStatus | "">("");
@@ -195,6 +220,7 @@ function ReferenceProblems({
   const [showAllProblems, setShowAllProblems] = useState(false);
   const [rebuilding, setRebuilding] = useState(false);
   const [rebuildError, setRebuildError] = useState("");
+  const [rebuildResult, setRebuildResult] = useState<RepairSummary | null>();
   const rebuildRequest = useRef<AbortController | null>(null);
   const scopeId =
     "release_id" in context.scope
@@ -223,13 +249,15 @@ function ReferenceProblems({
       return;
     setRebuilding(true);
     setRebuildError("");
+    setRebuildResult(undefined);
     const request = new AbortController();
     rebuildRequest.current = request;
     try {
-      const rebuild = await api<{ job_id?: string }>(
+      const rebuild = await api<{ job_id?: string; repair?: RepairSummary }>(
         `/api/v4/projects/${context.project}/document-references/rebuild`,
         { ...mutation("POST", context.scope), signal: request.signal },
       );
+      let repair = rebuild.repair;
       if (rebuild.job_id) {
         query.refresh();
         const jobPath = `/jobs/${encodeURIComponent(rebuild.job_id)}?project_id=${encodeURIComponent(context.project)}`;
@@ -237,10 +265,14 @@ function ReferenceProblems({
           const job = await api<{
             state: string;
             error?: { message?: string };
+            result?: { repair?: RepairSummary };
           }>(jobPath, {
             signal: request.signal,
           });
-          if (job.state === "succeeded") break;
+          if (job.state === "succeeded") {
+            repair = job.result?.repair;
+            break;
+          }
           if (["failed", "cancelled", "paused"].includes(job.state)) {
             throw new Error(job.error?.message || "引用索引重建尚未完成。");
           }
@@ -252,6 +284,7 @@ function ReferenceProblems({
       if (request.signal.aborted) return;
       query.refresh();
       onRefresh();
+      setRebuildResult(repair ?? null);
     } catch (failure) {
       if (request.signal.aborted) return;
       setRebuildError(
@@ -273,41 +306,40 @@ function ReferenceProblems({
     setFilter(value);
     setReason("");
   };
+  const filters = [
+    { value: "all", label: "全部问题", count: undefined },
+    { value: "unresolved", label: "需处理", count: summary?.unresolved_reference_count },
+    { value: "changed", label: "内容变化", count: summary?.changed_reference_count },
+  ] as const;
+  const number = new Intl.NumberFormat("zh-CN");
+  const remainingCount = Object.values(rebuildResult?.remaining || {}).reduce((total, count) => total + count, 0);
   return (
     <>
+      {heading(
+        <>
+          <button className="reference-recheck" type="button" disabled={query.busy || rebuilding} onClick={query.refresh}>
+            <RefreshCw size={14} aria-hidden="true" /> 重新检查
+          </button>
+          {editable && (
+            <button className="reference-repair-action" type="button" disabled={rebuilding || !page} onClick={() => void rebuild()}>
+              {rebuilding
+                ? "正在检查并修复…"
+                : page?.index_state === "ready" || page?.index_state === "partial"
+                  ? "批量修复可确定引用"
+                  : "更新引用索引"}
+            </button>
+          )}
+        </>,
+      )}
       <div className="reference-filters">
-        <div className="reference-segment" role="group" aria-label="问题范围">
-          <button
-            type="button"
-            aria-pressed={filter === "all"}
-            onClick={() => setProblemFilter("all")}
-          >
-            全部
-          </button>
-          <button
-            type="button"
-            aria-pressed={filter === "unresolved"}
-            onClick={() => setProblemFilter("unresolved")}
-          >
-            需处理
-          </button>
-          <button
-            type="button"
-            aria-pressed={filter === "changed"}
-            onClick={() => setProblemFilter("changed")}
-          >
-            内容变化
-          </button>
-        </div>
+        {scopeFilters}
         {filter !== "changed" && (
-          <label>
-            问题类型
+          <label className="reference-field">
+            <span>问题类型</span>
             <select
               aria-label="问题类型"
               value={reason}
-              onChange={(e) =>
-                setReason(e.target.value as ResolutionStatus | "")
-              }
+              onChange={(e) => setReason(e.target.value as ResolutionStatus | "")}
             >
               <option value="">全部类型</option>
               {structural.map((value) => (
@@ -324,16 +356,27 @@ function ReferenceProblems({
             checked={includeExcluded}
             onChange={(e) => setIncludeExcluded(e.target.checked)}
           />
-          显示已排除
+          <span>显示已排除</span>
         </label>
+      </div>
+      <div className="reference-results-toolbar">
+        <div className="reference-problem-filters" role="group" aria-label="问题范围">
+          {filters.map(({ value, label, count }) => (
+            <button key={value} type="button" aria-pressed={filter === value} onClick={() => setProblemFilter(value)}>
+              {label}
+              {count != null && <span>{number.format(count)}</span>}
+            </button>
+          ))}
+        </div>
         {exactReference && (
-          <button type="button" onClick={() => setShowAllProblems(true)}>
-            查看全部问题
-          </button>
+          <button type="button" onClick={() => setShowAllProblems(true)}>查看全部问题</button>
         )}
-        <button type="button" onClick={query.refresh}>
-          重新检查
-        </button>
+        {summary && (
+          <p className="reference-check-summary" role="status" title={query.time ? `查询于 ${date(page?.checked_at || query.time)}` : undefined}>
+            {page?.index_state === "partial" ? "已检查部分" : "已检查"} {number.format(summary.checked_reference_count)} 条
+            {summary.excluded_reference_count > 0 && ` · 已排除 ${number.format(summary.excluded_reference_count)} 条`}
+          </p>
+        )}
       </div>
       {query.busy && <p role="status">正在检查引用…</p>}
       {query.error && (
@@ -345,27 +388,39 @@ function ReferenceProblems({
         </p>
       )}
       {page && <ReferenceIndexNotice page={page} />}
-      {editable &&
-        page &&
-        ["not_available", "error", "building"].includes(page.index_state) && (
-          <button
-            type="button"
-            disabled={rebuilding}
-            onClick={() => void rebuild()}
-          >
-            {rebuilding ? "正在更新引用索引…" : "更新引用索引"}
-          </button>
-        )}
       {rebuildError && <p role="alert">{rebuildError}</p>}
-      {summary && (
-        <p className="reference-muted" role="status">
-          {page?.index_state === "partial" ? "已检查部分" : "已检查"}{" "}
-          {summary.checked_reference_count} 条引用 · 需处理{" "}
-          {summary.unresolved_reference_count} · 内容变化{" "}
-          {summary.changed_reference_count} · 已排除{" "}
-          {summary.excluded_reference_count}
-          {query.time && ` · 查询于 ${date(page?.checked_at || query.time)}`}
-        </p>
+      {rebuildResult !== undefined && (
+        <aside className="reference-repair-result" aria-label="本次批量修复结果">
+          <p role="status">
+            <strong>{rebuildResult?.repaired_count != null
+              ? `本次修复 ${number.format(rebuildResult.repaired_count)} 条`
+              : "引用索引检查已完成"}</strong>
+            {rebuildResult && <span>项目草稿 · 剩余 {number.format(remainingCount)} 条需处理</span>}
+          </p>
+          {rebuildResult?.repaired_count === 0 && remainingCount > 0 && (
+            <p>剩余引用缺少可直接确认的目标。可按原因筛选，使用 AI 匹配或手动修复。</p>
+          )}
+          {remainingCount > 0 && (
+            <div className="reference-actions">
+              {structural.map((status) => {
+                const count = rebuildResult?.remaining[status];
+                return count ? (
+                  <button
+                    key={status}
+                    type="button"
+                    onClick={() => {
+                      setShowAllProblems(true);
+                      setFilter("unresolved");
+                      setReason(status);
+                    }}
+                  >
+                    {referenceStatus[status]} {number.format(count)}
+                  </button>
+                ) : null;
+              })}
+            </div>
+          )}
+        </aside>
       )}
       {page?.index_state === "ready" && !items.length && (
         <p role="status">
@@ -383,70 +438,44 @@ function ReferenceProblems({
               : "没有符合筛选条件的引用问题。"}
         </p>
       )}
-      <ul className="reference-list reference-problem-list">
+      <ReferenceTable query={query} columns={["引用 / 来源", "状态", "目标", "操作"]}>
         {items.map((item) => {
           const target = referenceLocation(item, "outgoing");
+          const source = referenceLocation(item, "incoming");
           return (
-            <li
-              key={item.reference_id}
-              data-current={item.reference_id === highlighted || undefined}
-            >
-              <div>
-                <h3>
-                  {item.excluded
-                    ? "已排除"
-                    : item.resolution_status === "resolved"
-                      ? "可定位 · 内容已变化"
-                      : referenceStatus[item.resolution_status]}
-                </h3>
-                <ReferenceExcerpt item={item} />
-                {target && (
-                  <p className="reference-muted">
-                    当前目标 ·{" "}
-                    {[target.document_title, displayPath(target)]
-                      .filter(Boolean)
-                      .join(" / ")}
-                  </p>
-                )}
-              </div>
-              <div className="reference-actions">
-                <button
-                  type="button"
-                  onClick={() => onPreview(referenceLocation(item, "incoming"))}
-                >
-                  查看来源
+            <tr key={item.reference_id} data-current={item.reference_id === highlighted || undefined}>
+              <td>
+                <button type="button" className="reference-item-title" onClick={() => onPreview(source)}>
+                  <strong>{item.link_text || item.source_document_title || "查看来源"}</strong>
+                  {source && <span>{[source.document_title, displayPath(source), referencePosition(item)].filter(Boolean).join(" · ")}</span>}
                 </button>
-                {target && (
-                  <button type="button" onClick={() => onPreview(target, item)}>
-                    预览目标
+                {item.excerpt && <p className="reference-row-excerpt">{item.excerpt}</p>}
+              </td>
+              <td><ReferenceStatus item={item} /></td>
+              <td>
+                {target ? (
+                  <button type="button" className="reference-item-title" onClick={() => onPreview(target, item)}>
+                    <strong>{target.document_title}</strong>
+                    {displayPath(target) && <span>{displayPath(target)}</span>}
                   </button>
-                )}
-                {editable && (
-                  <button
-                    type="button"
-                    className="primary"
-                    onClick={() => onRepair(item)}
-                  >
-                    {item.excluded ? "恢复" : "选择目标"}
-                  </button>
-                )}
-              </div>
-            </li>
+                ) : <small className="reference-muted reference-target-path">{item.raw_href === "(unavailable)" ? "—" : item.raw_href}</small>}
+              </td>
+              <td>
+                <div className="reference-actions">
+                  {editable && canSuggestReference(item) && (
+                    <button type="button" className="primary" onClick={() => onRepair(item, true)}>AI 匹配</button>
+                  )}
+                  {editable ? (
+                    <button type="button" onClick={() => onRepair(item)}>{item.excluded ? "恢复" : "手动修复"}</button>
+                  ) : (
+                    <button type="button" onClick={() => onPreview(target, item)}>预览</button>
+                  )}
+                </div>
+              </td>
+            </tr>
           );
         })}
-      </ul>
-      <div className="reference-actions">
-        {query.firstPage && (
-          <button type="button" onClick={query.firstPage}>
-            返回首页
-          </button>
-        )}
-        {query.nextPage && (
-          <button type="button" onClick={query.nextPage}>
-            下一页
-          </button>
-        )}
-      </div>
+      </ReferenceTable>
     </>
   );
 }

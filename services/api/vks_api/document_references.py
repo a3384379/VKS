@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from base64 import b64decode, urlsafe_b64encode
 from bisect import bisect_right
 from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from html import unescape
-from itertools import islice
+from itertools import chain, islice
 from pathlib import PurePosixPath
 from types import SimpleNamespace
 from urllib.parse import urlencode
@@ -57,6 +58,8 @@ RELATED_SCAN_PAGE = 64
 RELATED_PATH_LIMIT = 64
 REBUILD_INLINE_LIMIT = 2_000
 RESPONSE_BUDGET = 192 * 1024
+NUMBERED_PAGE_BUDGET = 3 * 1024 * 1024
+_HANDBOOK_PACKAGE = re.compile(r"material\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 EMPTY_TARGET = {
     "document_revision_id": None,
     "section_revision_id": None,
@@ -85,6 +88,7 @@ class Document:
     starts: list = field(init=False)
     section_order: list = field(init=False)
     aliases: dict | None = field(default=None, init=False)
+    explicit_aliases: dict = field(default_factory=dict, init=False)
     anchors: dict = field(default_factory=dict, init=False)
     section_keys_by_id: dict = field(init=False)
 
@@ -122,10 +126,14 @@ class Document:
             return [key]
         if self.aliases is None:
             self.aliases = defaultdict(list)
+            self.explicit_aliases = defaultdict(list)
             for key, revision in self.sections.items():
-                for alias in heading_aliases(revision.name):
+                explicit, aliases = heading_aliases(revision.name)
+                for alias in explicit:
+                    self.explicit_aliases[alias].append(key)
+                for alias in aliases:
                     self.aliases[alias].append(key)
-        return self.aliases.get(fragment, [])
+        return self.explicit_aliases.get(fragment) or self.aliases.get(fragment, [])
 
 
 def _document(s, entity, revision, chapters, *, key_by_entity=None):
@@ -243,13 +251,28 @@ def _wiki_names(document):
     }
 
 
+def _handbook_path(path):
+    return path.startswith("handbook/")
+
+
+def _handbook_origin(namespace):
+    if namespace == "charge-offline-handbook":
+        return "legacy"
+    if namespace and _HANDBOOK_PACKAGE.fullmatch(namespace):
+        return "material"
+    return None
+
+
 class Resolver:
     def __init__(self, documents):
         self.documents = {document.entity.stable_key: document for document in documents}
         self.by_path = defaultdict(list)
         self.by_wiki = defaultdict(list)
+        self.by_handbook_path = defaultdict(list)
         for document in self.documents.values():
             self.by_path[(document.namespace, document.path)].append(document)
+            if _handbook_path(document.path):
+                self.by_handbook_path[document.path].append(document)
             for name in _wiki_names(document):
                 self.by_wiki[(document.namespace, name)].append(document)
 
@@ -285,6 +308,14 @@ class Resolver:
             matches = self.by_wiki[(source.namespace, pick["wiki_title"])]
         else:
             matches = self.by_path[(source.namespace, pick["path"])]
+            # The offline handbook was imported first as a source and later as a material package.
+            # Reconnect exact paths only across those two layouts, when unambiguous in the project.
+            if not matches and _handbook_path(source.path) and _handbook_path(pick["path"]):
+                other = self.by_handbook_path.get(pick["path"], ())
+                if len(other) == 1 and {
+                    _handbook_origin(source.namespace), _handbook_origin(other[0].namespace)
+                } == {"legacy", "material"}:
+                    matches = other
         if not matches:
             return "missing_document", kind, None, None, []
         if len(matches) > 1:
@@ -877,6 +908,8 @@ def _lookup_selector(document, declaration):
     if "document_key" in pick:
         return signature(["stable", pick["document_key"]])
     if "path" in pick:
+        if _handbook_path(document.path) and _handbook_path(pick["path"]) and _handbook_origin(document.namespace):
+            return signature(["handbook-path", pick["path"]])
         return signature(["path", document.namespace, pick["path"]])
     if "wiki_title" in pick:
         return signature(["wiki", document.namespace, pick["wiki_title"]])
@@ -907,6 +940,11 @@ def _source_lookups(s, facts, revision_ids, loaded):
             loaded[row.id] = _document(s, entity, row, ())
     lookups.update(
         signature(["path", doc.namespace, doc.path]) for rid in revision_ids if (doc := loaded.get(rid)) is not None
+    )
+    lookups.update(
+        signature(["handbook-path", doc.path])
+        for rid in revision_ids
+        if (doc := loaded.get(rid)) is not None and _handbook_path(doc.path)
     )
     lookups.update(
         signature(["wiki", doc.namespace, name])
@@ -1792,6 +1830,7 @@ class DocumentReferenceService:
             }
             if checking:
                 result["summary"] = None
+            numbered = "page" in form
             if state not in {"ready", "partial"}:
                 if form.get("cursor"):
                     fail("VKS_REFERENCE_CURSOR_STALE", "引用索引已变化，请从第一页读取", 409)
@@ -1829,6 +1868,7 @@ class DocumentReferenceService:
                 pid,
                 (row for row, _ in candidates),
                 (details.get(row["id"], {}) for row, _ in candidates),
+                load_body=False,
             )
             projected = []
             summary = dict.fromkeys(
@@ -1872,16 +1912,36 @@ class DocumentReferenceService:
                 )
 
             projected.sort(key=order)
-            cursor_key = signature(
-                [scope, generation, sorted(visible), {k: v for k, v in form.items() if k != "cursor"}]
-            )
-            page, cursor, truncated = _cursor_page(form.get("cursor"), cursor_key, projected, form.get("limit", 20))
+            limit = form.get("limit", 20)
+            if numbered:
+                total_count = len(projected)
+                page_count = (total_count + limit - 1) // limit
+                page_number = min(form["page"], max(page_count, 1))
+                start = (page_number - 1) * limit
+                page = projected[start : start + limit]
+                result["pagination"] = {
+                    "page": page_number, "page_size": limit, "total_count": total_count, "total_pages": page_count,
+                }
+                cursor, truncated = None, False
+            else:
+                cursor_key = signature(
+                    [scope, generation, sorted(visible), {k: v for k, v in form.items() if k != "cursor"}]
+                )
+                page, cursor, truncated = _cursor_page(form.get("cursor"), cursor_key, projected, limit)
+            bodies = [
+                visible[rid] for rid in {row["source"]["document_revision_id"] for row, _ in page}
+            ]
+            self.reading.preload_document_bodies(s, bodies)
+            for batch in chunks(row.id for row in bodies if "inline_content" in inspect(row).unloaded):
+                for rid, body in s.execute(select(Revision.id, Revision.inline_content).where(Revision.id.in_(batch))):
+                    set_committed_value(visible[rid], "inline_content", body)
+            budget = NUMBERED_PAGE_BUDGET if numbered else RESPONSE_BUDGET
             items, size = [], 0
             for row, direction in page:
                 item = _item(self.service, scope, row, details.get(row["id"], {}), visible, direction)
                 size += len(canonical(item).encode())
-                if size > RESPONSE_BUDGET:
-                    if not items:
+                if size > budget:
+                    if numbered or not items:
                         fail("VKS_BUDGET_EXCEEDED", "引用详情超过单次读取预算", 413)
                     cursor = urlsafe_b64encode(canonical([cursor_key, items[-1]["reference_id"]]).encode()).decode()
                     truncated = True
@@ -1989,7 +2049,7 @@ class DocumentReferenceService:
                     "reason": "引用索引正在后台重建。",
                 }
             prepared = _prepare_rebuild(self.service, s, analysis, facts)
-            return _install_rebuild(self.service, s, analysis, prepared)
+            return _install_rebuild(self.service, s, analysis, prepared, actor=actor)
 
 
 def _rebuild_analysis(s, pid, aid, *, write=False):
@@ -2108,13 +2168,70 @@ def _apply_sidecars(service, s, analysis, update_metadata, refs, details, warnin
                 warning["source_document_revision_id"] = remapped[rid]
 
 
-def _install_rebuild(service, s, analysis, prepared):
+def _rebuild_repair_summary(service, s, actor, analysis, refs, details):
+    state, _, before, previous_details = _index_data(service, s, analysis, None)
+    # Compare the same occurrences before assigning any metadata-only revisions.
+    # Both the previous and proposed endpoints must be readable by this actor.
+    visible = _visible_endpoints(
+        service, s, actor, analysis.project_id,
+        chain(before, refs), chain(previous_details.values(), details.values()), load_body=False,
+    )
+    formerly_unresolved = {
+        visible_ref["id"]
+        for row in before
+        if (visible_ref := _visible_reference(row, visible, previous_details.get(row["id"])))
+        and not visible_ref["excluded"]
+        and visible_ref["resolution_status"] not in {"resolved", "unavailable"}
+    }
+    repaired = checked = resolved = excluded = 0
+    remaining = Counter()
+    samples = {"repaired": [], "remaining": []}
+    for row in refs:
+        detail = details.get(row["id"], {})
+        current = _visible_reference(row, visible, detail)
+        if not current:
+            continue
+        checked += 1
+        if current["excluded"]:
+            excluded += 1
+            continue
+        status = current["resolution_status"]
+        if status == "resolved":
+            resolved += 1
+            if current["id"] not in formerly_unresolved:
+                continue
+            repaired += 1
+            group = "repaired"
+        else:
+            remaining[status] += 1
+            group = "remaining"
+        if len(samples[group]) < 12:
+            source = visible[current["source"]["document_revision_id"]]
+            target = visible.get(current["target"]["section_revision_id"] or current["target"]["document_revision_id"])
+            samples[group].append({
+                "label": "文档引用" if _unavailable_sidecar(current) else (detail.get("link_text") or "文档引用")[:160],
+                "source_title": source.name[:240], "status": status,
+                **({"target_title": target.name[:240]} if target else {}),
+            })
+    return {
+        "repaired_count": repaired if state in {"ready", "partial"} else None,
+        "remaining": dict(remaining),
+        "checked_count": checked, "resolved_count": resolved, "excluded_count": excluded,
+        "items": [*samples["repaired"], *samples["remaining"]],
+    }
+
+
+def _install_rebuild(service, s, analysis, prepared, *, actor):
     fingerprint, update_metadata, refs, details, warnings = prepared
     if fingerprint != _input_fingerprint(analysis, _selection_facts(s, analysis)):
         fail("VKS_VERSION_CONFLICT", "索引准备期间文档选择已变化，请重新重建", 412)
+    repair = _rebuild_repair_summary(service, s, actor, analysis, refs, details)
     _apply_sidecars(service, s, analysis, update_metadata, refs, details, warnings)
     header = refresh_index(service, s, analysis, force=True, prepared=(refs, details, warnings))
-    return {"scope": _scope(analysis, None), "generation": header.generation, "index_state": header.index_state}
+    return {
+        "scope": _scope(analysis, None), "generation": header.generation, "index_state": header.index_state,
+        "repair": repair,
+    }
 
 
 def prepare_rebuild_job(service, actor, pid, payload):
@@ -2129,4 +2246,4 @@ def finish_rebuild_job(service, s, actor, pid, payload, prepared):
     service.require(s, actor, pid, "knowledge:edit")
     analysis = _rebuild_analysis(s, pid, payload["analysis_set_id"], write=True)
     service._version(analysis.selection_version, payload["selection_version"])
-    return _install_rebuild(service, s, analysis, prepared)
+    return _install_rebuild(service, s, analysis, prepared, actor=actor)

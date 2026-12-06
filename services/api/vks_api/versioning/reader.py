@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from contextlib import contextmanager
+from functools import cache
 from sys import getsizeof
 
 from sqlalchemy import select
@@ -411,7 +412,7 @@ class SnapshotReader:
                 "embeds": embeds if offset == 0 else [],
             }
 
-    def graphs(self, actor, pid, commit, release):
+    def graphs(self, actor, pid, commit, release, *, graph_id=None):
         with self.scope(actor, pid, commit, release, filtered=True) as (s, tree, root, choices, facts):
             from ..business_graphs import BusinessGraphService, can_read_impact_target
 
@@ -432,16 +433,22 @@ class SnapshotReader:
                     "items": [
                         {"graph_key": key, "title": loaded[1].graph.title}
                         for key in sorted(keys)
-                        if (loaded := graphs._project_in_release(s, actor, pid, origin, choices, key))
+                        if (graph_id is None or graph_id == f"{release}/{key}")
+                        and (loaded := graphs._project_in_release(s, actor, pid, origin, choices, key))
                     ],
                 }
 
             from .graphs import graph_origin, graph_revision, graph_workspace
 
             managed = graph_workspace(tree, pid, root)
-            visible = {}
             sources = {}
-            for stable_id, key in tree.items(pid, root, "graphs"):
+            keys = dict(tree.items(pid, root, "graphs")) if graph_id is None else None
+
+            @cache
+            def load(stable_id):
+                key = keys.get(stable_id) if keys is not None else tree.find(pid, root, "graphs", stable_id)
+                if key is None:
+                    return None
                 rev = tree.record(key)
                 rid, graph_key = rev["release_id"], rev["graph_key"]
                 identity = graph_key if managed else f"{rid}/{graph_key}"
@@ -458,10 +465,9 @@ class SnapshotReader:
                     lambda refs: graphs._evidence(s, actor, pid, source_choices, refs),
                     lambda menu: graphs._menu_page(s, actor, pid, source_choices, menu),
                 )
-                if loaded:
-                    visible[(rid, graph_key)] = loaded[1]
+                return (rid, graph_key, loaded[1]) if loaded else None
 
-            by_graph = {key: projection for (_, key), projection in visible.items()} if managed else {}
+            identities = keys if keys is not None else (graph_id,)
 
             def scenarios(rid, projection):
                 origin, source_choices = sources[rid]
@@ -470,22 +476,27 @@ class SnapshotReader:
                 )
 
                 def impact(target):
-                    projected = by_graph.get(target.target_graph_key) if managed else visible.get((rid, target.target_graph_key))
-                    return can_read_impact_target(target, projected)
+                    identity = target.target_graph_key if managed else f"{rid}/{target.target_graph_key}"
+                    projected = load(identity)
+                    return can_read_impact_target(target, projected[2] if projected else None)
 
                 return [
                     projection.scenario(scene, resolve, impact).model_dump(mode="json")
                     for scene in projection.scenarios()
                 ]
 
-            return {"scope": facts, "items": [
-                {
-                    "stable_id": graph_key if managed else f"{rid}/{graph_key}",
+            items = []
+            for identity in identities:
+                loaded = load(identity)
+                if loaded is None:
+                    continue
+                rid, graph_key, projection = loaded
+                items.append({
+                    "stable_id": identity,
                     "graph_key": graph_key,
                     "title": projection.graph.title,
                     "source_release_id": rid,
                     "source_release_no": sources[rid][0].release_no,
                     "scenarios": scenarios(rid, projection),
-                }
-                for (rid, graph_key), projection in visible.items()
-            ]}
+                })
+            return {"scope": facts, "items": items}

@@ -164,10 +164,11 @@ export function ReferenceBody({
           </RichMarkdown>
         ) : (
           <>
-            {document.sections[0]?.heading_level === 0 && (
+            {document.sections[0] && (
               <RichMarkdown
                 documentId={document.id}
                 revisionId={document.revision_id}
+                omitInitialTitle={document.sections[0].name}
               >
                 {document.sections[0].content.slice(0, 900)}
               </RichMarkdown>

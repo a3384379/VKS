@@ -121,11 +121,11 @@ def test_studio_reference_preview_incoming_repair_and_frozen_navigation(material
             inspector = page.get_by_role("region", name="引用检查")
             inspector.get_by_role("button", name="查看全部问题", exact=True).click()
             expect(inspector).to_contain_text("找不到目标文档")
-            issue = inspector.locator(".reference-problem-list > li").filter(has_text="目标不唯一")
+            issue = inspector.get_by_role("row").filter(has_text="目标不唯一")
             repair = page.get_by_role("dialog", name="修复引用")
 
             def bind_second_candidate(competing_edit=False):
-                issue.get_by_role("button", name="选择目标", exact=True).click()
+                issue.get_by_role("button", name="手动修复", exact=True).click()
                 repair.get_by_role("list", name="目标文档").get_by_role("button", name="公共规范").click()
                 repair.get_by_label("目标章节", exact=True).select_option(second["revision_id"])
                 expect(repair).to_contain_text("第二个不同候选。")
@@ -332,7 +332,7 @@ def test_studio_excluded_links_and_conflicting_retarget(materials, tmp_path, mon
                 expect(link).to_be_focused()
             reader.get_by_role("link", name="待选择").click()
             preview.get_by_role("button", name="查看引用检查").click()
-            page.get_by_role("button", name="选择目标", exact=True).click()
+            page.get_by_role("button", name="手动修复", exact=True).click()
             repair = page.get_by_role("dialog", name="修复引用")
             repair.get_by_role("list", name="目标文档").get_by_role("button", name="Available B").click()
             repair.get_by_role("button", name="使用此目标").click()
@@ -522,3 +522,116 @@ def test_stale_draft_document_bookmark_recovers_same_document_and_saved_link_sta
             assert f"doc={old['revision_id']}" in page.url and len(resolve) == 1
         finally:
             browser.close()
+
+
+def test_reference_table_pagination_and_ai_suggestion_confirmation(materials, tmp_path, monkeypatch):
+    import json
+
+    from vks_api import ai_gateway
+    from vks_api.association_inference import response_for
+
+    from tests.interactive.test_business_graph_gap_ai import configure
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    links = "\n\n".join(f"[待修引用 {i}](missing-{i}.md)" for i in range(21))
+    package = test_materials.stage(
+        service, owner, manager, pid, aid, "documents",
+        zip_docs([
+            ("source.md", "# 引用原文\n\n[收费规则](old.md)\n\n" + links),
+            ("target.md", "# 收费规则\n\n这是新位置的收费规则。"),
+        ]),
+        filename="pagination.zip",
+    )
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    configure(service, pid)
+    requests = []
+
+    def suggest(config, body):
+        data = json.loads(body["input"][1]["content"])
+        assert data["link"] == "收费规则"
+        match = next(c for c in data["candidates"] if c["document"] == "收费规则")
+        requests.append(match["id"])
+        return response_for({"candidate": match["id"], "reason": "标题和规则内容吻合。"}, "responses", (140, 25), ())
+
+    monkeypatch.setattr(ai_gateway, "request_model", suggest)
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as p,
+        p.chromium.launch(executable_path=chromium_path(p), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 1280, "height": 900})
+        page.goto(f"{url}/#project={pid}&analysis={aid}&view=links&reference_tab=check")
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        inspector = page.get_by_role("region", name="引用检查")
+        pager = inspector.get_by_role("navigation", name="引用分页")
+        expect(pager).to_contain_text("第 1 / 3 页")
+        expect(inspector).to_contain_text("22 条引用 · 当前 1–10 条")
+        pager.get_by_role("spinbutton", name="跳转引用页").fill("3")
+        pager.get_by_role("button", name="跳转", exact=True).click()
+        expect(inspector).to_contain_text("22 条引用 · 当前 21–22 条")
+        expect(pager.get_by_role("button", name="下一页")).to_be_disabled()
+        pager.get_by_role("combobox", name="每页引用条数").select_option("20")
+        expect(pager).to_contain_text("第 1 / 2 页")
+        issue = inspector.get_by_role("row").filter(has=page.get_by_role("button", name="收费规则", exact=False))
+        issue.get_by_role("button", name="AI 匹配", exact=True).click()
+        repair = page.get_by_role("dialog", name="修复引用")
+        expect(repair).to_contain_text("标题和规则内容吻合。")
+        expect(repair).to_contain_text("这是新位置的收费规则。")
+        before = DocumentReferenceService(service).check(owner, pid, {"analysis_set_id": aid})["summary"]
+        assert before["unresolved_reference_count"] == 22 and len(requests) == 1
+        repair.get_by_role("button", name="保存修改", exact=True).click()
+        expect(repair).to_have_count(0)
+        expect(inspector).to_contain_text("21 条引用 · 当前 1–20 条")
+        inspector.get_by_role("button", name="批量修复可确定引用").click()
+        receipt = inspector.get_by_role("complementary", name="本次批量修复结果")
+        expect(receipt).to_contain_text("本次修复 0 条")
+        expect(receipt).to_contain_text("剩余 21 条需处理")
+        receipt.get_by_role("button", name="找不到目标文档 21").click()
+        expect(inspector.get_by_role("combobox", name="问题类型")).to_have_value("missing_document")
+        expect(inspector).to_contain_text("21 条引用 · 当前 1–20 条")
+
+
+def test_task_drawer_displays_exact_reference_receipt_and_old_history(materials, tmp_path, monkeypatch):
+    from vks_api import document_references as core
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    material = test_materials.stage(
+        service, owner, manager, pid, aid, "documents",
+        "# 指引\n\n[本章](#指引)\n\n[缺失资料](absent.md)", filename="guide.md",
+    )
+    test_materials.activate(service, owner, manager, pid, aid, [material])
+    with service.db() as s:
+        older = service._new_job(s, owner, pid, "document_reference_rebuild", {"analysis_set_id": aid})
+        older.state = "succeeded"
+        older.result_json = {"index_state": "ready"}
+    monkeypatch.setattr(core, "REBUILD_INLINE_LIMIT", 0)
+    job = DocumentReferenceService(service).rebuild(owner, pid, aid)
+    service.process_job(job["job_id"])
+
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as p,
+        p.chromium.launch(executable_path=chromium_path(p), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 390, "height": 880})
+        page.goto(f"{url}/#project={pid}&analysis={aid}&view=links&reference_tab=check")
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        page.get_by_role("button", name="项目任务").click()
+        drawer = page.get_by_role("dialog", name="项目任务")
+        drawer.get_by_role("button", name="已完成", exact=True).click()
+        cards = drawer.get_by_role("listitem").filter(has_text="文档引用检查与修复")
+        expect(cards).to_have_count(2)
+        expect(cards.first.get_by_role("definition")).to_have_text(["0", "1", "2", "1"])
+        cards.first.get_by_role("button", name="任务详情").click()
+        detail = page.get_by_role("dialog", name="文档引用检查与修复")
+        expect(detail.get_by_role("region", name="执行结果")).to_contain_text("缺失资料")
+        expect(detail).to_contain_text("找不到目标文档 1 条")
+        assert detail.evaluate("el => el.scrollWidth <= el.clientWidth")
+        detail.get_by_role("button", name="关闭详情").click()
+        cards.last.get_by_role("button", name="任务详情").click()
+        expect(detail).to_contain_text("此历史任务保留了索引状态")
+        expect(detail.get_by_role("region", name="执行结果").get_by_role("definition")).to_have_count(0)

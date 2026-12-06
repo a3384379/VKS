@@ -1,9 +1,27 @@
 import assert from "node:assert/strict";
+import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
 import { test } from "node:test";
 import worker, { createStudioWorker, isStudioApi } from "./worker.mjs";
 
 const site = "https://studio.chatgpt.site";
 const user = { "oai-authenticated-user-id": "site-owner" };
+
+test("passes precompressed prototype entry bytes to the browser as Brotli", async (context) => {
+  const plain = Buffer.from("prototype entry fixture");
+  const packed = brotliCompressSync(plain);
+  const env = { VKS_MAC_GATEWAY: "https://gateway.example", VKS_SITES_GATEWAY_TOKEN: "fixture-token" };
+  context.mock.method(globalThis, "fetch", async () => new Response(packed, {
+    headers: { "Content-Type": "application/vnd.vks.portal-br", "X-Content-SHA256": "fixture-digest" },
+  }));
+  const response = await worker.fetch(new Request(
+    site + "/api/v3/projects/fixture/interactive/packages/portal/content?portal=entry&wire_br=true",
+    { headers: user },
+  ), env);
+  assert.equal(response.headers.get("Content-Encoding"), "br");
+  assert.equal(response.headers.get("X-Content-SHA256"), "fixture-digest");
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+  assert.deepEqual(brotliDecompressSync(Buffer.from(await response.arrayBuffer())), plain);
+});
 
 test("requires Site identity even when local preview is configured", async () => {
   const result = await worker.fetch(new Request(site + "/api/v1/projects"), {

@@ -337,6 +337,20 @@ class PrototypePreviews:
         next_offset = offset + limit if len(pages) > limit and offset + limit <= MAX_PAGE_OFFSET else None
         return [self._public_page(pid, release, page) for page in pages[:limit]], next_offset
 
+    def entry_page(self, s, actor, pid, choices, package, page_ref):
+        from .prototype_menu import menu_position_lookup
+
+        found = self._html_pages(s, actor, pid, choices, package_key=package)
+        if page_ref:
+            matches = [row.page for row in found if row.page["page_ref"] == page_ref]
+            return matches[0] if len(matches) == 1 else None
+        position_for = menu_position_lookup(self.service, s)
+        menus = [(row, position) for row in found if (position := position_for(row))]
+        if not menus:
+            return None
+        row, position = min(menus, key=lambda pair: (pair[1]["menu_group"]["order"], pair[1]["menu_order"]))
+        return {**row.page, "menu_group": position["menu_group"]["label"]}
+
     def studio_pages(self, actor, pid, aid, rid, package, page_ref, route, frame_path, offset, limit, *, directory=False, query=""):
         with self.reader.reading.db() as s:
             _, release, choices, _ = self.reader.scope(s, actor, pid, aid, rid, versioned=True)

@@ -54,21 +54,31 @@ export function DocumentPagePreview({
     };
   }, []);
   useEffect(() => {
-    if (content === undefined) return;
-    const frame = requestAnimationFrame(() => {
-      const container = body.current;
+    const container = body.current;
+    if (!container || content === undefined) return;
+    container.scrollTo({ top: 0, behavior: "instant" });
+    if (!section && !fragment) return;
+
+    function locate() {
       if (!container) return;
       const target = section
         ? container.querySelector<HTMLElement>(
             "#" + CSS.escape("section-" + section),
           )
-        : fragment
-          ? findMarkdownAnchor(container, fragment)
-          : null;
-      if (target) scrollPreviewTo(container, target);
-      else container.scrollTo({ top: 0, behavior: "instant" });
-    });
-    return () => cancelAnimationFrame(frame);
+        : findMarkdownAnchor(container, fragment);
+      if (!target) return;
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      scrollPreviewTo(container, target);
+    }
+    // The lazy Markdown renderer can mount after the dialog and its first frame.
+    const observer = new MutationObserver(locate);
+    observer.observe(container, { childList: true, subtree: true });
+    const frame = requestAnimationFrame(locate);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, [revision, content, section, fragment]);
   return (
     <dialog

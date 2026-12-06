@@ -2315,6 +2315,57 @@
               "default": false,
               "title": "Separate Graph Material"
             }
+          },
+          {
+            "name": "prototype_entry",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Prototype Entry"
+            }
+          },
+          {
+            "name": "page_ref",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Page Ref"
+            }
+          },
+          {
+            "name": "entry_binding",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Entry Binding"
+            }
           }
         ],
         "responses": {
@@ -2394,6 +2445,73 @@
                 }
               ],
               "title": "Release Id"
+            }
+          },
+          {
+            "name": "portal",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "shell",
+                    "resources",
+                    "packet",
+                    "entry"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Portal"
+            }
+          },
+          {
+            "name": "resource_ids",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 400,
+                  "pattern": "^[0-9]{1,5}(?:,[0-9]{1,5}){0,63}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Resource Ids"
+            }
+          },
+          {
+            "name": "wire_br",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Wire Br"
+            }
+          },
+          {
+            "name": "entry_route",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1000
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Entry Route"
             }
           }
         ],
@@ -2641,6 +2759,74 @@
                 }
               ],
               "title": "Document Revision Id"
+            }
+          },
+          {
+            "name": "binding_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Binding Id"
+            }
+          },
+          {
+            "name": "package_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Package Id"
+            }
+          },
+          {
+            "name": "route",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 1000
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Route"
+            }
+          },
+          {
+            "name": "frame_path",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 8192
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Frame Path"
             }
           }
         ],
@@ -5653,6 +5839,16 @@
               "default": "all",
               "title": "Status"
             }
+          },
+          {
+            "name": "summary",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Summary"
+            }
           }
         ],
         "responses": {
@@ -6349,6 +6545,79 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PrototypeEnvelope_Union_ExplanationBatchState__NoneType__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/projects/{pid}/interactive/explanation-batches/{job_id}": {
+      "get": {
+        "summary": "Details",
+        "operationId": "details_api_v3_projects__pid__interactive_explanation_batches__job_id__get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 1,
+              "default": 10,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_dict_"
                 }
               }
             }
@@ -13127,6 +13396,42 @@
           },
           "presentation": {
             "$ref": "#/components/schemas/PresentationSettings"
+          },
+          "prototype_only": {
+            "type": "boolean",
+            "title": "Prototype Only",
+            "default": false
+          },
+          "entry_page": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PrototypeEntryPage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "entry_binding_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entry Binding Id"
+          },
+          "entry_binding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InteractiveBindingOutput"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -15738,6 +16043,59 @@
           "availability"
         ],
         "title": "PrototypeContext"
+      },
+      "PrototypeEntryPage": {
+        "properties": {
+          "page_ref": {
+            "type": "string",
+            "title": "Page Ref"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "format": {
+            "type": "string",
+            "title": "Format"
+          },
+          "route": {
+            "type": "string",
+            "title": "Route"
+          },
+          "frame_path": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Frame Path"
+          },
+          "package_artifact_id": {
+            "type": "string",
+            "title": "Package Artifact Id"
+          },
+          "menu_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Menu Group"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "page_ref",
+          "label",
+          "format",
+          "route",
+          "frame_path",
+          "package_artifact_id"
+        ],
+        "title": "PrototypeEntryPage"
       },
       "PrototypeEnvelope_AssistanceOutput_": {
         "properties": {

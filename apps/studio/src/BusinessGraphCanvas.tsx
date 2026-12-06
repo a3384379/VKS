@@ -1,4 +1,4 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type FocusEvent } from "react";
+import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowRight,
@@ -666,6 +666,7 @@ export default function BusinessGraphCanvas({
   onViewportChange,
   onViewportChangeEnd,
 }: Props) {
+  const flowId = useId().replace(/[^a-z0-9_-]/gi, "");
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const [minimumZoom, setMinimumZoom] = useState(unfittedMinimumZoom);
   const pane = useRef<HTMLDivElement>(null);
@@ -792,6 +793,7 @@ export default function BusinessGraphCanvas({
       <div className="business-graph-canvas-area">
         <div className="business-graph-canvas-pane" ref={pane}>
           <ReactFlow<CanvasNode, CanvasEdge>
+            id={flowId}
             nodes={nodes}
             edges={edges}
             nodeTypes={nodeTypes}

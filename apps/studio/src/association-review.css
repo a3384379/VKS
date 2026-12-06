@@ -677,31 +677,47 @@
   min-height: 0;
   flex: 1;
 }
-/* Content changes scroll inside stable list/detail frames. */
+/* Size the table to ten rows, then use the list to size the desktop reading frame. */
 .binding-manager .binding-workspace {
-  height: clamp(480px, calc(100dvh - 310px), 900px);
-  align-items: stretch;
+  --binding-row-height: 62px;
+  --binding-header-height: 36px;
+  --binding-table-height: calc(var(--binding-header-height) + 10 * var(--binding-row-height));
   grid-template-columns: minmax(0, 0.46fr) minmax(0, 0.54fr);
+}
+.binding-manager .binding-detail-frame {
+  align-self: stretch;
+  contain: size;
+  min-width: 0;
 }
 .binding-manager .binding-list-panel,
 .binding-manager .binding-detail-panel {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  height: 100%;
+}
+.binding-manager .binding-detail-panel {
+  max-height: 100%;
 }
 .binding-manager .binding-list-caption,
+.binding-manager .binding-select-scope,
 .binding-manager .binding-pagination,
 .binding-manager .binding-detail-panel > header {
   flex: none;
 }
 .binding-manager .binding-table-wrap {
   min-height: 0;
+}
+.binding-manager .binding-table-wrap:has(tbody tr:nth-child(11)) {
+  max-height: var(--binding-table-height);
   overflow: auto;
-  flex: 1;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
 }
 .binding-manager .binding-table {
   table-layout: fixed;
+}
+.binding-manager .binding-table tbody tr {
+  height: var(--binding-row-height);
 }
 .binding-check-column {
   width: 34px;
@@ -725,12 +741,14 @@
   padding: 9px 8px;
 }
 .binding-manager .binding-table th {
-  padding: 9px 8px;
+  height: var(--binding-header-height);
+  padding: 0 8px;
 }
 .binding-manager .binding-row-title {
   min-width: 0;
   white-space: normal;
 }
+.binding-manager .binding-row-title > span,
 .binding-manager .binding-row-title small {
   overflow: hidden;
   white-space: nowrap;
@@ -747,10 +765,6 @@
    wheel dead zones over its header and scroll chaining into the whole page. */
 .binding-manager .binding-detail-panel {
   overflow: auto;
-  scrollbar-gutter: stable;
-  overscroll-behavior: contain;
-}
-.binding-manager .binding-table-wrap {
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
 }
@@ -830,9 +844,13 @@
 @media (max-width: 960px) {
   .binding-manager .binding-workspace {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 0.46fr) minmax(0, 0.54fr);
     gap: 12px;
-    height: max(760px, calc(100dvh - 280px));
+  }
+  .binding-manager .binding-detail-frame {
+    contain: none;
+  }
+  .binding-manager .binding-detail-panel {
+    max-height: var(--binding-table-height);
   }
   .binding-manager .binding-detail-panel > header {
     padding: 12px 16px;
@@ -863,11 +881,6 @@
   .links-workspace {
     height: auto;
     min-height: calc(100dvh - 114px);
-  }
-  .links-workspace .binding-workspace {
-    /* Keep a full reading frame; page scroll moves the setup tools above it.
-       Content length does not change the frame, or squeeze it below toolbars. */
-    height: max(600px, calc(100dvh - 160px));
   }
 }
 

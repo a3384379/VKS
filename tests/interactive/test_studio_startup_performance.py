@@ -48,7 +48,8 @@ def test_native_reading_does_not_wait_for_links_or_download_unvisited_prototype(
             page.locator(".document-advanced-tools summary").click()
             page.get_by_role("button", name="关联知识", exact=True).click()
             expect(page.locator('iframe[title="知识手册 AI 助手"]')).to_be_visible()
-            open_prototype_package(page)
+            with page.expect_request(lambda r: "/interactive/bindings?" in r.url and "package_id=" in r.url):
+                open_prototype_package(page)
             page.get_by_role("button", name="助手选项", exact=True).click()
             manual = page.get_by_role("button", name="手动补充关联", exact=True)
             expect(manual).to_be_disabled()

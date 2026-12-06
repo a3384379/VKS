@@ -568,7 +568,7 @@ export function BindingsManager<T extends ManagedBinding>({
                         aria-pressed={current?.id === b.id}
                         onClick={() => setSelected(b.id)}
                       >
-                        <span>{b.title}</span>
+                        <span title={b.title}>{b.title}</span>
                         <small>
                           {tree.byPage.get(bindingPageKey(b))?.path.join(" / ")}{" "}
                           · {categoryLabels[categories.get(b.id)!]}
@@ -700,129 +700,131 @@ export function BindingsManager<T extends ManagedBinding>({
             </nav>
           )}
         </div>
-        <article className="binding-detail-panel" aria-label="关联详情">
-          {current ? (
-            <>
-              <header>
-                <div>
-                  <span className={`binding-status ${status(current)}`}>
-                    {statusLabel(current)}
-                  </span>
-                  <small>
-                    {pendingById.has(current.id)
-                      ? "尚未关联"
-                      : current.origin === "model"
-                        ? "AI 自动关联"
-                        : "人工维护"}
-                  </small>
+        <div className="binding-detail-frame">
+          <article className="binding-detail-panel" aria-label="关联详情">
+            {current ? (
+              <>
+                <header>
+                  <div>
+                    <span className={`binding-status ${status(current)}`}>
+                      {statusLabel(current)}
+                    </span>
+                    <small>
+                      {pendingById.has(current.id)
+                        ? "尚未关联"
+                        : current.origin === "model"
+                          ? "AI 自动关联"
+                          : "人工维护"}
+                    </small>
+                  </div>
+                  <h2>{current.title}</h2>
+                  <p>{current.target.label}</p>
+                  <div className="binding-detail-actions">
+                    {onReview && (
+                      <button
+                        disabled={!editable || !ready || current.excluded || !!associationBlocked}
+                        title={associationBlocked || undefined}
+                        onClick={() => onReview([reviewTarget(current)])}
+                      >
+                        {pendingById.has(current.id) ? "AI 关联" : "AI 重新关联"}
+                      </button>
+                    )}
+                    {!pendingById.has(current.id) && (
+                      <>
+                        <button
+                          onClick={() =>
+                            onReveal(
+                              savedBindings.find(
+                                (binding) => binding.id === current.id,
+                              )!,
+                            )
+                          }
+                        >
+                          <ArrowUpRight size={15} /> 打开原型
+                        </button>
+                        <button
+                          disabled={!editable || !ready}
+                          onClick={() =>
+                            onEdit(
+                              savedBindings.find(
+                                (binding) => binding.id === current.id,
+                              )!,
+                            )
+                          }
+                        >
+                          编辑
+                        </button>
+                        <button
+                          disabled={!editable}
+                          onClick={() =>
+                            onToggle(
+                              savedBindings.find(
+                                (binding) => binding.id === current.id,
+                              )!,
+                            )
+                          }
+                        >
+                          {current.excluded ? "恢复关联" : "移除关联"}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </header>
+                <div className="binding-detail-scroll">
+                  <div className="binding-detail-body">
+                    {pendingById.has(current.id) ? (
+                      <p>
+                        尚未关联知识。点击 AI
+                        关联并填写方向后，先查看生成预览，确认才保存。
+                      </p>
+                    ) : (
+                      renderSummary(
+                        savedBindings.find(
+                          (binding) => binding.id === current.id,
+                        )!,
+                      )
+                    )}
+                  </div>
+                  <section
+                    className="binding-detail-sources"
+                    aria-label="引用原文"
+                  >
+                    <h3>
+                      引用原文 <span>{current.sections.length}</span>
+                    </h3>
+                    {current.sections.length ? (
+                      current.sections.map((c, i) => (
+                        <button
+                          className="citation"
+                          key={c.revision_id}
+                          onClick={() =>
+                            onSource(
+                              savedBindings.find(
+                                (binding) => binding.id === current.id,
+                              )!,
+                              i,
+                            )
+                          }
+                        >
+                          <FileText size={16} />
+                          <span>
+                            {c.document_name}
+                            <small>{c.name}</small>
+                          </span>
+                          <ArrowUpRight size={15} />
+                        </button>
+                      ))
+                    ) : (
+                      <p>暂未关联准确章节，可回到原型重新分析或补充资料。</p>
+                    )}
+                  </section>
                 </div>
-                <h2>{current.title}</h2>
-                <p>{current.target.label}</p>
-                <div className="binding-detail-actions">
-                  {onReview && (
-                    <button
-                      disabled={!editable || !ready || current.excluded || !!associationBlocked}
-                      title={associationBlocked || undefined}
-                      onClick={() => onReview([reviewTarget(current)])}
-                    >
-                      {pendingById.has(current.id) ? "AI 关联" : "AI 重新关联"}
-                    </button>
-                  )}
-                  {!pendingById.has(current.id) && (
-                    <>
-                      <button
-                        onClick={() =>
-                          onReveal(
-                            savedBindings.find(
-                              (binding) => binding.id === current.id,
-                            )!,
-                          )
-                        }
-                      >
-                        <ArrowUpRight size={15} /> 打开原型
-                      </button>
-                      <button
-                        disabled={!editable || !ready}
-                        onClick={() =>
-                          onEdit(
-                            savedBindings.find(
-                              (binding) => binding.id === current.id,
-                            )!,
-                          )
-                        }
-                      >
-                        编辑
-                      </button>
-                      <button
-                        disabled={!editable}
-                        onClick={() =>
-                          onToggle(
-                            savedBindings.find(
-                              (binding) => binding.id === current.id,
-                            )!,
-                          )
-                        }
-                      >
-                        {current.excluded ? "恢复关联" : "移除关联"}
-                      </button>
-                    </>
-                  )}
-                </div>
-              </header>
-              <div className="binding-detail-scroll">
-                <div className="binding-detail-body">
-                  {pendingById.has(current.id) ? (
-                    <p>
-                      尚未关联知识。点击 AI
-                      关联并填写方向后，先查看生成预览，确认才保存。
-                    </p>
-                  ) : (
-                    renderSummary(
-                      savedBindings.find(
-                        (binding) => binding.id === current.id,
-                      )!,
-                    )
-                  )}
-                </div>
-                <section
-                  className="binding-detail-sources"
-                  aria-label="引用原文"
-                >
-                  <h3>
-                    引用原文 <span>{current.sections.length}</span>
-                  </h3>
-                  {current.sections.length ? (
-                    current.sections.map((c, i) => (
-                      <button
-                        className="citation"
-                        key={c.revision_id}
-                        onClick={() =>
-                          onSource(
-                            savedBindings.find(
-                              (binding) => binding.id === current.id,
-                            )!,
-                            i,
-                          )
-                        }
-                      >
-                        <FileText size={16} />
-                        <span>
-                          {c.document_name}
-                          <small>{c.name}</small>
-                        </span>
-                        <ArrowUpRight size={15} />
-                      </button>
-                    ))
-                  ) : (
-                    <p>暂未关联准确章节，可回到原型重新分析或补充资料。</p>
-                  )}
-                </section>
-              </div>
-            </>
-          ) : (
-            <div className="management-empty">选择左侧关联查看详情。</div>
-          )}
-        </article>
+              </>
+            ) : (
+              <div className="management-empty">选择左侧关联查看详情。</div>
+            )}
+          </article>
+        </div>
       </div>
     </section>
   );

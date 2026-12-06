@@ -112,6 +112,11 @@ def test_persistent_bidirectional_binding_idempotency_and_conflicts(interactive)
     assert binding["target"] == body["target"]
     assert binding["summary"] == body["point"]["summary"]
     assert binding["sections"][0]["revision_id"] == section["entity_revision_id"]
+    page_locator = {"package_id": package, "route": "/page.html", "frame_path": '["actualPage"]'}
+    for filters in ({"binding_id": binding["id"]}, page_locator, {**page_locator, "frame_path": "[]"}):
+        scoped = web.get(root(pid) + "/bindings", params={"analysis_set_id": aid, **filters}, headers=_headers(grant, 0, "read"))
+        assert scoped.status_code == 200
+        assert scoped.json()["data"] == ([] if filters.get("frame_path") == "[]" else links)
     doc = web.get(
         root(pid) + "/documents/" + binding["sections"][0]["document_revision_id"],
         params={"analysis_set_id": aid},
@@ -133,6 +138,9 @@ def test_persistent_bidirectional_binding_idempotency_and_conflicts(interactive)
     frozen = web.get(root(pid) + "/bindings", params={"release_id": release["id"]}, headers=_headers(grant, 0, "read"))
     assert frozen.status_code == 200, frozen.text
     assert frozen.json()["data"][0]["summary"] == "Revised explanation"
+    for filters in ({"binding_id": frozen.json()["data"][0]["id"]}, page_locator):
+        scoped = web.get(root(pid) + "/bindings", params={"release_id": release["id"], **filters}, headers=_headers(grant, 0, "read"))
+        assert scoped.json()["data"] == frozen.json()["data"]
     assert (
         web.post(
             root(pid) + "/bindings",

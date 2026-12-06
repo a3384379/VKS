@@ -1791,6 +1791,13 @@ class ReadingService:
 
     def job_dto(self, s, actor, job):
         dto = self.service.job_dto(job)
+        if job.kind == "document_reference_rebuild" and "repair" in dto.get("result", {}):
+            ceiling = set(job.input_json.get("_authorization", {}).get("scopes", ()))
+            if actor.id != job.created_by or any(
+                scope in ceiling and not self.service._can(s, actor, job.project_id, scope)
+                for scope in ("knowledge:read", "knowledge:edit", "source:read", "trace:read")
+            ):
+                dto["result"] = {key: value for key, value in dto["result"].items() if key != "repair"}
         if job.kind == "graph_generation_preview":
             ceiling = set(job.input_json.get("_authorization", {}).get("scopes", ()))
             if actor.id != job.created_by or not self.service._can(s, actor, job.project_id, "knowledge:edit") or any(

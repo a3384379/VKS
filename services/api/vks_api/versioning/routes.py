@@ -527,8 +527,11 @@ def install_versioning(app, service, actor, envelope):
         return envelope(request, adopt_graph_workspace(versions, a, pid, fingerprint=body.fingerprint, key=key))
 
     @app.get(base + "/graphs")
-    def graphs(pid: str, request: Request, a: ActorDep, commit_id: str | None = None, release_id: str | None = None):
-        return envelope(request, reader.graphs(a, pid, commit_id, release_id))
+    def graphs(
+        pid: str, request: Request, a: ActorDep, commit_id: str | None = None, release_id: str | None = None,
+        graph_id: Annotated[str | None, Query(min_length=1, max_length=180)] = None,
+    ):
+        return envelope(request, reader.graphs(a, pid, commit_id, release_id, graph_id=graph_id))
 
     @app.get(base + "/exports/context", response_model=PrototypeEnvelope[LibraryExportContext],
              response_model_exclude_unset=True)

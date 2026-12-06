@@ -95,6 +95,8 @@ def test_association_pagination_filters_and_background_refresh_preserve_current_
             for index in range(1, 27 if phase["finished"] else 26):
                 row = deepcopy(original)
                 row.update(id=f"fixture-{index}", title=f"示例关联{index:02}", summary=f"完整说明{index:02}")
+                if index == 2:
+                    row["summary"] += "\n\n" + "\n\n".join(f"第 {part} 段说明" for part in range(1, 31))
                 if index % 10 == 0:
                     row["validity_status"] = "stale"
                 items.append(row)
@@ -131,8 +133,21 @@ def test_association_pagination_filters_and_background_refresh_preserve_current_
             panel = page.get_by_role("region", name="关联管理", exact=True)
             nav = panel.get_by_role("navigation", name="关联列表分页")
             rows = panel.locator(".binding-table tbody tr")
+            detail = panel.get_by_role("article", name="关联详情")
+            list_panel = panel.locator(".binding-list-panel")
+            table = panel.locator(".binding-table-wrap")
             expect(rows).to_have_count(10)
             expect(nav).to_contain_text("第 1 / 3 页")
+            assert abs(nav.bounding_box()["y"] - rows.last.evaluate(
+                "row => row.getBoundingClientRect().bottom"
+            )) <= 1
+            assert table.evaluate("el => el.scrollHeight === el.clientHeight && el.scrollTop === 0")
+            assert detail.bounding_box()["height"] < list_panel.bounding_box()["height"]
+            rows.nth(1).get_by_role("button", name="查看关联详情：示例关联02").click()
+            expect(detail).to_contain_text("第 30 段说明")
+            assert abs(detail.bounding_box()["height"] - list_panel.bounding_box()["height"]) <= 1
+            assert detail.evaluate("el => el.scrollHeight > el.clientHeight")
+            ten_rows_height = table.bounding_box()["height"]
             nav.get_by_role("button", name="下一页", exact=True).click()
             expect(panel.get_by_role("article", name="关联详情")).to_contain_text("完整说明11")
             phase["finished"] = True
@@ -149,6 +164,12 @@ def test_association_pagination_filters_and_background_refresh_preserve_current_
             panel.get_by_label("搜索关联", exact=True).fill("示例关联02")
             expect(rows).to_have_count(1)
             expect(nav).to_contain_text("第 1 / 1 页")
+            for width, height in ((1440, 900), (390, 720)):
+                page.set_viewport_size({"width": width, "height": height})
+                assert abs(nav.bounding_box()["y"] - rows.last.evaluate(
+                    "row => row.getBoundingClientRect().bottom"
+                )) <= 4
+            page.set_viewport_size({"width": 1440, "height": 900})
             panel.get_by_label("搜索关联", exact=True).fill("")
             nav.get_by_role("button", name="下一页", exact=True).click()
             panel.get_by_role("group", name="关联状态筛选").get_by_role("button", name=re.compile("^待处理")).click()
@@ -158,9 +179,11 @@ def test_association_pagination_filters_and_background_refresh_preserve_current_
             panel.get_by_label("每页关联条数", exact=True).select_option("20")
             expect(rows).to_have_count(20)
             expect(nav).to_contain_text("第 1 / 2 页")
-            assert panel.locator(".binding-table-wrap").evaluate("el=>el.clientHeight>100&&getComputedStyle(el).overflowY==='auto'")
+            assert abs(table.bounding_box()["height"] - ten_rows_height) <= 1
+            assert table.evaluate("el => el.scrollHeight > el.clientHeight")
             page.set_viewport_size({"width": 390, "height": 720})
-            assert panel.locator(".binding-table-wrap").evaluate("el=>el.clientHeight>100&&getComputedStyle(el).overflowY==='auto'")
+            assert abs(table.bounding_box()["height"] - ten_rows_height) <= 1
+            assert table.evaluate("el => el.scrollHeight > el.clientHeight")
             assert not errors
         finally:
             browser.close()

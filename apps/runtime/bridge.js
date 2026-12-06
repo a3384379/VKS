@@ -43,6 +43,117 @@
       type,
       payload,
     });
+  function readPortalPacket(bytes) {
+    const indexLength = new DataView(bytes).getUint32(0);
+    if (indexLength < 2 || indexLength > 8192 || indexLength > bytes.byteLength - 4) return null;
+    const start = 4 + indexLength;
+    const rows = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 4, indexLength)));
+    if (!Array.isArray(rows) || rows.length > 64) return null;
+    const entries = Object.create(null);
+    for (const [id, offset, size] of rows) {
+      if (![id, offset, size].every(Number.isSafeInteger) || id < 0 || offset < 0 ||
+          size < 0 || start + offset + size > bytes.byteLength || id in entries) return null;
+      entries[id] = new Uint8Array(bytes, start + offset, size);
+    }
+    return entries;
+  }
+  function installPortalResources(preloaded) {
+    const waiting = new Map();
+    const requests = new Map();
+    let sequence = 0;
+    window.__vksReadPortalResource = (id) => {
+      if (!Number.isSafeInteger(id) || id < 0 || id > 99999)
+        return Promise.reject(new Error("原型资源索引无效"));
+      if (preloaded?.[id]) {
+        const bytes = preloaded[id];
+        delete preloaded[id];
+        return Promise.resolve(bytes);
+      }
+      return new Promise((resolve, reject) => {
+        if (!waiting.size) queueMicrotask(() => {
+          const entries = [...waiting];
+          waiting.clear();
+          for (let start = 0; start < entries.length; start += 64) {
+            const batch = entries.slice(start, start + 64);
+            const request = "portal-" + ++sequence;
+            requests.set(request, batch);
+            send("portal.resources", { ids: batch.map(([id]) => id) }, request);
+          }
+        });
+        const subscribers = waiting.get(id) || [];
+        subscribers.push({ resolve, reject });
+        waiting.set(id, subscribers);
+      });
+    };
+    return (data) => {
+      const batch = requests.get(data.request_id);
+      if (!batch) return;
+      requests.delete(data.request_id);
+      let result;
+      try {
+        if (data.payload?.bytes instanceof ArrayBuffer)
+          result = data.payload.packet ? readPortalPacket(data.payload.bytes) :
+            JSON.parse(new TextDecoder().decode(data.payload.bytes));
+      } catch {}
+      for (const [id, subscribers] of batch) {
+        const value = result?.[id];
+        for (const { resolve, reject } of subscribers) {
+          if (typeof value === "string" || value instanceof Uint8Array) resolve(value);
+          else reject(new Error("页面资源未能读取"));
+        }
+      }
+    };
+  }
+  let receivePortalResources;
+  function installPortalAssets(win, doc) {
+    const resolve = frame.contentWindow?.__vksPortalAssetURL;
+    if (!win.__prototypePackPage || typeof resolve !== "function") return;
+    const attrs = ["src", "srcset", "href", "poster", "style"];
+    const marker = /data:,vks-portal-resource-(\d+);/g;
+    const selector = 'style,[src*="vks-portal-resource-"],[srcset*="vks-portal-resource-"],' +
+      '[href*="vks-portal-resource-"],[poster*="vks-portal-resource-"],[style*="vks-portal-resource-"]';
+    const pending = new WeakMap();
+    function update(node, attr) {
+      const get = () => attr ? node.getAttribute(attr) : node.textContent;
+      const value = get();
+      const matches = [...(value || "").matchAll(marker)];
+      if (!matches.length) return;
+      const key = attr || "";
+      if (!pending.has(node)) pending.set(node, new Map());
+      const jobs = pending.get(node);
+      if (jobs.get(key) === value) return;
+      jobs.set(key, value);
+      Promise.all(matches.map((match) => resolve(Number(match[1])))).then((urls) => {
+        if (!node.isConnected || get() !== value) return;
+        let i = 0;
+        const next = value.replace(marker, () => urls[i++]);
+        if (attr) node.setAttribute(attr, next);
+        else node.textContent = next;
+      }).catch(() => {}).finally(() => {
+        if (jobs.get(key) === value) jobs.delete(key);
+      });
+    }
+    function visit(el) {
+      if (el.nodeType !== 1) return;
+      for (const node of (el.matches(selector) ? [el, ...el.querySelectorAll(selector)] : el.querySelectorAll(selector))) {
+        if (node.matches("style")) update(node);
+        for (const attr of attrs) if (node.hasAttribute(attr)) update(node, attr);
+      }
+    }
+    new MutationObserver((changes) => {
+      for (const change of changes) {
+        if (change.type === "attributes") update(change.target, change.attributeName);
+        else if (change.type === "characterData") {
+          const style = change.target.parentElement;
+          if (style?.matches("style")) update(style);
+        } else {
+          if (change.target.matches?.("style")) update(change.target);
+          change.addedNodes.forEach(visit);
+        }
+      }
+    }).observe(doc, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: attrs });
+    visit(doc.documentElement);
+  }
   function visible(el) {
     if (!el?.isConnected || !el.getClientRects().length ||
         getComputedStyle(el).visibility !== "visible") return false;
@@ -273,6 +384,7 @@
     }
     if (registered.get(doc) !== doc.documentElement) {
       registered.set(doc, doc.documentElement);
+      if (receivePortalResources) installPortalAssets(win, doc);
       doc.addEventListener("load", scan, true);
       doc.addEventListener(
         "pointerdown",
@@ -1325,7 +1437,9 @@
         data?.protocol_version !== 1
       )
         return;
-      if (
+      if (data.type === "portal.resources.result") {
+        receivePortalResources?.(data);
+      } else if (
         data.type === "material.load" &&
         data.payload?.bytes instanceof ArrayBuffer &&
         data.payload.bytes.byteLength <= 80 * 1024 * 1024
@@ -1338,7 +1452,10 @@
         if (!documentMode) {
           // Bind the wrapper fact to this verified material transfer. Charge
           // startup removes its inert payload node, so live DOM is insufficient.
-          prototypeSource = new TextDecoder().decode(data.payload.bytes);
+          const preloaded = data.payload.portalEntry ? readPortalPacket(data.payload.bytes) : null;
+          if (data.payload.portalEntry && !preloaded?.[65535]) return;
+          prototypeSource = new TextDecoder().decode(preloaded ? preloaded[65535] : data.payload.bytes);
+          if (preloaded) delete preloaded[65535];
           const parsed = new DOMParser().parseFromString(prototypeSource, "text/html");
           if (
             parsed.querySelector('script#vks-site[type="application/json"]') &&
@@ -1352,13 +1469,23 @@
             parsed.querySelector("iframe#actualPage")
           )
             materialWrapper = "charge-prototype";
+          const splitPortal = materialWrapper === "charge-prototype" && data.payload.portalSplit === true;
+          if (splitPortal) {
+            receivePortalResources = installPortalResources(preloaded);
+            const route = data.payload.portalStart;
+            if (typeof route === "string" && route.startsWith("/") && route.length <= 1000) {
+              const start = parsed.createElement("script");
+              start.textContent = "window.__vksPortalStart = " + JSON.stringify(route.slice(1)).replaceAll("<", "\\u003c");
+              parsed.head.prepend(start);
+            }
+          }
           if (opaquePrototype) {
             parsed.querySelectorAll('base,meta[http-equiv="refresh" i]').forEach((node) => node.remove());
             const support = parsed.createElement("script");
             support.textContent = "(" + installOpaqueFrameNavigation.toString() + ")();";
             parsed.head.prepend(support);
-            prototypeSource = "<!doctype html>" + parsed.documentElement.outerHTML;
           }
+          if (opaquePrototype || splitPortal) prototypeSource = "<!doctype html>" + parsed.documentElement.outerHTML;
         }
         if (documentMode) {
           // Native submit listeners must run; CSP form-action 'none' still

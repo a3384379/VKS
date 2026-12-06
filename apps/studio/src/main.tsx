@@ -1,17 +1,17 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ArrowUpRight, BookOpen } from "lucide-react";
 import { version as studioVersion } from "../package.json";
 import { ApiError, api, mutation, observeUnauthenticated, setCsrf } from "../../web/src/api";
 import { RenderBoundary } from "../../../packages/markdown-runtime/src/RenderBoundary";
-import { clearPrototypeCache, hostedStudio } from "./prototypeCache";
+import { clearPrototypeCache } from "./prototypeCache";
+import { preparePrototypeStartup } from "./prototypeStartup";
 import { parseStudioRoute, useStudioNavigation } from "./studioNavigation";
 import "./entry.css";
 
 const loadWorkspace = () => import("./Workspace");
-const Workspace = lazy(loadWorkspace);
 
-if (hostedStudio) {
+{
   const { route, invalid } = parseStudioRoute(location.hash);
   if (!invalid && route.project && (!route.view || route.view === "prototype")) {
     // The static workspace can travel while the Mac checks the session.
@@ -24,6 +24,18 @@ function App() {
   const navigation = useStudioNavigation();
   const { route, hash, external, invalid, navigate, retry } = navigation;
   const [accountId, setAccountId] = useState("");
+  const [workspace, setWorkspace] = useState<typeof import("./Workspace")>();
+  const [workspaceFailed, setWorkspaceFailed] = useState(false);
+  useEffect(() => {
+    if (!accountId) return;
+    let current = true;
+    void loadWorkspace().then((module) => {
+      if (current) setWorkspace(module);
+    }).catch(() => {
+      if (current) setWorkspaceFailed(true);
+    });
+    return () => { current = false; };
+  }, [accountId]);
   const [sessionGeneration, setSessionGeneration] = useState(0);
   const [checking, setChecking] = useState(true);
   const [signingIn, setSigningIn] = useState(false);
@@ -31,6 +43,8 @@ function App() {
   const [username, setUsername] = useState("owner");
   const [password, setPassword] = useState("");
   const activeSession = useRef({ accountId: "", csrf: "" });
+  const prototypeStartup = useRef<ReturnType<typeof preparePrototypeStartup>>(undefined);
+  const startupAbort = useRef<AbortController | null>(null);
   const authRequest = useRef<AbortController | null>(null);
   const checkedHash = useRef("");
   const exactSavedTarget = !!route.release && (
@@ -45,12 +59,23 @@ function App() {
 
   const updateSession = useCallback((actorId: string, value?: string) => {
     const csrf = actorId && value ? value : "";
+    const firstLoad = !!actorId && !activeSession.current.accountId;
+    startupAbort.current?.abort();
+    prototypeStartup.current = undefined;
     if (activeSession.current.accountId !== actorId || activeSession.current.csrf !== csrf) {
       retry();
       setSessionGeneration((generation) => generation + 1);
     }
     activeSession.current = { accountId: actorId, csrf };
     setCsrf(csrf);
+    if (firstLoad) {
+      const { route, invalid } = parseStudioRoute(location.hash);
+      if (!invalid) {
+        const controller = new AbortController();
+        startupAbort.current = controller;
+        prototypeStartup.current = preparePrototypeStartup(route, controller.signal);
+      }
+    }
     setAccountId(actorId);
   }, [retry]);
 
@@ -175,15 +200,18 @@ function App() {
           </section>
         </main>
       }>
-        <Suspense fallback={<div className="splash">正在打开知境 Studio…</div>}>
-          <Workspace
+        {workspace ? (
+          <workspace.default
             key={sessionGeneration}
             accountId={accountId}
             navigation={navigation}
             checkingSession={checking}
             onLogout={logout}
+            initialPrototype={prototypeStartup.current}
           />
-        </Suspense>
+        ) : workspaceFailed
+          ? <button type="button" onClick={() => location.reload()}>工作台未能载入，重新加载</button>
+          : <div className="splash">正在打开知境 Studio…</div>}
       </RenderBoundary>
     );
   if (checking) return <div className="splash">正在打开知境 Studio…</div>;

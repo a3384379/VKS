@@ -14,7 +14,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from .models import Base, Credential, Identified, Job, Outbox, now, uid
 
 PERSONAL_TASK = ContextVar("vks_personal_task", default=None)
-TIMED_STUDIO_JOBS = {"material_migrate", "associate_all", "reassociation_preview", "explanation_batch", "export", "graph_generation_preview"}
+TIMED_STUDIO_JOBS = {"material_migrate", "associate_all", "reassociation_preview", "explanation_batch", "export", "graph_generation_preview", "document_reference_rebuild"}
 
 
 def job_timing(job):

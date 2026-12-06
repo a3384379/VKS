@@ -377,11 +377,13 @@ function Modal({
   onClose,
   children,
   focusHeading = false,
+  className,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   focusHeading?: boolean;
+  className?: string;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -400,7 +402,7 @@ function Modal({
   }, [focusHeading]);
   return (
     <dialog
-      className="version-dialog"
+      className={className ? "version-dialog " + className : "version-dialog"}
       ref={dialog}
       onKeyDown={keepModalFocus}
       onCancel={(event) => {
@@ -523,8 +525,8 @@ function TextComparison({
           ))}
         </div>
         {!!sections.size && (
-          <label>
-            章节{" "}
+          <label className="version-field">
+            <span>章节</span>
             <select aria-label="比较章节" value={sectionId} onChange={(event) => chooseSection(event.currentTarget.value)}>
               <option value="">全文</option>
               {[...sections].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
@@ -764,30 +766,46 @@ type GraphStructureChange = {
 
 function graphStructure(graph?: ComparisonGraph) {
   const scenarios = graph?.scenarios || [];
+  const qualify = (scene: GraphScenario, key: string, label: string, detail: string) => ({
+    key: scene.key + "/" + key,
+    label: scene.label + " · " + label,
+    detail,
+  });
+  const join = (...parts: (string | undefined)[]) => parts.filter(Boolean).join(" · ");
   return {
-    场景: scenarios.map((scene) => ({
-      key: scene.key,
-      label: scene.label,
-      detail: scene.applicability,
-    })),
-    节点: scenarios.flatMap((scene) => scene.steps.map((step) => ({
-      key: scene.key + "/" + step.key,
-      label: scene.label + " · " + step.label,
-      detail: step.action,
-    }))),
-    证据: scenarios.flatMap((scene) => scene.evidence.map((item) => ({
-      key: scene.key + "/" + item.key,
-      label: scene.label + " · " + item.document_label + " / " + item.label,
-      detail: item.claim,
-    }))),
+    场景: scenarios.map((scene) => {
+      const labels = new Map(scene.steps.map((step) => [step.key, step.label]));
+      return {
+        key: scene.key,
+        label: scene.label,
+        detail: join(scene.applicability, scene.main_path?.length
+          ? "主流程 " + scene.main_path.map((step) => labels.get(step) || step).join(" → ") : undefined),
+      };
+    }),
+    节点: scenarios.flatMap((scene) => scene.steps.map((step) =>
+      qualify(scene, step.key, step.label, join(step.action, scene.modules.find((item) => item.key === step.module_key)?.label)),
+    )),
     连线: scenarios.flatMap((scene) => {
       const steps = new Map(scene.steps.map((step) => [step.key, step.label]));
-      return scene.transitions.map((edge) => ({
-        key: scene.key + "/" + edge.key,
-        label: scene.label + " · " + (steps.get(edge.from_step) || "节点") + " → " + (steps.get(edge.to_step) || "节点"),
-        detail: [edge.condition, edge.outcome].filter(Boolean).join(" · "),
-      }));
+      const kinds = { next: "顺序", conditional: "条件", async: "异步", check: "检查", retry: "重试" };
+      return scene.transitions.map((edge) => qualify(scene, edge.key,
+        (steps.get(edge.from_step) || "节点") + " → " + (steps.get(edge.to_step) || "节点"),
+        join(kinds[edge.kind], edge.condition, edge.outcome)));
     }),
+    资料缺口: scenarios.flatMap((scene) => scene.gaps.map((gap) =>
+      qualify(scene, gap.key || gap.target_key + "/" + gap.question,
+        gap.question, join(gap.status, gap.missing_evidence)),
+    )),
+    证据: scenarios.flatMap((scene) => scene.evidence.map((item) =>
+      qualify(scene, item.key, item.document_label + " / " + item.label, item.claim),
+    )),
+    数据: scenarios.flatMap((scene) => scene.effects.map((effect) =>
+      qualify(scene, effect.key, scene.data_objects.find((item) => item.key === effect.object_key)?.label || "数据",
+        join(effect.timing, effect.condition, effect.before, effect.after)),
+    )),
+    影响范围: scenarios.flatMap((scene) => (scene.impacts || []).map((impact) =>
+      qualify(scene, impact.key, impact.label, join(impact.target_label, impact.condition, impact.basis, impact.timing, impact.status)),
+    )),
   };
 }
 
@@ -833,57 +851,16 @@ function GraphStructureChanges({ before, after }: { before?: ComparisonGraph; af
     });
   };
   return (
-    <div className="version-graph-changes" aria-label="图谱结构变化">
+    <section className="version-graph-changes" aria-label="图谱结构变化">
       {(Object.keys(old) as (keyof typeof old)[]).map((group) => (
         <GraphChangeGroup key={group} label={group} rows={compareGroup(old[group], next[group])} />
       ))}
-    </div>
-  );
-}
-
-function GraphComparisonPreview({ graph, label }: { graph: ComparisonGraph; label: string }) {
-  const [open, setOpen] = useState(false);
-  const [scenario, setScenario] = useState("");
-  const [step, setStep] = useState("");
-  const [edge, setEdge] = useState("");
-  const scene = graph.scenarios?.find((item) => item.key === scenario) || graph.scenarios?.[0];
-  return (
-    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>{label}{graph.source_release_no && <> · 来源 {graph.source_release_no}</>}</summary>
-      {open && (scene ? (
-        <>
-          {(graph.scenarios?.length ?? 0) > 1 && (
-            <label>
-              阅读场景{" "}
-              <select value={scene.key} onChange={(event) => {
-                setScenario(event.currentTarget.value);
-                setStep("");
-                setEdge("");
-              }}>
-                {graph.scenarios?.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
-              </select>
-            </label>
-          )}
-          <Suspense fallback={<p role="status">正在读取图谱…</p>}>
-            <HistoricalGraph
-              scene={scene}
-              stepKey={step}
-              edgeKey={edge}
-              impactKey=""
-              effectKey=""
-              showImpacts={false}
-              onSelectStep={(key) => { setStep(key); setEdge(""); }}
-              onSelectEdge={(key) => { setEdge(key); setStep(""); }}
-            />
-          </Suspense>
-        </>
-      ) : <p>此版本仅保留图谱目录。</p>)}
-    </details>
+    </section>
   );
 }
 
 function GraphComparison({
-  base, item, from, to, fromLabel, toLabel, previousAvailable,
+  base, item, from, to, fromLabel, toLabel, previousAvailable, preview = false,
 }: {
   base: string;
   item: Change;
@@ -892,34 +869,78 @@ function GraphComparison({
   fromLabel: string;
   toLabel: string;
   previousAvailable: boolean;
+  preview?: boolean;
 }) {
   const canReadBefore = !!item.before_ref && previousAvailable;
-  const left = useRequest<{ items: ComparisonGraph[] }>(canReadBefore ? base + "/graphs?" + exactQuery(from) : "");
-  const right = useRequest<{ items: ComparisonGraph[] }>(item.after_ref ? base + "/graphs?" + exactQuery(to) : "");
+  const [showPreview, setShowPreview] = useState(preview);
+  const [scenario, setScenario] = useState("");
+  const [selection, setSelection] = useState({ step: "", edge: "" });
+  const path = (version: string) => base + "/graphs?" + exactQuery(version)
+    + "&graph_id=" + encodeURIComponent(item.stable_id);
+  const left = useRequest<{ items: ComparisonGraph[] }>(canReadBefore ? path(from) : "");
+  const right = useRequest<{ items: ComparisonGraph[] }>(item.after_ref ? path(to) : "");
   const find = (list: ComparisonGraph[] | undefined, version: string) =>
-    list?.find((entry) =>
-      entry.stable_id ? entry.stable_id === item.stable_id : byRelease(version) + "/" + entry.graph_key === item.stable_id,
-    );
+    list?.find((entry) => entry.stable_id === item.stable_id ||
+      (!entry.stable_id && byRelease(version) + "/" + entry.graph_key === item.stable_id));
   const before = find(left?.value?.items, from);
   const after = find(right?.value?.items, to);
-  const missing = (!!item.before_ref && (!previousAvailable || (left?.value && !before?.scenarios))) ||
-    (!!item.after_ref && right?.value && !after?.scenarios);
-  if (left?.error || right?.error) return <p role="alert">{left?.error || right?.error}</p>;
-  if ((canReadBefore && !left) || (item.after_ref && !right)) return <p role="status">正在读取两版图谱…</p>;
+  const scenes = new Map(
+    [...(after?.scenarios || []), ...(before?.scenarios || [])].map((scene) => [scene.key, scene.label]),
+  );
+  const shared = after?.scenarios?.find((scene) => before?.scenarios?.some((entry) => entry.key === scene.key));
+  const sceneKey = scenario || shared?.key || scenes.keys().next().value || "";
+  const missing = (!!item.before_ref && (!previousAvailable || !before?.scenarios)) ||
+    (!!item.after_ref && !after?.scenarios);
+  if ((canReadBefore && !left) || (item.after_ref && !right)) return <p role="status">正在读取图谱版本…</p>;
   return (
     <>
-      {missing ? <p>有一侧缺少可读取的图谱结构，无法判定节点和连线变化。</p>
-        : <GraphStructureChanges before={before} after={after} />}
-      <div className="version-compare-graph-preview">
-        {before && <GraphComparisonPreview label={fromLabel} graph={before} />}
-        {after && <GraphComparisonPreview label={toLabel} graph={after} />}
+      <div className="version-compare-switch" role="group" aria-label="图谱对比方式">
+        <button type="button" aria-pressed={!showPreview} onClick={() => setShowPreview(false)}>结构差异</button>
+        <button type="button" aria-pressed={showPreview} onClick={() => setShowPreview(true)}>图谱预览</button>
+        {showPreview && scenes.size > 1 && <label className="version-field">
+          <span>阅读场景</span>
+          <select value={sceneKey} onChange={(event) => {
+            setScenario(event.currentTarget.value);
+            setSelection({ step: "", edge: "" });
+          }}>
+            {[...scenes].map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+        </label>}
       </div>
+      {!showPreview ? (
+        left?.error || right?.error ? <p role="alert">{left?.error || right?.error}</p>
+          : missing ? <p>有一侧缺少可读取的图谱快照。可切换到图谱预览查看可用内容。</p>
+          : <GraphStructureChanges before={before} after={after} />
+      ) : (
+        <div className="version-compare-preview version-compare-graph-preview">
+          {([
+            { graph: before, label: fromLabel, includes: !!item.before_ref, available: previousAvailable, error: left?.error },
+            { graph: after, label: toLabel, includes: !!item.after_ref, available: true, error: right?.error },
+          ]).map(({ graph, label, includes, available, error }, index) => {
+            const scene = graph?.scenarios?.find((entry) => entry.key === sceneKey);
+            return <article key={index} aria-label={index === 0 ? "变更前图谱" : "变更后图谱"}>
+              <header><h3>{label}</h3>{graph && <small>{graph.title}</small>}</header>
+              {error ? <p role="alert">{error}</p> : !available ? <p>此版本内容已退出保留范围。</p>
+                : !includes ? <p>此版本未包含该图谱。</p>
+                : !graph?.scenarios?.length ? <p>此版本没有可读取的图谱快照。</p>
+                : !scene ? <p>此版本没有「{scenes.get(sceneKey)}」场景。</p> : (
+                  <Suspense fallback={<p role="status">正在绘制图谱…</p>}>
+                    <HistoricalGraph key={scene.key} scene={scene} stepKey={selection.step} edgeKey={selection.edge}
+                      impactKey="" effectKey="" showImpacts={false}
+                      onSelectStep={(step) => setSelection({ step, edge: "" })}
+                      onSelectEdge={(edge) => setSelection({ step: "", edge })} />
+                  </Suspense>
+                )}
+            </article>;
+          })}
+        </div>
+      )}
     </>
   );
 }
 
 function PrototypeComparison({
-  base, item, from, to, fromLabel, toLabel, project, account, previousAvailable,
+  base, item, from, to, fromLabel, toLabel, project, account, previousAvailable, preview = false,
 }: {
   base: string;
   item: Change;
@@ -930,8 +951,9 @@ function PrototypeComparison({
   project: string;
   account: string;
   previousAvailable: boolean;
+  preview?: boolean;
 }) {
-  const [showPreview, setShowPreview] = useState(false);
+  const [showPreview, setShowPreview] = useState(preview);
   const left = useRequest<{ items: HistoricalPackage[] }>(
     item.before_ref && previousAvailable ? base + "/prototypes?" + exactQuery(from) : "",
   );
@@ -1023,6 +1045,67 @@ function PackageSectionComparison({ base, active, from, to, fromLabel, toLabel, 
   </>;
 }
 
+function VersionDifference({
+  base, item, from, to, fromLabel, toLabel, project, account, previousAvailable, preview = false,
+}: {
+  base: string;
+  item: Change;
+  from: string;
+  to: string;
+  fromLabel: string;
+  toLabel: string;
+  project: string;
+  account: string;
+  previousAvailable: boolean;
+  preview?: boolean;
+}) {
+  const isDocument = item.collection === "entities" && item.entity_type === "document";
+  const url = isDocument ? base + "/documents/" + encodeURIComponent(item.stable_id) : "";
+  const left = useRequest<Document>(url && item.before_ref && previousAvailable ? url + "?" + exactQuery(from) : "");
+  const right = useRequest<Document>(url && item.after_ref ? url + "?" + exactQuery(to) : "");
+  if (isDocument) {
+    if ((item.before_ref && previousAvailable && !left) || (item.after_ref && !right))
+      return <p role="status">正在读取两侧原文…</p>;
+    if (left?.error || right?.error || (item.before_ref && !previousAvailable)) return (
+      <div className="version-compare-preview">
+        {[
+          { label: fromLabel, side: left, unavailable: !previousAvailable },
+          { label: toLabel, side: right, unavailable: false },
+        ].map(({ label, side, unavailable }, index) => (
+          <article key={index}>
+            <header>{label}</header>
+            {side?.error ? <p role="alert">{side.error}</p>
+              : unavailable ? <p>此版本内容已退出保留范围。</p>
+              : side?.value ? <pre className="version-compare-source">{side.value.markdown}</pre>
+              : <p>此版本未包含该文档。</p>}
+          </article>
+        ))}
+      </div>
+    );
+    return <>
+      {!!item.details?.changed_fields?.length && <p className="version-muted">变更字段 · {item.details.changed_fields.join("、")}</p>}
+      <TextComparison stableId={item.stable_id} project={project}
+        before={{ id: from, label: fromLabel, document: left?.value }}
+        after={{ id: to, label: toLabel, document: right?.value }} />
+    </>;
+  }
+  if (item.before_section || item.after_section)
+    return <PackageSectionComparison {...{ base, active: item, from, to, fromLabel, toLabel, project }} />;
+  if (item.object_kind === "prototype")
+    return <PrototypeComparison {...{ base, item, from, to, fromLabel, toLabel, project, account, previousAvailable, preview }} />;
+  if (item.collection === "graphs")
+    return <GraphComparison {...{ base, item, from, to, fromLabel, toLabel, previousAvailable, preview }} />;
+  if (item.details) return <>
+    {!!item.details.changed_fields?.length && <p>变更字段 · {item.details.changed_fields.join("、")}</p>}
+    <div className="version-compare-preview">
+      <ChangeSideDetails title={fromLabel} side={item.details.before} available={previousAvailable}
+        markdown={comparisonDomain(item) === "prototype_points"} />
+      <ChangeSideDetails title={toLabel} side={item.details.after} markdown={comparisonDomain(item) === "prototype_points"} />
+    </div>
+  </>;
+  return <p className="version-muted">该对象只有{changes[item.change_kind]}记录，未保存可预览的内容。</p>;
+}
+
 function VersionComparison({
   base,
   from,
@@ -1062,6 +1145,7 @@ function VersionComparison({
   const offset = onPosition ? initialOffset : localOffset;
   const domain = onPosition ? initialDomain : localDomain;
   const [selected, setSelected] = useState("");
+  const [preview, setPreview] = useState<{ item: Change; offset: number }>();
   const [showAll, setShowAll] = useState(false);
   const [retry, setRetry] = useState(0);
   const [cancellation, setCancellation] = useState<{ job: string; requested: boolean; error?: string }>();
@@ -1138,11 +1222,6 @@ function VersionComparison({
     index,
     primary: ["documents", "prototypes", "graphs"].includes(comparisonDomain(item)),
   })).sort((before, after) => Number(after.primary) - Number(before.primary)) : [];
-  const isDocument = !!active && active.collection === "entities" && active.entity_type === "document";
-  const url = isDocument ? base + "/documents/" + encodeURIComponent(active.stable_id) : "";
-  const left = useRequest<Document>(url && active?.before_ref && previousAvailable ? url + "?" + exactQuery(from) : "");
-  const right = useRequest<Document>(url && active?.after_ref ? url + "?" + exactQuery(to) : "");
-  const hasBodies = isDocument && previousAvailable && (!active.before_ref || left?.value) && (!active.after_ref || right?.value);
   const error = response?.error || polled?.error;
   const pair = base + ":" + from + ":" + to + ":" + (packageId || "");
   const [known, setKnown] = useState<{
@@ -1231,7 +1310,7 @@ function VersionComparison({
         </details>
       )}
       {summary && onCompare && !!detail?.total && (
-        <button type="button" onClick={() => onCompare(undefined, domain, comparisonPageOffset(offset))}>查看差异</button>
+        <button type="button" onClick={() => onCompare(undefined, domain, comparisonPageOffset(offset))}>打开完整对比</button>
       )}
     </div>
   );
@@ -1277,15 +1356,16 @@ function VersionComparison({
             <thead><tr><th scope="col">对象</th><th scope="col">变化</th>
               {onCompare && <th scope="col">详情</th>}</tr></thead>
             <tbody>{summaryRows.map(({ item, index }) => (
-              <tr key={comparisonItemKey(item)} onClick={(event) => {
-                if (!(event.target as Element).closest("button"))
-                  onCompare?.(item.stable_id, domain, comparisonPageOffset(offset + index));
-              }}>
+              <tr key={comparisonItemKey(item)}>
                 <td><strong>{comparisonItemTitle(item)}</strong><small>{comparisonItemType(item)}</small></td>
                 <td><small data-change-kind={item.change_kind}>{changes[item.change_kind]}</small></td>
                 {onCompare && <td><button type="button"
                   aria-label={"查看差异 · " + comparisonItemTitle(item)}
-                  onClick={() => onCompare(item.stable_id, domain, comparisonPageOffset(offset + index))}
+                  aria-haspopup="dialog"
+                  onClick={(event) => {
+                    event.currentTarget.focus({ preventScroll: true });
+                    setPreview({ item, offset: comparisonPageOffset(offset + index) });
+                  }}
                 >查看差异</button></td>}
               </tr>
             ))}</tbody>
@@ -1341,56 +1421,28 @@ function VersionComparison({
                   <h2>{comparisonItemTitle(active)}</h2>
                   <small data-change-kind={active.change_kind}>{changes[active.change_kind]}</small>
                 </div>
-                {isDocument && !!active.details?.changed_fields?.length && (
-                  <p className="version-muted">变更字段 · {active.details.changed_fields.join("、")}</p>
-                )}
-                {left?.error || right?.error ? (
-                  <p role="alert">{left?.error || right?.error}</p>
-                ) : hasBodies ? (
-                  <TextComparison
-                    key={comparisonItemKey(active)}
-                    stableId={active.stable_id}
-                    project={project}
-                    before={{ id: from, label: fromLabel, document: left?.value }}
-                    after={{ id: to, label: toLabel, document: right?.value }}
-                  />
-                ) : isDocument ? (
-                  !previousAvailable && right?.value
-                    ? <pre className="version-compare-source">{right.value.markdown}</pre>
-                    : (previousAvailable || active.after_ref) && <p role="status">正在读取两侧原文…</p>
-                ) : active.before_section || active.after_section ? (
-                  <PackageSectionComparison key={comparisonItemKey(active)} {...{ base, active, from, to, fromLabel, toLabel, project }} />
-                ) : active.object_kind === "prototype" ? (
-                  <PrototypeComparison
-                    key={comparisonItemKey(active)}
-                    {...{ base, item: active, from, to, fromLabel, toLabel, project, account, previousAvailable }}
-                  />
-                ) : active.collection === "graphs" ? (
-                  <GraphComparison
-                    key={comparisonItemKey(active)}
-                    {...{ base, item: active, from, to, fromLabel, toLabel, previousAvailable }}
-                  />
-                ) : active.details ? (
-                  <>
-                    <p className="version-muted">{comparisonItemType(active)}</p>
-                    {!!active.details.changed_fields?.length && (
-                      <p>变更字段 · {active.details.changed_fields.join("、")}</p>
-                    )}
-                    <div className="version-compare-preview">
-                      <ChangeSideDetails title={fromLabel} side={active.details.before} available={previousAvailable}
-                        markdown={comparisonDomain(active) === "prototype_points"} />
-                      <ChangeSideDetails title={toLabel} side={active.details.after}
-                        markdown={comparisonDomain(active) === "prototype_points"} />
-                    </div>
-                  </>
-                ) : (
-                  <p>{collectionNames[active.collection] || versionDomainLabel(comparisonDomain(active))} · {changes[active.change_kind]}</p>
-                )}
+                <VersionDifference key={comparisonItemKey(active)}
+                  {...{ base, item: active, from, to, fromLabel, toLabel, project, account, previousAvailable }} />
               </>
             )}
           </section>
         </div>
       )}
+      {preview && <Modal title={comparisonItemTitle(preview.item)} focusHeading
+        className="version-difference-dialog" onClose={() => setPreview(undefined)}>
+        <div className="version-difference-toolbar">
+          <span className="version-muted">{comparisonItemType(preview.item)} · {changes[preview.item.change_kind]}</span>
+          <div className="version-actions">
+            <button type="button" onClick={() => {
+              setPreview(undefined);
+              onCompare?.(preview.item.stable_id, domain, preview.offset);
+            }}>打开完整对比</button>
+            <button type="button" onClick={() => setPreview(undefined)}>关闭预览</button>
+          </div>
+        </div>
+        <VersionDifference key={comparisonItemKey(preview.item)} preview
+          {...{ base, item: preview.item, from, to, fromLabel, toLabel, project, account, previousAvailable }} />
+      </Modal>}
     </section>
   );
 }
@@ -2351,6 +2403,7 @@ export default function VersionCenter({
   const permissions = access?.value?.project_permissions?.[route.project];
   const canSetDefault = permissions?.includes("project:manage");
   const parent = focused?.parent_id || focusCommit?.value?.parent_id;
+  const parentRecord = parent && historyRows.find((item) => item.item_kind === "commit" && item.commit_id === parent);
   const recentBaseline = useRequest<Version>(
     tab === "changes"
       ? base + "/versioning/context?selector=recent_baseline&refresh=" + revision
@@ -3197,7 +3250,9 @@ export default function VersionCenter({
                       account={account}
                       from={parent}
                       to={focused.commit_id}
-                      toLabel={itemTitle(focused)}
+                      fromLabel={parentRecord ? itemTitle(parentRecord) +
+                        (parentRecord.workspace_generation ? " · 记录 #" + parentRecord.workspace_generation : "") : "上一条记录"}
+                      toLabel={itemTitle(focused) + (focused.workspace_generation ? " · 记录 #" + focused.workspace_generation : "")}
                       initialDomain={domain}
                       selectObject={route.history_object}
                       onCompare={(object, selectedDomain, offset) =>

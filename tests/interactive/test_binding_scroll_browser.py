@@ -53,7 +53,11 @@ def test_association_card_keeps_large_reading_area_and_one_scroll_owner(material
             assert toolbar.bounding_box()["height"] <= 120
             expect(toolbar.get_by_text("自动调节并发", exact=True)).to_be_visible()
             expect(toolbar.get_by_label("分析与关联并发", exact=True)).to_have_count(0)
-            assert card.bounding_box()["height"] >= 800
+            listing = page.locator(".binding-list-panel")
+            expect(listing.locator("tbody tr")).to_have_count(10)
+            assert listing.locator(".binding-table-wrap").evaluate("el => el.scrollHeight === el.clientHeight")
+            expect(card.get_by_role("heading", name="业务段落 79", exact=True)).to_be_attached(timeout=15000)
+            assert abs(card.bounding_box()["height"] - listing.bounding_box()["height"]) <= 1
             card.scroll_into_view_if_needed()
             bounds = card.bounding_box()
             assert bounds["y"] >= 0 and bounds["y"] + bounds["height"] <= 1002
@@ -83,7 +87,10 @@ def test_association_card_keeps_large_reading_area_and_one_scroll_owner(material
             assert page.evaluate("window.scrollMutations") == 0
             assert card.bounding_box() == bounds
             page.get_by_role("button", name="查看关联详情：模块01", exact=True).click()
-            assert card.bounding_box() == bounds
+            expect(card.get_by_role("heading", name="模块01", exact=True)).to_be_visible()
+            expect(card.get_by_role("heading", name="业务段落 79", exact=True)).to_have_count(0)
+            expect(card.get_by_role("heading", name="业务段落 2", exact=True)).to_be_attached(timeout=15000)
+            assert card.bounding_box()["height"] < bounds["height"]
             page.set_viewport_size({"width": 390, "height": 844})
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
             assert page.locator(".binding-workspace").evaluate("el=>el.scrollHeight<=el.clientHeight+1")

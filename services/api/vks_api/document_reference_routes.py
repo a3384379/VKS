@@ -5,16 +5,16 @@ from typing import Annotated
 from fastapi import Depends, Request
 
 from .document_reference_contracts import (
-    ReferenceCheck,
-    ReferenceCheckPage,
     ReferenceCompare,
     ReferenceComparison,
-    ReferenceIndex,
-    ReferencePage,
-    ReferenceQuery,
     ReferenceRebuild,
+    ReferenceRebuildResult,
     SectionIdentityPreview,
     SectionIdentityPreviewResult,
+    StudioReferenceCheck,
+    StudioReferenceCheckPage,
+    StudioReferencePage,
+    StudioReferenceQuery,
 )
 from .prototype_contracts import PrototypeEnvelope
 from .service import Actor
@@ -24,11 +24,11 @@ def install_document_reference_routes(app, service, actor, envelope):
     prefix = "/api/v4/projects/{pid}/document-references"
     actor_dependency = Depends(actor)
 
-    @app.post(prefix + "/query", response_model=PrototypeEnvelope[ReferencePage], response_model_exclude_unset=True)
-    def query(pid: str, form: ReferenceQuery, request: Request, a: Annotated[Actor, actor_dependency]):
+    @app.post(prefix + "/query", response_model=PrototypeEnvelope[StudioReferencePage], response_model_exclude_unset=True)
+    def query(pid: str, form: StudioReferenceQuery, request: Request, a: Annotated[Actor, actor_dependency]):
         from .document_references import DocumentReferenceService
 
-        values = form.model_dump(mode="json", exclude_none=True, exclude={"include_comparison"})
+        values = form.model_dump(mode="json", exclude_none=True, exclude={"include_comparison", "suggest_for_selection_version"})
         data = DocumentReferenceService(service).query(a, pid, values)
         if form.include_comparison and any(
             item["reference_id"] == form.reference_id and item["direction"] in {"both", "outgoing"}
@@ -41,12 +41,21 @@ def install_document_reference_routes(app, service, actor, envelope):
             if comparison["scope"] != data["scope"]:
                 raise DomainError("VKS_VERSION_CONFLICT", "引用范围已更新，请重新读取", 412)
             data["comparison"] = comparison
+        if form.suggest_for_selection_version is not None:
+            from .chatgpt_plan import studio_plan
+            from .document_reference_suggestions import suggest_reference
+            from .service import DomainError
+
+            if data["scope"].get("selection_version") != form.suggest_for_selection_version:
+                raise DomainError("VKS_VERSION_CONFLICT", "草稿已更新，请重新检查后再匹配", 412)
+            with studio_plan(service, request, a, pid):
+                data["suggestion"] = suggest_reference(service, a, pid, data)
         return envelope(request, data)
 
     @app.post(
-        prefix + "/check", response_model=PrototypeEnvelope[ReferenceCheckPage], response_model_exclude_unset=True
+        prefix + "/check", response_model=PrototypeEnvelope[StudioReferenceCheckPage], response_model_exclude_unset=True
     )
-    def check(pid: str, form: ReferenceCheck, request: Request, a: Annotated[Actor, actor_dependency]):
+    def check(pid: str, form: StudioReferenceCheck, request: Request, a: Annotated[Actor, actor_dependency]):
         from .document_references import DocumentReferenceService
 
         data = DocumentReferenceService(service).check(a, pid, form.model_dump(mode="json", exclude_none=True))
@@ -58,7 +67,7 @@ def install_document_reference_routes(app, service, actor, envelope):
 
         return envelope(request, compare(service, a, pid, form.model_dump(mode="json", exclude_none=True)))
 
-    @app.post(prefix + "/rebuild", response_model=PrototypeEnvelope[ReferenceIndex], response_model_exclude_unset=True)
+    @app.post(prefix + "/rebuild", response_model=PrototypeEnvelope[ReferenceRebuildResult], response_model_exclude_unset=True)
     def rebuild(pid: str, form: ReferenceRebuild, request: Request, a: Annotated[Actor, actor_dependency]):
         from .document_references import DocumentReferenceService
 

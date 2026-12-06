@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { GitFork, X } from "lucide-react";
 import { ReferenceDialog } from "./ReferencePreview";
 import {
@@ -36,30 +36,27 @@ export function useReferencePage(
     kind,
     filterKey,
   ]);
-  const [page, setPage] = useState(0);
-  const [cursor, setCursor] = useState<{ key: string; value: string }>();
+  const [navigation, setNavigation] = useState({ key, page: 1 });
+  const [pageSize, setPageSize] = useState(10);
+  const [attempt, setAttempt] = useState(0);
+  const page = navigation.key === key ? navigation.page : 1;
+  const requestKey = JSON.stringify([key, page, pageSize, attempt]);
   const [result, setResult] = useState<{
     key: string;
-    page: number;
+    requestKey: string;
     time: string;
     data?: ReferencePage;
     error?: string;
   }>();
   const load = useRef(context);
   load.current = context;
-  const active = useRef<AbortController | undefined>(undefined);
   useEffect(() => {
     const controller = new AbortController();
-    active.current = controller;
-    const criteria = JSON.parse(filterKey);
     const time = new Date().toISOString();
     void referenceQuery(
       load.current,
       kind,
-      {
-        ...criteria,
-        ...(cursor?.key === key ? { cursor: cursor.value } : {}),
-      },
+      { ...JSON.parse(filterKey), page, limit: pageSize },
       controller.signal,
     ).then(
       (data) => {
@@ -67,42 +64,125 @@ export function useReferencePage(
         if (
           data.scope?.selection_version != null &&
           data.scope.selection_version !== load.current.version
-        )
-          setResult({
-            key,
-            page,
-            time,
-            error: "草稿已更新，请刷新工作区后重新检查。",
-          });
-        else setResult({ key, page, time, data });
+        ) {
+          setResult({ key, requestKey, time, error: "草稿已更新，请刷新工作区后重新检查。" });
+        } else {
+          setResult({ key, requestKey, time, data });
+        }
       },
       (error) => {
         if (!controller.signal.aborted)
-          setResult({ key, page, time, error: errorMessage(error) });
+          setResult({ key, requestKey, time, error: errorMessage(error) });
       },
     );
     return () => controller.abort();
-  }, [key, page, cursor, kind, filterKey]);
-  const current =
-    result?.key === key && result.page === page ? result : undefined;
-  const refresh = () => {
-    active.current?.abort();
-    setCursor(undefined);
-    setPage((n) => n + 1);
-  };
+  }, [key, requestKey, page, pageSize, kind, filterKey]);
+  const goTo = (page: number) => setNavigation({ key, page });
   return {
-    ...current,
-    busy: !current,
-    refresh,
-    firstPage: cursor?.key === key ? refresh : undefined,
-    nextPage: current?.data?.next_cursor
-      ? () => {
-          active.current?.abort();
-          setCursor({ key, value: current.data!.next_cursor! });
-          setPage((n) => n + 1);
-        }
-      : undefined,
+    ...(result?.key === key ? result : undefined),
+    busy: result?.requestKey !== requestKey,
+    pageSize,
+    goTo,
+    changeSize: (size: number) => {
+      setPageSize(size);
+      goTo(1);
+    },
+    refresh: () => setAttempt((n) => n + 1),
   };
+}
+
+export function ReferenceTable({
+  query,
+  columns,
+  children,
+}: {
+  query: ReturnType<typeof useReferencePage>;
+  columns: string[];
+  children: ReactNode;
+}) {
+  const pagination = query.data?.pagination;
+  const [jump, setJump] = useState("");
+  if (!pagination) return null;
+  const { page, page_size, total_count, total_pages } = pagination;
+  const navigate = (next: number) => {
+    setJump("");
+    query.goTo(next);
+  };
+  const first = (page - 1) * page_size + 1;
+  const last = Math.min(page * page_size, total_count);
+  const before = query.busy || page <= 1;
+  const after = query.busy || page >= total_pages;
+  return (
+    <div className="binding-list-panel reference-table-panel" aria-busy={query.busy}>
+      <div className="binding-list-caption" role="status">
+        {total_count} 条引用{total_count > 0 && ` · 当前 ${first}–${last} 条`}
+      </div>
+      {total_count > 0 && (
+        <div className="reference-table-scroll" tabIndex={0} aria-label="引用结果">
+          <table className="binding-table reference-table">
+            <thead>
+              <tr>{columns.map((column) => <th key={column} scope="col">{column}</th>)}</tr>
+            </thead>
+            <tbody>{children}</tbody>
+          </table>
+        </div>
+      )}
+      <nav className="binding-pagination reference-pagination" aria-label="引用分页">
+        <span>第 {total_pages ? page : 0} / {total_pages} 页</span>
+        <select
+          aria-label="每页引用条数"
+          value={query.pageSize}
+          disabled={query.busy}
+          onChange={(event) => {
+            setJump("");
+            query.changeSize(Number(event.target.value));
+          }}
+        >
+          {[10, 20, 50].map((size) => <option key={size} value={size}>每页 {size} 条</option>)}
+        </select>
+        <div className="binding-pagination-controls">
+          <button type="button" disabled={before} onClick={() => navigate(1)}>首页</button>
+          <button type="button" disabled={before} onClick={() => navigate(page - 1)}>上一页</button>
+          <button type="button" disabled={after} onClick={() => navigate(page + 1)}>下一页</button>
+          <button type="button" disabled={after} onClick={() => navigate(total_pages)}>末页</button>
+        </div>
+        <form
+          className="batch-result-jump"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const next = Number(jump);
+            if (!query.busy && Number.isInteger(next) && next >= 1 && next <= total_pages)
+              navigate(next);
+          }}
+        >
+          <label>
+            跳至
+            <input
+              aria-label="跳转引用页"
+              type="number"
+              min={1}
+              max={Math.max(1, total_pages)}
+              value={jump}
+              placeholder={total_pages > 0 ? `1–${total_pages}` : undefined}
+              disabled={query.busy || total_pages < 2}
+              onChange={(event) => setJump(event.target.value)}
+            />
+            页
+          </label>
+          <button disabled={query.busy || !jump || total_pages < 2}>跳转</button>
+        </form>
+      </nav>
+    </div>
+  );
+}
+
+export function ReferenceStatus({ item }: { item: DocumentReference }) {
+  const current = item.resolution_status === "resolved" && !item.excluded;
+  return (
+    <span className="reference-status" data-resolved={current}>
+      {item.excluded ? "已排除" : current && item.content_status === "changed" ? "内容已变化" : referenceStatus[item.resolution_status]}
+    </span>
+  );
 }
 
 export function ReferenceIndexNotice({ page }: { page: ReferencePage }) {
@@ -115,71 +195,6 @@ export function ReferenceIndexNotice({ page }: { page: ReferencePage }) {
   );
 }
 
-export function ReferenceList({
-  items,
-  direction,
-  onPreview,
-  onCheck,
-}: {
-  items: DocumentReference[];
-  direction: ReferenceDirection;
-  onPreview: OpenReference;
-  onCheck?: (item: DocumentReference) => void;
-}) {
-  return (
-    <ul className="reference-list">
-      {items.map((item) => {
-        const target = referenceLocation(item, direction);
-        const problem =
-          item.resolution_status !== "resolved" ||
-          item.content_status === "changed" ||
-          item.excluded;
-        return (
-          <li key={item.reference_id}>
-            <button
-              type="button"
-              className="reference-item-title"
-              onClick={() => onPreview(target, item)}
-            >
-              <strong>
-                {target?.document_title ||
-                  item.link_text ||
-                  (item.raw_href ? "查看正文中的引用" : "查看引用")}
-              </strong>
-              {target && displayPath(target) && (
-                <span>{displayPath(target)}</span>
-              )}
-            </button>
-            {problem && (
-              <small className="reference-warning">
-                {item.excluded
-                  ? "已排除"
-                  : item.resolution_status === "resolved"
-                    ? "可定位 · 内容已变化"
-                    : referenceStatus[item.resolution_status]}
-              </small>
-            )}
-            {item.excerpt && <p>{item.excerpt}</p>}
-            {referencePosition(item) && (
-              <small className="reference-muted">
-                原文 · {referencePosition(item)}
-              </small>
-            )}
-            {onCheck && problem && (
-              <button
-                type="button"
-                className="reference-text-button"
-                onClick={() => onCheck(item)}
-              >
-                查看问题
-              </button>
-            )}
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
 
 const compactQuery = "(max-width: 1279px)";
 const compact = () => window.matchMedia(compactQuery).matches;
@@ -235,7 +250,7 @@ export function DocumentReferences({
   const content = (
     <>
       <div className="reference-scope-row">
-        <p className="reference-scope">{context.label} · {document.name}</p>
+        <p className="reference-scope">{drawer ? `${context.label} · ${document.name}` : document.name}</p>
         {onOpenGraph && <button type="button" className="reference-graph-action" onClick={onOpenGraph}>
           <GitFork size={15} aria-hidden="true" /> 局部引用图
         </button>}
@@ -285,12 +300,32 @@ export function DocumentReferences({
       {query.data && (
         <>
           <ReferenceIndexNotice page={query.data} />
-          <ReferenceList
-            items={query.data.items}
-            direction={direction}
-            onPreview={onPreview}
-            onCheck={onCheck}
-          />
+          <ReferenceTable query={query} columns={["引用 / 来源", "状态", "操作"]}>
+            {query.data.items.map((item) => {
+              const target = referenceLocation(item, direction);
+              const problem = item.resolution_status !== "resolved" || item.content_status === "changed" || item.excluded;
+              return (
+                <tr key={item.reference_id}>
+                  <td>
+                    <button type="button" className="reference-item-title" onClick={() => onPreview(target, item)}>
+                      <strong>{target?.document_title || item.link_text || "查看引用"}</strong>
+                      {target && displayPath(target) && <span>{displayPath(target)}</span>}
+                    </button>
+                    {item.excerpt && <p className="reference-row-excerpt">{item.excerpt}</p>}
+                    {referencePosition(item) && <small className="reference-muted">{referencePosition(item)}</small>}
+                  </td>
+                  <td><ReferenceStatus item={item} /></td>
+                  <td>
+                    {onCheck && problem ? (
+                      <button type="button" onClick={() => onCheck(item)}>查看问题</button>
+                    ) : (
+                      <button type="button" onClick={() => onPreview(target, item)}>预览</button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </ReferenceTable>
           {query.data.index_state === "ready" && !query.data.items.length && (
             <p role="status">
               {selected ? "本章节" : "本文档"}
@@ -299,26 +334,11 @@ export function DocumentReferences({
                 : "还没有被显式引用。"}
             </p>
           )}
-          {query.data.truncated && !query.data.next_cursor && (
-            <p className="reference-muted">部分结果因本次读取上限未显示。</p>
-          )}
           {query.data.index_state !== "ready" && (
             <button type="button" onClick={query.refresh}>
               刷新状态
             </button>
           )}
-          <div className="reference-actions">
-            {query.firstPage && (
-              <button type="button" onClick={query.firstPage}>
-                返回首页
-              </button>
-            )}
-            {query.nextPage && (
-              <button type="button" onClick={query.nextPage}>
-                下一页
-              </button>
-            )}
-          </div>
         </>
       )}
       {onCopy &&
@@ -355,7 +375,7 @@ export function DocumentReferences({
         }
       }}
     >
-      <header className="reference-heading">
+      {drawer && <header className="reference-heading">
         <h2>文档引用</h2>
         {onClose && (
           <button
@@ -367,7 +387,7 @@ export function DocumentReferences({
             <X size={18} />
           </button>
         )}
-      </header>
+      </header>}
       {content}
     </aside>
   );

@@ -128,6 +128,13 @@ def test_batch_lecture_persists_reuses_and_exports(assistant, monkeypatch):
     assert status["state"] == "succeeded", service.get_job(owner, batch["job_id"])
     assert (status["processed"], status["saved"], status["reused"], status["failed"]) == (1, 1, 0, 0)
     assert len(calls) == 1 and saved_binding(web, pid, aid, grant) == binding
+    details = web.get(f"{path}/{batch['job_id']}", headers=_headers(grant, 0, "lecture-detail"))
+    assert details.status_code == 200, details.text
+    recorded = details.json()["data"]
+    assert recorded["saved"] == 1 and recorded["reused"] == recorded["failed"] == 0
+    assert recorded["items"] == [{
+        "item_id": binding["id"], "label": binding["target"]["label"], "status": "saved"
+    }]
 
     # A separate API call can read directly from durable storage.
     response = web.post(root(pid) + "/explain", json=body, headers=_headers(grant, 0, "read-lecture"))

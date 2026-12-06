@@ -97,3 +97,126 @@
 .studio-task-detail details { margin-top: 16px; }
 .studio-task-detail code { overflow-wrap: anywhere; }
 .studio-task-result { display: inline-flex; align-items: center; gap: 5px; }
+
+.studio-task-execution {
+  margin-block: 16px;
+  padding-block: 12px;
+  border-block: 1px solid #dde8e2;
+}
+
+.studio-task-execution :is(h3, h4) {
+  margin: 0 0 6px;
+  color: #223d33;
+}
+
+.studio-task-execution > p {
+  margin: 0 0 10px;
+  color: #4c655a;
+}
+
+.studio-task-counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
+  gap: 6px;
+  margin: 10px 0 12px;
+}
+
+.studio-task-counts > div {
+  padding: 7px 9px;
+  min-width: 0;
+  border: 1px solid #dfe9e3;
+  border-radius: 6px;
+  background: #fff;
+  color: #294d40;
+}
+
+.studio-task-counts dt {
+  color: #4d695d;
+  font-size: 12px;
+}
+
+.studio-task-counts dd {
+  margin: 0;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.studio-task-counts [data-outcome="failed"] dd,
+.studio-task-failure {
+  color: #8e391f;
+}
+
+.studio-task-counts [data-outcome="remaining"] dd,
+.studio-task-counts [data-outcome="insufficient"] dd {
+  color: #79541a;
+}
+
+.studio-task-counts.is-compact {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0;
+}
+
+.studio-task-counts.is-compact > div {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 7px;
+  border: 0;
+  background: #f0f5f2;
+}
+
+.studio-task-counts.is-compact dd {
+  font-size: 13px;
+}
+
+.studio-task-lines {
+  margin-top: 12px;
+}
+
+.studio-task-lines ul,
+.studio-task-reasons {
+  padding: 0;
+  list-style: none;
+}
+
+.studio-task-lines ul {
+  margin: 6px 0;
+  border: 1px solid #dde8e2;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.studio-task-lines li {
+  padding: 8px 10px;
+  overflow-wrap: anywhere;
+}
+
+.studio-task-lines li + li {
+  border-top: 1px solid #e4ece7;
+}
+
+.studio-task-lines li span,
+.studio-task-lines li p {
+  color: #4d695d;
+  font-size: 12px;
+}
+
+.studio-task-lines li p {
+  margin: 4px 0 0;
+}
+
+.studio-task-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.studio-task-reasons li {
+  padding: 3px 7px;
+  background: #f4f0e5;
+  border-radius: 5px;
+  color: #6d542b;
+  font-size: 12px;
+}
