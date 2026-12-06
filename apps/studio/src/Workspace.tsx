@@ -4442,7 +4442,7 @@ export default function Workspace({
           )}
           {inBusinessGraphDirectory && route.project && (route.release || route.analysis) && (
             <BusinessGraphDirectory
-              key={`${route.project}:${route.release || route.analysis}`}
+              key={`${accountId}:${route.project}:${route.release || route.analysis}`}
               accountId={accountId}
               project={route.project}
               projectName={projects.find((project) => project.id === route.project)?.name || "当前项目"}

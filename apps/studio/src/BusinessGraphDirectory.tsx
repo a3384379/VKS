@@ -35,6 +35,20 @@ type DirectoryPosition = {
   scrollTop: number;
 };
 type DirectoryPositionState = { vksGraphDirectoryPosition: DirectoryPosition };
+type AdoptionPreview = {
+  eligible: number;
+  eligible_graph_keys?: string[];
+  skipped: string[];
+  fingerprint: string;
+  empty_workspace: boolean;
+  backup_verification?: { status: keyof typeof backupMessages; created_at?: string };
+};
+const backupMessages = {
+  owner_only: "备份校验结果由实例所有者查看。",
+  no_backup: "尚无已登记的实例备份。",
+  failed: "最近一次实例备份的清单校验未通过，请检查备份设置和仓库。",
+  verified: "最近一次实例备份的清单校验通过。",
+};
 
 function initialPosition(key: string): DirectoryPosition {
   const saved = history.state?.vksGraphDirectoryPosition as Partial<DirectoryPosition> | undefined;
@@ -113,9 +127,10 @@ export default function BusinessGraphDirectory({
   const [showIssues, setShowIssues] = useState(false);
   const [showDiscovery, setShowDiscovery] = useState(false);
   const [showReplay, setShowReplay] = useState(false);
-  const [adoption, setAdoption] = useState<{ eligible: number; skipped: string[]; fingerprint: string; empty_workspace: boolean }>();
+  const [adoption, setAdoption] = useState<AdoptionPreview>();
   const [adoptionBusy, setAdoptionBusy] = useState(false);
   const [adoptionError, setAdoptionError] = useState("");
+  const adoptionRequest = useRef<AbortController | undefined>(undefined);
   const adoptionPath = `/api/v5/projects/${encodeURIComponent(project)}/graphs/adoption`;
   const directory = useRef<HTMLElement>(null);
   const restoreScroll = useRef<number | null>(position.scrollTop);
@@ -157,21 +172,31 @@ export default function BusinessGraphDirectory({
     }
   }, [overview]);
 
+  useEffect(() => () => adoptionRequest.current?.abort(), []);
+
   async function adopt() {
+    const controller = new AbortController();
+    adoptionRequest.current = controller;
+    const { signal } = controller;
     setAdoptionBusy(true);
     setAdoptionError("");
     try {
       if (adoption) {
-        await api(adoptionPath, mutation("POST", { fingerprint: adoption.fingerprint }));
+        await api(adoptionPath, { ...mutation("POST", { fingerprint: adoption.fingerprint }), signal });
         setAdoption(undefined);
         onAdopted?.();
       } else {
-        setAdoption(await api(adoptionPath));
+        setAdoption(await api<AdoptionPreview>(`${adoptionPath}?verify_backup=true`, { signal }));
       }
     } catch (error) {
-      setAdoptionError(error instanceof Error ? error.message : "暂时无法接入图谱。");
+      if (!signal.aborted && !(error instanceof DOMException && error.name === "AbortError")) {
+        setAdoptionError(error instanceof Error ? error.message : "暂时无法接入图谱。");
+      }
     } finally {
-      setAdoptionBusy(false);
+      if (adoptionRequest.current === controller) {
+        adoptionRequest.current = undefined;
+        setAdoptionBusy(false);
+      }
     }
   }
 
@@ -249,14 +274,27 @@ export default function BusinessGraphDirectory({
           }} />}
         {!tab && canAdopt && overview && "analysis_set_id" in scope && !overview.versioned && (
           <section className="graph-directory-note" aria-label="接入版本管理">
+            <p>启用版本化后可应用图谱建议。</p>
             {adoption ? <>
               <p>{adoption.empty_workspace ? "可以初始化版本化图谱并保存第一个场景。" : `可接入 ${adoption.eligible} 张，待核对 ${adoption.skipped.length} 张。`}</p>
+              {!!adoption.eligible_graph_keys?.length && <details>
+                <summary>查看接入范围</summary>
+                <ul>{adoption.eligible_graph_keys.map((key) => <li key={key}>
+                  {overview.modules.find((module) => module.graph_key === key)?.module_label || key}
+                </li>)}</ul>
+              </details>}
               {adoption.skipped.length > 0 && <details>
                 <summary>查看待核对项</summary>
                 <ul>{adoption.skipped.map((key) => <li key={key}>
                   {overview.modules.find((module) => module.graph_key === key)?.module_label || key}
                 </li>)}</ul>
               </details>}
+              {adoption.backup_verification && <p>
+                {backupMessages[adoption.backup_verification.status]}
+                {adoption.backup_verification.created_at && <>备份时间 <time dateTime={adoption.backup_verification.created_at}>
+                  {new Date(adoption.backup_verification.created_at).toLocaleString("zh-CN")}
+                </time></>}
+              </p>}
               <button type="button" disabled={adoptionBusy || !(adoption.eligible || adoption.empty_workspace)} onClick={() => void adopt()}>
                 {adoption.empty_workspace ? "初始化版本化图谱" : "接入并保存记录"}
               </button>

@@ -383,7 +383,10 @@ def adopt_graph_workspace(versions, actor, pid, *, fingerprint=None, key=None):
         if write:
             return service.idem(s, actor, pid, "graph.adopt", key, {"fingerprint": fingerprint}, apply)
         records, skipped, digest, empty = plan()
-        return {"fingerprint": digest, "eligible": len(records), "skipped": skipped, "empty_workspace": empty}
+        return {
+            "fingerprint": digest, "eligible": len(records), "eligible_graph_keys": sorted(records),
+            "skipped": skipped, "empty_workspace": empty,
+        }
 
 
 def update_graph_workspace(service, s, pid, actor_id, proposals, *, kind="graph.update", operation_id=None):

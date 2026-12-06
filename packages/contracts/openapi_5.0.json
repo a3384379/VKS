@@ -3656,6 +3656,18 @@
               "type": "string",
               "title": "Pid"
             }
+          },
+          {
+            "name": "verify_backup",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "为实例所有者核对最近一次备份的清单摘要",
+              "default": false,
+              "title": "Verify Backup"
+            },
+            "description": "为实例所有者核对最近一次备份的清单摘要"
           }
         ],
         "responses": {
