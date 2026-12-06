@@ -525,8 +525,8 @@ function TextComparison({
           ))}
         </div>
         {!!sections.size && (
-          <label>
-            章节{" "}
+          <label className="version-field">
+            <span>章节</span>
             <select aria-label="比较章节" value={sectionId} onChange={(event) => chooseSection(event.currentTarget.value)}>
               <option value="">全文</option>
               {[...sections].map(([id, name]) => <option key={id} value={id}>{name}</option>)}

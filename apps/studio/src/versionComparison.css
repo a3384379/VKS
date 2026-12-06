@@ -12,6 +12,10 @@
   gap: 10px;
 }
 
+.version-compare-tools > .version-field {
+  flex: 0 1 420px;
+}
+
 .version-pair-fields {
   display: grid;
   grid-template: "from swap to start" / minmax(0, 1fr) auto minmax(0, 1fr) auto;

@@ -151,9 +151,13 @@ def test_recent_changes_opens_exact_object_on_later_page(materials, tmp_path, mo
     saved = versions.save_named(
         owner, pid, {"name": "分页基准"}, versions.context(owner, pid)["workspace_generation"], "many-older",
     )
+    long_heading = "用于窄屏测试的长章节名称" * 8
     added = test_materials.stage(
         service, owner, manager, pid, aid, "documents",
-        zip_docs([(f"record-{index:02d}.md", f"# 新增资料 {index:02d}\n\n第 {index:02d} 篇的新正文。") for index in range(57)]),
+        zip_docs([
+            (f"record-{index:02d}.md", f"# 新增资料 {index:02d}\n\n## {long_heading}\n\n第 {index:02d} 篇的新正文。")
+            for index in range(57)
+        ]),
         filename="many-records.zip",
     )
     test_materials.activate(service, owner, manager, pid, aid, [added])
@@ -187,6 +191,10 @@ def test_recent_changes_opens_exact_object_on_later_page(materials, tmp_path, mo
             assert dialog.bounding_box()["width"] >= 1200
             assert dialog.bounding_box()["height"] >= 480
             assert page.url == original_url
+            page.set_viewport_size({"width": 390, "height": 844})
+            expect(dialog.get_by_role("combobox", name="比较章节", exact=True)).to_be_visible()
+            assert dialog.evaluate("dialog => dialog.scrollWidth <= dialog.clientWidth + 1")
+            page.set_viewport_size({"width": 1280, "height": 720})
             dialog.get_by_role("button", name="关闭预览", exact=True).click()
             expect(opener).to_be_focused()
             opener.click()
