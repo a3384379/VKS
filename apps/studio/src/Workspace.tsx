@@ -4579,7 +4579,7 @@ export default function Workspace({
           )}
         </Panel>
         {currentView === "links" && (
-          <nav className="reference-management-nav reference-segment" aria-label="关联管理分类">
+          <nav className="reference-management-nav" aria-label="关联管理分类">
             {[["prototype", "原型关联"], ["documents", "文档引用"], ["check", "引用检查"]].map(([key, label]) => (
               <button key={key} type="button" aria-current={associationTab === key ? "page" : undefined} onClick={() => {
                 localStorage.setItem("vks.studio.association-tab", key);

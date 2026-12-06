@@ -250,7 +250,7 @@ export function DocumentReferences({
   const content = (
     <>
       <div className="reference-scope-row">
-        <p className="reference-scope">{context.label} · {document.name}</p>
+        <p className="reference-scope">{drawer ? `${context.label} · ${document.name}` : document.name}</p>
         {onOpenGraph && <button type="button" className="reference-graph-action" onClick={onOpenGraph}>
           <GitFork size={15} aria-hidden="true" /> 局部引用图
         </button>}
@@ -375,7 +375,7 @@ export function DocumentReferences({
         }
       }}
     >
-      <header className="reference-heading">
+      {drawer && <header className="reference-heading">
         <h2>文档引用</h2>
         {onClose && (
           <button
@@ -387,7 +387,7 @@ export function DocumentReferences({
             <X size={18} />
           </button>
         )}
-      </header>
+      </header>}
       {content}
     </aside>
   );
