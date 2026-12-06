@@ -933,6 +933,10 @@ class MaterialService:
                 if artifact and (manifest := artifact.metadata_json.get(MANIFEST_FIELD)):
                     previous_inventory = manifest_from_record(StateTree(self.service.objects, s), manifest)
         parsed = parse(form.kind, files, form.entry, include_prototype_files=versioned)
+        if parsed["format"] == "charge-prototype":
+            from .prototype_portal import prepare_portal
+
+            prepare_portal(parsed["original"])
         with ExitStack() as staging:
             prepared_files = (
                 staging.enter_context(prepare_files(self.service.objects, parsed, previous_inventory))

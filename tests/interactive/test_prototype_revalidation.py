@@ -77,6 +77,9 @@ def material_bytes(size):
 
 
 def test_portal_derivative_revalidates_under_the_original_scope(materials, monkeypatch):
+    from struct import unpack_from
+
+    import brotli
     from vks_api import interactive as endpoint
 
     web, service, owner, manager, projects = materials
@@ -84,7 +87,10 @@ def test_portal_derivative_revalidates_under_the_original_scope(materials, monke
     raw = b"<title>Original portal</title>"
     shell = b"<title>Portal shell</title>"
     encoded = b64encode(b"page resource").decode()
-    monkeypatch.setattr(endpoint, "split_portal", lambda body: (shell, {7: encoded}) if body == raw else None)
+    monkeypatch.setattr(
+        endpoint, "split_portal",
+        lambda body: (shell, {7: encoded}, frozenset(), {"/target.html": (7,)}) if body == raw else None,
+    )
     pack = test_materials.stage(service, owner, manager, pid, aid, "prototype", raw)
     test_materials.activate(service, owner, manager, pid, aid, [pack])
     path = f"/api/v3/projects/{pid}/interactive/packages/{pack['artifact_id']}/content"
@@ -111,9 +117,40 @@ def test_portal_derivative_revalidates_under_the_original_scope(materials, monke
         other = web.get(path, params={**selected, "analysis_set_id": projects[1][1]})
         assert other.status_code == 404 and "X-Content-SHA256" not in other.headers
     assert web.get(path, params={**query, "portal": "resources", "resource_ids": "8"}).status_code == 404
+    response = web.get(path, params={**query, "portal": "packet", "resource_ids": "7", "wire_br": True})
+    assert response.headers["Content-Type"] == "application/vnd.vks.portal-br"
+    payload = brotli.decompress(response.content)
+    assert sha256(payload).hexdigest() == response.headers["X-Content-SHA256"]
+    length, = unpack_from(">I", payload)
+    assert json.loads(payload[4:4+length]) == [[7, 0, 13]]
+    assert payload[4+length:] == b"page resource"
+    entry = web.get(path, params={**query, "portal": "entry", "entry_route": "/target.html"})
+    index_length, = unpack_from(">I", entry.content)
+    assert json.loads(entry.content[4:4+index_length]) == [[65535, 0, len(shell)], [7, len(shell), 13]]
+    assert entry.content[4+index_length:] == shell + b"page resource"
     web.cookies.clear()
     denied = web.get(path, params={**query, "portal": "shell"}, headers={"If-None-Match": tag})
     assert denied.status_code == 401 and "X-Content-SHA256" not in denied.headers
+
+
+def test_prototype_catalog_skips_the_document_projection(materials, monkeypatch):
+    from vks_api.prototype_previews import PrototypePreviews
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    pack, _ = test_materials.install(service, owner, manager, pid, aid)
+    page = {"page_ref": "page", "route": "/target.html", "frame_path": ["actualPage"],
+            "label": "Target", "format": "charge-prototype", "package_artifact_id": pack["artifact_id"]}
+    monkeypatch.setattr(PrototypePreviews, "entry_page", lambda *args: page)
+    cookie, _ = service.login(service.bootstrap_token)
+    web.cookies.set("vks_session", cookie)
+    path = f"/api/v3/projects/{pid}/interactive/catalog"
+    query = {"analysis_set_id": aid}
+    full = web.get(path, params=query).json()["data"]
+    startup = web.get(path, params={**query, "prototype_entry": ""}).json()["data"]
+    assert full["documents"] and startup["prototype_only"] and startup["documents"] == []
+    assert startup["entry_page"]["page_ref"] == page["page_ref"]
+    assert startup["selection_version"] == full["selection_version"]
 
 
 def test_portal_shell_keeps_chrome_and_batches_css_dependencies(monkeypatch):
@@ -148,7 +185,7 @@ def test_portal_shell_keeps_chrome_and_batches_css_dependencies(monkeypatch):
     html += f'<script id="prototypePackPayload" type="application/octet-stream">{payload}</script>'
     html += f"<script>{bootstrap}</script>"
     raw = html.encode()
-    shell, parts = portal.split_portal(raw)
+    shell, parts, _, _ = portal.split_portal(raw)
     assert parts == {0: chunks[0], 1: chunks[1]}
     assert b'const cssAssets = {"0":[1]}' in shell
     assert b"__vksPortalAssetURL" in shell

@@ -1,6 +1,5 @@
 import {
   Children,
-  createContext,
   createElement,
   isValidElement,
   lazy,
@@ -36,6 +35,8 @@ import { openImagePreview } from "./imagePreview";
 import { attachmentUrl, MarkdownAttachment } from "./MarkdownAttachment";
 import { stripCitationRevisionIds } from "./citationRevisionIds";
 import { sourceOccurrencePlugin, type EmbedCardPlacement } from "./sourceOccurrences";
+import { findMarkdownAnchor, MarkdownReadingContext } from "./readingContext";
+export { findMarkdownAnchor, MarkdownReadingContext } from "./readingContext";
 export type { EmbedCardPlacement } from "./sourceOccurrences";
 
 const noEmbedCards: readonly EmbedCardPlacement[] = [];
@@ -162,16 +163,6 @@ function CheckedAttachmentLink({ link, id, check, onOpen, children }: {
     </button>
   );
 }
-
-export function findMarkdownAnchor(root: HTMLElement | null, fragment: string) {
-  if (!root) return undefined;
-  return [fragment, "user-content-" + fragment, "vks-source-" + fragment]
-    .map((id) => root.querySelector<HTMLElement>("#" + CSS.escape(id)))
-    .find((node) => node !== null);
-}
-export const MarkdownReadingContext = createContext<ReadingContext>({
-  documents: [],
-});
 
 // Parse source formatting before sanitizing, then add only platform-generated
 // KaTeX output. Source scripts, handlers, arbitrary CSS and frames never run.

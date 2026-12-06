@@ -253,6 +253,10 @@ type Related = {
   vector_available?: boolean;
 };
 type Catalog = {
+  prototype_only?: boolean;
+  entry_page?: (RegisteredPage & { menu_group?: string }) | null;
+  entry_binding_id?: string | null;
+  entry_binding?: Binding | null;
   source_fingerprint?: string;
   presentation?: Presentation;
   navigation?: DocumentNavigation;
@@ -476,7 +480,8 @@ export default function Workspace({
   const bindingPath = bindingNeedsAll || bindingTarget || bindingQuery.has("package_id") || graphPreviewBinding
     ? `${prefix}/bindings?${bindingQuery}`
     : "";
-  const exactBindingPath = inPrototype && bindingId && catalog
+  const preparedBinding = catalog?.entry_binding_id === exactBindingId;
+  const exactBindingPath = inPrototype && bindingId && catalog && !preparedBinding
     ? `${prefix}/bindings?${scope}&binding_id=${encodeURIComponent(bindingId)}` : "";
   const [exactLookup, setExactLookup] = useState<{ key: string; binding?: Binding }>();
   const exactKey = exactBindingPath ? `${exactBindingPath}:${catalog?.selection_version}:${generation}` : "";
@@ -585,7 +590,8 @@ export default function Workspace({
     history.state?.vksPrototypeInstance && resolvedPage.catalog === catalog &&
       resolvedPage.page.page_ref === pageRef
   ) ? resolvedPage.page : null);
-  const currentExactBinding = exactLookup?.key === exactKey ? exactLookup?.binding : undefined;
+  const currentExactBinding = preparedBinding ? catalog?.entry_binding :
+    exactLookup?.key === exactKey ? exactLookup?.binding : undefined;
   const linkedBinding = bindings.find(
     (binding) => binding.id === (route.binding || pageBinding) && !binding.excluded,
   ) || (currentExactBinding?.excluded ? undefined : currentExactBinding);
@@ -640,7 +646,8 @@ export default function Workspace({
   const awaitingBinding = inPrototype && bindingId && !p && mountedPrototype &&
     (!route.package || packageChoice?.id === mountedPrototype.id) && navigationStatus?.phase !== "failed";
   const runtimePackage = inPrototypeDirectory || openingFirstPrototype || awaitingBinding ? mountedPrototype :
-    (!inPrototype && mountedPrototype) || p || retainedGraphPackage;
+    (!inPrototype && mountedPrototype) || p || retainedGraphPackage ||
+      (resumingPrototype ? mountedPrototype : undefined);
   const prototypeContentUrl = (pack: Catalog["packages"][number]) =>
     `${prefix}/packages/${pack.id}/content?${scope}`;
   const prototypeUrl = runtimePackage ? prototypeContentUrl(runtimePackage) : "";
@@ -667,7 +674,8 @@ export default function Workspace({
   };
   const prototypeMaterial = materialFor(runtimePackage);
   const previewMaterial = materialFor(previewPackage);
-  const entryMaterial = materialFor(inPrototype && !runtimePackage ? packageChoice : undefined);
+  const entryMaterial = materialFor(inPrototype && !runtimePackage &&
+    !pageRef && !bindingId && !catalog?.entry_page ? packageChoice : undefined);
   useEffect(() => {
     if (entryMaterial) void entryMaterial.load().catch(() => {});
   }, [entryMaterial]);
@@ -1084,7 +1092,8 @@ export default function Workspace({
     const readCatalog = () => api<Catalog>(`${prefix}/catalog?${scope}&separate_graph_material=true`);
     const c = await (prepared?.scope === prefix + scope
       ? prepared.result.then((catalog) =>
-          catalog?.selection_version === prepared.selection ? catalog : readCatalog(),
+          catalog?.selection_version === prepared.selection &&
+            (!catalog.prototype_only || ["", "prototype"].includes(getRoute().view)) ? catalog : readCatalog(),
         )
       : readCatalog());
     if (epoch !== loadEpoch.current) return;
@@ -1108,6 +1117,10 @@ export default function Workspace({
     if (epoch === loadEpoch.current) return { c, b };
   }, [prefix, scope, openFixedVersion, readBindings]);
   useEffect(() => {
+    if (!catalog?.prototype_only || inPrototype && !knowledge && !editing && !picking) return;
+    void reload().catch((error) => setError(text(error)));
+  }, [catalog?.prototype_only, inPrototype, knowledge, editing, picking, reload]);
+  useEffect(() => {
     if (invalid) return;
     if (savedMaterials) {
       navigate(materialsWorkspaceRoute(), true, { vksReturnKey: undefined });
@@ -1129,8 +1142,15 @@ export default function Workspace({
       if (cancelled || !route.project || route.release || workspaceAlreadyOpened || inFixedVersion || inStorage) return;
       // An explicit draft can be read concurrently. Opening may adopt legacy
       // material, so only use the catalog if it matches the resulting selection.
-      const candidate = hostedStudio && route.analysis
-        ? api<Catalog>(`${prefix}/catalog?${scope}&separate_graph_material=true`, { signal: requests.signal }).catch(() => null)
+      const entryParams = new URLSearchParams(scope);
+      entryParams.set("separate_graph_material", "true");
+      if (["", "prototype"].includes(route.view) && (route.view === "prototype" || route.package || route.binding || route.page_ref)) {
+        entryParams.set("prototype_entry", route.package || "");
+        if (route.page_ref) entryParams.set("page_ref", route.page_ref);
+        if (route.binding) entryParams.set("entry_binding", route.binding);
+      }
+      const candidate = route.analysis && (hostedStudio || entryParams.has("prototype_entry"))
+        ? api<Catalog>(`${prefix}/catalog?${entryParams}`, { signal: requests.signal }).catch(() => null)
         : null;
       const workspace = await api<{ analysis_set_id: string; selection_version: number; editable: boolean }>(
         `/api/v3/projects/${route.project}/materials/open`,
@@ -1178,7 +1198,7 @@ export default function Workspace({
         );
       }
     }
-    const opening = hostedStudio && route.project
+    const opening = route.project
       ? Promise.all([projectList, openSelectedProject()])
       : projectList.then(openSelectedProject);
     void opening.catch((e) => {
@@ -1352,9 +1372,12 @@ export default function Workspace({
     params.set("directory", "true");
     params.set("limit", "1");
     setPrototypeEntryError(undefined);
-    void api<{ items: (RegisteredPage & { menu_group?: string })[] }>(`${prefix}/previews/pages?${params}`, {
+    const initialPage = catalog.entry_page
+      ? Promise.resolve({ items: [catalog.entry_page] })
+      : api<{ items: (RegisteredPage & { menu_group?: string })[] }>(`${prefix}/previews/pages?${params}`, {
       signal: controller.signal,
-    }).then(({ items }) => {
+    });
+    void initialPage.then(({ items }) => {
       if (controller.signal.aborted || !isCurrent(generation)) return;
       const first = items[0];
       if (!first?.menu_group) {
@@ -1379,6 +1402,10 @@ export default function Workspace({
     isCurrent, navigate]);
   useEffect(() => {
     if (!catalog || !pageRef || !packageChoice) return;
+    if (catalog.entry_page?.page_ref === pageRef && catalog.entry_page.package_artifact_id === packageChoice.id) {
+      setResolvedPage({ generation, catalog, page: catalog.entry_page });
+      return;
+    }
     if (firstPage) {
       setResolvedPage({ generation, catalog, page: firstPage });
       return;
@@ -1409,7 +1436,7 @@ export default function Workspace({
   useEffect(() => {
     if (!inPrototype || !catalog) return;
     if ((route.package && !packageChoice) ||
-        (bindingId && exactLookup?.key === exactKey && (!linkedBinding || !p))) {
+        (bindingId && (preparedBinding || exactLookup?.key === exactKey) && (!linkedBinding || !p))) {
       cancelPendingReveal();
       reportNavigation(generation, { phase: "failed", message: missingLocation });
       return;
@@ -1436,6 +1463,7 @@ export default function Workspace({
     catalog,
     exactKey,
     exactLookup?.key,
+    preparedBinding,
     linkedBinding,
     packageChoice?.id,
     p?.id,
@@ -4067,7 +4095,7 @@ export default function Workspace({
             </details>
           )}
           <span className="subtle">
-            {catalog ? `${catalog.documents.length} 篇文档` : inBusinessGraph ? "" : "正在加载…"}
+            {catalog?.prototype_only || inBusinessGraph ? "" : catalog ? `${catalog.documents.length} 篇文档` : "正在加载…"}
           </span>
         </div>
       </div>

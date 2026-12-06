@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { apiResponse } from "../../web/src/api";
+import { ApiError, apiResponse } from "../../web/src/api";
 import runtimeShell from "../../runtime/index.html?raw";
 import runtimeBridge from "../../runtime/bridge.js?raw";
 import { hostedStudio, prototypeCacheKey, prototypeCacheName, storePrototype } from "./prototypeCache";
@@ -94,7 +94,7 @@ function prototypeFrameUrl(instance: string) {
 }
 
 type MaterialStatus = (message: string) => void;
-type PortalPart = "shell" | "resources";
+type PortalPart = "shell" | "resources" | "packet" | "entry";
 
 async function verifiedMaterial(
   url: string, digest: string, signal: AbortSignal, compressed = false,
@@ -110,8 +110,8 @@ async function verifiedMaterial(
   const cache = accountId && "caches" in window
     ? await caches.open(prototypeCacheName).catch(() => undefined)
     : undefined;
-  const variant = part === "resources"
-    ? "resources:" + new URL(url, location.origin).searchParams.get("resource_ids") : part;
+  const variant = part === "shell" || !part ? part
+    : part + ":" + new URL(url, location.origin).searchParams.get(part === "entry" ? "entry_route" : "resource_ids");
   const key = accountId ? prototypeCacheKey(accountId, digest, variant) : "";
   const tag = 'W/"' + digest + '"';
   let cachedKey = key;
@@ -129,7 +129,8 @@ async function verifiedMaterial(
     priority,
     ...(compressed ? { headers: {
       "X-VKS-Prototype-Cache": "revalidate",
-      ...(typeof DecompressionStream === "function" ? { "X-VKS-Prototype-Encoding": "gzip" } : {}),
+      ...(part !== "packet" && part !== "entry" && typeof DecompressionStream === "function"
+        ? { "X-VKS-Prototype-Encoding": "gzip" } : {}),
       ...(cached ? { "If-None-Match": tag } : {}),
     } } : {}),
   }, { acceptNotModified: !!cached }).catch((error) => {
@@ -164,7 +165,7 @@ async function verifiedMaterial(
     if (part && network.status === 304 &&
       partDigest !== response.headers.get("X-Content-SHA256"))
       throw new Error("原型分段缓存与当前版本不一致");
-    if ((partDigest || part === "resources") &&
+    if ((partDigest || part && part !== "shell") &&
       (!partDigest || !/^[a-f0-9]{64}$/.test(partDigest) || response.headers.get("etag") !== tag))
       throw new Error("原型分段与当前版本不一致");
     bytes = await (stream ? new Response(stream) : response).arrayBuffer();
@@ -176,7 +177,7 @@ async function verifiedMaterial(
     ).join("");
     if (signal.aborted) throw new DOMException("Aborted", "AbortError");
     if (hash !== (partDigest || digest)) throw new Error("资料摘要校验失败");
-    if (part === "shell" && partDigest) onSplit?.();
+    if ((part === "shell" || part === "entry") && partDigest) onSplit?.();
   } catch (error) {
     if (!signal.aborted && network.status === 304 && cache) {
       await cache.delete(cachedKey, { ignoreVary: true }).catch(() => {});
@@ -206,22 +207,33 @@ export class PrototypeMaterial {
   private status = "正在下载原型…";
   private listeners = new Set<MaterialStatus>();
   private split = false;
+  private entry = false;
   constructor(
     private url: string, private digest: string, private accountId?: string, private splitSupported = false,
   ) {}
   get isSplit() { return this.split; }
+  get isEntry() { return this.entry; }
   private partUrl(part: PortalPart, ids?: number[]) {
     return this.url + (this.url.includes("?") ? "&" : "?") + "portal=" + part +
       (ids ? "&resource_ids=" + ids.join(",") : "");
   }
-  load(priority?: RequestPriority) {
+  load(priority?: RequestPriority, initialRoute?: string) {
     const update = (status: string) => {
       this.status = status;
       for (const listener of this.listeners) listener(status);
     };
+    const loadShell = () => verifiedMaterial(this.partUrl("shell"), this.digest, this.controller.signal,
+      !!this.accountId, this.accountId, priority, true, update, "shell", () => { this.split = true; });
+    const loadEntry = (route: string) => verifiedMaterial(
+      this.partUrl("entry") + "&entry_route=" + encodeURIComponent(route) + (this.accountId ? "&wire_br=true" : ""),
+      this.digest, this.controller.signal, !!this.accountId, this.accountId, priority, true, update,
+      "entry", () => { this.split = this.entry = true; },
+    ).catch((error) => {
+      if (this.controller.signal.aborted || error instanceof ApiError && ![404, 422].includes(error.status)) throw error;
+      return loadShell();
+    });
     return (this.pending ??= (this.splitSupported
-      ? verifiedMaterial(this.partUrl("shell"), this.digest, this.controller.signal, !!this.accountId,
-        this.accountId, priority, true, update, "shell", () => { this.split = true; })
+      ? initialRoute ? loadEntry(initialRoute) : loadShell()
       : verifiedMaterial(this.url, this.digest, this.controller.signal, !!this.accountId,
         this.accountId, priority, true, update))
       .catch((error) => {
@@ -229,10 +241,19 @@ export class PrototypeMaterial {
         throw error;
       }));
   }
-  readParts(ids: number[], signal: AbortSignal, status: MaterialStatus) {
-    return verifiedMaterial(this.partUrl("resources", [...ids].sort((a, b) => a - b)), this.digest,
-      AbortSignal.any([signal, this.controller.signal]), !!this.accountId,
-      this.accountId, undefined, true, status, "resources");
+  async readParts(ids: number[], signal: AbortSignal, status: MaterialStatus) {
+    const scope = AbortSignal.any([signal, this.controller.signal]);
+    const sorted = [...ids].sort((a, b) => a - b);
+    const read = (part: "packet" | "resources") => verifiedMaterial(
+      this.partUrl(part, sorted) + (part === "packet" && this.accountId ? "&wire_br=true" : ""), this.digest,
+      scope, !!this.accountId, this.accountId, undefined, true, status, part,
+    );
+    try {
+      return { bytes: await read("packet"), packet: true };
+    } catch (error) {
+      if (scope.aborted || error instanceof ApiError && ![404, 422].includes(error.status)) throw error;
+      return { bytes: await read("resources"), packet: false };
+    }
   }
   watch(listener: MaterialStatus) {
     this.listeners.add(listener);
@@ -329,7 +350,7 @@ export function OriginalRuntime({
     const material = materialRef.current;
     const progress = (message: string) => { if (!disposed && !runtimeFailed && kind === "prototype") setStatus(message); };
     const unwatch = material?.watch(progress);
-    const bytes = material?.load()
+    const bytes = material?.load(undefined, routeRef.current)
       ?? verifiedMaterial(url, digest, controller.signal, opaquePrototype, undefined, undefined, true, kind === "prototype" ? progress : undefined);
     if (kind === "prototype")
       runtimeTimer = setTimeout(() => failed(new Error("原型运行环境启动超时，请重试")), 20000);
@@ -388,7 +409,9 @@ export function OriginalRuntime({
                 protocol_version: 1,
                 runtime_instance_id: instance,
                 type: "material.load",
-                payload: { bytes: raw, portalSplit: material?.isSplit, portalStart: routeRef.current },
+                payload: {
+                  bytes: raw, portalSplit: material?.isSplit, portalEntry: material?.isEntry, portalStart: routeRef.current,
+                },
               },
               [raw],
             );
@@ -404,18 +427,18 @@ export function OriginalRuntime({
             new Set(ids).size !== ids.length || readingParts >= 8) return;
           readingParts++;
           if (!opened) clearTimeout(runtimeTimer);
-          const reply = (bytes?: ArrayBuffer) => {
+          const reply = (bytes?: ArrayBuffer, packet = false) => {
             if (!disposed && !runtimeFailed) port?.postMessage({
               protocol_version: 1,
               runtime_instance_id: instance,
               type: "portal.resources.result",
               request_id: data.request_id,
-              payload: bytes ? { bytes } : {},
+              payload: bytes ? { bytes, packet } : {},
             }, bytes ? [bytes] : []);
           };
           try {
-            const bytes = await material.readParts(ids, controller.signal, (message) => { if (!opened) progress(message); });
-            reply(hostedStudio ? bytes.slice(0) : bytes);
+            const { bytes, packet } = await material.readParts(ids, controller.signal, (message) => { if (!opened) progress(message); });
+            reply(hostedStudio ? bytes.slice(0) : bytes, packet);
           } catch (error) {
             reply();
             if (!opened) failed(error);

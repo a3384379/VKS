@@ -89,6 +89,12 @@ function withSiteHeaders(response, path, api, knownAsset = false) {
     ? "private, max-age=31536000, immutable"
     : "no-store");
   if (ASSET.test(path)) headers.set("Access-Control-Allow-Origin", "*");
+  if (api && response.status === 200 && isPrototypeContent(path) &&
+      headers.get("Content-Type") === "application/vnd.vks.portal-br") {
+    headers.set("Content-Type", "application/octet-stream");
+    headers.set("Content-Encoding", "br");
+    return new Response(response.body, { status: 200, headers, encodeBody: "manual" });
+  }
   return new Response(response.status === 304 ? null : response.body, { status: response.status, headers });
 }
 

@@ -43,13 +43,32 @@
       type,
       payload,
     });
-  function installPortalResources() {
+  function readPortalPacket(bytes) {
+    const indexLength = new DataView(bytes).getUint32(0);
+    if (indexLength < 2 || indexLength > 8192 || indexLength > bytes.byteLength - 4) return null;
+    const start = 4 + indexLength;
+    const rows = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 4, indexLength)));
+    if (!Array.isArray(rows) || rows.length > 64) return null;
+    const entries = Object.create(null);
+    for (const [id, offset, size] of rows) {
+      if (![id, offset, size].every(Number.isSafeInteger) || id < 0 || offset < 0 ||
+          size < 0 || start + offset + size > bytes.byteLength || id in entries) return null;
+      entries[id] = new Uint8Array(bytes, start + offset, size);
+    }
+    return entries;
+  }
+  function installPortalResources(preloaded) {
     const waiting = new Map();
     const requests = new Map();
     let sequence = 0;
     window.__vksReadPortalResource = (id) => {
       if (!Number.isSafeInteger(id) || id < 0 || id > 99999)
         return Promise.reject(new Error("原型资源索引无效"));
+      if (preloaded?.[id]) {
+        const bytes = preloaded[id];
+        delete preloaded[id];
+        return Promise.resolve(bytes);
+      }
       return new Promise((resolve, reject) => {
         if (!waiting.size) queueMicrotask(() => {
           const entries = [...waiting];
@@ -73,12 +92,13 @@
       let result;
       try {
         if (data.payload?.bytes instanceof ArrayBuffer)
-          result = JSON.parse(new TextDecoder().decode(data.payload.bytes));
+          result = data.payload.packet ? readPortalPacket(data.payload.bytes) :
+            JSON.parse(new TextDecoder().decode(data.payload.bytes));
       } catch {}
       for (const [id, subscribers] of batch) {
         const value = result?.[id];
         for (const { resolve, reject } of subscribers) {
-          if (typeof value === "string") resolve(value);
+          if (typeof value === "string" || value instanceof Uint8Array) resolve(value);
           else reject(new Error("页面资源未能读取"));
         }
       }
@@ -1432,7 +1452,10 @@
         if (!documentMode) {
           // Bind the wrapper fact to this verified material transfer. Charge
           // startup removes its inert payload node, so live DOM is insufficient.
-          prototypeSource = new TextDecoder().decode(data.payload.bytes);
+          const preloaded = data.payload.portalEntry ? readPortalPacket(data.payload.bytes) : null;
+          if (data.payload.portalEntry && !preloaded?.[65535]) return;
+          prototypeSource = new TextDecoder().decode(preloaded ? preloaded[65535] : data.payload.bytes);
+          if (preloaded) delete preloaded[65535];
           const parsed = new DOMParser().parseFromString(prototypeSource, "text/html");
           if (
             parsed.querySelector('script#vks-site[type="application/json"]') &&
@@ -1448,7 +1471,7 @@
             materialWrapper = "charge-prototype";
           const splitPortal = materialWrapper === "charge-prototype" && data.payload.portalSplit === true;
           if (splitPortal) {
-            receivePortalResources = installPortalResources();
+            receivePortalResources = installPortalResources(preloaded);
             const route = data.payload.portalStart;
             if (typeof route === "string" && route.startsWith("/") && route.length <= 1000) {
               const start = parsed.createElement("script");

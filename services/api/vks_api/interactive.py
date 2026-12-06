@@ -40,7 +40,7 @@ from .prototype_edit import (
     ordered_citation_edges,
     version,
 )
-from .prototype_portal import split_portal
+from .prototype_portal import ENTRY_SHELL, resource_packet, split_portal
 from .prototype_read import PrototypeReader, missing, selected_id
 from .reading import artifact_policy, chunks
 from .service import Actor, DomainError, canonical, sha
@@ -113,6 +113,16 @@ class InteractiveDocumentInfo(Input):
     native_index_modified: bool = False
 
 
+class PrototypeEntryPage(Input):
+    page_ref: str
+    label: str
+    format: str
+    route: str
+    frame_path: list[str]
+    package_artifact_id: str
+    menu_group: str | None = None
+
+
 class InteractiveCatalog(Input):
     analysis_set_id: str
     release_id: str | None
@@ -126,6 +136,10 @@ class InteractiveCatalog(Input):
     primary_package_id: str | None = None
     navigation: dict = Field(default_factory=lambda: {"packages": []})
     presentation: PresentationSettings = Field(default_factory=PresentationSettings)
+    prototype_only: bool = False
+    entry_page: PrototypeEntryPage | None = None
+    entry_binding_id: str | None = None
+    entry_binding: "InteractiveBindingOutput | None" = None
 
 
 class InteractiveChapter(Input):
@@ -497,19 +511,36 @@ class InteractiveKnowledgeService:
             )
         )
 
-    def catalog(self, actor, pid, aid=None, release_id=None):
+    def catalog(self, actor, pid, aid=None, release_id=None, *, prototype_entry=None, page_ref=None, entry_binding=None):
         with self.reader.reading.db() as s:
             analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id, snapshot=True)
-            rows = self._rows(s, actor, pid, choices, types={"document"})
             from .document_navigation import build_navigation
             from .graph_material import graph_evidence
             from .materials import primary
             from .native_documents import catalog_locations, index_modified
 
-            packages = self._packages(s, actor, pid, choices)
+            packages = self._packages(s, actor, pid, choices, kind="prototype" if prototype_entry is not None else None)
             primary_id = primary(s, pid, choices)
             if not any((package.get("package_key") or package["id"]) == primary_id for package in packages):
                 primary_id = None
+            if prototype_entry is not None:
+                from .prototype_previews import PrototypePreviews
+
+                chosen = prototype_entry or primary_id or (
+                    (packages[0].get("package_key") or packages[0]["id"]) if packages else None
+                )
+                previews = PrototypePreviews(self.service)
+                page = previews.entry_page(s, actor, pid, choices, chosen, page_ref) if chosen and not entry_binding else None
+                bindings = self._scoped_bindings(s, actor, pid, analysis, None, choices, entry_binding, None) if entry_binding else []
+                return {
+                    "analysis_set_id": analysis.id, "release_id": None,
+                    "selection_version": analysis.selection_version, "primary_package_id": primary_id,
+                    "editable": analysis.state != "frozen" and self.service._can(s, actor, pid, "knowledge:edit"),
+                    "packages": packages, "documents": [], "graph_documents": [],
+                    "prototype_only": True, "entry_page": page, "entry_binding_id": entry_binding,
+                    "entry_binding": bindings[0] if len(bindings) == 1 else None,
+                }
+            rows = self._rows(s, actor, pid, choices, types={"document"})
             normal = [(entity, revision) for entity, revision in rows if not graph_evidence(revision)]
             evidence = [(entity, revision) for entity, revision in rows if graph_evidence(revision)]
             native_locations = catalog_locations(s, pid, choices, normal, packages)
@@ -1146,8 +1177,15 @@ def install_interactive(app, service, actor, envelope):
     def catalog(
         pid: str, request: Request, a: ActorDep, analysis_set_id: str | None = None, release_id: str | None = None,
         separate_graph_material: bool = False,
+        prototype_entry: Annotated[str | None, Query(max_length=100)] = None,
+        page_ref: Annotated[str | None, Query(max_length=100)] = None,
+        entry_binding: UUID | None = None,
     ):
-        result = shared.catalog(a, pid, analysis_set_id, release_id)
+        result = shared.catalog(
+            a, pid, analysis_set_id, release_id,
+            prototype_entry=prototype_entry if analysis_set_id and not release_id else None,
+            page_ref=page_ref, entry_binding=str(entry_binding) if entry_binding else None,
+        )
         if not separate_graph_material and result["graph_documents"]:
             # Previously installed Studio bundles need the full exact-lookup list.
             result["documents"] = sorted(
@@ -1163,8 +1201,10 @@ def install_interactive(app, service, actor, envelope):
         a: ActorDep,
         analysis_set_id: str | None = None,
         release_id: str | None = None,
-        portal: Literal["shell", "resources"] | None = None,
+        portal: Literal["shell", "resources", "packet", "entry"] | None = None,
         resource_ids: Annotated[str | None, Query(max_length=400, pattern=r"^[0-9]{1,5}(?:,[0-9]{1,5}){0,63}$")] = None,
+        wire_br: bool = False,
+        entry_route: Annotated[str | None, Query(max_length=1000)] = None,
     ):
         raw, digest = shared.verified_content(a, pid, package_id, analysis_set_id, release_id)
         headers = {
@@ -1176,19 +1216,34 @@ def install_interactive(app, service, actor, envelope):
         if portal:
             parts = split_portal(raw)
             if parts:
-                shell, resources = parts
+                shell, resources, gzip_ids, startup = parts
+                media = "application/octet-stream"
                 if portal == "shell":
                     raw = shell
                 else:
-                    ids = sorted({int(i) for i in (resource_ids or "").split(",") if i})
-                    if not ids or not all(i in resources for i in ids):
+                    ids = startup.get(entry_route, ()) if portal == "entry" else sorted(
+                        {int(i) for i in (resource_ids or "").split(",") if i}
+                    )
+                    if portal != "entry" and (not ids or not all(i in resources for i in ids)):
                         raise missing()
-                    raw = json.dumps({i: resources[i] for i in ids}, separators=(",", ":")).encode()
-                headers["X-Content-SHA256"] = sha(raw)
+                    if portal in ("entry", "packet"):
+                        rows = tuple((i, resources[i], i in gzip_ids) for i in ids)
+                        if portal == "entry":
+                            rows = ((ENTRY_SHELL, shell, False), *rows)
+                        try:
+                            headers["X-Content-SHA256"], raw = resource_packet(rows, wire_br)
+                        except (ValueError, OSError, EOFError) as exc:
+                            raise DomainError("VKS_PORTAL_PACKET_UNAVAILABLE", "原型资源需要使用兼容读取", 422) from exc
+                        if wire_br:
+                            media = "application/vnd.vks.portal-br"
+                    else:
+                        raw = json.dumps({i: resources[i] for i in ids}, separators=(",", ":")).encode()
+                if portal not in ("entry", "packet"):
+                    headers["X-Content-SHA256"] = sha(raw)
                 if _matches_package_etag(conditional, digest):
                     return Response(status_code=304, headers=headers)
-                return Response(raw, media_type="application/octet-stream", headers=headers)
-            if portal == "resources":
+                return Response(raw, media_type=media, headers=headers)
+            if portal != "shell":
                 raise missing()
         if _matches_package_etag(conditional, digest):
             return Response(status_code=304, headers=headers)
