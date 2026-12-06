@@ -598,6 +598,11 @@ export default function Workspace({
   const linkedBinding = bindings.find(
     (binding) => binding.id === (route.binding || pageBinding) && !binding.excluded,
   ) || (currentExactBinding?.excluded ? undefined : currentExactBinding);
+  function currentBindingForTarget(packageId: string | undefined, target: Target) {
+    return bindingForTarget(bindings, packageId, target) ??
+      (currentExactBinding && currentExactBinding.package_id === packageId &&
+        sameTarget(currentExactBinding.target, target) ? currentExactBinding : undefined);
+  }
   const prototype = useRef<RuntimeHandle | null>(null), readyRuntime = useRef("");
   const [mountedPrototypeId, setMountedPrototypeId] = useState("");
   const mountedPrototype = prototypePackages.find((pack) => pack.id === mountedPrototypeId);
@@ -1765,7 +1770,7 @@ export default function Workspace({
     if (!preserveMode) setAssistantMode("documents");
     lastAssist.current = null;
     setTarget(c.target);
-    const matchingBinding = bindingForTarget(bindings, p?.id, c.target);
+    const matchingBinding = currentBindingForTarget(p?.id, c.target);
     const selectedBinding = matchingBinding?.excluded
       ? null
       : matchingBinding || null;
@@ -1874,7 +1879,7 @@ export default function Workspace({
       setKnowledge(true);
       setAssistantOptions(false);
     }
-    const existing = bindingForTarget(bindings, p.id, c.target);
+    const existing = currentBindingForTarget(p.id, c.target);
     if (existing?.excluded) {
       setAssistantError({ message: "此关联已被移除，自动关联不会恢复它；可在关联管理中恢复。" });
       return;
@@ -2449,8 +2454,7 @@ export default function Workspace({
     [navigate, jump, route.view, route.doc, detached.open, bindings, p],
   );
   function existingBindingStopsAutomatic(target: Target) {
-    const existing = bindingForTarget(bindings, p?.id, target);
-    return !!existing;
+    return !!currentBindingForTarget(p?.id, target);
   }
   function startReveal(
     packageId: string, target: Pick<Target, "route" | "frame_path">,
