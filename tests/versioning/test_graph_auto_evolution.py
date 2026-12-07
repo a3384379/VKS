@@ -190,6 +190,54 @@ def test_save_one_graph_with_461_changes_and_read_its_complete_history(auto):
     assert len(compact) < 1024 * 1024 and _decode_snapshot(compact) == snapshot
 
 
+def test_large_graph_archive_uses_the_same_limit_at_preview_save_and_export(auto, monkeypatch):
+    from vks_api import business_graphs
+    from vks_api.graph_offline_replay import GraphReplayPacket
+
+    pilot, pid, aid, base, csrf, versions, _ = auto
+    service, web, owner = pilot["service"], pilot["web"], pilot["owner"]
+    description = "核对原交易、入账状态、退款申请与实收记录，供财务复核，" * 18
+    rules = [f"审批退款时必须核对第 {number} 份原实收单，{description}并记录处理结果。" for number in range(320)]
+    document = "\n\n".join(f"## 审批退款 {start}\n\n" + "\n".join(rules[start:start + 30])
+                           for start in range(0, len(rules), 30))
+    service.cancel_job(owner, import_document(auto, document, "example.md"), pid=pid)
+    original = versions.context(owner, pid)["commit_id"]
+
+    def analyze(key):
+        run = accepted(web.post(base + "/automatic", json={
+            "analysis_set_id": aid, "graph_keys": ["example"], "preview": True,
+        }, headers={"Idempotency-Key": key, "X-CSRF-Token": csrf}))
+        service.process_job(run["id"])
+        path = base + "/automatic/" + run["id"]
+        assert versions.context(owner, pid)["commit_id"] == original
+        return path, data(web.get(path))
+
+    with monkeypatch.context() as change:
+        change.setattr(business_graphs, "MAX_GRAPH_ARCHIVE_BYTES", business_graphs.MAX_GRAPH_BYTES)
+        _, blocked = analyze("too-large-archive")
+    assert not blocked["previews"]
+    assert any(item["graph_key"] == "example" and item["kind"] == "limit" and "图谱归档" in item["message"]
+               for item in blocked["review"])
+
+    path, ready = analyze("within-archive-limit")
+    [preview] = ready["previews"]
+    assert preview["can_save"] and preview["change_count"] == len(rules)
+    [update] = data(web.post(path + "/previews/save", json={"preview_ids": [preview["id"]]},
+        headers={"Idempotency-Key": "save-large-archive", "X-CSRF-Token": csrf}))["updates"]
+    step = next(row for row in scene(auto)["steps"] if row["key"] == "secret_step")
+    assert {item["text"] for item in step["knowledge"]} == set(rules)
+
+    revision = update["revision_id"]
+    packet = GraphReplayPacket.model_validate(data(web.get(
+        f"/api/v5/projects/{pid}/graph-evolution/revisions/{revision}/offline-package",
+        params={"graph_key": "example", "commit_id": update["commit_id"]},
+    )))
+    assert business_graphs.MAX_GRAPH_BYTES < len(packet.graph_archive.encode()) <= business_graphs.MAX_GRAPH_ARCHIVE_BYTES
+    archive, facts = packet.decode()
+    assert str(archive.preview_id) == revision and archive.inputs == archive.graph.evidence
+    assert len(facts.groups) == len(rules)
+
+
 def test_automatic_table_extracts_complete_rows_and_applies_verified_parts(auto):
     pilot, _, _, base, _, _, _ = auto
     quote = "| 跨班 | 审批退款时必须核对班次归档清单 |"

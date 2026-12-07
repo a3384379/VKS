@@ -11688,7 +11688,7 @@
           },
           "graph_archive": {
             "type": "string",
-            "maxLength": 1048576,
+            "maxLength": 4198400,
             "minLength": 1,
             "title": "Graph Archive"
           },

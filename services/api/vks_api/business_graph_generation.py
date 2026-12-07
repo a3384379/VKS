@@ -220,6 +220,15 @@ class LegacyGraphArchive(GraphRecord):
 GRAPH_ARCHIVE = TypeAdapter(StoredGraphProposal | LegacyGeneratedGraphArchive | LegacyGraphArchive)
 
 
+def encode_graph_archive(proposal):
+    from .business_graphs import MAX_GRAPH_ARCHIVE_BYTES
+
+    raw = proposal.model_dump_json(exclude={"added_scenario_keys"}).encode()
+    if len(raw) > MAX_GRAPH_ARCHIVE_BYTES:
+        raise DomainError("VKS_LIMIT_EXCEEDED", f"「{proposal.graph.title}」的图谱归档超过保存上限，请缩小资料范围后重试", 413)
+    return raw
+
+
 class ActiveGraphRevisions(GraphRecord):
     project_id: UUID
     release_id: UUID
@@ -863,8 +872,6 @@ class GraphGenerator:
             GraphSelection.project_id == pid, GraphSelection.release_id == release.id,
         ).limit(1))
         if versioned or synchronized or database_graph:
-            from .business_graphs import MAX_GRAPH_BYTES
-
             established = load_active_graph_revisions(directory, release.id, session=session)
             graph_keys = set(established.revisions) if established else set()
             if len(graph_keys | {proposal.graph.graph_key for proposal in proposals}) > 512:
@@ -883,11 +890,8 @@ class GraphGenerator:
                     )
                     if not origin or sum(self.graphs._same_menu_slot(page, origin) for page in pages) != 1:
                         raise DomainError("VKS_VERSION_CONFLICT", "当前工作区的菜单已变化，请重新准备图谱", 412)
-                raw = proposal.model_dump_json(exclude={"added_scenario_keys"}).encode()
-                if len(raw) > MAX_GRAPH_BYTES:
-                    raise DomainError("VKS_LIMIT_EXCEEDED", "图谱资料超过保存上限，请缩小范围后重试", 413)
                 key = proposal.graph.graph_key
-                content_hash = self.service.objects.put(session, raw).hash
+                content_hash = self.service.objects.put(session, encode_graph_archive(proposal)).hash
                 if not managed:
                     stored = session.get(GraphSelection, (pid, release.id, key))
                     if stored is None:

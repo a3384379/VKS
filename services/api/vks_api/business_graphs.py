@@ -41,7 +41,7 @@ from .prototype_previews import PrototypePreviews
 from .service import Actor, DomainError, canonical, sha
 
 MAX_GRAPH_BYTES = 1_048_576
-# A legacy snapshot can include a generated graph, a fallback and their impact relationships.
+# A stored revision includes graph content and its inputs, and may include a legacy fallback.
 MAX_GRAPH_ARCHIVE_BYTES = 4 * MAX_GRAPH_BYTES + 4_096
 FRAME_PATH = TypeAdapter(Annotated[list[Annotated[str, Field(min_length=1, max_length=160)]], Field(max_length=8)])
 LOG = logging.getLogger(__name__)

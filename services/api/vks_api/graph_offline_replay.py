@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from .business_graph_contracts import GraphDigest, GraphKey, GraphRecord
 from .business_graph_generation import StoredGraphProposal
-from .business_graphs import MAX_GRAPH_BYTES
+from .business_graphs import MAX_GRAPH_ARCHIVE_BYTES
 from .graph_evolution import MAX_EVOLUTION_SNAPSHOT_BYTES, _decode_snapshot
 from .graph_evolution_models import GraphEvolutionFactTarget, GraphOfflineReplay
 from .graph_evolution_projection import claim_passages
@@ -61,14 +61,14 @@ class GraphReplayPacket(GraphRecord):
     versions: list[GraphReplayVersion] = Field(default_factory=list, max_length=64)
     graph_sha256: GraphDigest
     facts_sha256: GraphDigest
-    graph_archive: str = Field(min_length=1, max_length=MAX_GRAPH_BYTES)
+    graph_archive: str = Field(min_length=1, max_length=MAX_GRAPH_ARCHIVE_BYTES)
     facts_archive: str = Field(min_length=1, max_length=MAX_SNAPSHOT_BYTES)
 
     def decode(self):
         try:
             graph = self.graph_archive.encode("utf-8")
             facts = self.facts_archive.encode("utf-8")
-            if len(graph) > MAX_GRAPH_BYTES or len(facts) > MAX_SNAPSHOT_BYTES:
+            if len(graph) > MAX_GRAPH_ARCHIVE_BYTES or len(facts) > MAX_SNAPSHOT_BYTES:
                 raise DomainError("VKS_LIMIT_EXCEEDED", "离线图谱修订内容超过上限", 413)
             if (sha(graph), sha(facts)) != (self.graph_sha256, self.facts_sha256):
                 raise invalid("离线图谱修订内容与摘要不一致")
@@ -204,7 +204,7 @@ class GraphReplay:
                 selection_sha256=ref, previous_graph_ref=selected.get("previous_graph_ref"),
                 history_graph_refs=selected.get("history_graph_refs", []), versions=versions,
                 graph_sha256=selected["payload_hash"], facts_sha256=selected["evolution_hash"],
-                graph_archive=_revision_bytes(self.service, s, selected["payload_hash"], MAX_GRAPH_BYTES),
+                graph_archive=_revision_bytes(self.service, s, selected["payload_hash"], MAX_GRAPH_ARCHIVE_BYTES),
                 facts_archive=_revision_bytes(self.service, s, selected["evolution_hash"], MAX_SNAPSHOT_BYTES),
             )
 

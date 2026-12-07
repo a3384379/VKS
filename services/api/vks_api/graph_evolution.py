@@ -12,7 +12,7 @@ from sqlalchemy import select, tuple_
 
 from .business_graph_authoring import GraphAuthoring
 from .business_graph_contracts import GraphDigest, GraphEvidenceInput, GraphKey
-from .business_graph_generation import GenerationTarget
+from .business_graph_generation import GenerationTarget, encode_graph_archive
 from .business_graphs import MAX_GRAPH_ARCHIVE_BYTES, BusinessGraphService
 from .graph_evolution_contracts import (
     EvidenceReviewPage,
@@ -959,6 +959,8 @@ class GraphEvolution:
         )
         if preview_only:
             _encode_snapshot(snapshot)
+            if projected != base:
+                encode_graph_archive(self.authoring._proposal(actor, target, projected))
             return base, projected
         resolved = reconcile(base, projected, ordinary) if reconcile and projected != base else None
         return self._finish_apply(s, actor, pid, row, preview, revision, target, projected, snapshot,
