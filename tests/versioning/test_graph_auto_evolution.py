@@ -1,6 +1,7 @@
 """Exercise automatic graph writes from a document import and the existing gap panel."""
 
 import os
+import re
 from copy import deepcopy
 from pathlib import Path
 
@@ -387,6 +388,13 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             assert count > 0 and len(polls) == count
             if captures:
                 page.screenshot(path=Path(captures) / "graph-gap-mobile.png")
+            drawer.get_by_role("button", name="关闭图谱资料缺口", exact=True).click()
+            page.get_by_role("button", name=re.compile(r"^项目任务(?:，|$)")).click()
+            tasks = page.get_by_role("dialog", name="项目任务", exact=True)
+            tasks.get_by_role("button", name="已完成", exact=True).click()
+            tasks.get_by_role("button", name="查看图谱更新", exact=True).click()
+            expect(page).to_have_url(re.compile(f"graph_update={run_id}"))
+            expect(drawer.get_by_text("图谱已更新", exact=True)).to_be_visible()
             drawer.get_by_role("button", name="查看更新后的图谱").click()
             expect(page.get_by_label("业务知识").get_by_text("审批退款时必须核对原实收单。", exact=True)).to_be_visible()
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

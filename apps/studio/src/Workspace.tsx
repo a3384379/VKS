@@ -3370,7 +3370,7 @@ export default function Workspace({
     graphAssessmentRevision,
   );
   const retryGraphNavigation = () => setGraphNavigationRetry((attempt) => attempt + 1);
-  const graphDiagnostic = graphDiagnostics(route);
+  const graphDiagnostic = graphDiagnostics(route) && !route.graph_update;
   const assessmentSource = importedGraphSource?.project === route.project ? importedGraphSource.release : "";
   const assessmentAnalysis = graphGapsAt === generation ? graphGapsAnalysis : route.analysis;
   const assessmentRelease = graphGapsAt === generation && assessmentAnalysis ? "" : route.release;
