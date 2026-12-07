@@ -308,7 +308,7 @@ export function TaskList({ project, rows, onOpen, onRefresh, onNavigate, graphLa
           {task.adopted_revision_id ? "查看图谱" : task.preview_id ? "查看预览" : "查看进度"}
         </button>}
         {task.analysis_set_id && (task.automatic_graph || task.run_id) &&
-          <button type="button" onClick={() => onOpen(task)}>{task.automatic_graph ? "查看图谱更新" : "打开分析记录"}</button>}
+          <button type="button" onClick={() => onOpen(task)}>{task.automatic_graph ? "查看分析结果" : "打开分析记录"}</button>}
         {task.can_cancel && <button type="button" disabled={pending === task.id} onClick={() => void interact(task, "cancel")}>取消</button>}
         {task.can_retry && <button type="button" disabled={pending === task.id} onClick={() => void interact(task, "retry")}>重试</button>}
         <button type="button" onClick={() => setSelected(task)}>{task.diagnostics_restricted ? "任务摘要" : task.state === "failed" ? "失败原因" : "任务详情"}</button>

@@ -244,6 +244,78 @@ def test_scoped_reassessment_reads_named_supplements_and_updates_selected_graphs
     assert updated == {"finance"} and {"finance.md", "example.md"} <= files
 
 
+@pytest.mark.parametrize("auto", ["handoff"], indirect=True)
+def test_manual_batch_keeps_formal_graphs_until_selected_previews_are_saved(auto):
+    pilot, pid, aid, base, csrf, versions, _ = auto
+    service, web, owner = pilot["service"], pilot["web"], pilot["owner"]
+    refund = "审批退款时必须核对原实收单。"
+    finance = "财务对账查看财务凭据 secret_step 时必须核对结算账户。"
+    import_document(auto, f"# 审批退款\n\n{refund}\n", "example.md")
+    pending = import_document(auto, f"# 财务对账\n\n{finance}\n", "finance.md")
+    service.cancel_job(owner, pending, pid=pid)
+    original = versions.context(owner, pid)["commit_id"]
+
+    def headers(key):
+        return {"Idempotency-Key": key, "X-CSRF-Token": csrf}
+
+    started = accepted(web.post(base + "/automatic", json={
+        "analysis_set_id": aid, "graph_keys": ["example", "finance"], "preview": True,
+    }, headers=headers("review-batch")))
+    service.process_job(started["id"])
+    path = base + "/automatic/" + started["id"]
+    ready = data(web.get(path))
+    assert ready["state"] == "preview_ready" and not ready["updates"], ready
+    assert versions.context(owner, pid)["commit_id"] == original
+    items = {row["graph_key"]: row["id"] for row in ready["previews"] if row["can_save"]}
+    assert items.keys() == {"example", "finance"}
+    diagnosis = f"/api/v5/projects/{pid}/graph-evolution/proposals/{items['example']}"
+    assert web.get(diagnosis).status_code == 404
+    assert web.post(diagnosis + "/rebase", json={}, headers=headers("rebase-preview")).status_code == 404
+    for key, quote in (("example", refund), ("finance", finance)):
+        detail = data(web.get(path + "/previews/" + items[key]))
+        assert detail["scenes"] and any(group["change"]["source"]["quote"] == quote for group in detail["groups"])
+        assert all(group["after"] for group in detail["groups"])
+    assert not any(item["text"] == refund for row in scene(auto)["steps"] for item in row.get("knowledge", []))
+
+    save = path + "/previews/save"
+    first = data(web.post(save, json={"preview_ids": [items["example"]]}, headers=headers("save-one")))
+    assert first["state"] == "preview_ready"
+    assert [row["graph_key"] for row in first["updates"]] == ["example"]
+    assert any(item["text"] == refund for row in scene(auto)["steps"] for item in row.get("knowledge", []))
+    finance_path = pilot["prefix"] + "/finance/scenarios/normal"
+    assert not any(row.get("knowledge") for row in data(web.get(finance_path, params={"analysis_set_id": aid}))["steps"])
+    assert data(web.post(save, json={"preview_ids": [items["example"]]}, headers=headers("save-one"))) == first
+
+    last = data(web.post(save, json={"preview_ids": [items["finance"]]}, headers=headers("save-other")))
+    assert last["state"] == "applied" and {row["graph_key"] for row in last["updates"]} == {"example", "finance"}
+    assert data(web.get(path + "/previews/" + items["finance"]))["scenes"]
+
+
+def test_manual_preview_refuses_a_changed_graph_without_overwriting_it(auto):
+    from tests.interactive.test_business_graph_authoring import authoring, save, writer
+
+    pilot, pid, aid, base, csrf, versions, _ = auto
+    service, web, owner = pilot["service"], pilot["web"], pilot["owner"]
+    pending = import_document(auto, "# 审批退款\n\n审批退款时必须核对原实收单。\n", "example.md")
+    service.cancel_job(owner, pending, pid=pid)
+    run = accepted(web.post(base + "/automatic", json={
+        "analysis_set_id": aid, "graph_keys": ["example"], "preview": True,
+    }, headers={"Idempotency-Key": "preview-before-edit", "X-CSRF-Token": csrf}))
+    service.process_job(run["id"])
+    path = base + "/automatic/" + run["id"]
+    [preview] = data(web.get(path))["previews"]
+    info = data(web.get(pilot["prefix"] + "/example", params={"analysis_set_id": aid}))
+    headers = writer(pilot)
+    context = authoring(pilot, headers, info["source_release_id"])
+    assert save(pilot, headers, context, {**context["graph"], "title": "才保存的正式图谱"}).is_success
+    original = versions.context(owner, pid)["commit_id"]
+    response = web.post(path + "/previews/save", json={"preview_ids": [preview["id"]]},
+                        headers={"Idempotency-Key": "save-stale", "X-CSRF-Token": csrf})
+    assert response.status_code == 412, response.text
+    assert not data(web.get(path))["updates"]
+    assert versions.context(owner, pid)["commit_id"] == original
+
+
 def test_same_scope_conflict_leaves_other_safe_changes_applied(auto):
     pilot, _, _, base, csrf, _, _ = auto
     first = import_document(auto, "# 人工复核\n\n审批退款超时时进入人工复核。\n", "manual-review.md")
@@ -568,6 +640,7 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
                                       and response.request.method == "POST") as queued:
                 analyze.click()
             assert queued.value.request.post_data_json["graph_keys"] == ["example"]
+            assert queued.value.request.post_data_json["preview"] is True
             run_id = queued.value.json()["data"]["id"]
             polls = []
             page.on("request", lambda request: polls.append(request.url) if request.method == "GET" and request.url.endswith(run_id) else None)
@@ -583,13 +656,30 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
                     finally:
                         resume.set()
                     assert writing.wait(timeout=12)
-                    write_bar = panel.get_by_role("progressbar", name="图谱校验与写入进度")
+                    write_bar = panel.get_by_role("progressbar", name="图谱预览生成进度")
                     expect(write_bar).to_have_attribute("value", "0", timeout=12000)
                     expect(write_bar).to_have_attribute("max", "1")
                 finally:
                     resume_write.set()
                 completion.result(timeout=30)
-            expect(panel.get_by_text("图谱已更新", exact=True)).to_be_visible(timeout=15000)
+            preview = page.get_by_role("dialog", name="缺口分析预览", exact=True)
+            expect(preview.get_by_label("生成后的图谱")).to_be_visible(timeout=15000)
+            expect(preview.locator(".business-graph-canvas-pane")).to_be_visible()
+            if captures:
+                page.screenshot(path=Path(captures) / "graph-gap-preview.png")
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert preview.evaluate("el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth")
+            page.set_viewport_size({"width": 1440, "height": 900})
+            save = preview.get_by_role("button", name="保存选中图谱", exact=True)
+            expect(save).to_be_disabled()
+            preview.get_by_role("button", name="关闭图谱预览", exact=True).click()
+            expect(panel.get_by_text("图谱预览已生成", exact=True)).to_be_visible()
+            panel.get_by_role("button", name="查看分析预览", exact=True).click()
+            preview.get_by_role("checkbox", name=f"选择保存{labels['example']}", exact=True).check()
+            save.click()
+            expect(preview.get_by_text("已保存 1 张 · 已选 0 张图谱", exact=True)).to_be_visible(timeout=15000)
+            preview.get_by_role("button", name="关闭图谱预览", exact=True).click()
+            expect(panel.get_by_text("图谱已更新", exact=True)).to_be_visible()
             receipt = panel.get_by_role("region", name="图谱更新结果")
             analysis_details = receipt.get_by_role("button", name="分析详情", exact=True)
             expect(analysis_details).to_have_attribute("aria-expanded", "false")
@@ -610,11 +700,15 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             page.get_by_role("button", name=re.compile(r"^项目任务(?:，|$)")).click()
             tasks = page.get_by_role("dialog", name="项目任务", exact=True)
             tasks.get_by_role("button", name="已完成", exact=True).click()
-            tasks.get_by_role("button", name="查看图谱更新", exact=True).click()
+            tasks.get_by_role("button", name="查看分析结果", exact=True).click()
             expect(page).to_have_url(re.compile(f"graph_update={run_id}"))
             expect(panel.get_by_text("图谱已更新", exact=True)).to_be_visible()
             assert "view=links" in page.url
             panel.get_by_role("button", name="查看更新后的图谱").click()
+            graph_preview = page.get_by_role("dialog", name=re.compile("图谱预览"))
+            expect(graph_preview.locator(".business-graph-canvas-pane")).to_be_visible()
+            assert "view=links" in page.url and "graph_revision=" not in page.url
+            graph_preview.get_by_role("button", name="打开完整图谱").click()
             expect(page).to_have_url(re.compile(r"graph_revision=[0-9a-f-]{36}"))
             knowledge = page.get_by_label("业务知识")
             expect(knowledge.get_by_text("审批退款时必须核对原实收单。", exact=True)).to_be_visible()
@@ -695,11 +789,15 @@ def test_late_focus_refresh_cannot_replace_a_new_run_and_history_opens_its_own_r
             page.get_by_text("批量操作", exact=True).click()
             expect(page.get_by_role("button", name="分析全工作区", exact=True)).to_be_disabled()
             service.process_job(new_id)
+            preview = page.get_by_role("dialog", name="缺口分析预览", exact=True)
+            preview.get_by_role("checkbox", name="全选可保存图谱", exact=True).check()
+            preview.get_by_role("button", name="保存选中图谱", exact=True).click()
             expect(status.get_by_text("图谱已更新", exact=True)).to_be_visible()
             assert any(item["text"] == second for row in scene(auto)["steps"] for item in row.get("knowledge", []))
 
             page.goto(url + "/#" + location + f"&graph_update={old_id}")
             status.get_by_role("button", name="查看更新后的图谱").click()
+            page.get_by_role("dialog", name=re.compile("图谱预览")).get_by_role("button", name="打开完整图谱").click()
             expect(page).to_have_url(re.compile("graph_revision=" + old["updates"][0]["revision_id"]))
             knowledge = page.get_by_label("业务知识")
             expect(knowledge.get_by_text(first, exact=True)).to_be_visible()
@@ -760,6 +858,7 @@ def test_daily_supplement_upload_starts_analysis_and_closes_the_gap(auto, tmp_pa
             expect(result.get_by_text("图谱已更新", exact=True)).to_be_visible(timeout=15000)
             expect(result.get_by_text("解决 1 处资料缺口", exact=False)).to_be_visible()
             result.get_by_role("button", name="查看更新后的图谱").click()
+            page.get_by_role("dialog", name=re.compile("图谱预览")).get_by_role("button", name="打开完整图谱").click()
             assert any(row["outcome"] == "渠道回查原单" for row in scene(auto)["transitions"])
         finally:
             browser.close()

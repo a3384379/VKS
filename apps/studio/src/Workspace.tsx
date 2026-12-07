@@ -4715,6 +4715,8 @@ export default function Workspace({
                   automatic={graphAuto.run}
                   assessmentNotice={graphAuto.error}
                   assessing={graphAuto.pending}
+                  savingPreviews={graphAuto.saving}
+                  onSavePreviews={graphAuto.savePreviews}
                   onResolve={graphAuto.resolve}
                   onAssess={graphGapsAnalysis && !route.graph_update ? (keys) => void graphAuto.start("reassess", keys) : undefined}
                   onImport={graphGapsAnalysis && !route.graph_update ? () => openGraphImport("materials") : undefined}

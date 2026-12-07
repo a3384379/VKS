@@ -439,10 +439,13 @@ class GraphEvolution:
         )
         return preview, (current or history[0]).origin, current.graph if current else None
 
-    def _store_preview(self, s, actor, pid, preview, origin, base):
+    def _store_preview(self, s, actor, pid, preview, origin, base, *, batch=None):
+        draft = preview.model_dump(mode="json")
+        if batch is not None:
+            draft = {"batch": batch, "preview": draft}
         s.add(GraphEvolutionProposal(
             id=str(preview.id), project_id=pid, actor_id=actor.id, graph_key=preview.graph_key,
-            draft=preview.model_dump(mode="json"), base_release_id=origin.release.id,
+            draft=draft, base_release_id=origin.release.id,
             base_evidence=[ref.model_dump(mode="json") for ref in base.evidence] if base else [],
         ))
         return {"id": str(preview.id)}
@@ -594,14 +597,17 @@ class GraphEvolution:
             result = self.service.idem(s, actor, pid, "graph.evolution.preview", key, payload, create)
             return self._load(s, actor, pid, result["id"])[1]
 
-    def _load(self, s, actor, pid, identity):
+    def _load(self, s, actor, pid, identity, *, batch_run=None):
         from .graph_evolution_schedule import review_allowed
 
         self.service.require(s, actor, pid, "knowledge:edit")
         row = s.get(GraphEvolutionProposal, str(identity))
         if not row or row.project_id != pid or row.actor_id != actor.id:
             raise missing()
-        draft = GraphEvolutionPreview.model_validate(row.draft)
+        batch = row.draft.get("batch")
+        if (batch.get("run_id") if batch else None) != batch_run:
+            raise missing()
+        draft = GraphEvolutionPreview.model_validate(row.draft["preview"] if batch else row.draft)
         self._analysis(s, actor, pid, draft.analysis_set_id)
         original = self._release(s, actor, pid, row.base_release_id)[2]
         choices = self._release(s, actor, pid, draft.target_release_id)[2]
@@ -710,7 +716,7 @@ class GraphEvolution:
 
         with self.authoring.generator._write_session(pid) as s:
             row = s.get(GraphEvolutionProposal, identity)
-            if not row or (row.project_id, row.actor_id) != (pid, actor.id):
+            if not row or (row.project_id, row.actor_id) != (pid, actor.id) or row.draft.get("batch"):
                 raise missing()
             old = GraphEvolutionPreview.model_validate(row.draft)
             self._analysis(s, actor, pid, old.analysis_set_id)
@@ -762,6 +768,7 @@ class GraphEvolution:
             query = select(GraphEvolutionProposal.id).where(
                 GraphEvolutionProposal.project_id == pid, GraphEvolutionProposal.actor_id == actor.id,
                 GraphEvolutionProposal.graph_key == graph_key,
+                GraphEvolutionProposal.draft["batch"]["run_id"].as_string().is_(None),
             ).order_by(GraphEvolutionProposal.created_at.desc(), GraphEvolutionProposal.id.desc())
             if fact_digest is not None:
                 query = query.where(GraphEvolutionProposal.draft["groups"][0]["fact"]["digest"].as_string() == fact_digest)
@@ -798,15 +805,16 @@ class GraphEvolution:
                 return self.service.idem(s, actor, pid, "graph.evolution.sync.apply", context.write_key, payload, apply_once)
             return apply_once()
 
-    def _apply(self, s, actor, pid, row, preview, form, *, reconcile=None):
+    def _apply(self, s, actor, pid, row, preview, form, *, reconcile=None, preview_only=False,
+               expected_projection=None):
         from .graph_evolution_schedule import require_review
 
         if run := self._origin_run(s, pid, preview.origin_run_id):
             require_review(s, run)
-        if os.getenv("VKS_GRAPH_EVOLUTION_APPLY", "1") == "0":
+        if not preview_only and os.getenv("VKS_GRAPH_EVOLUTION_APPLY", "1") == "0":
             raise DomainError("VKS_STATE_CONFLICT", "关联图谱变更应用已暂停", 409)
         selection = self.graphs._selected_graphs(s, actor, pid, None, str(preview.analysis_set_id))
-        if not preview.can_apply or not selection:
+        if not preview_only and (not preview.can_apply or not selection):
             raise DomainError("VKS_STATE_CONFLICT", "请先在图谱目录接入版本化图谱", 409)
         head = s.get(ProjectHead, pid)
         if not head or head.workspace_generation != form.workspace_generation or (
@@ -827,7 +835,9 @@ class GraphEvolution:
 
         group_ids = set(form.group_ids)
         groups = [group for group in preview.groups if group.id in group_ids]
-        if len(group_ids) != len(form.group_ids) or len(groups) != len(group_ids) or group_ids.intersection(row.applied):
+        if len(group_ids) != len(form.group_ids) or len(groups) != len(group_ids) or (
+            row is not None and group_ids.intersection(row.applied)
+        ):
             raise DomainError("VKS_INVALID_INPUT", "选择的变更组无效或已经应用", 422)
         known_ids = {group.id for group in preview.groups}
         current_alternatives = self._known_alternatives(
@@ -835,7 +845,7 @@ class GraphEvolution:
         )
         if any(group_id(change) not in known_ids for change in current_alternatives):
             raise DomainError("VKS_VERSION_CONFLICT", "发现新的冲突依据，请按当前图谱重新比较", 412)
-        available_dependencies = group_ids | set(row.applied) | {
+        available_dependencies = group_ids | set(row.applied if row is not None else ()) | {
             group.id for group in preview.groups if group.already_present
         }
         decisions = {decision.group_id: decision for decision in form.conflict_resolutions}
@@ -873,6 +883,10 @@ class GraphEvolution:
         seed = seed_graph(pid, preview.graph_key, target) if base is None else None
         projected = project(anchored, ordinary, seed=seed)
         self.authoring._validate_links(s, actor, pid, target, projected, selection=selection)
+        if preview_only:
+            return base, projected
+        if expected_projection is not None and projected != expected_projection:
+            raise stale()
         locations = affected_fields(projected)
         inherited = [row for row in prior_targets if (
             location := locations.get((row.element_kind, row.element_key))

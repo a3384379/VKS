@@ -12,12 +12,13 @@ from fastapi import Depends, Header, Request
 from pydantic import Field, TypeAdapter, ValidationError
 from sqlalchemy import func, select
 
-from .business_graph_contracts import GraphKey, GraphRecord
-from .business_graphs import BusinessGraphService, graph_gap_key, missing
+from .business_graph_contracts import BusinessGraphInput, GraphKey, GraphRecord, GraphScenarioResult
+from .business_graphs import BusinessGraphProjection, BusinessGraphService, graph_gap_key, missing
 from .graph_evolution_contracts import (
     EvolutionChange,
     FactRevisionRef,
     GraphChange,
+    GraphChangeGroup,
     GraphEvolutionApply,
     GraphEvolutionPreviewInput,
     GraphImpactChange,
@@ -40,7 +41,7 @@ from .models import Entity, Job, Release, now, uid
 from .prototype_contracts import PrototypeEnvelope
 from .reading import chunks
 from .service import Actor, DomainError, canonical, sha
-from .versioning.models import GRAPH_SOURCE_RELEASE_PREFIX, ProjectCommit, RetentionRoot
+from .versioning.models import GRAPH_SOURCE_RELEASE_PREFIX, ProjectCommit, ProjectHead, RetentionRoot
 from .versioning.state_tree import StateTree
 
 MAX_REVIEW = 100
@@ -71,6 +72,7 @@ class AutoInput(GraphRecord):
     graph_keys: list[GraphKey] = Field(default_factory=list, max_length=MAX_GRAPH_SCAN_KEYS)
     source: Literal["reassess", "supplement"] = "reassess"
     source_release_id: UUID | None = None
+    preview: bool = False
 
 
 class AutoUpdate(GraphRecord):
@@ -86,6 +88,25 @@ class AutoUpdate(GraphRecord):
     effects: int
     relations: int
     resolved_gaps: list[str]
+
+
+class AutoGraphPreview(GraphRecord):
+    id: UUID
+    graph_key: GraphKey
+    change_count: int
+    can_save: bool
+
+
+class AutoGraphPreviewDetail(GraphRecord):
+    title: str
+    release_id: UUID
+    groups: list[GraphChangeGroup]
+    scenes: list[GraphScenarioResult]
+    resolved_gaps: list[str]
+
+
+class AutoSavePreviews(GraphRecord):
+    preview_ids: list[UUID] = Field(min_length=1, max_length=512)
 
 
 class AutoReview(GraphRecord):
@@ -115,8 +136,11 @@ class AutoWriteProgress(AutoProgress):
 
 class AutoStatus(GraphRecord):
     id: UUID
-    state: Literal["queued", "analyzing", "updating", "applied", "partial", "no_change", "needs_attention", "failed", "cancelled"]
+    state: Literal["queued", "analyzing", "updating", "preview_ready", "applied", "partial", "no_change",
+                   "needs_attention", "failed", "cancelled"]
     updates: list[AutoUpdate] = Field(default_factory=list)
+    previews: list[AutoGraphPreview] = Field(default_factory=list)
+    preview: bool = False
     review: list[AutoReview] = Field(default_factory=list)
     graph_keys: list[GraphKey] = Field(default_factory=list)
     progress: AutoProgress | None = None
@@ -130,12 +154,15 @@ class AutoDecision(GraphRecord):
     option: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
-def queue(service, s, actor, pid, aid, *, source, key, graph_keys=(), source_release_id=None, revision_ids=(), decision=None):
+def queue(service, s, actor, pid, aid, *, source, key, graph_keys=(), source_release_id=None, revision_ids=(),
+          decision=None, preview=False):
     from .graph_evolution_runs import require_run_enabled
     from .versioning.commits import working_analysis
 
     require_run_enabled()
     service.require(s, actor, pid, "knowledge:edit")
+    if preview and source != "reassess":
+        raise DomainError("VKS_INVALID_INPUT", "手动分析支持生成图谱预览", 422)
     analysis = working_analysis(s, pid)
     if not analysis or analysis.id != aid:
         raise missing()
@@ -148,6 +175,8 @@ def queue(service, s, actor, pid, aid, *, source, key, graph_keys=(), source_rel
         "source": source, "graph_keys": graph_keys, "source_release_id": str(source_release_id) if source_release_id else None,
         "decision": decision, "revision_ids": sorted({str(value) for value in revision_ids}),
     }}
+    if preview:
+        form["auto_graph"]["preview"] = True
 
     def enqueue():
         pending = {**form["auto_graph"], "selection_version": analysis.selection_version}
@@ -343,7 +372,7 @@ def _reconcile(base, groups, targeted):
 
 
 def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, facts=None, origins=None,
-                 chosen=None, conflicts=None):
+                 chosen=None, conflicts=None, preview_only=False):
     evolution = scan.evolution
     aid = run.scope["form"]["analysis_set_id"]
     base, _, revision = evolution._base(s, actor, pid, aid, graph_key)
@@ -420,35 +449,51 @@ def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, fact
         resolution = [{"group_id": chosen, "reason": "使用者确认当前适用范围以这份资料为准。"}]
     if not safe:
         return None, questions
+    form = AutomaticApply(
+        base_graph_version=preview.base_graph_version, workspace_generation=preview.workspace_generation,
+        scope_fingerprint=preview.scope_fingerprint, group_ids=[group.id for group in safe], conflict_resolutions=resolution,
+    )
+    if preview_only:
+        _, projected = evolution._apply(s, actor, pid, None, preview, form, preview_only=True)
+        resolved = _reconcile(base, safe, targeted)
+        citations = {str(group.change.source.section_revision_id) for group in safe}
+        evolution._store_preview(s, actor, pid, preview, origin, base, batch={
+            "run_id": run.id, "group_ids": form.group_ids, "graph": projected.model_dump(mode="json"),
+            "resolved_gaps": resolved,
+            "targeted": sorted((gap, sid) for gap, sid in targeted if gap in resolved and sid in citations),
+        })
+        return AutoGraphPreview(id=preview.id, graph_key=graph_key, change_count=len(safe),
+                                can_save=preview.can_apply), questions
     evolution._store_preview(s, actor, pid, preview, origin, base)
     row = s.get(GraphEvolutionProposal, str(preview.id))
     resolved = {}
     def reconcile(old, _new, groups):
         resolved.update(_reconcile(old, groups, targeted))
         return resolved
-    receipt = evolution._apply(s, actor, pid, row, preview, AutomaticApply(
-        base_graph_version=preview.base_graph_version, workspace_generation=preview.workspace_generation,
-        scope_fingerprint=preview.scope_fingerprint, group_ids=[group.id for group in safe], conflict_resolutions=resolution,
-    ), reconcile=reconcile)
+    receipt = evolution._apply(s, actor, pid, row, preview, form, reconcile=reconcile)
+    return _read_applied(evolution, s, actor, pid, aid, base, safe, receipt, resolved), questions
+
+
+def _read_applied(evolution, s, actor, pid, aid, base, safe, receipt, resolved):
     if not receipt["changed"]:
-        return None, questions
+        return None
     # Resolve the same pointer that serves the formal graph. A failed readback
     # rolls back graph, evidence, status, and receipt together.
     s.flush()
-    formal, _, current = evolution._base(s, actor, pid, aid, graph_key)
+    formal, _, current = evolution._base(s, actor, pid, aid, base.graph_key)
     expected = {evidence_for(group).key for group in safe}
     if (str(current) != receipt["revision_id"] or not expected <= {ref.key for ref in formal.evidence}
             or not all(_same_change(formal, group.change) for group in safe)):
         raise DomainError("VKS_INTEGRITY_ERROR", "图谱写入后回读校验失败", 409)
     first = safe[0].change
     previous_steps = {row.key: row for row in base.steps}
-    return AutoUpdate(graph_key=graph_key, scene_key=first.scenario_key, step_key=first.step_key,
+    return AutoUpdate(graph_key=base.graph_key, scene_key=first.scenario_key, step_key=first.step_key,
         revision_id=current, commit_id=receipt["commit_id"],
         steps=sum(row.key in previous_steps and row != previous_steps[row.key] for row in formal.steps),
         new_steps=len({row.key for row in formal.steps} - previous_steps.keys()),
         branches=len({row.key for row in formal.transitions} - {row.key for row in base.transitions}),
         rules=sum(group.change.kind == "rule" for group in safe), effects=sum(group.change.kind == "effect" for group in safe),
-        relations=sum(group.change.kind == "impact" for group in safe), resolved_gaps=sorted(resolved)), questions
+        relations=sum(group.change.kind == "impact" for group in safe), resolved_gaps=sorted(resolved))
 
 
 def _module_sources(scan, s, actor, pid, aid, choices, keys):
@@ -544,6 +589,7 @@ def run_auto_job(scan, jid, attempt, pid, payload):
             return {"auto_result": {"updates": [update.model_dump(mode="json")] if update else [], "review": []}}
     worker = ScanWorker(scan, pid, jid, jid, attempt)
     aid = payload["analysis_set_id"]
+    preview_only = bool(payload["auto_graph"].get("preview"))
     with evolution.authoring.generator._write_session(pid) as s:
         job = s.get(Job, jid, with_for_update=True)
         if job.attempt != attempt or job.state != "running" or job.cancel_requested:
@@ -672,13 +718,15 @@ def run_auto_job(scan, jid, attempt, pid, payload):
         run, job, actor = worker.active(s)
         saved = run.scope.get("auto_result", {})
         updates = dict(saved.get("updates", {}))
-        planned = {key: values for key, values in planned.items() if key not in updates}
-        if planned and not scan.graphs._selected_graphs(s, actor, pid, None, aid):
+        previews = dict(saved.get("previews", {}))
+        planned = {key: values for key, values in planned.items() if key not in updates and key not in previews}
+        if planned and not preview_only and not scan.graphs._selected_graphs(s, actor, pid, None, aid):
             job.stage = "GRAPH_ADOPTING"
-        adopting = job.stage == "GRAPH_ADOPTING"
+        adopting = not preview_only and job.stage == "GRAPH_ADOPTING"
         stamp = now()
-        write_progress = AutoWriteProgress(total=len(updates) + len(planned), processed=len(updates), failed=0,
-            timing=AutoTiming(started_at=stamp, updated_at=stamp, baseline=len(updates)))
+        completed = len(updates) + len(previews)
+        write_progress = AutoWriteProgress(total=completed + len(planned), processed=completed, failed=0,
+            timing=AutoTiming(started_at=stamp, updated_at=stamp, baseline=completed))
         run.scope = {**run.scope, "write_progress": write_progress.model_dump(mode="json")}
         conflicts = dict(run.scope.get("auto_conflicts", {}))
     if adopting:
@@ -692,19 +740,19 @@ def run_auto_job(scan, jid, attempt, pid, payload):
                 with evolution.authoring.generator._write_session(pid) as s:
                     run, _, actor = worker.active(s)
                     with s.begin_nested() as savepoint:
-                        update, questions = _apply_graph(
+                        result, questions = _apply_graph(
                             scan, s, actor, pid, run, graph_key, changes, targeted, facts=planned_facts,
-                            origins=plan_origins, conflicts=conflicts,
+                            origins=plan_origins, conflicts=None if preview_only else conflicts, preview_only=preview_only,
                         )
                         # A technical source version and proposal are useful only with a real graph revision.
-                        if update is None:
+                        if result is None:
                             savepoint.rollback()
                     review.extend(questions)
-                    if update:
-                        updates[graph_key] = update.model_dump(mode="json")
+                    if result:
+                        (previews if preview_only else updates)[graph_key] = result.model_dump(mode="json")
                     write_progress.processed += 1
                     write_progress.timing.updated_at = now()
-                    run.scope = {**run.scope, "auto_result": {"updates": updates}, "auto_conflicts": conflicts,
+                    run.scope = {**run.scope, "auto_result": {"updates": updates, "previews": previews}, "auto_conflicts": conflicts,
                                  "write_progress": write_progress.model_dump(mode="json")}
                 break
             except DomainError as error:
@@ -725,7 +773,7 @@ def run_auto_job(scan, jid, attempt, pid, payload):
 
     priorities = {"failed": 0, "conflict": 1, "limit": 2, "evidence": 3, "risk": 4, "unmatched": 5}
     ordered = sorted(review, key=lambda item: priorities[item.kind])
-    return {"run_id": jid, "auto_result": {"updates": list(updates.values()),
+    return {"run_id": jid, "auto_result": {"updates": list(updates.values()), "previews": list(previews.values()),
             "review": [item.model_dump(mode="json") for item in ordered[:MAX_REVIEW]]}}
 
 
@@ -764,6 +812,14 @@ def _auto_result(job, run):
     return data
 
 
+def _batch_previews(service, s, actor, pid, identity):
+    job = s.get(Job, identity)
+    authorized = _authorize_auto_job(service, s, actor, pid, job)
+    if job.state != "succeeded" or not job.input_json["auto_graph"].get("preview"):
+        raise missing()
+    return job, authorized, _auto_result(job, None)
+
+
 def _status(service, s, actor, pid, job):
     authorized = _authorize_auto_job(service, s, actor, pid, job)
     run = s.get(GraphEvolutionRun, job.id)
@@ -784,6 +840,7 @@ def _status(service, s, actor, pid, job):
         if saved_progress := run.scope.get("write_progress"):
             writing = AutoWriteProgress.model_validate(saved_progress)
     data = _auto_result(job, run)
+    previews = [AutoGraphPreview.model_validate(item) for item in data.get("previews", ())]
     review = [AutoReview.model_validate(row) for row in data.get("review", [])]
     updates = []
     if data.get("updates") or any(item.choice_id for item in review):
@@ -822,21 +879,29 @@ def _status(service, s, actor, pid, job):
                     item.message = "冲突所用资料已改变，请重新分析。"
                 else:
                     item.quotes = [ref.quote for ref in refs]
+    saved_graphs = {update.graph_key for update in updates}
     if job.state == "succeeded":
-        if any(item.kind == "failed" for item in review):
+        if any(item.graph_key not in saved_graphs for item in previews):
+            state = "preview_ready"
+        elif any(item.kind == "failed" for item in review):
             state = "partial" if updates else "failed"
         else:
             state = "applied" if updates else "needs_attention" if review else "no_change"
     else:
         state = {"running": "updating" if job.stage.startswith("GRAPH_") else "analyzing", "failed": "failed",
                  "cancelled": "cancelled", "cancelling": "cancelled"}.get(job.state, "queued")
-    return AutoStatus(id=job.id, state=state, updates=updates, review=review, progress=progress, write_progress=writing,
+    return AutoStatus(id=job.id, state=state, updates=updates, previews=previews, review=review,
+                      preview=bool(job.input_json["auto_graph"].get("preview")), progress=progress, write_progress=writing,
                       graph_keys=job.input_json["auto_graph"]["graph_keys"], timing=AutoTiming(**timing),
                       error=(job.error_json or {}).get("message") if job.state == "failed" else None)
 
 
 def install_auto_evolution(app, graph_service, actor, envelope):
+    from .business_graph_supplements import GraphSupplements
+    from .graph_evolution import GraphEvolution, stale
+
     service = graph_service.links.service
+    evolution = GraphEvolution(graph_service)
     prefix = "/api/v5/projects/{pid}/graphs/automatic"
     principal = Annotated[Actor, Depends(actor)]
 
@@ -845,7 +910,7 @@ def install_auto_evolution(app, graph_service, actor, envelope):
                          key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=90)]):
         with service.db() as s:
             identity = queue(service, s, a, str(pid), str(form.analysis_set_id), source=form.source, key=key,
-                             graph_keys=form.graph_keys, source_release_id=form.source_release_id)
+                             graph_keys=form.graph_keys, source_release_id=form.source_release_id, preview=form.preview)
             return envelope(request, _status(service, s, a, str(pid), s.get(Job, identity)))
 
     @app.get(prefix, response_model=PrototypeEnvelope[AutoStatus | None])
@@ -866,6 +931,81 @@ def install_auto_evolution(app, graph_service, actor, envelope):
             if not row:
                 raise missing()
             return envelope(request, _status(service, s, a, str(pid), row))
+
+    @app.get(prefix + "/{identity}/previews/{preview_id}", response_model=PrototypeEnvelope[AutoGraphPreviewDetail])
+    def read_graph_preview(pid: UUID, identity: UUID, preview_id: UUID, request: Request, a: principal):
+        pid, identity = str(pid), str(identity)
+        with graph_service.reading.db() as s:
+            _, authorized, data = _batch_previews(service, s, a, pid, identity)
+            if not any(item["id"] == str(preview_id) for item in data.get("previews", ())):
+                raise missing()
+            row, draft = evolution._load(s, authorized, pid, preview_id, batch_run=identity)
+            batch = row.draft["batch"]
+            graph = BusinessGraphInput.model_validate(batch["graph"])
+            _, _, choices = evolution._release(s, authorized, pid, draft.target_release_id)
+            evidence = graph_service._evidence(s, authorized, pid, choices, graph.evidence)
+            if len(evidence) != len(graph.evidence):
+                raise missing()
+            projection = BusinessGraphProjection(graph, evidence)
+            # The proposed graph was validated against all downstream links.
+            # The canvas is an in-place flow preview; use the formal graph for navigation.
+            scenes = [projection.scenario(scene, lambda ref: None) for scene in projection.scenarios()]
+            saved_groups = set(batch["group_ids"])
+            return envelope(request, AutoGraphPreviewDetail(title=graph.title, release_id=draft.target_release_id, scenes=scenes,
+                groups=[group for group in draft.groups if group.id in saved_groups],
+                resolved_gaps=sorted(batch["resolved_gaps"])))
+
+    @app.post(prefix + "/{identity}/previews/save", response_model=PrototypeEnvelope[AutoStatus])
+    def save_graph_previews(pid: UUID, identity: UUID, form: AutoSavePreviews, request: Request, a: principal,
+                            key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=90)]):
+        pid, identity = str(pid), str(identity)
+        ids = sorted({str(value) for value in form.preview_ids})
+        with evolution.authoring.generator._write_session(pid) as s:
+            s.get(Job, identity, with_for_update=True)
+            job, authorized, data = _batch_previews(service, s, a, pid, identity)
+            aid = job.input_json["analysis_set_id"]
+            previews = {item["id"]: item for item in data.get("previews", ())}
+            if not set(ids) <= previews.keys():
+                raise missing()
+
+            def save():
+                updates = {item["graph_key"]: item for item in data.get("updates", ())}
+                refs = GraphSupplements(graph_service)._store(pid).links
+                targeted = {(ref.gap_key, str(ref.section_revision_id)) for ref in refs}
+                for preview_id in ids:
+                    if previews[preview_id]["graph_key"] in updates:
+                        continue
+                    row, draft = evolution._load(s, authorized, pid, preview_id, batch_run=identity)
+                    batch = row.draft["batch"]
+                    # Each graph keeps its frozen source scope and original graph version.
+                    # Other selected graphs may already have advanced the workspace head.
+                    draft.workspace_generation = s.get(ProjectHead, pid).workspace_generation
+                    selection = AutomaticApply(
+                        base_graph_version=draft.base_graph_version, workspace_generation=draft.workspace_generation,
+                        scope_fingerprint=draft.scope_fingerprint, group_ids=batch["group_ids"],
+                    )
+                    base, _, _ = evolution._base(s, authorized, pid, aid, draft.graph_key)
+                    groups = [group for group in draft.groups if group.id in selection.group_ids]
+                    resolved = {}
+
+                    def reconcile(old, _new, picked):
+                        pinned = {tuple(link) for link in batch["targeted"]}
+                        resolved.update(_reconcile(old, picked, targeted & pinned))
+                        if resolved != batch["resolved_gaps"]:
+                            raise stale()
+                        return resolved
+
+                    receipt = evolution._apply(s, authorized, pid, row, draft, selection, reconcile=reconcile,
+                        expected_projection=BusinessGraphInput.model_validate(batch["graph"]))
+                    update = _read_applied(evolution, s, authorized, pid, aid, base, groups, receipt, resolved)
+                    if update is None:
+                        raise stale()
+                    updates[update.graph_key] = update.model_dump(mode="json")
+                job.result_json = {**job.result_json, "auto_result": {**data, "updates": list(updates.values())}}
+                return {"id": identity}
+
+            service.idem(s, a, pid, "graph.auto.save_previews", key, {"job": identity, "preview_ids": ids}, save)
+            return envelope(request, _status(service, s, a, pid, job))
 
     @app.post(prefix + "/{identity}/resolve", status_code=202, response_model=PrototypeEnvelope[AutoStatus])
     def resolve_auto_graph(pid: UUID, identity: UUID, form: AutoDecision, request: Request, a: principal,

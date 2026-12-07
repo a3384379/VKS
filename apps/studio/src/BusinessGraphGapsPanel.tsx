@@ -1,6 +1,6 @@
 import { graphRunActive, type GraphAutoRun } from "./graphAutomatic";
-import { useEffect, useId, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
-import { ArrowRight, ChevronDown, ChevronRight, Clipboard, Download, Search, Upload, X } from "lucide-react";
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
+import { ArrowRight, ChevronDown, ChevronRight, Clipboard, Download, Eye, Search, Upload, X } from "lucide-react";
 import {
   graphOverviewPath,
   groupGraphModules,
@@ -19,6 +19,9 @@ import type { BindingModuleNode } from "./bindingModuleTree";
 import { GraphGapAnalysisReceipt } from "./GraphGapAnalysisReceipt";
 import { GraphModuleGroups } from "./GraphModuleGroups";
 import "./BusinessGraphGapsPanel.css";
+
+const SavedGraphPreview = lazy(() => import("./GraphGapPreviewDialog").then((module) => ({ default: module.SavedGraphPreview })));
+const GraphBatchPreview = lazy(() => import("./GraphGapPreviewDialog").then((module) => ({ default: module.GraphBatchPreview })));
 
 const targetKinds: Record<GraphGapItem["target_kind"], string> = {
   graph: "图谱", scenario: "场景", module: "模块", step: "步骤",
@@ -170,7 +173,7 @@ function ModuleGaps({
           onClick={() => onNavigate(graphPosition(overview, module), module.menu)}
         >
           {module.has_graph ? "查看图谱" : "打开图谱入口"}
-          <ArrowRight size={14} aria-hidden="true" />
+          {module.has_graph ? <Eye size={14} aria-hidden="true" /> : <ArrowRight size={14} aria-hidden="true" />}
         </button>
       </div>
       {gaps.length > 0 && (
@@ -247,6 +250,8 @@ export default function BusinessGraphGapsPanel({
   assessmentNotice,
   automatic,
   assessing = false,
+  savingPreviews = false,
+  onSavePreviews,
   onResolve,
   onAssess,
   onClose,
@@ -262,6 +267,8 @@ export default function BusinessGraphGapsPanel({
   assessmentNotice?: string;
   automatic?: GraphAutoRun;
   assessing?: boolean;
+  savingPreviews?: boolean;
+  onSavePreviews?: (ids: string[]) => Promise<boolean>;
   onResolve?: (choice: string, option: string) => void;
   onAssess?: (keys: string[]) => void;
   onClose?: () => void;
@@ -280,13 +287,18 @@ export default function BusinessGraphGapsPanel({
   const [mode, setMode] = useState<Mode>("todo");
   const [retry, setRetry] = useState(0);
   const [status, setStatus] = useState("");
+  const [graphPreview, setGraphPreview] = useState<{ target: Partial<Route>; menu?: GraphMenu; title: string }>();
+  const [batchView, setBatchView] = useState<{ id: string; open: boolean }>();
   const response = useGraphResource<GraphGapOverview>(
     graphOverviewPath(project, scope),
     `${refreshKey}:${retry}`,
     assessmentRevision,
   );
   const overview = response.phase === "ready" ? response.data : undefined;
-  const busy = assessing || graphRunActive(automatic);
+  const labels = useMemo(() => new Map(overview?.modules.map((module) => [module.graph_key, module.module_label])), [overview]);
+  const batchOpen = !!onSavePreviews && !!automatic?.previews?.length && (batchView?.id === automatic.id
+    ? batchView.open : automatic.state === "preview_ready");
+  const busy = assessing || savingPreviews || graphRunActive(automatic);
   const canUpdate = !!overview?.can_analyze && "analysis_set_id" in scope;
   const canSelect = canUpdate && !dialog && !!onAssess;
   const choices = overview?.modules.filter((module) => module.has_graph) ?? [];
@@ -352,6 +364,15 @@ export default function BusinessGraphGapsPanel({
     if (!menu) return;
     menu.querySelector("summary")?.focus({ preventScroll: true });
     menu.open = false;
+  }
+
+  function previewGraph(target: Partial<Route>, menu?: GraphMenu) {
+    const module = overview?.modules.find((item) => item.graph_key === target.graph);
+    if (target.view === "business-graph" && module?.has_graph) {
+      setGraphPreview({ target, menu, title: module.module_label });
+    } else {
+      onNavigate(target, menu);
+    }
   }
 
   const content = (
@@ -448,7 +469,9 @@ export default function BusinessGraphGapsPanel({
             {assessmentNotice && <p className="graph-gap-overview-note" role="alert">{assessmentNotice}</p>}
           </section>
           {(automatic || assessing) && <GraphGapAnalysisReceipt overview={overview} run={automatic} submitting={assessing}
-            showHistory={!dialog && !!onManage} onResolve={onResolve} onNavigate={onNavigate} />}
+            showHistory={!dialog && !!onManage} onResolve={onResolve} onNavigate={previewGraph}
+            onPreview={onSavePreviews && automatic?.previews?.length
+              ? () => setBatchView({ id: automatic.id, open: true }) : undefined} />}
           <section className="graph-gap-overview-results" aria-label="模块缺口清单">
             {(showSelectAll || showResultCount) &&
               <div className="graph-gap-results-header">
@@ -479,11 +502,20 @@ export default function BusinessGraphGapsPanel({
                   keys={rows.filter(({ module }) => module.has_graph).map(({ module }) => module.graph_key)}
                   selection={selection} disabled={busy} onToggle={toggleSelection} /> : undefined}
                 renderRow={({ module, gaps }) => <ModuleGaps key={module.graph_key} module={module} gaps={gaps}
-                  overview={overview} onNavigate={onNavigate} selected={selection.has(module.graph_key)} disabled={busy}
+                  overview={overview} onNavigate={previewGraph} selected={selection.has(module.graph_key)} disabled={busy}
                   onToggle={canSelect && module.has_graph ? () => toggleSelection([module.graph_key]) : undefined} />}
               />
             )}
           </section>
+          {(graphPreview || batchOpen) && <Suspense fallback={<p role="status">正在载入图谱预览…</p>}>
+            {graphPreview ? <SavedGraphPreview project={project} target={graphPreview.target} title={graphPreview.title}
+              onClose={() => setGraphPreview(undefined)} onOpen={(target) => {
+                setGraphPreview(undefined);
+                onNavigate(target, graphPreview.menu);
+              }} /> : automatic && onSavePreviews && <GraphBatchPreview key={automatic.id} project={project}
+                run={automatic} saving={savingPreviews} error={assessmentNotice} labels={labels} onSave={onSavePreviews}
+                onClose={() => setBatchView({ id: automatic.id, open: false })} />}
+          </Suspense>}
         </>
       )}
     </>

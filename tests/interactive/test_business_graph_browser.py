@@ -341,6 +341,10 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             gap_panel = page.get_by_role("region", name="资料缺口", exact=True)
             gap_panel.get_by_role("button", name="试点菜单", exact=True).click()
             gap_panel.get_by_role("button", name=f"查看扫码收款 · {long_step}", exact=True).click()
+            preview = page.get_by_role("dialog", name="测试菜单关联图谱 · 图谱预览", exact=True)
+            expect(preview.locator(".business-graph-canvas-pane")).to_be_visible()
+            assert "view=links" in page.url
+            preview.get_by_role("button", name="打开完整图谱", exact=True).click()
             expect(page.get_by_role("button", name="返回资料缺口", exact=True)).to_be_visible()
             gap_location = parse_qs(urlsplit(page.url).fragment)
             assert gap_location["release"] == [release_id] and gap_location["step"] == ["check"]
@@ -391,6 +395,12 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             assert "另一菜单" in gap_dialog.get_by_role("textbox", name="全部补齐提示词", exact=True).input_value()
             gap_dialog.get_by_role("button", name="试点菜单", exact=True).click()
             gap_dialog.get_by_role("button", name=f"查看扫码收款 · {long_step}", exact=True).click()
+            expect(preview.locator(".business-graph-canvas-pane")).to_be_visible()
+            preview.press("Escape")
+            expect(preview).to_have_count(0)
+            expect(gap_dialog.get_by_role("searchbox", name="搜索图谱资料缺口")).to_have_value("退款")
+            gap_dialog.get_by_role("button", name=f"查看扫码收款 · {long_step}", exact=True).click()
+            preview.get_by_role("button", name="打开完整图谱", exact=True).click()
             expect(gap_dialog).to_have_count(0)
             gap_hash = parse_qs(urlsplit(page.url).fragment)
             assert gap_hash["scenario"] == ["second"] and gap_hash["step"] == ["check"]

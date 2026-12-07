@@ -2,9 +2,18 @@ import { useEffect, useRef, useState } from "react";
 import { ApiError, api, mutation } from "../../web/src/api";
 import type { Timing } from "./TaskTiming";
 
+export type GraphAutoPreview = {
+  id: string;
+  graph_key: string;
+  change_count: number;
+  can_save: boolean;
+};
+
 export type GraphAutoRun = {
   id: string;
-  state: "queued" | "analyzing" | "updating" | "applied" | "partial" | "no_change" | "needs_attention" | "failed" | "cancelled";
+  state: "queued" | "analyzing" | "updating" | "preview_ready" | "applied" | "partial" | "no_change" | "needs_attention" | "failed" | "cancelled";
+  previews?: GraphAutoPreview[];
+  preview?: boolean;
   updates: {
     graph_key: string;
     scene_key?: string;
@@ -36,6 +45,7 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
   const [run, setRun] = useState<{ scope: string; value: GraphAutoRun }>();
   const [failure, setFailure] = useState<{ scope: string; message: string }>();
   const [sending, setSending] = useState("");
+  const [saving, setSaving] = useState("");
   const [pollRetry, setPollRetry] = useState(0);
   const controller = useRef<AbortController | undefined>(undefined);
   const refreshRequest = useRef<AbortController | undefined>(undefined);
@@ -52,7 +62,7 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
     if (!value?.id) return;
     latest.current = { scope, value };
     setRun(latest.current);
-    const delivery = `${scope}:${value.id}`;
+    const delivery = `${scope}:${value.id}:${value.updates.map(({ revision_id }) => revision_id).join(",")}`;
     if (value.updates.length > 0 && !graphRunActive(value) && !handled.current.has(delivery)) {
       handled.current.add(delivery);
       onChanged.current();
@@ -69,7 +79,7 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
       refreshRequest.current?.abort();
       const request = new AbortController();
       refreshRequest.current = request;
-      const id = requestedRun || (active ? tracked?.id : "");
+      const id = requestedRun || (active || tracked?.state === "preview_ready" ? tracked?.id : "");
       const requestPath = id ? `${path}/${id}` : `${path}?analysis_set_id=${encodeURIComponent(analysis)}`;
       void api<GraphAutoRun | null>(requestPath, {
         signal: request.signal,
@@ -125,15 +135,16 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope, latestRunId, current?.state, pollRetry]);
 
-  async function submit(endpoint: string, body: unknown, allowActive = false) {
-    if (!path || controller.current) return;
+  async function submit(endpoint: string, body: unknown, allowActive = false, save = false) {
+    if (!path || controller.current) return false;
     const tracked = latest.current?.scope === scope ? latest.current.value : undefined;
-    if (!allowActive && graphRunActive(tracked)) return;
+    if (!allowActive && graphRunActive(tracked)) return false;
     refreshRequest.current?.abort();
     submission.current += 1;
     const request = new AbortController();
     controller.current = request;
-    setSending(scope);
+    if (save) setSaving(scope);
+    else setSending(scope);
     setFailure(undefined);
     try {
       const value = await api<GraphAutoRun>(endpoint, {
@@ -142,23 +153,32 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
       if (!request.signal.aborted) {
         receive(value);
         if (graphRunActive(value) && value.id === tracked?.id) setPollRetry((retry) => retry + 1);
+        return true;
       }
     } catch (error) {
-      if (!request.signal.aborted) setFailure({ scope, message: error instanceof Error ? error.message : "暂时无法开始分析。" });
+      if (!request.signal.aborted) setFailure({ scope, message: error instanceof Error ? error.message
+        : save ? "暂时无法保存所选图谱。" : "暂时无法开始分析。" });
     } finally {
       if (controller.current === request) {
         controller.current = undefined;
         setSending("");
+        setSaving("");
       }
     }
+    return false;
   }
 
   const start = (source: "reassess" | "supplement", graphKeys: string[] = [], release?: string) =>
-    submit(path, { analysis_set_id: analysis, source, graph_keys: graphKeys, source_release_id: release }, source === "supplement");
+    submit(path, { analysis_set_id: analysis, source, graph_keys: graphKeys, source_release_id: release,
+      ...(source === "reassess" && { preview: true }) }, source === "supplement");
   const resolve = (choice: string, option: string) => {
     if (current) void submit(`${path}/${current.id}/resolve`, { choice_id: choice, option });
   };
 
+  const savePreviews = (ids: string[]) => current
+    ? submit(`${path}/${current.id}/previews/save`, { preview_ids: ids }, false, true) : Promise.resolve(false);
+
   return { run: current, error: failure?.scope === scope ? failure.message : undefined,
-    pending: sending === scope && !!controller.current, start, resolve };
+    pending: sending === scope && !!controller.current, saving: saving === scope && !!controller.current,
+    start, resolve, savePreviews };
 }

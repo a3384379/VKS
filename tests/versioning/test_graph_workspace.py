@@ -219,6 +219,10 @@ def test_graph_directory_adopts_and_keeps_working_scope(pilot, tmp_path, monkeyp
             expect(gaps.get_by_role("list", name="资料缺口业务分组")).not_to_contain_text(raw["release_id"])
             expect(region.get_by_role("combobox", name="图谱版本", exact=True)).to_have_count(0)
             region.get_by_role("button", name=f"查看{raw['menu']['label']}图谱", exact=True).click()
+            preview = page.get_by_role("dialog", name=f"{raw['title']} · 图谱预览", exact=True)
+            expect(preview.locator(".business-graph-canvas-pane")).to_be_visible()
+            assert "view=links" in page.url
+            preview.get_by_role("button", name="打开完整图谱", exact=True).click()
             expect(page.get_by_role("heading", name=raw["title"], exact=True)).to_be_visible()
             assert f"analysis={aid}" in page.url and "release=" not in page.url
             expect(page.locator(".business-graph-title")).to_contain_text("当前工作区")

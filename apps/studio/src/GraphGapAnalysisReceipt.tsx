@@ -9,6 +9,7 @@ const states = {
   queued: "等待分析",
   analyzing: "正在分析资料",
   updating: "正在校验并写入图谱",
+  preview_ready: "图谱预览已生成",
   applied: "图谱已更新",
   partial: "部分图谱已更新，部分资料分析失败",
   no_change: "资料已分析，图谱未更新",
@@ -29,12 +30,13 @@ function updateSummary(update: GraphAutoRun["updates"][number], showResolved: bo
   ].filter(Boolean).join(" · ");
 }
 
-export function GraphGapAnalysisReceipt({ overview, run, submitting, showHistory, onResolve, onNavigate }: {
+export function GraphGapAnalysisReceipt({ overview, run, submitting, showHistory, onResolve, onNavigate, onPreview }: {
   overview: GraphGapOverview;
   run?: GraphAutoRun;
   submitting: boolean;
   showHistory: boolean;
   onResolve?: (choice: string, option: string) => void;
+  onPreview?: () => void;
   onNavigate: (destination: Partial<Route>, menu?: GraphMenu) => void;
 }) {
   const detailId = useId();
@@ -56,12 +58,14 @@ export function GraphGapAnalysisReceipt({ overview, run, submitting, showHistory
   const matching = run?.state === "updating" && !writing?.total;
   const state = submitting ? "queued" : run?.state || "queued";
   const status = submitting ? states.queued : matching ? "正在匹配资料与图谱"
+    : state === "updating" && run?.preview ? "正在生成图谱预览"
     : state === "failed" && run?.error ? run.error : states[state];
   const keys = submitting ? [] : run?.graph_keys ?? [];
   const labels = overview.modules.filter((module) => module.has_graph && keys.includes(module.graph_key)).map((module) => module.module_label);
   const scope = keys.length > 0 && (labels.length <= 3 && labels.length === keys.length ? labels.join("、") : `${keys.length} 个模块`);
   const updates = submitting ? [] : run?.updates ?? [];
   const singleUpdate = !active && updates.length === 1 && modules.has(updates[0].graph_key) ? updates[0] : undefined;
+  const previewCount = !submitting ? run?.previews?.length || 0 : 0;
   const resolved = updates.reduce((total, update) => total + update.resolved_gaps.length, 0);
   const hasTiming = !!(progress?.total || writing?.total || !submitting && run?.timing);
   const hasDetails = updates.length > 0 || !submitting && reviews.length > 0 || !active && hasTiming;
@@ -84,13 +88,13 @@ export function GraphGapAnalysisReceipt({ overview, run, submitting, showHistory
       <progress aria-label="资料章节处理进度" max={progress.total} value={progress.processed} />
     </div>}
     {writing && writing.total > 0 && <div className="graph-gap-analysis-progress">
-      <p>{`已校验 ${writing.processed} / ${writing.total} 张图谱`}{writing.failed > 0 && ` · ${writing.failed} 张未完成写入`}</p>
-      <progress aria-label="图谱校验与写入进度" max={writing.total} value={writing.processed} />
+      <p>{`已校验 ${writing.processed} / ${writing.total} 张图谱`}{writing.failed > 0 && ` · ${writing.failed} 张未完成处理`}</p>
+      <progress aria-label={run?.preview ? "图谱预览生成进度" : "图谱校验与写入进度"} max={writing.total} value={writing.processed} />
     </div>}
     {!submitting && run?.timing && <TaskTiming timing={run.timing} progressTiming={writing?.timing}
-      remainingHint={matching ? "匹配完成后估算写入时间" : undefined}
+      remainingHint={matching ? "匹配完成后估算剩余时间" : undefined}
       state={state === "queued" ? "queued" : active ? "running"
-        : ["applied", "partial", "needs_attention", "no_change"].includes(state) ? "completed" : state}
+        : ["preview_ready", "applied", "partial", "needs_attention", "no_change"].includes(state) ? "completed" : state}
       processed={(writing ?? progress)?.processed} total={(writing ?? progress)?.total} />}
   </div>;
 
@@ -99,10 +103,12 @@ export function GraphGapAnalysisReceipt({ overview, run, submitting, showHistory
       <div className="graph-gap-analysis-summary">
         <strong role="status">{status}</strong>
         {scope && <span>{scope}</span>}
+        {previewCount > 0 && <span>{previewCount} 张预览{updates.length > 0 && ` · 已保存 ${updates.length} 张`}</span>}
         {!active && resolved > 0 && <span>{`解决 ${resolved} 处资料缺口`}</span>}
         {!submitting && reviews.length > 0 && <span>{reviews.length} 类需核对</span>}
       </div>
       <div className="graph-gap-analysis-actions">
+        {previewCount > 0 && onPreview && <button type="button" onClick={onPreview}>查看分析预览</button>}
         {singleUpdate && <button type="button" onClick={() => openGraph(singleUpdate)}>
           查看更新后的图谱 <ArrowRight size={14} aria-hidden="true" />
         </button>}
