@@ -192,6 +192,38 @@
   padding: 0;
 }
 
+.graph-gap-results-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  color: #476459;
+  font-size: 13px;
+}
+
+.graph-gap-scope-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding-inline: 12px;
+  border-radius: inherit;
+  color: #20372b;
+  cursor: pointer;
+}
+
+.graph-gap-scope-checkbox:has(input:disabled) {
+  cursor: default;
+}
+
+.graph-gap-scope-checkbox:hover:has(input:enabled) {
+  background: #e8f3ec;
+}
+
+.graph-gap-module-list-selectable .graph-module-group-header > .graph-gap-scope-checkbox + button {
+  padding-inline-start: 0;
+}
+
 .graph-gap-overview-results > p:last-child,
 .graph-gap-empty-results {
   padding: 14px;
@@ -428,13 +460,17 @@
   background: #eaf5ef;
 }
 
+.graph-gap-scope-checkbox input,
 .graph-gap-module-row input[type="checkbox"] {
-  grid-column: 1;
-  grid-row: 1;
   width: 18px;
   height: 18px;
   margin: 0;
   accent-color: #237a5e;
+}
+
+.graph-gap-module-row input[type="checkbox"] {
+  grid-column: 1;
+  grid-row: 1;
 }
 
 .graph-gap-module-row h3 {

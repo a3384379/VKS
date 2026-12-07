@@ -1,10 +1,10 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
-import { groupGraphModules, type GraphGapModule } from "./businessGraph";
+import { groupGraphModules, type GraphGapModule, type GraphMenuGroup } from "./businessGraph";
 import "./GraphModuleGroups.css";
 
 export function GraphModuleGroups<Row extends { module: GraphGapModule }>({
-  rows, label, className, filter, positionKey, renderRow, renderSummary,
+  rows, label, className, filter, positionKey, renderRow, renderSummary, renderGroupControl,
 }: {
   rows: Row[];
   label: string;
@@ -13,6 +13,7 @@ export function GraphModuleGroups<Row extends { module: GraphGapModule }>({
   positionKey: string;
   renderRow: (row: Row) => ReactNode;
   renderSummary: (rows: Row[]) => ReactNode;
+  renderGroupControl?: (group: GraphMenuGroup, rows: Row[]) => ReactNode;
 }) {
   const id = useId();
   const groups = useMemo(() => groupGraphModules(rows), [rows]);
@@ -47,13 +48,16 @@ export function GraphModuleGroups<Row extends { module: GraphGapModule }>({
       const open = filter ? !closedMatches.has(group.key) : expanded.has(group.key);
       const branch = `${id}-${encodeURIComponent(group.key)}`;
       return <li className="graph-module-group" key={group.key}>
-        <button type="button" className="graph-module-group-toggle" aria-label={group.label}
-          aria-describedby={`${branch}-summary`} aria-expanded={open} aria-controls={branch}
-          onClick={() => toggle(group.key, open)}>
-          <ChevronRight size={16} aria-hidden="true" />
-          <span>{group.label}</span>
-          <small id={`${branch}-summary`}>{renderSummary(members)}</small>
-        </button>
+        <div className="graph-module-group-header" data-open={open || undefined}>
+          {renderGroupControl?.(group, members)}
+          <button type="button" className="graph-module-group-toggle" aria-label={group.label}
+            aria-describedby={`${branch}-summary`} aria-expanded={open} aria-controls={branch}
+            onClick={() => toggle(group.key, open)}>
+            <ChevronRight size={16} aria-hidden="true" />
+            <span>{group.label}</span>
+            <small id={`${branch}-summary`}>{renderSummary(members)}</small>
+          </button>
+        </div>
         <ul id={branch} hidden={!open} role="list" aria-label={group.label}>
           {open && members.map(renderRow)}
         </ul>

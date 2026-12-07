@@ -220,6 +220,23 @@ function ModuleGaps({
   );
 }
 
+function ScopeCheckbox({ label, showLabel, keys, selection, disabled, onToggle }: {
+  label: string;
+  showLabel?: boolean;
+  keys: string[];
+  selection: ReadonlySet<string>;
+  disabled: boolean;
+  onToggle: (keys: string[]) => void;
+}) {
+  const count = keys.filter((key) => selection.has(key)).length;
+  return <label className="graph-gap-scope-checkbox">
+    <input type="checkbox" aria-label={label} checked={count > 0 && count === keys.length}
+      ref={(input) => { if (input) input.indeterminate = count > 0 && count < keys.length; }}
+      disabled={disabled || !keys.length} onChange={() => onToggle(keys)} />
+    {showLabel && label}
+  </label>;
+}
+
 export default function BusinessGraphGapsPanel({
   project,
   projectName,
@@ -281,6 +298,8 @@ export default function BusinessGraphGapsPanel({
     .filter(({ module }) => !filteredModule || filteredModule.bindingIds.has(module.graph_key)) : [],
   [overview, mode, query, filteredModule]);
   const visibleKeys = modules.filter(({ module }) => module.has_graph).map(({ module }) => module.graph_key);
+  const showSelectAll = canSelect && visibleKeys.length > 0;
+  const showResultCount = !!(query.trim() || filteredModule || mode !== "todo");
   const shownGaps = modules.reduce((total, row) => total + row.gaps.length, 0);
   const prompt = useMemo(
     () => overview && (overview.gap_count || overview.available_count < overview.module_count)
@@ -316,11 +335,14 @@ export default function BusinessGraphGapsPanel({
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function toggleModule(key: string) {
+  function toggleSelection(keys: string[]) {
     setSelection((previous) => {
       const next = new Set(previous);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
+      if (keys.every((key) => previous.has(key))) {
+        keys.forEach((key) => next.delete(key));
+      } else {
+        keys.forEach((key) => next.add(key));
+      }
       return next;
     });
   }
@@ -409,11 +431,6 @@ export default function BusinessGraphGapsPanel({
                   onKeyDown={closeMenuOnEscape} onBlur={closeMenuOnBlur}>
                   <summary>批量操作 <ChevronDown size={14} aria-hidden="true" /></summary>
                   <div className="graph-gap-menu-content">
-                    <button type="button" disabled={busy || visibleKeys.every((key) => selection.has(key))}
-                      onClick={() => {
-                        closeBatchMenu();
-                        setSelection((previous) => new Set([...previous, ...visibleKeys]));
-                      }}>选择全部筛选结果</button>
                     <button type="button" disabled={busy || !selected.length}
                       onClick={() => { closeBatchMenu(); setSelection(new Set()); }}>清空本次选择</button>
                     {!allSelected && <button type="button" disabled={busy}
@@ -433,9 +450,13 @@ export default function BusinessGraphGapsPanel({
           {(automatic || assessing) && <GraphGapAnalysisReceipt overview={overview} run={automatic} submitting={assessing}
             showHistory={!dialog && !!onManage} onResolve={onResolve} onNavigate={onNavigate} />}
           <section className="graph-gap-overview-results" aria-label="模块缺口清单">
-            {(query.trim() || filteredModule || mode !== "todo") && (
-              <p role="status">当前显示 {modules.length} 个模块 · {shownGaps} 处缺口</p>
-            )}
+            {(showSelectAll || showResultCount) &&
+              <div className="graph-gap-results-header">
+                {showSelectAll && <ScopeCheckbox label="全选当前结果" showLabel
+                  keys={visibleKeys} selection={selection} disabled={busy} onToggle={toggleSelection} />}
+                {showResultCount &&
+                  <p role="status">当前显示 {modules.length} 个模块 · {shownGaps} 处缺口</p>}
+              </div>}
             {!overview.modules.length ? (
               <p role="status">当前范围没有可查看的模块图谱。</p>
             ) : !modules.length && mode === "todo" && !query.trim() && !filteredModule ? (
@@ -454,9 +475,12 @@ export default function BusinessGraphGapsPanel({
                   const count = rows.reduce((total, row) => total + row.gaps.filter(({ status }) => status !== "已核实").length, 0);
                   return `${rows.length} 个模块 · ${count} 处待补`;
                 }}
+                renderGroupControl={canSelect ? (group, rows) => <ScopeCheckbox label={`选择分组：${group.label}`}
+                  keys={rows.filter(({ module }) => module.has_graph).map(({ module }) => module.graph_key)}
+                  selection={selection} disabled={busy} onToggle={toggleSelection} /> : undefined}
                 renderRow={({ module, gaps }) => <ModuleGaps key={module.graph_key} module={module} gaps={gaps}
                   overview={overview} onNavigate={onNavigate} selected={selection.has(module.graph_key)} disabled={busy}
-                  onToggle={canSelect && module.has_graph ? () => toggleModule(module.graph_key) : undefined} />}
+                  onToggle={canSelect && module.has_graph ? () => toggleSelection([module.graph_key]) : undefined} />}
               />
             )}
           </section>
