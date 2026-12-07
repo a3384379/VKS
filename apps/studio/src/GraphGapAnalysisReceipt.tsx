@@ -61,6 +61,8 @@ export function GraphGapAnalysisReceipt({ overview, run, submitting, showHistory
   const status = submitting ? states.queued : matching ? "正在匹配资料与图谱"
     : state === "updating" && run?.analyze_only ? "正在核对图谱缺口"
     : state === "updating" && run?.preview ? "正在生成图谱预览"
+    : state === "no_change" && run?.preview ? "现有资料没有产生可预览的变更"
+    : state === "needs_attention" && run?.preview ? "本次未生成预览，有资料需要核对"
     : state === "failed" && run?.error ? run.error : states[state];
   const keys = submitting ? [] : run?.graph_keys ?? [];
   const labels = overview.modules.filter((module) => module.has_graph && keys.includes(module.graph_key)).map((module) => module.module_label);
@@ -111,7 +113,7 @@ export function GraphGapAnalysisReceipt({ overview, run, submitting, showHistory
         {!submitting && reviews.length > 0 && <span>{reviews.length} 类需核对</span>}
       </div>
       <div className="graph-gap-analysis-actions">
-        {previewCount > 0 && onPreview && <button type="button" onClick={onPreview}>查看分析预览</button>}
+        {previewCount > 0 && onPreview && <button type="button" onClick={onPreview}>查看图谱预览</button>}
         {singleUpdate && <button type="button" onClick={() => openGraph(singleUpdate)}>
           查看更新后的图谱 <ArrowRight size={14} aria-hidden="true" />
         </button>}

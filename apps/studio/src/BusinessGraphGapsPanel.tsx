@@ -1,4 +1,4 @@
-import { graphRunActive, type GraphAutoRun, type GraphFindingSelection } from "./graphAutomatic";
+import { graphRunActive, type GraphAutoRun } from "./graphAutomatic";
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 import { ArrowRight, ChevronDown, ChevronRight, Clipboard, Download, Eye, Search, Upload, X } from "lucide-react";
 import {
@@ -271,7 +271,7 @@ export default function BusinessGraphGapsPanel({
   assessing?: boolean;
   savingPreviews?: boolean;
   onSavePreviews?: (ids: string[]) => Promise<boolean>;
-  onGeneratePreviews?: (items: GraphFindingSelection[]) => Promise<string | undefined>;
+  onGeneratePreviews?: (keys: string[]) => Promise<string | undefined>;
   onResolve?: (choice: string, option: string) => void;
   onAssess?: (keys: string[]) => void;
   onClose?: () => void;
@@ -306,6 +306,7 @@ export default function BusinessGraphGapsPanel({
   const canSelect = canUpdate && !dialog && !!onAssess;
   const choices = overview?.modules ?? [];
   const selected = choices.filter((module) => selection.has(module.graph_key)).map((module) => module.graph_key);
+  const selectedGraphs = choices.filter((module) => module.has_graph && selection.has(module.graph_key));
   const allSelected = choices.length > 1 && selected.length === choices.length;
   const tooMany = selected.length > maxSelectedModules && !allSelected;
   const tree = useMemo(() => moduleTree(overview?.modules ?? []), [overview?.modules]);
@@ -369,8 +370,8 @@ export default function BusinessGraphGapsPanel({
     menu.open = false;
   }
 
-  async function generate(items: GraphFindingSelection[]) {
-    const id = await onGeneratePreviews?.(items);
+  async function generate() {
+    const id = await onGeneratePreviews?.(allSelected ? [] : selectedGraphs.map((module) => module.graph_key));
     if (id) setBatchRunId(id);
   }
 
@@ -453,8 +454,11 @@ export default function BusinessGraphGapsPanel({
                 {Object.entries(modes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
             </div>
-            {canSelect && choices.length > 0 && <div className="graph-gap-selection" role="group" aria-label="批量选择分析模块">
-              <p role="status">{selected.length ? `已选 ${selected.length} 个模块${allSelected ? " · 将分析全工作区资料" : ""}` : "请勾选要分析的模块"}</p>
+            {canSelect && choices.length > 0 && <div className="graph-gap-selection" role="group" aria-label="已选模块操作">
+              <p role="status">
+                {selected.length ? `已选 ${selected.length} 个模块${allSelected ? " · 全工作区" : ""}` : "请先勾选模块"}
+                {selected.length > selectedGraphs.length && ` · ${selected.length - selectedGraphs.length} 个模块暂无可读图谱`}
+              </p>
               <div className="graph-gap-selection-actions">
                 <details ref={batchMenu} className="graph-gap-action-menu graph-gap-batch-menu"
                   onKeyDown={closeMenuOnEscape} onBlur={closeMenuOnBlur}>
@@ -466,24 +470,26 @@ export default function BusinessGraphGapsPanel({
                       onClick={() => { closeBatchMenu(); onAssess?.([]); }}>分析全工作区</button>}
                   </div>
                 </details>
-                <button type="button" className="primary" disabled={busy || !selected.length || tooMany}
+                <button type="button" disabled={busy || !selected.length || tooMany}
                   onClick={() => onAssess?.(allSelected ? [] : selected)}>
-                  {automatic?.state === "failed" ? "重新分析" : "分析缺口"}
+                  分析缺口
                 </button>
+                {onGeneratePreviews && <button type="button" className="primary"
+                  disabled={busy || !selectedGraphs.length || tooMany} onClick={() => void generate()}>
+                  生成图谱预览
+                </button>}
               </div>
               {tooMany && <p role="alert">请选择全部模块，或将本次选择减至 {maxSelectedModules} 个模块以内。</p>}
             </div>}
             {status && <p role="status">{status}</p>}
-            {assessmentNotice && !showFindings && <p className="graph-gap-overview-note" role="alert">{assessmentNotice}</p>}
+            {assessmentNotice && <p className="graph-gap-overview-note" role="alert">{assessmentNotice}</p>}
           </section>
           {(automatic || assessing) && <GraphGapAnalysisReceipt overview={overview} run={automatic} submitting={assessing}
             showHistory={!dialog && !!onManage} onResolve={onResolve} onNavigate={previewGraph}
             onPreview={onSavePreviews && automatic?.previews?.length
               ? () => setBatchRunId(automatic.id) : undefined} />}
           {showFindings && automatic && <GraphGapFindingsPanel key={automatic.id}
-            project={project} projectName={projectName} overview={overview} run={automatic} busy={busy}
-            onGenerate={onGeneratePreviews ? (items) => void generate(items) : undefined}
-            error={assessmentNotice} onSource={onNavigate} />}
+            project={project} projectName={projectName} overview={overview} run={automatic} onSource={onNavigate} />}
           <section className="graph-gap-overview-results" aria-label="模块缺口清单">
             {(showSelectAll || showResultCount) &&
               <div className="graph-gap-results-header">

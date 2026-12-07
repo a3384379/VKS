@@ -28,8 +28,6 @@ export type GraphGapFindingBatch = {
   }[];
 };
 
-export type GraphFindingSelection = { graph_key: string; finding_ids: string[] };
-
 export type GraphAutoRun = {
   id: string;
   state: "queued" | "analyzing" | "updating" | "analysis_ready" | "preview_ready" | "applied" | "partial" | "no_change" | "needs_attention" | "failed" | "cancelled";
@@ -157,7 +155,7 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope, latestRunId, current?.state, pollRetry]);
 
-  async function submit(endpoint: string, body: unknown, allowActive = false, save = false) {
+  async function submit(endpoint: string, body: unknown, allowActive = false, save = false, failureMessage?: string) {
     if (!path || controller.current) return;
     const tracked = latest.current?.scope === scope ? latest.current.value : undefined;
     if (!allowActive && graphRunActive(tracked)) return;
@@ -179,7 +177,7 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
       }
     } catch (error) {
       if (!request.signal.aborted) setFailure({ scope, message: error instanceof Error ? error.message
-        : save ? "暂时无法保存所选图谱。" : "暂时无法开始分析。" });
+        : failureMessage ?? (save ? "暂时无法保存所选图谱。" : "暂时无法开始分析。") });
     } finally {
       if (controller.current === request) {
         controller.current = undefined;
@@ -192,6 +190,9 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
   const analyze = (graphKeys: string[]) => submit(path, {
     analysis_set_id: analysis, source: "reassess", graph_keys: graphKeys, analyze_only: true,
   });
+  const startPreviews = async (graphKeys: string[]) => (await submit(path, {
+    analysis_set_id: analysis, source: "reassess", graph_keys: graphKeys, preview: true,
+  }, false, false, "暂时无法开始生成图谱预览。"))?.id;
   const startSupplement = (release?: string) => submit(path, {
     analysis_set_id: analysis, source: "supplement", source_release_id: release,
   }, true);
@@ -202,10 +203,7 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
   const savePreviews = async (ids: string[]) => !!current &&
     !!(await submit(`${path}/${current.id}/previews/save`, { preview_ids: ids }, false, true));
 
-  const generatePreviews = async (selections: GraphFindingSelection[]) => current?.analyze_only
-    ? (await submit(`${path}/${current.id}/previews`, { selections }, false, true))?.id : undefined;
-
   return { run: current, error: failure?.scope === scope ? failure.message : undefined,
     pending: sending === scope && !!controller.current, saving: saving === scope && !!controller.current,
-    analyze, startSupplement, resolve, savePreviews, generatePreviews };
+    analyze, startSupplement, startPreviews, resolve, savePreviews };
 }

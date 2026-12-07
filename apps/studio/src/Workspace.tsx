@@ -4717,7 +4717,7 @@ export default function Workspace({
                   assessing={graphAuto.pending}
                   savingPreviews={graphAuto.saving}
                   onSavePreviews={graphAuto.savePreviews}
-                  onGeneratePreviews={graphAuto.generatePreviews}
+                  onGeneratePreviews={graphGapsAnalysis && !route.graph_update ? graphAuto.startPreviews : undefined}
                   onResolve={graphAuto.resolve}
                   onAssess={graphGapsAnalysis && !route.graph_update
                     ? (keys) => { void graphAuto.analyze(keys); } : undefined}
