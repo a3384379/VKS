@@ -150,7 +150,9 @@ def queue(service, s, actor, pid, aid, *, source, key, graph_keys=(), source_rel
                 Job.input_json["auto_graph"]["selection_version"].as_integer() == analysis.selection_version,
             )):
                 return {"id": job.id}
-        return {"id": service._new_job(s, actor, pid, JOB_KIND, {**form, "auto_graph": pending}).id}
+        # The document command can finish its sync receipt while graph analysis runs independently.
+        job = service._new_job(s, actor, pid, JOB_KIND, {**form, "auto_graph": pending}, linked_to_sync=False)
+        return {"id": job.id}
 
     return service.idem(s, actor, pid, "graph.auto.queue", key, form, enqueue)["id"]
 

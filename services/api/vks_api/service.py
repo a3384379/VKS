@@ -1221,7 +1221,7 @@ class Service:
             "capabilities": ["readonly_import", "explicit_bindings", "java_spring_mybatis_ast"],
         }
 
-    def _new_job(self, s, actor, pid, kind, payload, *, dispatch=True):
+    def _new_job(self, s, actor, pid, kind, payload, *, dispatch=True, linked_to_sync=True):
         # Reserved server context: callers cannot inject or widen this ceiling.
         authorization = {
             "version": 1,
@@ -1233,7 +1233,7 @@ class Service:
         job_input = dict(payload, _authorization=authorization)
         job_input.pop("_integration_sync_id", None)
         job_input.pop("_integration_optional", None)
-        if (receipt := s.info.get("vks_sync_receipt")) and receipt[0].project_id == pid:
+        if linked_to_sync and (receipt := s.info.get("vks_sync_receipt")) and receipt[0].project_id == pid:
             job_input["_integration_sync_id"] = receipt[0].id
             operation = s.info.get("vks_sync_operation")
             if operation is not None and not operation.required:
@@ -1257,7 +1257,8 @@ class Service:
         self.audit(s, actor, pid, "job.create", j.id, metadata={"kind": kind})
         from .integration_sync import record
 
-        record(s, pid, "job", j.id)
+        if linked_to_sync:
+            record(s, pid, "job", j.id)
         return j
 
     def import_bundle(self, actor, pid, payload, key):

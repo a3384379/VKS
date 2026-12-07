@@ -95,9 +95,13 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
                 {"name": "覆盖总表.md", "mimeType": "text/markdown", "buffer": "# 覆盖总表\n\n用于核对。".encode()},
             ])
             dialog.get_by_role("button", name="解析并预览", exact=True).click()
-            expect(dialog.get_by_role("heading", name="资料预览", exact=True)).to_be_visible()
-            dialog.get_by_role("button", name="导入并关联", exact=True).click()
-            expect(dialog.get_by_role("heading", name="补充资料已保存", exact=True)).to_be_visible()
+            expect(dialog.get_by_role("heading", name="资料预览", exact=True)).to_be_visible(timeout=30000)
+            with page.expect_response(lambda response: response.url.endswith("/gaps/assessment")
+                                      and response.request.method == "POST", timeout=30000) as assessed:
+                dialog.get_by_role("button", name="导入并关联", exact=True).click()
+                expect(dialog.get_by_role("heading", name="补充资料已保存", exact=True)).to_be_visible(timeout=30000)
+            assert assessed.value.ok, assessed.value.text()
+            assert assessed.value.json()["data"]["assessed"] > 0
             expect(dialog.get_by_text("已关联 1 份文件、1 处缺口。", exact=False)).to_be_visible()
             expect(dialog.get_by_text("本次缺口状态", exact=False)).to_have_count(0)
             dialog.get_by_text("1 份文件未关联", exact=True).click()
