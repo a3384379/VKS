@@ -6,8 +6,9 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
-from vks_api.graph_evolution_models import GraphEvolutionFactTarget
+from sqlalchemy import func, select
+from vks_api.graph_evolution_models import GraphEvolutionChapter, GraphEvolutionFactTarget
+from vks_api.graph_evolution_runs import ScanWorker
 from vks_api.materials import MaterialService
 from vks_api.models import Job
 from vks_api.service import DomainError
@@ -123,6 +124,38 @@ def test_document_import_updates_formal_graph_without_manual_mapping(auto):
         assert s.scalar(select(GraphEvolutionFactTarget.fact_id).where(
             GraphEvolutionFactTarget.project_id == pid, GraphEvolutionFactTarget.graph_key == "example",
         ))
+
+
+def test_large_workspace_reassessment_scans_all_chapters_in_batches(auto, monkeypatch):
+    pilot, pid, aid, base, csrf, _, _ = auto
+    service, web = pilot["service"], pilot["web"]
+    chapters = 6001
+    text = "# 归档目录\n\n" + "".join(f"## 附录 {number}\n\n归档资料。\n\n" for number in range(chapters - 1))
+    document_job = import_document(auto, text + "## 审批退款\n\n审批退款时必须核对原实收单。\n")
+    service.cancel_job(pilot["owner"], document_job, pid=pid)
+
+    batches = []
+    rule_batch = ScanWorker._rule_batch
+
+    def record_batch(worker, section_ids):
+        batches.append(len(section_ids))
+        return rule_batch(worker, section_ids)
+
+    monkeypatch.setattr(ScanWorker, "_rule_batch", record_batch)
+    run = accepted(web.post(base + "/automatic", json={"analysis_set_id": aid},
+                            headers={"Idempotency-Key": "reassess-large-workspace", "X-CSRF-Token": csrf}))
+    service.process_job(run["id"])
+
+    status = data(web.get(base + "/automatic/" + run["id"]))
+    assert status["state"] == "applied", status
+    assert len(batches) > 1 and max(batches) <= 50
+    with service.Session() as s:
+        processed = s.scalar(select(func.count()).select_from(GraphEvolutionChapter).where(
+            GraphEvolutionChapter.run_id == run["id"], GraphEvolutionChapter.state.in_(("analyzed", "reused")),
+        ))
+    assert processed >= chapters
+    step = next(row for row in scene(auto)["steps"] if row["key"] == "secret_step")
+    assert any(item["text"] == "审批退款时必须核对原实收单。" for item in step["knowledge"])
 
 
 def test_same_scope_conflict_leaves_other_safe_changes_applied(auto):
@@ -305,8 +338,6 @@ def test_cross_module_handoff_uses_the_published_graph_and_existing_entity(auto)
 
 @pytest.mark.parametrize("reclassified", [False, True])
 def test_concurrent_user_commit_is_preserved_when_worker_replans(auto, monkeypatch, reclassified):
-    from vks_api.graph_evolution_runs import ScanWorker
-
     from tests.interactive.test_business_graph_authoring import authoring, save, writer
 
     pilot, pid, aid, base, _, versions, _ = auto

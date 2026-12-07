@@ -40,7 +40,6 @@ from .service import Actor, DomainError, canonical, sha
 from .versioning.models import GRAPH_SOURCE_RELEASE_PREFIX, ProjectCommit, RetentionRoot
 from .versioning.state_tree import StateTree
 
-MAX_CHAPTERS = 6000
 MAX_REVIEW = 100
 MAX_GRAPH_CHANGES = 120
 CONDITION = re.compile(
@@ -467,8 +466,6 @@ def run_auto_job(scan, jid, attempt, pid, payload):
             commit, choices, _ = _snapshot(scan, s, pid, actor, analysis)
             changed = set(payload["auto_graph"].get("revision_ids", ()))
             sources = list(evolution._sources(s, actor, pid, choices, document_revision_ids=changed or None))
-            if len(sources) > MAX_CHAPTERS:
-                return {"auto_result": {"updates": [], "review": [{"kind": "limit", "message": "本次工作区资料量超过自动分析上限。"}]}}
             try:
                 engine = "model" if model_config(s, pid) else "rules"
             except DomainError as error:
@@ -478,6 +475,8 @@ def run_auto_job(scan, jid, attempt, pid, payload):
             run = scan.enqueue(s, actor, pid, GraphRunInput(analysis_set_id=aid, engine=engine,
                 graph_keys=payload["auto_graph"]["graph_keys"]), sources, job=job, evolve=True, source_commit_id=commit.id)
 
+    # Extract in bounded batches against one frozen source set so that the final
+    # plan can detect conflicts between chapters processed in different batches.
     while True:
         worker.prepare()
         with scan.graphs.reading.db() as s:
