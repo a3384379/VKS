@@ -25,6 +25,8 @@ function duration(seconds: number) {
 
 export function TaskTiming({
   timing,
+  progressTiming,
+  remainingHint,
   state,
   processed = 0,
   total = 0,
@@ -33,6 +35,8 @@ export function TaskTiming({
   elapsedOnly = false,
 }: {
   timing?: Timing;
+  progressTiming?: Timing | null;
+  remainingHint?: string;
   state: string;
   processed?: number;
   total?: number;
@@ -45,7 +49,9 @@ export function TaskTiming({
   const live = state === "running" || state === "cancelling";
   const start = timing?.started_at ? Date.parse(timing.started_at) : NaN;
   const updated = timing?.updated_at ? Date.parse(timing.updated_at) : NaN;
-  const baseline = timing?.baseline ?? 0;
+  const progressStart = progressTiming?.started_at ? Date.parse(progressTiming.started_at) : start;
+  const progressUpdated = progressTiming?.updated_at ? Date.parse(progressTiming.updated_at) : updated;
+  const baseline = (progressTiming ?? timing)?.baseline ?? 0;
   useEffect(() => {
     if (!live || !Number.isFinite(start)) return;
     setNow(Date.now());
@@ -57,22 +63,22 @@ export function TaskTiming({
     const receivedAt = Date.now();
     setEstimate((previous) => {
       const lastSample =
-        previous?.startedAt === start ? previous.samples.at(-1)?.at : undefined;
+        previous?.startedAt === progressStart ? previous.samples.at(-1)?.at : undefined;
       // Client-side scanning or indexing can report additional results while
       // the associated job's timestamp stays at the previous checkpoint.
       const at =
-        Number.isFinite(updated) && updated > (lastSample ?? start)
-          ? updated
+        Number.isFinite(progressUpdated) && progressUpdated > (lastSample ?? progressStart)
+          ? progressUpdated
           : receivedAt;
       return observeProgress(previous, {
-        startedAt: start,
+        startedAt: progressStart,
         baseline,
         processed,
         total,
         at,
       });
     });
-  }, [state, start, updated, baseline, processed, total, elapsedOnly]);
+  }, [state, progressStart, progressUpdated, baseline, processed, total, elapsedOnly]);
   const end = live ? now : updated;
   const elapsed =
     Number.isFinite(start) && Number.isFinite(end)
@@ -86,7 +92,7 @@ export function TaskTiming({
     );
   }
   const current =
-    estimate?.startedAt === start &&
+    estimate?.startedAt === progressStart &&
     estimate.baseline === baseline &&
     estimate.total === total
       ? estimate
@@ -110,7 +116,9 @@ export function TaskTiming({
     remaining = historical ? `${historical}（开始后，参考历史）` : "等待调度";
   else if (state === "retry_wait") remaining = "等待重试";
   else if (state === "running") {
-    if (total > 0 && processed >= total) {
+    if (remainingHint) {
+      remaining = remainingHint;
+    } else if (total > 0 && processed >= total) {
       remaining = "正在收尾";
     } else if (
       historical &&

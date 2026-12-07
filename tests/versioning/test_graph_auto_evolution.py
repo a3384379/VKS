@@ -9,6 +9,7 @@ from threading import Event
 
 import pytest
 from sqlalchemy import func, select
+from vks_api import graph_auto_evolution
 from vks_api.graph_evolution_models import GraphEvolutionChapter, GraphEvolutionFactTarget
 from vks_api.graph_evolution_runs import ScanWorker
 from vks_api.materials import MaterialService
@@ -134,7 +135,7 @@ def test_reassessment_preserves_all_verified_evidence_on_the_same_step(auto):
     saved_path = pilot["prefix"] + "/example/scenarios/normal"
     saved_query = {"release_id": frozen["release_id"]}
     before = data(web.get(saved_path, params=saved_query))
-    rules = [f"审批退款时必须核对第 {number} 份原实收单。" for number in range(1, 16)]
+    rules = [f"审批退款时必须核对第 {number} 份原实收单。" for number in range(1, 31)]
     document_job = import_document(auto, "# 审批退款\n\n" + "\n".join(rules), "example.md")
     service.cancel_job(pilot["owner"], document_job, pid=pid)
     queued = accepted(web.post(base + "/automatic", json={"analysis_set_id": aid, "graph_keys": ["example"]},
@@ -147,9 +148,40 @@ def test_reassessment_preserves_all_verified_evidence_on_the_same_step(auto):
     current = scene(auto)
     step = next(row for row in current["steps"] if row["key"] == "secret_step")
     assert {item["text"] for item in step["knowledge"]} == set(rules)
-    assert len(step["evidence_keys"]) > 12
+    assert len(step["evidence_keys"]) > 24
     assert {item["evidence_key"] for item in step["knowledge"]} <= set(step["evidence_keys"])
     assert data(web.get(saved_path, params=saved_query)) == before
+
+
+def test_automatic_table_extracts_complete_rows_and_applies_verified_parts(auto):
+    pilot, _, _, base, _, _, _ = auto
+    quote = "| 跨班 | 审批退款时必须核对班次归档清单 |"
+    table = ("# 审批退款\n\n| 项目 | 规则 |\n| --- | --- |\n"
+             "| 太长的一行 | 审批退款必须核对" + "甲" * 2300 + " |\n" + quote + "\n")
+    job = import_document(auto, table, "long-table.md")
+    pilot["service"].process_job(job)
+    result = data(pilot["web"].get(base + "/automatic/" + job))
+    assert result["state"] == "applied", result
+    assert result["progress"]["failed"] == 1
+    [update] = result["updates"]
+    step = next(row for row in scene(auto)["steps"] if row["key"] == update["step_key"])
+    assert any(item["text"] == quote for item in step["knowledge"])
+    assert not any("甲甲" in item["text"] for item in step["knowledge"])
+
+
+def test_full_workspace_reassessment_reaches_unlinked_documents(auto):
+    pilot, pid, aid, base, csrf, _, _ = auto
+    service, web = pilot["service"], pilot["web"]
+    quote = "审批退款时必须核对公共档案中的纸质回执。"
+    pending = import_document(auto, "# 通用规范\n\n" + quote + "\n", "unlinked.md")
+    service.cancel_job(pilot["owner"], pending, pid=pid)
+    for key, form in [("scoped", {"graph_keys": ["example"]}), ("full", {})]:
+        queued = accepted(web.post(base + "/automatic", json={"analysis_set_id": aid, **form},
+                                   headers={"X-CSRF-Token": csrf, "Idempotency-Key": key}))
+        service.process_job(queued["id"])
+        result = data(web.get(base + "/automatic/" + queued["id"]))
+        assert (result["state"] == "applied") is (key == "full")
+    assert any(item["text"] == quote for row in scene(auto)["steps"] for item in row.get("knowledge", []))
 
 
 def test_large_workspace_reassessment_scans_all_chapters_in_batches(auto, monkeypatch):
@@ -444,7 +476,10 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
     labels = {row["graph_key"]: row["module_label"] for row in overview["modules"]}
     first_batch = Event()
     resume = Event()
+    writing = Event()
+    resume_write = Event()
     rule_batch = ScanWorker._rule_batch
+    apply_graph = graph_auto_evolution._apply_graph
 
     def pause_after_first_batch(worker, ids):
         result = rule_batch(worker, ids)
@@ -454,6 +489,13 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
         return result
 
     monkeypatch.setattr(ScanWorker, "_rule_batch", pause_after_first_batch)
+
+    def pause_before_graph_write(*args, **kwargs):
+        writing.set()
+        assert resume_write.wait(timeout=30)
+        return apply_graph(*args, **kwargs)
+
+    monkeypatch.setattr(graph_auto_evolution, "_apply_graph", pause_before_graph_write)
     captures = os.getenv("VKS_AUTO_GRAPH_ARTIFACTS")
     with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
@@ -490,7 +532,7 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             expect(module).to_have_count(0)
             expect(finance).not_to_be_checked()
             panel.get_by_role("button", name="选择全部筛选结果").click()
-            expect(panel.get_by_text("已选 2 个模块", exact=True)).to_be_visible()
+            expect(panel.get_by_text("已选 2 个模块 · 将分析全工作区资料", exact=True)).to_be_visible()
             panel.get_by_role("button", name="清空本次选择").click()
             expect(analyze).to_be_disabled()
             pick.click()
@@ -506,13 +548,20 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             with ThreadPoolExecutor(max_workers=1) as executor:
                 completion = executor.submit(service.process_job, run_id)
                 try:
-                    assert first_batch.wait(timeout=12)
-                    bar = panel.get_by_role("progressbar", name="资料章节处理进度")
-                    expect(bar).to_have_attribute("value", "200", timeout=12000)
-                    assert bar.evaluate("node => node.value < node.max")
-                    expect(panel.get_by_text(re.compile(r"已运行 \d+.*预计剩余"))).to_be_visible()
+                    try:
+                        assert first_batch.wait(timeout=12)
+                        bar = panel.get_by_role("progressbar", name="资料章节处理进度")
+                        expect(bar).to_have_attribute("value", "200", timeout=12000)
+                        assert bar.evaluate("node => node.value < node.max")
+                        expect(panel.get_by_text(re.compile(r"已运行 \d+.*预计剩余"))).to_be_visible()
+                    finally:
+                        resume.set()
+                    assert writing.wait(timeout=12)
+                    write_bar = panel.get_by_role("progressbar", name="图谱校验与写入进度")
+                    expect(write_bar).to_have_attribute("value", "0", timeout=12000)
+                    expect(write_bar).to_have_attribute("max", "1")
                 finally:
-                    resume.set()
+                    resume_write.set()
                 completion.result(timeout=30)
             expect(panel.get_by_text("图谱已更新", exact=True)).to_be_visible(timeout=15000)
             if captures:
@@ -532,6 +581,7 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             expect(panel.get_by_text("图谱已更新", exact=True)).to_be_visible()
             assert "view=links" in page.url
             panel.get_by_role("button", name="查看更新后的图谱").click()
+            expect(page).to_have_url(re.compile(r"graph_revision=[0-9a-f-]{36}"))
             knowledge = page.get_by_label("业务知识")
             expect(knowledge.get_by_text("审批退款时必须核对原实收单。", exact=True)).to_be_visible()
             expect(knowledge.get_by_role("table")).to_have_count(1)
@@ -554,6 +604,70 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             expect(panel.get_by_role("button", name="查看更新后的图谱")).to_be_visible()
         finally:
             browser.close()
+
+
+def test_late_focus_refresh_cannot_replace_a_new_run_and_history_opens_its_own_revision(auto, tmp_path, monkeypatch):
+    from playwright.sync_api import Error, expect, sync_playwright
+
+    from tests.interactive.test_native_documents_browser import native_studio
+    from tests.ui.test_frontend_browser import chromium_path
+
+    pilot, pid, aid, base, _, _, _ = auto
+    web, service = pilot["web"], pilot["service"]
+    first = "审批退款时必须核对原始业务凭据。"
+    second = "审批退款时必须核对次日归档清单。"
+    old_id = import_document(auto, "# 审批退款\n\n" + first + "\n", "first.md")
+    service.process_job(old_id)
+    old = data(web.get(base + "/automatic/" + old_id))
+    location = f"project={pid}&analysis={aid}&view=links&reference_tab=graph-gaps"
+
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
+        with playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser:
+            page = browser.new_page()
+            page.goto(url + "/#" + location)
+            page.get_by_label("密码", exact=True).fill("owner")
+            page.get_by_role("button", name="打开交互工作台").click()
+            status = page.get_by_role("region", name="图谱更新结果")
+            expect(status.get_by_text("图谱已更新", exact=True)).to_be_visible()
+            held = []
+
+            def delay_latest(route):
+                held.append((route, route.fetch()))
+
+            pattern = "**/graphs/automatic?analysis_set_id=*"
+            page.route(pattern, delay_latest)
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            for _ in range(30):
+                if held:
+                    break
+                page.wait_for_timeout(100)
+            assert held
+            pending = import_document(auto, "# 审批退款\n\n" + second + "\n", "later.md")
+            service.cancel_job(pilot["owner"], pending, pid=pid)
+            with page.expect_response(lambda response: response.url.endswith("/graphs/automatic")
+                                      and response.request.method == "POST") as posted:
+                page.get_by_role("button", name="分析全工作区", exact=True).click()
+            assert posted.value.request.post_data_json["graph_keys"] == []
+            new_id = posted.value.json()["data"]["id"]
+            expect(status.get_by_text("等待分析", exact=True)).to_be_visible()
+            for route, response in held:
+                try:
+                    route.fulfill(response=response)
+                except Error:
+                    # The browser can discard a fetch that the submit already aborted.
+                    pass
+            page.unroute(pattern, delay_latest)
+            expect(page.get_by_role("button", name="分析全工作区", exact=True)).to_be_disabled()
+            service.process_job(new_id)
+            expect(status.get_by_text("图谱已更新", exact=True)).to_be_visible()
+            assert any(item["text"] == second for row in scene(auto)["steps"] for item in row.get("knowledge", []))
+
+            page.goto(url + "/#" + location + f"&graph_update={old_id}")
+            status.get_by_role("button", name="查看更新后的图谱").click()
+            expect(page).to_have_url(re.compile("graph_revision=" + old["updates"][0]["revision_id"]))
+            knowledge = page.get_by_label("业务知识")
+            expect(knowledge.get_by_text(first, exact=True)).to_be_visible()
+            expect(knowledge.get_by_text(second, exact=True)).to_have_count(0)
 
 
 @pytest.mark.parametrize("auto", ["gap"], indirect=True)

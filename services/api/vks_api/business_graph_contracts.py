@@ -66,7 +66,7 @@ class GraphStep(GraphRecord):
     label: GraphLabel
     action: GraphText
     evidence_keys: RequiredEvidence
-    knowledge: list[GraphKnowledgeEntry] = Field(default_factory=list, max_length=24, exclude_if=lambda value: not value)
+    knowledge: list[GraphKnowledgeEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def knowledge_evidence(self):
@@ -263,6 +263,7 @@ class GraphGapOverviewModule(GraphRecord):
     source_release_no: GraphLabel | None = None
     scenarios: list[GraphScenarioSummary]
     gaps: list[GraphGapOverviewItem]
+    open_gap_count: int | None = Field(default=None, ge=0)
     menu_group: GraphMenuGroup | None = None
     menu_order: int | None = Field(default=None, ge=0)
     dependency_status: Literal["current", "changed", "unknown"] | None = None

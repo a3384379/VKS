@@ -17,10 +17,14 @@ from .service import DomainError, canonical, sha
 from .token_budget import request_input_tokens
 
 RULES_VERSION = "rules-v1"
-AUTOMATIC_RULES_VERSION = "graph-actions-v1"
+AUTOMATIC_RULES_VERSION = "graph-actions-v2"
 MODEL_VERSION = "structured-v1"
 MAX_CHAPTER_CHARS = 24000
 MAX_CLAIMS = 60
+MAX_QUOTE_CHARS = 2000
+TABLE_DIVIDER = re.compile(r"\|(?:\s*:?-{3,}:?\s*\|)+")
+SENTENCES = re.compile(r"[^。！？]+[。！？]?|[。！？]")
+LONG_SENTENCE_PARTS = re.compile(r"[^。！？；;]+[。！？；;]?|[。！？；;]")
 
 FACT_FIELDS = ("subject", "predicate", "object", "value", "condition", "actor", "applicable_time")
 SPECIFIC = re.compile(r"必须|应当|只[能有]|不得|不允许|禁止|不能|无需|校验|核对|生成|回写|更新|落库|输出|输入|返回|进入|转入|随后|然后|失败|超时|驳回|幂等|权限|复核|回查|前置|用于|目的是")
@@ -37,7 +41,67 @@ def rule_level(heading):
     return HEADING_LEVELS.get(heading.strip().rstrip("：:"), "description")
 
 
-def rule_claims(text, heading="", *, graph_actions_only=False):
+def _automatic_claims(text, heading):
+    """Keep exact table ranges, using independent rows when the table exceeds a passage."""
+    level = rule_level(heading)
+    claims = []
+    complete = True
+    fence = ""
+
+    def add(fragment, offset, split=LONG_SENTENCE_PARTS):
+        nonlocal complete
+        quote = fragment.strip()
+        if not (SPECIFIC.search(quote) or HANDOFF.search(quote)):
+            return
+        if len(quote) > MAX_QUOTE_CHARS:
+            parts = list(split.finditer(fragment)) if split else []
+            if len(parts) > 1:
+                for part in parts:
+                    add(part.group(), offset + part.start(), None)
+            else:
+                complete = False
+        elif sum(c.isalnum() for c in quote) >= 6:
+            claims.append(GraphAssertion(level=level, quote=quote, start=offset + fragment.index(quote)))
+
+    lines = iter(re.finditer(r"[^\r\n]+", text))
+    current = next(lines, None)
+    while current is not None:
+        match, current = current, next(lines, None)
+        line = match.group().strip()
+        if fence:
+            if line.startswith(fence):
+                fence = ""
+            continue
+        if line.startswith(("```", "~~~")):
+            fence = line[:3]
+            continue
+        if line.startswith("#"):
+            level = rule_level(line.lstrip("# "))
+            continue
+        if level == "observation":
+            continue
+        if (line.startswith("|") and current and text[match.end():current.start()] in ("\n", "\r\n")
+                and TABLE_DIVIDER.fullmatch(current.group().strip())):
+            end, current = current.end(), next(lines, None)
+            rows = []
+            while (current and text[end:current.start()] in ("\n", "\r\n")
+                   and current.group().lstrip().startswith("|")):
+                rows.append(current)
+                end, current = current.end(), next(lines, None)
+            if rows and end - match.start() <= MAX_QUOTE_CHARS:
+                add(text[match.start():end], match.start())
+            else:
+                for row in rows:
+                    add(row.group(), row.start())
+        else:
+            for part in SENTENCES.finditer(match.group()):
+                add(part.group(), match.start() + part.start())
+    return claims, complete
+
+
+def rule_claims(text, heading="", *, graph_actions_only=False, legacy_graph_actions=False):
+    if graph_actions_only and not legacy_graph_actions:
+        return _automatic_claims(text, heading)
     level = rule_level(heading)
     claims = []
     complete = len(text) <= MAX_CHAPTER_CHARS
@@ -67,14 +131,14 @@ def rule_claims(text, heading="", *, graph_actions_only=False):
             table_start = None
             raw = match.group()
             start = match.start()
-        for fragment in [raw] if table_start is not None else re.findall(r"[^。！？]+[。！？]?|[。！？]", raw):
+        for fragment in [raw] if table_start is not None else SENTENCES.findall(raw):
             quote = fragment.strip()
-            if graph_actions_only and (level == "observation" or not (SPECIFIC.search(quote) or HANDOFF.search(quote))):
+            if legacy_graph_actions and (level == "observation" or not (SPECIFIC.search(quote) or HANDOFF.search(quote))):
                 start += len(fragment)
                 continue
-            if 6 <= sum(c.isalnum() for c in quote) and len(quote) <= 2000:
+            if 6 <= sum(c.isalnum() for c in quote) and len(quote) <= MAX_QUOTE_CHARS:
                 claims.append(GraphAssertion(level=level, quote=quote, start=start + fragment.index(quote)))
-            elif len(quote) > 2000:
+            elif len(quote) > MAX_QUOTE_CHARS:
                 complete = False
             start += len(fragment)
             if len(claims) == MAX_CLAIMS:

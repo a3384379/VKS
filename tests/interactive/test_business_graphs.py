@@ -594,6 +594,16 @@ def test_gap_overview_projects_menu_graph_and_evidence_before_counts(pilot):
         raw["evidence"][0]["document_revision_id"], raw["evidence"][0]["section_revision_id"],
     )
     assert "secret" not in json.dumps(limited)
+    for actor, overview in [("full", full), ("limited", limited)]:
+        compact = project_get(pilot, "gaps/overview", actor=actor,
+                              params={**pilot["scope"], "summary": True}).json()["data"]
+        assert compact["gap_count"] == overview["gap_count"]
+        assert compact["closed_gap_count"] == overview["closed_gap_count"]
+        assert compact["module_count"] == overview["module_count"]
+        assert [row["open_gap_count"] for row in compact["modules"]] == [
+            sum(gap["status"] != "已核实" for gap in row["gaps"]) for row in overview["modules"]
+        ]
+        assert all(not row["gaps"] for row in compact["modules"])
 
     web = pilot["web"]
     assert web.post("/api/v1/auth/session", json={"bootstrap_token": pilot["service"].bootstrap_token}).is_success

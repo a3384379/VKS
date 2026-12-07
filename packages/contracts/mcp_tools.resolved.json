@@ -15458,6 +15458,19 @@
                       "title": "Gaps",
                       "type": "array"
                     },
+                    "open_gap_count": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Open Gap Count"
+                    },
                     "menu_group": {
                       "anyOf": [
                         {
@@ -16015,7 +16028,6 @@
                                 "title": "GraphKnowledgeEntry",
                                 "type": "object"
                               },
-                              "maxItems": 24,
                               "title": "Knowledge",
                               "type": "array"
                             }
@@ -16878,7 +16890,6 @@
                         "title": "GraphKnowledgeEntry",
                         "type": "object"
                       },
-                      "maxItems": 24,
                       "title": "Knowledge",
                       "type": "array"
                     }
@@ -17793,7 +17804,6 @@
                                 "title": "GraphKnowledgeEntry",
                                 "type": "object"
                               },
-                              "maxItems": 24,
                               "title": "Knowledge",
                               "type": "array"
                             }

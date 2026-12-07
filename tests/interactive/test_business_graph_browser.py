@@ -201,9 +201,9 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             pilot_module = module_list.get_by_role("button", name=re.compile("试点菜单"))
             pending_module = module_list.get_by_role("button", name=re.compile("另一菜单"))
             prototype_location = parse_qs(urlsplit(page.url).fragment)
-            with page.expect_response(lambda response: "/gaps/overview?" in response.url) as directory_read:
+            with page.expect_response(lambda response: "/gaps/overview?" in response.url and "summary=true" in response.url) as directory_read:
                 studio_primary_action(page, "关联图谱目录").click()
-            assert parse_qs(urlsplit(directory_read.value.url).query) == {"analysis_set_id": [aid]}
+            assert parse_qs(urlsplit(directory_read.value.url).query) == {"analysis_set_id": [aid], "summary": ["true"]}
             expect(pilot_module).to_have_attribute("aria-current", "page")
             expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
             assert module_list.bounding_box()["width"] >= 235
@@ -383,7 +383,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(page.get_by_role("button", name="复制链接", exact=True)).to_have_count(0)
             gap_button = page.get_by_role("button", name="图谱资料缺口", exact=True)
             gap_dialog = page.get_by_role("dialog", name="图谱资料缺口", exact=True)
-            with page.expect_response(lambda response: "/gaps/overview?" in response.url) as current_gaps:
+            with page.expect_response(lambda response: "/gaps/overview?" in response.url and "summary=true" not in response.url) as current_gaps:
                 more.click()
                 gap_button.click()
             assert parse_qs(urlsplit(current_gaps.value.url).query) == {"analysis_set_id": [aid]}
@@ -774,9 +774,9 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             page.goto(location(url, exact, saved=True))
             expect(entry).to_be_visible()
             saved_prototype_location = parse_qs(urlsplit(page.url).fragment)
-            with page.expect_response(lambda response: "/gaps/overview?" in response.url) as saved_first:
+            with page.expect_response(lambda response: "/gaps/overview?" in response.url and "summary=true" in response.url) as saved_first:
                 studio_primary_action(page, "关联图谱目录").click()
-            assert parse_qs(urlsplit(saved_first.value.url).query) == {"release_id": [release_id]}
+            assert parse_qs(urlsplit(saved_first.value.url).query) == {"release_id": [release_id], "summary": ["true"]}
             expect(pilot_module).to_have_attribute("aria-current", "page")
             expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
             saved_opened = parse_qs(urlsplit(page.url).fragment)
@@ -786,7 +786,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(entry).to_be_visible()
             assert parse_qs(urlsplit(page.url).fragment) == saved_prototype_location
             entry.click()
-            with page.expect_response(lambda response: "/gaps/overview?" in response.url) as saved_gaps:
+            with page.expect_response(lambda response: "/gaps/overview?" in response.url and "summary=true" not in response.url) as saved_gaps:
                 more.click()
                 gap_button.click()
             assert parse_qs(urlsplit(saved_gaps.value.url).query) == {"release_id": [release_id]}

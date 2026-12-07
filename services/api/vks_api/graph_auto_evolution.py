@@ -36,7 +36,7 @@ from .graph_evolution_runs import JOB_KIND, ScanWorker, work_rows
 from .graph_evolution_scan_contracts import MAX_GRAPH_SCAN_KEYS, GraphAssertion, GraphRunInput
 from .graph_evolution_schedule import _snapshot
 from .jobs import current_actor, job_timing
-from .models import Entity, Job, Release, uid
+from .models import Entity, Job, Release, now, uid
 from .prototype_contracts import PrototypeEnvelope
 from .reading import chunks
 from .service import Actor, DomainError, canonical, sha
@@ -110,6 +110,10 @@ class AutoTiming(GraphRecord):
     baseline: int = Field(ge=0)
 
 
+class AutoWriteProgress(AutoProgress):
+    timing: AutoTiming
+
+
 class AutoStatus(GraphRecord):
     id: UUID
     state: Literal["queued", "analyzing", "updating", "applied", "partial", "no_change", "needs_attention", "failed", "cancelled"]
@@ -117,6 +121,7 @@ class AutoStatus(GraphRecord):
     review: list[AutoReview] = Field(default_factory=list)
     graph_keys: list[GraphKey] = Field(default_factory=list)
     progress: AutoProgress | None = None
+    write_progress: AutoWriteProgress | None = None
     timing: AutoTiming | None = None
     error: str | None = None
 
@@ -207,28 +212,31 @@ def _matching_rows(targets):
             for target, step, scope, docs in targets]
 
 
-def _rank(index, assertion, context_name):
-    quote = assertion.quote
-    context = _terms(f"{context_name} {assertion.subject or ''}")
-    words = _terms(quote)
-    explicit = set(STEP_KEYS.findall(quote))
-    ranked = []
+def _rank(index, assertion, context_name, *, words=None, explicit=None):
+    quote = assertion.quote.replace("审核", "审批")
+    words = _terms(assertion.quote) if words is None else words
+    explicit = set(STEP_KEYS.findall(assertion.quote)) if explicit is None else explicit
+    context = words | _terms(f"{context_name} {assertion.subject or ''}")
+    best = None
+    best_key = None
+    best_score = runner_up = 0
     for target, step, scope, _ in index:
         key_match = target.step_key in explicit
         label = target.step_label.replace("审核", "审批")
-        exact = len(label) >= 3 and label in quote.replace("审核", "审批")
+        exact = len(label) >= 3 and label in quote
         local = len(step & words)
-        scoped = len(scope & (words | context))
+        scoped = len(scope & context)
         if not (key_match or exact or local >= 2 or local == 1 and scoped >= 2):
             continue
-        ranked.append((int(key_match) * 40 + int(exact) * 12 + local * 3 + min(scoped, 6), target))
-    ranked.sort(key=lambda item: (-item[0], item[1].graph_key, item[1].scenario_key, item[1].step_key))
-    if not ranked:
-        return None
-    score, target = ranked[0]
-    runner_up = next((rank for rank, item in ranked[1:] if (item.graph_key, item.scenario_key, item.step_key)
-                      != (target.graph_key, target.scenario_key, target.step_key)), 0)
-    return target if score >= 5 and score - runner_up >= 2 else None
+        score = int(key_match) * 40 + int(exact) * 12 + local * 3 + min(scoped, 6)
+        key = target.graph_key, target.scenario_key, target.step_key
+        if score > best_score:
+            if key != best_key:
+                runner_up = best_score
+            best, best_key, best_score = target, key, score
+        elif key != best_key:
+            runner_up = max(runner_up, score)
+    return best if best_score >= 5 and best_score - runner_up >= 2 else None
 
 
 def _structured(assertion, target, source, index):
@@ -580,8 +588,12 @@ def run_auto_job(scan, jid, attempt, pid, payload):
                 break
 
     with evolution.authoring.generator._write_session(pid) as s:
-        run, job, actor = worker.active(s)
+        _, job, _ = worker.active(s)
         job.stage = "GRAPH_UPDATING"
+        job.updated_at = now()
+    with scan.graphs.reading.db() as s:
+        run, _, actor = worker.active(s, lock=False)
+        s.info["vks_read_batch"] = True
         index = _matching_rows(GraphDiscoveries(scan).targets(s, actor, pid, run))
         by_term = defaultdict(set)
         by_key = defaultdict(set)
@@ -592,7 +604,9 @@ def run_auto_job(scan, jid, attempt, pid, payload):
         choices = scan.choices(s, actor, pid, run)
         chapters = list(s.scalars(work_rows(s, run.id).order_by(GraphEvolutionChapter.section_id)))
         failed = Counter(row.state for row in chapters)
-        analyzed = [row for row in chapters if row.state in ("analyzed", "reused")]
+        analyzed = [row for row in chapters if row.state in ("analyzed", "reused") or (
+            row.state == "limited" and row.fact_keys and row.error_code in (None, "VKS_ANALYSIS_COVERAGE_LIMIT")
+        )]
         revisions = {rid for row in analyzed for rid in (row.document_revision_id, row.section_revision_id)}
         sources = {(doc.id, chapter.id): (doc, chapter)
                    for doc, _, chapter in evolution._sources(s, actor, pid, choices, revisions)} if revisions else {}
@@ -601,7 +615,7 @@ def run_auto_job(scan, jid, attempt, pid, payload):
         if extractor_failed:
             review.append(AutoReview(kind="failed", message=f"{extractor_failed} 个章节未能完成分析。"))
         if failed["limited"]:
-            review.append(AutoReview(kind="limit", message=f"{failed['limited']} 个章节未完成逐段校验，请核对相关原文。"))
+            review.append(AutoReview(kind="limit", message=f"{failed['limited']} 个章节还有原文待核对，已继续使用可核实的内容。"))
         refs = GraphSupplements(scan.graphs)._store(pid).links
         targeted = {(ref.gap_key, str(ref.section_revision_id)) for ref in refs}
         repeat = payload["auto_graph"]["source"] == "reassess"
@@ -619,6 +633,8 @@ def run_auto_job(scan, jid, attempt, pid, payload):
             if pair is None or not (relevant := fresh.get(entry.section_id)):
                 continue
             document, chapter = pair
+            content = chapter.content
+            context = f"{document.name} {chapter.name}"
             for digest in relevant:
                 if not (fact := facts.get(digest)):
                     continue
@@ -626,19 +642,20 @@ def run_auto_job(scan, jid, attempt, pid, payload):
                 if assertion.level == "observation" or not (SPECIFIC.search(assertion.quote) or HANDOFF.search(assertion.quote)):
                     continue
                 start, end = assertion.start, assertion.start + len(assertion.quote)
-                if chapter.content[start:end] != assertion.quote:
-                    start = chapter.content.find(assertion.quote)
-                    if start < 0 or chapter.content.find(assertion.quote, start + 1) >= 0:
+                if content[start:end] != assertion.quote:
+                    start = content.find(assertion.quote)
+                    if start < 0 or content.find(assertion.quote, start + 1) >= 0:
                         if len(review) < MAX_REVIEW:
                             review.append(AutoReview(kind="evidence", message="章节的原文位置已变化，无法唯一定位。"))
                         continue
                     assertion = assertion.model_copy(update={"start": start})
-                positions = {pos for word in _terms(assertion.quote) for pos in by_term.get(word, ())}
-                positions.update(pos for key in STEP_KEYS.findall(assertion.quote) for pos in by_key.get(key, ()))
-                context = f"{document.name} {chapter.name}"
-                target = _rank((index[pos] for pos in positions), assertion, context)
+                words = _terms(assertion.quote)
+                explicit = set(STEP_KEYS.findall(assertion.quote))
+                positions = {pos for word in words for pos in by_term.get(word, ())}
+                positions.update(pos for key in explicit for pos in by_key.get(key, ()))
+                target = _rank((index[pos] for pos in positions), assertion, context, words=words, explicit=explicit)
                 if target is None or HIGH_RISK.search(assertion.quote):
-                    if index and _terms(assertion.quote) & _terms(document.name + chapter.name) and len(review) < MAX_REVIEW:
+                    if index and words & _terms(document.name + chapter.name) and len(review) < MAX_REVIEW:
                         review.append(AutoReview(graph_key=target.graph_key if target else None,
                             kind="risk" if target else "unmatched", message="该条原文仍需确认适用步骤或变更范围。",
                             ))
@@ -654,18 +671,24 @@ def run_auto_job(scan, jid, attempt, pid, payload):
                     plan_origins[identity] = target.graph_version, assertion, context
                 elif len(review) < MAX_REVIEW:
                     review.append(AutoReview(graph_key=target.graph_key, kind="unmatched", message="未能唯一确认下游场景或结构化内容。"))
+    with evolution.authoring.generator._write_session(pid) as s:
+        run, job, actor = worker.active(s)
         saved = run.scope.get("auto_result", {})
         updates = dict(saved.get("updates", {}))
         planned = {key: values for key, values in planned.items() if key not in updates}
         if planned and not scan.graphs._selected_graphs(s, actor, pid, None, aid):
             job.stage = "GRAPH_ADOPTING"
         adopting = job.stage == "GRAPH_ADOPTING"
+        stamp = now()
+        write_progress = AutoWriteProgress(total=len(updates) + len(planned), processed=len(updates), failed=0,
+            timing=AutoTiming(started_at=stamp, updated_at=stamp, baseline=len(updates)))
+        run.scope = {**run.scope, "write_progress": write_progress.model_dump(mode="json")}
+        conflicts = dict(run.scope.get("auto_conflicts", {}))
     if adopting:
         versions = VersionService(scan.service)
         adoption = adopt_graph_workspace(versions, actor, pid)
         adopt_graph_workspace(versions, actor, pid, fingerprint=adoption["fingerprint"], key=sha(canonical([jid, "adopt"])))
 
-    conflicts = dict(run.scope.get("auto_conflicts", {}))
     for graph_key, changes in sorted(planned.items()):
         for attempt_index in range(2):
             try:
@@ -682,7 +705,10 @@ def run_auto_job(scan, jid, attempt, pid, payload):
                     review.extend(questions)
                     if update:
                         updates[graph_key] = update.model_dump(mode="json")
-                    run.scope = {**run.scope, "auto_result": {"updates": updates}, "auto_conflicts": conflicts}
+                    write_progress.processed += 1
+                    write_progress.timing.updated_at = now()
+                    run.scope = {**run.scope, "auto_result": {"updates": updates}, "auto_conflicts": conflicts,
+                                 "write_progress": write_progress.model_dump(mode="json")}
                 break
             except DomainError as error:
                 if error.status == 412 and not attempt_index:
@@ -692,6 +718,12 @@ def run_auto_job(scan, jid, attempt, pid, payload):
                 kind = "limit" if error.status == 413 else "evidence" if error.status in (409, 412, 422) else "failed"
                 review.append(AutoReview(graph_key=graph_key, kind=kind,
                                          message=error.message))
+                with evolution.authoring.generator._write_session(pid) as s:
+                    run, _, _ = worker.active(s)
+                    write_progress.processed += 1
+                    write_progress.failed += 1
+                    write_progress.timing.updated_at = now()
+                    run.scope = {**run.scope, "write_progress": write_progress.model_dump(mode="json")}
                 break
 
     priorities = {"failed": 0, "conflict": 1, "limit": 2, "evidence": 3, "risk": 4, "unmatched": 5}
@@ -700,16 +732,47 @@ def run_auto_job(scan, jid, attempt, pid, payload):
             "review": [item.model_dump(mode="json") for item in ordered[:MAX_REVIEW]]}}
 
 
-def _status(service, s, actor, pid, job):
-    if job.created_by != actor.id or job.project_id != pid or not job.input_json.get("auto_graph"):
+def _authorize_auto_job(service, s, actor, pid, job):
+    if not job or job.created_by != actor.id or job.project_id != pid or not job.input_json.get("auto_graph"):
         raise missing()
     authorized = current_actor(service, job.created_by, pid, s, job=job)
     original = job.input_json.get("_authorization", {}).get("scopes", ())
     if not set(original) <= set(authorized.scopes) & set(actor.scopes):
         raise missing()
+    return authorized
+
+
+def auto_graph_commit(service, s, actor, pid, aid, job_id, graph_key, revision_id):
+    from .versioning.service import VersionService
+
+    job = s.get(Job, job_id)
+    _authorize_auto_job(service, s, actor, pid, job)
+    if job.input_json.get("analysis_set_id") != aid:
+        raise missing()
+    updates = _auto_result(job, s.get(GraphEvolutionRun, job.id)).get("updates", ())
+    if matching := next((row for row in updates
+                         if row["graph_key"] == graph_key and row["revision_id"] == revision_id), None):
+        return VersionService(service)._commit(s, pid, matching["commit_id"])
+    raise missing()
+
+
+def _auto_result(job, run):
+    # While work is active, the receipt uses counts instead of reading every
+    # saved graph again on each status poll.
+    if job.state not in ("succeeded", "failed", "cancelling", "cancelled"):
+        return {}
+    data = (job.result_json or {}).get("auto_result", {})
+    if not data and run:
+        return {"updates": list(run.scope.get("auto_result", {}).get("updates", {}).values())}
+    return data
+
+
+def _status(service, s, actor, pid, job):
+    authorized = _authorize_auto_job(service, s, actor, pid, job)
     run = s.get(GraphEvolutionRun, job.id)
     timing = job_timing(job)
     progress = None
+    writing = None
     if run:
         # The manifest was frozen after filtering source access for this principal.
         # Above we recheck the effective grant ceiling before returning its counts.
@@ -721,10 +784,9 @@ def _status(service, s, actor, pid, job):
         total = processed + counts.get("queued", 0) + counts.get("model_inflight", 0)
         progress = AutoProgress(total=total, processed=processed, failed=failed)
         timing["baseline"] = run.scope.get("initial_processed", 0)
-    data = (job.result_json or {}).get("auto_result", {})
-    if not data and run:
-        saved = run.scope.get("auto_result", {})
-        data = {"updates": list(saved.get("updates", {}).values())}
+        if saved_progress := run.scope.get("write_progress"):
+            writing = AutoWriteProgress.model_validate(saved_progress)
+    data = _auto_result(job, run)
     review = [AutoReview.model_validate(row) for row in data.get("review", [])]
     updates = []
     if data.get("updates") or any(item.choice_id for item in review):
@@ -771,7 +833,7 @@ def _status(service, s, actor, pid, job):
     else:
         state = {"running": "updating" if job.stage.startswith("GRAPH_") else "analyzing", "failed": "failed",
                  "cancelled": "cancelled", "cancelling": "cancelled"}.get(job.state, "queued")
-    return AutoStatus(id=job.id, state=state, updates=updates, review=review, progress=progress,
+    return AutoStatus(id=job.id, state=state, updates=updates, review=review, progress=progress, write_progress=writing,
                       graph_keys=job.input_json["auto_graph"]["graph_keys"], timing=AutoTiming(**timing),
                       error=(job.error_json or {}).get("message") if job.state == "failed" else None)
 

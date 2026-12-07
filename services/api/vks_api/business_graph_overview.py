@@ -83,8 +83,13 @@ def targets_for_scene(title, graph_key, scene):
     }
 
 
-def project_gaps(projection, resolve_impact=None):
+def project_gaps(projection, resolve_impact=None, *, summary=False):
     graph = projection.graph
+    if not graph.gaps:
+        return []
+    if summary:
+        return list({gap.key: gap for scenario in projection.scenarios()
+                     for gap in projection.scenario(scenario, lambda ref: None, resolve_impact, gaps_only=True)}.values())
     sources = projection.gap_evidence()
     gaps = {}
     locations = defaultdict(set)
@@ -109,9 +114,8 @@ def project_gaps(projection, resolve_impact=None):
     return list(gaps.values())
 
 
-def gap_overview(
-    graphs, actor, pid, release_id, aid, *, include_supplement_status=True, construction=False, session=None,
-):
+def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_status=True, construction=False,
+                 summary=False, session=None):
     with nullcontext(session) if session is not None else graphs.reading.db() as s:
         analysis, release = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=release_id, graph=True)
         if aid:
@@ -301,6 +305,7 @@ def gap_overview(
         from .business_graph_supplements import GraphSupplements, GraphSupplementTarget
 
         modules = []
+        module_gaps = {}
         menu_position = menu_position_lookup(graphs.previews.service, s)
         targets = []
         named = s.get(Release, release_id) if managed and release_id else None
@@ -321,7 +326,8 @@ def gap_overview(
             if not linked and plan.implicit:
                 continue
             projection = linked[1] if linked else None
-            gaps = project_gaps(projection, partial(visible_impact, saved.id)) if projection else []
+            gaps = project_gaps(projection, partial(visible_impact, saved.id), summary=summary) if projection else []
+            module_gaps[plan.key] = gaps
             if managed and projection:
                 proofs = pinned[plan.key].get("auto_resolved_gaps", {})
                 resolved.extend(gap for gap in gaps if proofs.get(gap.key) in projection.evidence)
@@ -330,7 +336,8 @@ def gap_overview(
                     gap.status = pinned[plan.key].get("gap_statuses", {}).get(gap.key, gap.status)
             elif include_supplement_status and gaps:
                 targets.append(GraphSupplementTarget(
-                    saved, plan.key, projection.graph.menu.page_ref, gaps, {gap.key: gap.evidence for gap in gaps},
+                    saved, plan.key, projection.graph.menu.page_ref, gaps,
+                    projection.gap_evidence() if summary else {gap.key: gap.evidence for gap in gaps},
                 ))
             modules.append(GraphGapOverviewModule(
                 graph_key=plan.key, module_label=plan.menu.label,
@@ -344,7 +351,7 @@ def gap_overview(
                     GraphScenarioSummary(key=scene.key, label=scene.label)
                     for scene in projection.scenarios()
                 ] if projection else [],
-                gaps=gaps,
+                gaps=[] if summary else gaps,
                 dependency_status=dependency_status(saved.id, plan, projection) if saved else None,
                 **menu_position(plan.page),
             ))
@@ -352,11 +359,20 @@ def gap_overview(
             from .knowledge_assessments import project_assessment_states
 
             GraphSupplements(graphs).apply_statuses(s, actor, pid, targets)
-            project_assessment_states(graphs.previews.service, s, actor, pid, targets)
+            if not summary:
+                project_assessment_states(graphs.previews.service, s, actor, pid, targets)
         for gap in resolved:
             gap.status = "已核实"
-            gap.auto_updated = True
-        closed = sum(gap.status == "已核实" for row in modules for gap in row.gaps)
+            if not summary:
+                gap.auto_updated = True
+        open_count = closed = 0
+        for module in modules:
+            gaps = module_gaps[module.graph_key]
+            active = sum(gap.status != "已核实" for gap in gaps)
+            if summary:
+                module.open_gap_count = active
+            open_count += active
+            closed += len(gaps) - active
         can_analyze = bool(aid and graphs.links.service._can(s, actor, pid, "knowledge:edit"))
         can_replay = can_analyze and all(graphs.links.service._can(s, actor, pid, scope)
                                          for scope in ("source:read", "trace:read"))
@@ -366,5 +382,5 @@ def gap_overview(
             analysis_set_id=aid, release_id=release_id,
             release_no=named_label if named else (release.release_no if release else None),
             module_count=len(modules), available_count=sum(row.has_graph for row in modules),
-            gap_count=sum(len(row.gaps) for row in modules) - closed, closed_gap_count=closed, modules=modules,
+            gap_count=open_count, closed_gap_count=closed, modules=modules,
         )

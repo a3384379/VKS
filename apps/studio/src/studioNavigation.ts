@@ -75,6 +75,7 @@ const graphHistoryReference = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}_[a-z
 
 export type Route = Record<(typeof fields)[number], string>;
 export const graphGapsView = (route: Route) => route.view === "links" && route.reference_tab === "graph-gaps";
+const taskGraphView = (route: Route) => route.view === "business-graph" && !!route.graph_revision && !!route.analysis;
 export type NavigationStatus = {
   phase: "loading" | "runtime" | "locating" | "located" | "degraded" | "failed";
   message: string;
@@ -109,10 +110,11 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
       !uuid.test(route.integration_revision) || !uuid.test(route.integration_record))) ||
     (!!route.graph_tab && (route.view !== "business-graphs" || !["progress", "records"].includes(route.graph_tab))) ||
     (!!route.graph_run && (route.view !== "business-graphs" || !route.analysis || !uuid.test(route.graph_run))) ||
-    (!!route.graph_update && (!(graphGapsView(route) || route.view === "business-graphs") ||
+    (!!route.graph_update && (!(graphGapsView(route) || route.view === "business-graphs" || taskGraphView(route)) ||
       !route.analysis || !uuid.test(route.graph_update))) ||
     (!!route.graph_diagnostic && route.graph_diagnostic !== "1") ||
-    (!!route.graph_revision && (!route.release || !!route.graph_job || !uuid.test(route.graph_revision))) ||
+    (!!route.graph_revision && (!(route.release || taskGraphView(route) && route.graph_update) ||
+      !!route.graph_job || !uuid.test(route.graph_revision))) ||
     (!!route.integration_tab && !integrationTabs.includes(route.integration_tab)) ||
     (!!route.integration_profile && !toolProfiles.includes(route.integration_profile)) ||
     (!!route.integration_tool_profile && (!route.integration_tool || !toolProfiles.includes(route.integration_tool_profile))) ||
@@ -289,11 +291,12 @@ export function useStudioNavigation() {
       next.graph_tab = patch.graph_tab || "";
     if (next.view !== "business-graphs" || previous.project !== next.project || !sameWorkspace(previous, next))
       next.graph_run = patch.graph_run || "";
-    if (!(graphGapsView(next) || next.view === "business-graphs") || !sameWorkspace(previous, next) ||
-        previous.view !== next.view || previous.reference_tab !== next.reference_tab)
-      next.graph_update = patch.graph_update || "";
     if (previous.graph !== next.graph || !sameWorkspace(previous, next))
       next.graph_revision = patch.graph_revision || "";
+    if (!(graphGapsView(next) || next.view === "business-graphs" || taskGraphView(next)) ||
+        !sameWorkspace(previous, next) || previous.view !== next.view ||
+        previous.reference_tab !== next.reference_tab || previous.graph_revision !== next.graph_revision)
+      next.graph_update = patch.graph_update || "";
     if (next.view !== "business-graph")
       for (const field of graphFields) next[field] = "";
     if (next.view === "business-graphs" || next.view === "prototypes" || next.view === "knowledge-workbench" || next.view === "integrations")

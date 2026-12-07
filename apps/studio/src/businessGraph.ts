@@ -197,6 +197,7 @@ export type GraphGapModule = {
   source_release_no?: string;
   scenarios: { key: string; label: string }[];
   gaps: GraphGapItem[];
+  open_gap_count?: number;
 };
 
 export type GraphGapOverview = {
@@ -228,10 +229,11 @@ export type GraphResult<T> =
 export const graphEndpoint = (project: string) =>
   `/api/v3/projects/${encodeURIComponent(project)}/business-graphs`;
 
-export function graphOverviewPath(project: string, scope: GraphScope) {
-  return project && ("release_id" in scope ? scope.release_id : scope.analysis_set_id)
-    ? `${graphEndpoint(project)}/gaps/overview?${new URLSearchParams(scope)}`
-    : "";
+export function graphOverviewPath(project: string, scope: GraphScope, summary = false) {
+  if (!project || !("release_id" in scope ? scope.release_id : scope.analysis_set_id)) return "";
+  const query = new URLSearchParams(scope);
+  if (summary) query.set("summary", "true");
+  return `${graphEndpoint(project)}/gaps/overview?${query}`;
 }
 
 type GraphModuleMatch = {

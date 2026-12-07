@@ -60,9 +60,13 @@ function initialPosition(key: string): DirectoryPosition {
   return { key, query: "", mode: "all", scrollTop: 0 };
 }
 
+function openGapCount(module: GraphGapModule) {
+  return module.open_gap_count ?? module.gaps.filter(({ status }) => status !== "已核实").length;
+}
+
 function matchesMode(module: GraphGapModule, mode: Mode) {
   if (mode === "available") return module.has_graph;
-  if (mode === "gaps") return module.gaps.some(({ status }) => status !== "已核实");
+  if (mode === "gaps") return openGapCount(module) > 0;
   if (mode === "unavailable") return !module.has_graph;
   return true;
 }
@@ -367,7 +371,7 @@ export default function BusinessGraphDirectory({
                 <ul role="list" aria-label="模块图谱">
                   {groups.map(({ group, rows: modules }) => {
                     const entries = modules.map(({ module, scenes, scenario }) => {
-                      const openGaps = module.gaps.filter(({ status }) => status !== "已核实").length;
+                      const openGaps = openGapCount(module);
                       return (
                         <li key={module.graph_key} className="graph-directory-row">
                           <div className="graph-directory-module">

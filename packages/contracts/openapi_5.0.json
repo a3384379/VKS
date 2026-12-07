@@ -7598,6 +7598,16 @@
               }
             ]
           },
+          "write_progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoWriteProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "timing": {
             "anyOf": [
               {
@@ -7747,6 +7757,37 @@
           "resolved_gaps"
         ],
         "title": "AutoUpdate"
+      },
+      "AutoWriteProgress": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total"
+          },
+          "processed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Processed"
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Failed"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/AutoTiming"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "total",
+          "processed",
+          "failed",
+          "timing"
+        ],
+        "title": "AutoWriteProgress"
       },
       "BackupInput": {
         "properties": {

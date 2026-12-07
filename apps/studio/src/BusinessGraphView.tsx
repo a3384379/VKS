@@ -841,6 +841,7 @@ export default function BusinessGraphView({
   const scope: GraphScope = route.release ? { release_id: route.release } : { analysis_set_id: route.analysis };
   const query = new URLSearchParams(scope);
   if (route.graph_revision) query.set("revision_id", route.graph_revision);
+  if (route.graph_revision && route.graph_update) query.set("update_job_id", route.graph_update);
   const graphPath = `${base}?${query}`;
   const diagnostic = graphDiagnostics(route);
   const canEvolve = diagnostic && canEditGraph && !!route.analysis && !route.release && !route.graph_revision;

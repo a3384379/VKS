@@ -4187,6 +4187,16 @@
               "default": false,
               "title": "Construction"
             }
+          },
+          {
+            "name": "summary",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Summary"
+            }
           }
         ],
         "responses": {
@@ -4436,6 +4446,23 @@
               ],
               "title": "Revision Id"
             }
+          },
+          {
+            "name": "update_job_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Update Job Id"
+            }
           }
         ],
         "responses": {
@@ -4546,6 +4573,23 @@
                 }
               ],
               "title": "Revision Id"
+            }
+          },
+          {
+            "name": "update_job_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Update Job Id"
             }
           }
         ],
@@ -11371,6 +11415,18 @@
             "type": "array",
             "title": "Gaps"
           },
+          "open_gap_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Gap Count"
+          },
           "menu_group": {
             "anyOf": [
               {
@@ -12599,7 +12655,6 @@
               "$ref": "#/components/schemas/GraphKnowledgeEntry"
             },
             "type": "array",
-            "maxItems": 24,
             "title": "Knowledge"
           }
         },

@@ -3365,11 +3365,17 @@ export default function Workspace({
     ? { analysis_set_id: graphGapsAnalysis }
     : { release_id: route.release };
   const graphDirectoryScope: GraphScope = route.release ? { release_id: route.release } : { analysis_set_id: route.analysis };
-  // Both navigation surfaces read the same directory while browsing a scope.
+  const navigationPath = graphOverviewPath(route.project, inBusinessGraphDirectory ? graphDirectoryScope : graphGapsScope, true);
+  const navigationScope = `${accountId}:${navigationPath}`;
+  const browsesGraphs = inBusinessGraphDirectory || inBusinessGraph && !route.graph_revision;
+  const lastNavigationScope = useRef("");
+  useEffect(() => {
+    if (browsesGraphs) lastNavigationScope.current = navigationScope;
+    else if (!inGraphGaps) lastNavigationScope.current = "";
+  }, [browsesGraphs, inGraphGaps, navigationScope]);
+  // Returning from gap management can reuse the directory for the same account and scope.
   const graphNavigation = useGraphResource<GraphGapOverview>(
-    !checkingSession && (inBusinessGraphDirectory || inBusinessGraph)
-      ? graphOverviewPath(route.project, inBusinessGraphDirectory ? graphDirectoryScope : graphGapsScope)
-      : "",
+    !checkingSession && (browsesGraphs || inGraphGaps && lastNavigationScope.current === navigationScope) ? navigationPath : "",
     `${accountId}:${graphCatalogRevision}:${graphNavigationRetry}`,
     graphAssessmentRevision,
   );
@@ -3420,7 +3426,7 @@ export default function Workspace({
     return () => controller.abort();
   }, [graphDiagnostic, checkingSession, route.project, assessmentIdentity, assessmentScopeKey, assessmentScope, graphAssessmentRetry]);
   const graphAuto = useGraphAutomatic(route.project, graphGapsAnalysis,
-    !checkingSession && !!graphGapsAnalysis && (inGraphGaps || !graphDiagnostic &&
+    !checkingSession && !route.graph_revision && !!graphGapsAnalysis && (inGraphGaps || !graphDiagnostic &&
       (inBusinessGraphDirectory || inBusinessGraph || graphGapsAt === generation)),
     () => {
       setGraphCatalogRevision((revision) => revision + 1);

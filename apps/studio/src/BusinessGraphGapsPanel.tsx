@@ -252,11 +252,13 @@ export default function BusinessGraphGapsPanel({
   const canSelect = canUpdate && !dialog && !!onAssess;
   const choices = overview?.modules.filter((module) => module.has_graph) ?? [];
   const selected = choices.filter((module) => selection.has(module.graph_key)).map((module) => module.graph_key);
-  const allSelected = selected.length > 0 && selected.length === choices.length;
+  const allSelected = choices.length > 1 && selected.length === choices.length;
   const tooMany = selected.length > maxSelectedModules && !allSelected;
   const tree = useMemo(() => moduleTree(overview?.modules ?? []), [overview?.modules]);
   const filteredModule = tree.nodes.get(moduleFilter);
   const progress = automatic?.progress;
+  const writing = automatic?.write_progress;
+  const matching = automatic?.state === "updating" && !writing?.total;
   const runKeys = automatic?.graph_keys ?? [];
   const runLabels = choices.filter((module) => runKeys.includes(module.graph_key)).map((module) => module.module_label);
   const reviews = useMemo(() => {
@@ -384,14 +386,16 @@ export default function BusinessGraphGapsPanel({
               </select>
             </div>
             {canSelect && choices.length > 0 && <div className="graph-gap-selection" role="group" aria-label="批量选择分析模块">
-              <p role="status">{selected.length ? `已选 ${selected.length} 个模块` : "请勾选要分析的模块"}</p>
+              <p role="status">{selected.length ? `已选 ${selected.length} 个模块${allSelected ? " · 将分析全工作区资料" : ""}` : "请勾选要分析的模块"}</p>
               <div>
                 <button type="button" disabled={busy || visibleKeys.every((key) => selection.has(key))}
                   onClick={() => setSelection((previous) => new Set([...previous, ...visibleKeys]))}>选择全部筛选结果</button>
                 <button type="button" disabled={busy || !selected.length}
                   onClick={() => setSelection(new Set())}>清空本次选择</button>
+                {!allSelected && <button type="button" disabled={busy}
+                  onClick={() => onAssess?.([])}>分析全工作区</button>}
                 <button type="button" className="primary" disabled={busy || !selected.length || tooMany}
-                  onClick={() => onAssess?.(selected.length > maxSelectedModules ? [] : selected)}>
+                  onClick={() => onAssess?.(allSelected ? [] : selected)}>
                   {automatic?.state === "failed" ? "重新分析" : "分析缺口"}
                 </button>
               </div>
@@ -403,7 +407,7 @@ export default function BusinessGraphGapsPanel({
               <p role="status">{automatic && !assessing ? ({
                 queued: "等待分析",
                 analyzing: "正在分析资料",
-                updating: "正在校验并更新图谱",
+                updating: matching ? "正在匹配资料与图谱" : "正在校验并写入图谱",
                 applied: "图谱已更新",
                 partial: "部分图谱已更新，部分资料分析失败",
                 no_change: "资料已分析，图谱未更新",
@@ -418,10 +422,15 @@ export default function BusinessGraphGapsPanel({
                 <progress aria-label="资料章节处理进度" max={progress.total} value={progress.processed} />
                 <p>{`已处理 ${progress.processed} / ${progress.total} 章`}{progress.failed > 0 && ` · ${progress.failed} 章未完成分析`}</p>
               </div>}
+              {!assessing && writing && writing.total > 0 && <div className="graph-gap-analysis-progress">
+                <progress aria-label="图谱校验与写入进度" max={writing.total} value={writing.processed} />
+                <p>{`已校验 ${writing.processed} / ${writing.total} 张图谱`}{writing.failed > 0 && ` · ${writing.failed} 张未完成写入`}</p>
+              </div>}
               {!assessing && automatic?.timing && <TaskTiming timing={automatic.timing}
+                progressTiming={writing?.timing} remainingHint={matching ? "匹配完成后估算写入时间" : undefined}
                 state={automatic.state === "queued" ? "queued" : graphRunActive(automatic) ? "running"
                   : ["applied", "partial", "needs_attention", "no_change"].includes(automatic.state) ? "completed" : automatic.state}
-                processed={progress?.processed} total={progress?.total} />}
+                processed={(writing ?? progress)?.processed} total={(writing ?? progress)?.total} />}
               {automatic?.updates.map((update) => {
                 const module = overview.modules.find((row) => row.graph_key === update.graph_key);
                 const summary = [
@@ -439,6 +448,7 @@ export default function BusinessGraphGapsPanel({
                   {module && <button type="button" onClick={() => onNavigate({
                     view: "business-graph", release: "", graph: module.graph_key,
                     analysis: overview.analysis_set_id || "", scenario: update.scene_key || "",
+                    graph_revision: update.revision_id, graph_update: automatic.id,
                     step: update.step_key || "", panel: "flow",
                   }, module.menu)}>查看更新后的图谱</button>}
                 </article>;
