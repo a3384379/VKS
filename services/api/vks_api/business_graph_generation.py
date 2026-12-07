@@ -193,7 +193,7 @@ class StoredGraphProposal(GraphRecord):
     created_by: UUID
     analysis_set_id: UUID | None
     graph: BusinessGraphInput
-    inputs: list[GraphEvidenceInput] = Field(min_length=1, max_length=120)
+    inputs: list[GraphEvidenceInput] = Field(min_length=1)
     input_fingerprint: GraphDigest
     existing_version: GraphDigest
     origin: Literal["generated", "authored"] = "generated"

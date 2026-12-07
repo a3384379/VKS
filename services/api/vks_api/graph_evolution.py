@@ -490,7 +490,7 @@ class GraphEvolution:
         changes = [*form.changes, *self._known_alternatives(
             s, actor, pid, form.graph_key, form.target_release_id, form.changes, target.choices,
         )]
-        if len(changes) > max_changes:
+        if max_changes is not None and len(changes) > max_changes:
             raise DomainError("VKS_LIMIT_EXCEEDED", f"同一范围的候选与已登记冲突超过 {max_changes} 组，请缩小核对范围", 413)
         ids = {str(value) for change in changes for passage in claim_passages(change)
                for value in (passage.document_revision_id, passage.section_revision_id)}
@@ -503,7 +503,7 @@ class GraphEvolution:
             alignments = inspect_citations(self, s, actor, pid, base, origin, target)
             rules, _ = self._tracked(s, pid, selected, form.graph_key, base)
         groups = []
-        for change in changes:
+        for position, change in enumerate(changes):
             if change.kind == "evidence_repair":
                 item = alignments.get(change.evidence_key)
                 if not item or not item.review:
@@ -532,7 +532,12 @@ class GraphEvolution:
                 group.fact = facts.get(group.id)
             elif fact is not None and change == form.changes[0]:
                 group.fact = fact
-            if not group.blocked_reason:
+            # Automatic structured rules were already compared with the current
+            # step. Conflict checks above and final combined projection still apply.
+            prechecked_rule = (
+                max_changes is None and position < len(form.changes) and change.kind == "rule" and change.knowledge_kind
+            )
+            if not group.blocked_reason and not prechecked_rule:
                 try:
                     seed = seed_graph(pid, form.graph_key, target) if base is None else None
                     group.already_present = project(base, [group], seed=seed) == base

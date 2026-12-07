@@ -44,7 +44,6 @@ from .versioning.models import GRAPH_SOURCE_RELEASE_PREFIX, ProjectCommit, Reten
 from .versioning.state_tree import StateTree
 
 MAX_REVIEW = 100
-MAX_GRAPH_CHANGES = 120
 CONDITION = re.compile(
     r"^(?P<condition>[^，,。；;]{2,75}?(?:(?:通过|成功|失败|超时|驳回)(?:时|后)|时|后|驳回))"
     r"\s*[，,：:]?\s*(?P<body>[^。！？]+)"
@@ -60,11 +59,11 @@ STEP_KEYS = re.compile(r"[a-z][a-z0-9_-]{2,95}", re.ASCII)
 
 
 class AutomaticPreview(GraphEvolutionPreviewInput):
-    changes: list[EvolutionChange] = Field(min_length=1, max_length=MAX_GRAPH_CHANGES)
+    changes: list[EvolutionChange] = Field(min_length=1)
 
 
 class AutomaticApply(GraphEvolutionApply):
-    group_ids: list[str] = Field(min_length=1, max_length=MAX_GRAPH_CHANGES)
+    group_ids: list[str] = Field(min_length=1)
 
 
 class AutoInput(GraphRecord):
@@ -389,13 +388,11 @@ def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, fact
             unique.setdefault(group_id(change), change)
     if not unique:
         return None, questions
-    if len(unique) > MAX_GRAPH_CHANGES:
-        return None, [AutoReview(graph_key=graph_key, kind="limit", message="这张图的待更新内容超出单次安全写入范围。")]
     commit = s.get(ProjectCommit, run.scope["source_commit_id"])
     release = _pin_source(s, actor, pid, commit)
     preview, origin, _ = evolution._preview(s, actor, pid, AutomaticPreview(
         graph_key=graph_key, analysis_set_id=aid, target_release_id=release.id, changes=list(unique.values()),
-    ), facts=facts, expected_graph_version=version, max_changes=MAX_GRAPH_CHANGES)
+    ), facts=facts, expected_graph_version=version, max_changes=None)
     safe = [group for group in preview.groups if not (group.already_present or group.blocked_reason or group.conflict_with)]
     decisions = {group.id: group for group in preview.groups}
     seen = set()

@@ -135,7 +135,7 @@ def test_reassessment_preserves_all_verified_evidence_on_the_same_step(auto):
     saved_path = pilot["prefix"] + "/example/scenarios/normal"
     saved_query = {"release_id": frozen["release_id"]}
     before = data(web.get(saved_path, params=saved_query))
-    rules = [f"审批退款时必须核对第 {number} 份原实收单。" for number in range(1, 31)]
+    rules = [f"审批退款时必须核对第 {number} 份原实收单。" for number in range(1, 126)]
     document_job = import_document(auto, "# 审批退款\n\n" + "\n".join(rules), "example.md")
     service.cancel_job(pilot["owner"], document_job, pid=pid)
     queued = accepted(web.post(base + "/automatic", json={"analysis_set_id": aid, "graph_keys": ["example"]},
@@ -148,7 +148,7 @@ def test_reassessment_preserves_all_verified_evidence_on_the_same_step(auto):
     current = scene(auto)
     step = next(row for row in current["steps"] if row["key"] == "secret_step")
     assert {item["text"] for item in step["knowledge"]} == set(rules)
-    assert len(step["evidence_keys"]) > 24
+    assert len(step["evidence_keys"]) > 120
     assert {item["evidence_key"] for item in step["knowledge"]} <= set(step["evidence_keys"])
     assert data(web.get(saved_path, params=saved_query)) == before
 
