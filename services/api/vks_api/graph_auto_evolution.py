@@ -111,7 +111,7 @@ class AutoDecision(GraphRecord):
     option: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
-def queue(service, s, actor, pid, aid, *, source, key, graph_keys=(), source_release_id=None, decision=None):
+def queue(service, s, actor, pid, aid, *, source, key, graph_keys=(), source_release_id=None, revision_ids=(), decision=None):
     from .graph_evolution_runs import require_run_enabled
     from .versioning.commits import working_analysis
 
@@ -127,19 +127,30 @@ def queue(service, s, actor, pid, aid, *, source, key, graph_keys=(), source_rel
     graph_keys = sorted(set(graph_keys))
     form = {"analysis_set_id": aid, "auto_graph": {
         "source": source, "graph_keys": graph_keys, "source_release_id": str(source_release_id) if source_release_id else None,
-        "decision": decision,
+        "decision": decision, "revision_ids": sorted({str(value) for value in revision_ids}),
     }}
 
     def enqueue():
-        if source == "supplement" and not source_release_id and not graph_keys:
-            job = s.scalar(select(Job).where(
-                Job.project_id == pid, Job.created_by == actor.id, Job.kind == JOB_KIND, Job.state.in_(("queued", "running")),
+        pending = {**form["auto_graph"], "selection_version": analysis.selection_version}
+        if source == "documents" or (source == "supplement" and not source_release_id and not graph_keys):
+            documents = select(Job).where(
+                Job.project_id == pid, Job.created_by == actor.id, Job.kind == JOB_KIND,
                 Job.input_json["auto_graph"]["source"].as_string() == "documents",
                 Job.input_json["analysis_set_id"].as_string() == aid,
-            ).order_by(Job.created_at.desc(), Job.id.desc()).limit(1))
-            if job:
+            ).order_by(Job.created_at.desc(), Job.id.desc()).limit(1)
+            if source == "documents":
+                job = s.scalar(documents.where(Job.state == "queued", Job.cancel_requested.is_(False)).with_for_update())
+                if job:
+                    prior = job.input_json["auto_graph"]
+                    pending["revision_ids"] = sorted(set(prior.get("revision_ids", ())) | set(pending["revision_ids"]))
+                    job.input_json = {**job.input_json, "auto_graph": pending}
+                    return {"id": job.id}
+            elif job := s.scalar(documents.where(
+                Job.state.in_(("queued", "running", "succeeded")),
+                Job.input_json["auto_graph"]["selection_version"].as_integer() == analysis.selection_version,
+            )):
                 return {"id": job.id}
-        return {"id": service._new_job(s, actor, pid, JOB_KIND, form).id}
+        return {"id": service._new_job(s, actor, pid, JOB_KIND, {**form, "auto_graph": pending}).id}
 
     return service.idem(s, actor, pid, "graph.auto.queue", key, form, enqueue)["id"]
 
@@ -156,18 +167,18 @@ def queue_document_change(service, s, actor, analysis, revision_ids):
     workspace = s.get(StudioWorkspace, pid)
     if not workspace or workspace.analysis_set_id != analysis.id:
         return
-    if s.info.get(("graph.auto.document", pid)):
+    exists_key = ("graph.auto.enabled", pid, analysis.id)
+    if exists_key not in s.info:
+        directory = BusinessGraphService(service).directory
+        root = graph_read_root(s, pid, None, analysis.id)
+        s.info[exists_key] = bool(graph_workspace(StateTree(service.objects, s), pid, root) or (
+            (directory / "projects" / f"{pid}.json").is_file()
+            or s.scalar(select(GraphSelection.graph_key).where(GraphSelection.project_id == pid).limit(1))
+        ))
+    if not s.info[exists_key]:
         return
-    directory = BusinessGraphService(service).directory
-    root = graph_read_root(s, pid, None, analysis.id)
-    if not graph_workspace(StateTree(service.objects, s), pid, root) and not (
-        (directory / "projects" / f"{pid}.json").is_file()
-        or s.scalar(select(GraphSelection.graph_key).where(GraphSelection.project_id == pid).limit(1))
-    ):
-        return
-    s.info[("graph.auto.document", pid)] = True
-    key = sha(canonical([analysis.id, "documents", revision_ids]))
-    queue(service, s, actor, pid, analysis.id, source="documents", key=key)
+    key = sha(canonical([analysis.id, "documents", analysis.selection_version, revision_ids]))
+    queue(service, s, actor, pid, analysis.id, source="documents", key=key, revision_ids=revision_ids)
 
 
 def _terms(value):
@@ -452,7 +463,8 @@ def run_auto_job(scan, jid, attempt, pid, payload):
         run = s.get(GraphEvolutionRun, jid)
         if run is None:
             commit, choices, _ = _snapshot(scan, s, pid, actor, analysis)
-            sources = list(evolution._sources(s, actor, pid, choices))
+            changed = set(payload["auto_graph"].get("revision_ids", ()))
+            sources = list(evolution._sources(s, actor, pid, choices, document_revision_ids=changed or None))
             if len(sources) > MAX_CHAPTERS:
                 return {"auto_result": {"updates": [], "review": [{"kind": "limit", "message": "本次工作区资料量超过自动分析上限。"}]}}
             try:
@@ -483,7 +495,10 @@ def run_auto_job(scan, jid, attempt, pid, payload):
         choices = scan.choices(s, actor, pid, run)
         chapters = list(s.scalars(work_rows(s, run.id).order_by(GraphEvolutionChapter.section_id)))
         failed = Counter(row.state for row in chapters)
-        sources = {(doc.id, chapter.id): (doc, chapter) for doc, _, chapter in evolution._sources(s, actor, pid, choices)}
+        analyzed = [row for row in chapters if row.state in ("analyzed", "reused")]
+        revisions = {rid for row in analyzed for rid in (row.document_revision_id, row.section_revision_id)}
+        sources = {(doc.id, chapter.id): (doc, chapter)
+                   for doc, _, chapter in evolution._sources(s, actor, pid, choices, revisions)} if revisions else {}
         planned, review = defaultdict(list), []
         extractor_failed = sum(failed[state] for state in ("failed", "limited", "outcome_unknown", "model_inflight"))
         if extractor_failed:
@@ -493,7 +508,7 @@ def run_auto_job(scan, jid, attempt, pid, payload):
         repeat = payload["auto_graph"]["source"] == "reassess"
         fresh = {entry.section_id: [digest for digest in entry.fact_keys
                  if repeat or digest not in entry.prior_fact_keys]
-                 for entry in chapters if entry.state in ("analyzed", "reused")}
+                 for entry in analyzed}
         facts = {fact.digest: (fact.fact_id, GraphAssertion.model_validate(fact.statement))
                  for batch in chunks({digest for ids in fresh.values() for digest in ids})
                  for fact in s.scalars(select(GraphEvolutionFactRevision).where(

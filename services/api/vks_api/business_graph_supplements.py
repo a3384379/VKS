@@ -1122,7 +1122,8 @@ class GraphSupplements:
 
                 if active := working_analysis(s, pid):
                     queue(self.service, s, actor, pid, active.id, source="supplement",
-                          source_release_id=source_release.id, key=sha(canonical([
+                          source_release_id=source_release.id,
+                          revision_ids=[dto.document_revision_id for _, dto in accepted], key=sha(canonical([
                               "graph-supplement", source_release.id,
                               sorted((dto.graph_key, dto.gap_key, str(dto.section_revision_id)) for _, dto in accepted),
                           ])))

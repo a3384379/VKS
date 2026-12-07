@@ -126,9 +126,10 @@ def test_document_import_updates_formal_graph_without_manual_mapping(auto):
 
 def test_same_scope_conflict_leaves_other_safe_changes_applied(auto):
     pilot, _, _, base, csrf, _, _ = auto
-    import_document(auto, "# 人工复核\n\n审批退款超时时进入人工复核。\n", "manual-review.md")
+    first = import_document(auto, "# 人工复核\n\n审批退款超时时进入人工复核。\n", "manual-review.md")
     job = import_document(auto, "# 审批退款\n\n"
         "审批退款超时时进入自动查询。\n审批退款时必须核对原实收单。\n", "auto-query.md")
+    assert first == job
     pilot["service"].process_job(job)
     state = data(pilot["web"].get(base + "/automatic/" + job))
     assert state["state"] == "applied", state
@@ -248,7 +249,12 @@ def test_unchanged_inputs_do_not_call_the_model_again(auto, monkeypatch):
     job = import_document(auto, "# 审批退款\n\n" + quote + "\n")
     service.process_job(job)
     first = data(web.get(base + "/automatic/" + job))
-    assert first["updates"] and calls.count(next(text for text in calls if quote in text)) == 1, first
+    assert first["updates"] and len(calls) == 1 and quote in calls[0], first
+    # A user-requested analysis checks all readable chapters once. An unchanged repeat reuses that scope.
+    checked = accepted(web.post(base + "/automatic", json={"analysis_set_id": aid},
+                        headers={"Idempotency-Key": "check-project", "X-CSRF-Token": csrf}))
+    service.process_job(checked["id"])
+    assert not data(web.get(base + "/automatic/" + checked["id"]))["updates"]
     call_count = len(calls)
     retry = accepted(web.post(base + "/automatic", json={"analysis_set_id": aid},
                           headers={"Idempotency-Key": "repeat-model-input", "X-CSRF-Token": csrf}))
@@ -260,7 +266,6 @@ def test_unchanged_inputs_do_not_call_the_model_again(auto, monkeypatch):
 
 def test_model_failure_does_not_claim_a_committed_update(auto, monkeypatch):
     from vks_api import ai_gateway
-    from vks_api.service import DomainError
 
     pilot, pid, _, base, _, versions, _ = auto
     service, web, owner = pilot["service"], pilot["web"], pilot["owner"]
