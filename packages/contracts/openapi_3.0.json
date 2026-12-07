@@ -7444,6 +7444,11 @@
             "title": "Prepared",
             "default": false
           },
+          "defer_graph_update": {
+            "type": "boolean",
+            "title": "Defer Graph Update",
+            "default": false
+          },
           "workspace_generation": {
             "anyOf": [
               {

@@ -1,4 +1,4 @@
-import { graphRunActive, type GraphAutoRun } from "./graphAutomatic";
+import { graphRunActive, type GraphAutoRun, type GraphFindingSelection } from "./graphAutomatic";
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 import { ArrowRight, ChevronDown, ChevronRight, Clipboard, Download, Eye, Search, Upload, X } from "lucide-react";
 import {
@@ -17,6 +17,7 @@ import type { Route } from "./studioNavigation";
 import { BindingModulePicker } from "./BindingModulePicker";
 import type { BindingModuleNode } from "./bindingModuleTree";
 import { GraphGapAnalysisReceipt } from "./GraphGapAnalysisReceipt";
+import { GraphGapFindingsPanel } from "./GraphGapFindingsPanel";
 import { GraphModuleGroups } from "./GraphModuleGroups";
 import "./BusinessGraphGapsPanel.css";
 
@@ -252,6 +253,7 @@ export default function BusinessGraphGapsPanel({
   assessing = false,
   savingPreviews = false,
   onSavePreviews,
+  onGeneratePreviews,
   onResolve,
   onAssess,
   onClose,
@@ -269,8 +271,9 @@ export default function BusinessGraphGapsPanel({
   assessing?: boolean;
   savingPreviews?: boolean;
   onSavePreviews?: (ids: string[]) => Promise<boolean>;
+  onGeneratePreviews?: (items: GraphFindingSelection[]) => Promise<string | undefined>;
   onResolve?: (choice: string, option: string) => void;
-  onAssess?: (keys: string[]) => Promise<string | undefined> | void;
+  onAssess?: (keys: string[]) => void;
   onClose?: () => void;
   onImport?: () => void;
   onManage?: () => void;
@@ -298,9 +301,10 @@ export default function BusinessGraphGapsPanel({
   const labels = useMemo(() => new Map(overview?.modules.map((module) => [module.graph_key, module.module_label])), [overview]);
   const batchOpen = !!onSavePreviews && !!automatic?.previews?.length && batchRunId === automatic.id;
   const busy = assessing || savingPreviews || graphRunActive(automatic);
+  const showFindings = automatic?.analyze_only && ["analysis_ready", "preview_ready", "applied", "partial"].includes(automatic.state);
   const canUpdate = !!overview?.can_analyze && "analysis_set_id" in scope;
   const canSelect = canUpdate && !dialog && !!onAssess;
-  const choices = overview?.modules.filter((module) => module.has_graph) ?? [];
+  const choices = overview?.modules ?? [];
   const selected = choices.filter((module) => selection.has(module.graph_key)).map((module) => module.graph_key);
   const allSelected = choices.length > 1 && selected.length === choices.length;
   const tooMany = selected.length > maxSelectedModules && !allSelected;
@@ -308,7 +312,7 @@ export default function BusinessGraphGapsPanel({
   const filteredModule = tree.nodes.get(moduleFilter);
   const modules = useMemo(() => overview ? searchModules(overview.modules, mode, query, filteredModule?.bindingIds) : [],
   [overview, mode, query, filteredModule]);
-  const visibleKeys = modules.filter(({ module }) => module.has_graph).map(({ module }) => module.graph_key);
+  const visibleKeys = modules.map(({ module }) => module.graph_key);
   const showSelectAll = canSelect && visibleKeys.length > 0;
   const showResultCount = !!(query.trim() || filteredModule || mode !== "todo");
   const shownGaps = modules.reduce((total, row) => total + row.gaps.length, 0);
@@ -365,8 +369,8 @@ export default function BusinessGraphGapsPanel({
     menu.open = false;
   }
 
-  async function analyze(keys: string[]) {
-    const id = await onAssess?.(keys);
+  async function generate(items: GraphFindingSelection[]) {
+    const id = await onGeneratePreviews?.(items);
     if (id) setBatchRunId(id);
   }
 
@@ -459,23 +463,27 @@ export default function BusinessGraphGapsPanel({
                     <button type="button" disabled={busy || !selected.length}
                       onClick={() => { closeBatchMenu(); setSelection(new Set()); }}>清空本次选择</button>
                     {!allSelected && <button type="button" disabled={busy}
-                      onClick={() => { closeBatchMenu(); void analyze([]); }}>分析全工作区</button>}
+                      onClick={() => { closeBatchMenu(); onAssess?.([]); }}>分析全工作区</button>}
                   </div>
                 </details>
                 <button type="button" className="primary" disabled={busy || !selected.length || tooMany}
-                  onClick={() => void analyze(allSelected ? [] : selected)}>
+                  onClick={() => onAssess?.(allSelected ? [] : selected)}>
                   {automatic?.state === "failed" ? "重新分析" : "分析缺口"}
                 </button>
               </div>
               {tooMany && <p role="alert">请选择全部模块，或将本次选择减至 {maxSelectedModules} 个模块以内。</p>}
             </div>}
             {status && <p role="status">{status}</p>}
-            {assessmentNotice && <p className="graph-gap-overview-note" role="alert">{assessmentNotice}</p>}
+            {assessmentNotice && !showFindings && <p className="graph-gap-overview-note" role="alert">{assessmentNotice}</p>}
           </section>
           {(automatic || assessing) && <GraphGapAnalysisReceipt overview={overview} run={automatic} submitting={assessing}
             showHistory={!dialog && !!onManage} onResolve={onResolve} onNavigate={previewGraph}
             onPreview={onSavePreviews && automatic?.previews?.length
               ? () => setBatchRunId(automatic.id) : undefined} />}
+          {showFindings && automatic && <GraphGapFindingsPanel key={automatic.id}
+            project={project} projectName={projectName} overview={overview} run={automatic} busy={busy}
+            onGenerate={onGeneratePreviews ? (items) => void generate(items) : undefined}
+            error={assessmentNotice} onSource={onNavigate} />}
           <section className="graph-gap-overview-results" aria-label="模块缺口清单">
             {(showSelectAll || showResultCount) &&
               <div className="graph-gap-results-header">
@@ -503,11 +511,11 @@ export default function BusinessGraphGapsPanel({
                   return `${rows.length} 个模块 · ${count} 处待补`;
                 }}
                 renderGroupControl={canSelect ? (group, rows) => <ScopeCheckbox label={`选择分组：${group.label}`}
-                  keys={rows.filter(({ module }) => module.has_graph).map(({ module }) => module.graph_key)}
+                  keys={rows.map(({ module }) => module.graph_key)}
                   selection={selection} disabled={busy} onToggle={toggleSelection} /> : undefined}
                 renderRow={({ module, gaps }) => <ModuleGaps key={module.graph_key} module={module} gaps={gaps}
                   overview={overview} onNavigate={previewGraph} selected={selection.has(module.graph_key)} disabled={busy}
-                  onToggle={canSelect && module.has_graph ? () => toggleSelection([module.graph_key]) : undefined} />}
+                  onToggle={canSelect ? () => toggleSelection([module.graph_key]) : undefined} />}
               />
             )}
           </section>
@@ -516,7 +524,8 @@ export default function BusinessGraphGapsPanel({
               onClose={() => setGraphPreview(undefined)} onOpen={(target) => {
                 setGraphPreview(undefined);
                 onNavigate(target, graphPreview.menu);
-              }} /> : automatic && onSavePreviews && <GraphBatchPreview key={automatic.id} project={project}
+              }} /> : automatic && onSavePreviews && <GraphBatchPreview
+                key={automatic.previews?.map(({ id }) => id).join(":") || automatic.id} project={project}
                 run={automatic} saving={savingPreviews} error={assessmentNotice} labels={labels} onSave={onSavePreviews}
                 onClose={() => setBatchRunId(undefined)} />}
           </Suspense>}

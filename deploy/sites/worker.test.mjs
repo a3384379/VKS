@@ -54,7 +54,9 @@ test("proxies graph automatic evolution with authenticated Site identity", async
     method, headers, ...(method === "POST" ? { body: "{}" } : {}),
   }), env);
   const routes = [["POST", endpoint], ["GET", endpoint + "?analysis_set_id=draft"],
-    ["GET", endpoint + "/run"], ["POST", endpoint + "/run/resolve"]];
+    ["GET", endpoint + "/run"], ["POST", endpoint + "/run/resolve"],
+    ["GET", endpoint + "/run/findings"], ["POST", endpoint + "/run/previews"],
+    ["GET", endpoint + "/run/previews/proposal"], ["POST", endpoint + "/run/previews/save"]];
   for (const [method, route] of routes) {
     const response = await request(method, route);
     assert.equal(response.status, 200);
@@ -65,6 +67,7 @@ test("proxies graph automatic evolution with authenticated Site identity", async
   assert.equal((await request("POST", endpoint, { ...browser, Origin: "https://outside.example" })).status, 403);
   assert.equal((await request("POST", endpoint + "/run")).status, 404);
   assert.equal((await request("GET", endpoint + "/run/resolve")).status, 404);
+  assert.equal((await request("POST", endpoint + "/run/findings")).status, 404);
   assert.equal(forwarded.length, routes.length);
 });
 

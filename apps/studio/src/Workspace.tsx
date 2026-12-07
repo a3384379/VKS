@@ -4717,9 +4717,10 @@ export default function Workspace({
                   assessing={graphAuto.pending}
                   savingPreviews={graphAuto.saving}
                   onSavePreviews={graphAuto.savePreviews}
+                  onGeneratePreviews={graphAuto.generatePreviews}
                   onResolve={graphAuto.resolve}
                   onAssess={graphGapsAnalysis && !route.graph_update
-                    ? async (keys) => (await graphAuto.start("reassess", keys))?.id : undefined}
+                    ? (keys) => { void graphAuto.analyze(keys); } : undefined}
                   onImport={graphGapsAnalysis && !route.graph_update ? () => openGraphImport("materials") : undefined}
                   onManage={route.graph_update ? () => navigate({ graph_update: "" }) : undefined}
                   onNavigate={openGraphGapLocation}
@@ -6037,7 +6038,8 @@ export default function Workspace({
             onSupplementLinked={(release) => {
               if (!isCurrent(generation)) return;
               if (diagnosticGraphImport && release) setImportedGraphSource({ project: route.project, release });
-              else void graphAuto.start("supplement", [], release);
+              else if (graphImport.mode === "materials" && !release) void graphAuto.analyze([]);
+              else void graphAuto.startSupplement(release);
             }}
             onOpenMaterials={() => {
               setGraphImport(undefined);

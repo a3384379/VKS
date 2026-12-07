@@ -131,6 +131,7 @@ class ActivateMaterials(Input):
     primary_package_id: Ref | None = None
     auto_migrate: bool = True
     prepared: bool = False
+    defer_graph_update: bool = Field(default=False, exclude_if=lambda value: not value)
     workspace_generation: int | None = Field(default=None, ge=0)
     prepared_item_ids: list[Ref] = Field(default_factory=list, max_length=100)
     reenable_package_ids: list[Ref] = Field(default_factory=list, max_length=100)
@@ -1968,7 +1969,8 @@ class MaterialService:
             if (previous := selected_before.get(eid)) is None or previous.id != row.id
             if (item := s.get(Entity, eid)) is not None and item.type == "document"
         ]
-        record_document_change(self.service, s, actor, analysis, revision_ids=changed_documents, kind="source_imported")
+        record_document_change(self.service, s, actor, analysis, revision_ids=changed_documents, kind="source_imported",
+                               defer_graph_update=form.defer_graph_update)
         state = s.get(StudioWorkspace, pid)
         if state:
             state.analysis_set_id = analysis.id

@@ -198,7 +198,7 @@ export function GraphBatchPreview({ project, run, labels, saving, error, onSave,
   const items = run.previews ?? [];
   const saved = new Set(run.updates.map(({ graph_key }) => graph_key));
   const available = items.filter((item) => item.can_save && !saved.has(item.graph_key));
-  const [active, setActive] = useState(items[0]?.id);
+  const [active, setActive] = useState((available[0] || items[0])?.id);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const selectAll = useRef<HTMLInputElement>(null);
   const ids = available.map(({ id }) => id).filter((id) => selected.has(id));
@@ -206,7 +206,7 @@ export function GraphBatchPreview({ project, run, labels, saving, error, onSave,
   useEffect(() => { if (selectAll.current) selectAll.current.indeterminate = ids.length > 0 && !all; }, [ids.length, all]);
   const current = items.find(({ id }) => id === active) ?? items[0];
   const endpoint = `/api/v5/projects/${encodeURIComponent(project)}/graphs/automatic/${encodeURIComponent(run.id)}`;
-  return <PreviewDialog title="缺口分析预览" busy={saving} onClose={onClose} footer={<>
+  return <PreviewDialog title={run.analyze_only ? "图谱预览" : "缺口分析预览"} busy={saving} onClose={onClose} footer={<>
     {error && <p role="alert">{error}</p>}
     <p role="status">{saved.size ? `已保存 ${saved.size} 张 · ` : ""}已选 {ids.length} 张图谱</p>
     <button type="button" disabled={saving} onClick={onClose}>关闭</button>

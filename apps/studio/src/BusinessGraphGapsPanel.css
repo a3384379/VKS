@@ -601,3 +601,38 @@
 .graph-gap-overview-note button {
   margin-inline-start: 10px;
 }
+.graph-gap-findings {
+  margin-block: 12px;
+  padding: 14px;
+  background: #fff;
+  border: 1px solid #dce7df;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+
+.graph-gap-findings > header, .graph-gap-findings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.graph-gap-findings h2 { margin: 0; font-size: 16px; }
+.graph-gap-findings p { margin: 4px 0; }
+.graph-gap-findings textarea { box-sizing: border-box; width: 100%; }
+
+.graph-gap-findings > details {
+  margin-top: 10px;
+  border-top: 1px solid #dce7df;
+}
+
+.graph-gap-findings > details > summary { display: list-item; padding: 10px 0; cursor: pointer; }
+.graph-gap-findings > details > summary > span { margin-inline-start: 10px; }
+.graph-gap-findings > details > ul { list-style: none; padding: 0; margin: 0; }
+.graph-gap-findings > details > ul > li { padding: 10px 8px; border-top: 1px solid #dce7df; }
+.graph-gap-findings li > label { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+.graph-gap-findings li > label > input { flex: none; margin-top: 3px; }
+.graph-gap-findings li > small, .graph-gap-findings li > p, .graph-gap-findings li > details { margin-inline-start: 22px; }
+.graph-gap-findings li > details > summary { cursor: pointer; }
+.graph-gap-findings blockquote { margin: 6px 0; padding-inline-start: 8px; border-inline-start: 2px solid #dce7df; }

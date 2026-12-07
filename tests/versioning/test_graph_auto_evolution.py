@@ -1,5 +1,6 @@
 """Exercise automatic graph writes from a document import and the existing gap panel."""
 
+import json
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -236,6 +237,55 @@ def test_large_graph_archive_uses_the_same_limit_at_preview_save_and_export(auto
     archive, facts = packet.decode()
     assert str(archive.preview_id) == revision and archive.inputs == archive.graph.evidence
     assert len(facts.groups) == len(rules)
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_findings_require_explicit_selection_and_save_only_reviewed_changes(auto):
+    pilot, pid, aid, base, csrf, versions, _ = auto
+    service, web, owner = pilot["service"], pilot["web"], pilot["owner"]
+    branch = "审批退款超时时进入渠道回查原单。"
+    rule = "审批退款时必须核对原实收单。"
+    service.cancel_job(owner, import_document(auto, f"# 审批退款\n\n{branch}\n{rule}\n", "example.md"), pid=pid)
+    original = versions.context(owner, pid)["commit_id"]
+
+    def headers(key):
+        return {"Idempotency-Key": key, "X-CSRF-Token": csrf}
+
+    run = accepted(web.post(base + "/automatic", json={
+        "analysis_set_id": aid, "graph_keys": ["example"], "analyze_only": True,
+    }, headers=headers("review-gaps")))
+    service.process_job(run["id"])
+    path = base + "/automatic/" + run["id"]
+    status = data(web.get(path))
+    assert status["state"] == "analysis_ready" and not status["previews"] and not status["updates"]
+    [batch] = data(web.get(path + "/findings"))
+    assert batch["graph_key"] == "example" and batch["can_generate"]
+    found = {row["evidence"]["quote"]: row for row in batch["findings"]}
+    assert {branch, rule} <= found.keys()
+    assert found[branch]["gap_keys"] and not found[branch]["review_reason"]
+    assert versions.context(owner, pid)["commit_id"] == original
+
+    def select(idempotency, group):
+        return web.post(path + "/previews", json={"selections": [{"graph_key": "example", "finding_ids": [group]}]},
+                        headers=headers(idempotency))
+
+    assert select("incorrect-finding", "0" * 64).status_code == 422
+    preview_status = data(select("generate-branch-only", found[branch]["id"]))
+    assert preview_status["state"] == "preview_ready" and not preview_status["updates"]
+    [preview] = preview_status["previews"]
+    assert data(select("generate-branch-only", found[branch]["id"]))["previews"] == [preview]
+    detail = data(web.get(path + "/previews/" + preview["id"]))
+    assert [group["id"] for group in detail["groups"]] == [found[branch]["id"]]
+    assert versions.context(owner, pid)["commit_id"] == original
+
+    saved = data(web.post(path + "/previews/save", json={"preview_ids": [preview["id"]]}, headers=headers("save-branch")))
+    assert saved["state"] == "applied" and len(saved["updates"]) == 1
+    [remaining] = data(web.get(path + "/findings"))
+    assert not remaining["can_generate"]
+    assert [item["id"] for item in remaining["findings"]] == [found[rule]["id"]]
+    current = scene(auto)
+    assert any(edge["outcome"] == "渠道回查原单" for edge in current["transitions"])
+    assert not any(item["text"] == rule for step in current["steps"] for item in step.get("knowledge", []))
 
 
 def test_automatic_table_extracts_complete_rows_and_applies_verified_parts(auto):
@@ -725,7 +775,7 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
                                       and response.request.method == "POST") as queued:
                 analyze.click()
             assert queued.value.request.post_data_json["graph_keys"] == ["example"]
-            assert queued.value.request.post_data_json["preview"] is True
+            assert queued.value.request.post_data_json["analyze_only"] is True
             run_id = queued.value.json()["data"]["id"]
             polls = []
             page.on("request", lambda request: polls.append(request.url) if request.method == "GET" and request.url.endswith(run_id) else None)
@@ -741,13 +791,27 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
                     finally:
                         resume.set()
                     assert writing.wait(timeout=12)
-                    write_bar = panel.get_by_role("progressbar", name="图谱预览生成进度")
+                    write_bar = panel.get_by_role("progressbar", name="图谱缺口核对进度")
                     expect(write_bar).to_have_attribute("value", "0", timeout=12000)
                     expect(write_bar).to_have_attribute("max", "1")
                 finally:
                     resume_write.set()
                 completion.result(timeout=30)
-            preview = page.get_by_role("dialog", name="缺口分析预览", exact=True)
+            preview = page.get_by_role("dialog", name="图谱预览", exact=True)
+            findings = panel.get_by_role("region", name="缺口分析清单")
+            expect(findings.get_by_text("已有依据", exact=False).first).to_be_visible(timeout=15000)
+            expect(preview).to_have_count(0)
+            expect(findings.get_by_role("button", name="生成图谱预览")).to_be_disabled()
+            findings.get_by_role("checkbox").first.check()
+            page.evaluate("Object.defineProperty(navigator, 'clipboard', {value: {writeText: async (text) => { window.copiedPrompt = text; }}})")
+            findings.get_by_role("button", name="复制选中补齐提示词").click()
+            expect(findings.get_by_text("已复制 1 项补齐提示词", exact=True)).to_be_visible()
+            prompt = page.evaluate("window.copiedPrompt")
+            checklist = json.loads(prompt.split("```json\n")[1].split("\n```", 1)[0])
+            assert [row["graph_key"] for row in checklist["modules"]] == ["example"]
+            assert len(checklist["modules"][0]["findings"]) == 1
+            findings.get_by_role("button", name="全选可生成项").click()
+            findings.get_by_role("button", name="生成图谱预览").click()
             expect(preview.get_by_label("生成后的图谱")).to_be_visible(timeout=15000)
             expect(preview.locator(".business-graph-canvas-pane")).to_be_visible()
             preview.get_by_role("button", name="查看变更摘要", exact=True).click()
@@ -888,9 +952,14 @@ def test_late_focus_refresh_cannot_replace_a_new_run_and_history_opens_its_own_r
             page.get_by_text("批量操作", exact=True).click()
             expect(page.get_by_role("button", name="分析全工作区", exact=True)).to_be_disabled()
             service.process_job(new_id)
-            preview = page.get_by_role("dialog", name="缺口分析预览", exact=True)
+            findings = page.get_by_role("region", name="缺口分析清单")
+            findings.get_by_role("checkbox", name="补充规则", exact=True).check()
+            findings.get_by_role("button", name="生成图谱预览").click()
+            preview = page.get_by_role("dialog", name="图谱预览", exact=True)
             preview.get_by_role("checkbox", name="全选可保存图谱", exact=True).check()
             preview.get_by_role("button", name="保存选中图谱", exact=True).click()
+            expect(preview.get_by_text("已保存 1 张 · 已选 0 张图谱", exact=True)).to_be_visible()
+            preview.get_by_role("button", name="关闭图谱预览", exact=True).click()
             expect(status.get_by_text("图谱已更新", exact=True)).to_be_visible()
             assert any(item["text"] == second for row in scene(auto)["steps"] for item in row.get("knowledge", []))
 
@@ -938,6 +1007,15 @@ def test_daily_supplement_upload_starts_analysis_and_closes_the_gap(auto, tmp_pa
             assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
             expand.click()
             expect(question).to_have_count(0)
+            with page.expect_response(lambda response: response.url.endswith("/graphs/automatic")
+                                      and response.request.method == "POST") as analysis:
+                panel.get_by_role("button", name="分析缺口", exact=True).click()
+            service.process_job(analysis.value.json()["data"]["id"])
+            missing = panel.get_by_role("region", name="缺口分析清单")
+            expect(missing.get_by_text("还缺资料", exact=False).first).to_be_visible(timeout=15000)
+            missing.get_by_role("checkbox", name="审批退款超时后如何回查原单？").check()
+            expect(missing.get_by_role("button", name="复制选中补齐提示词")).to_be_enabled()
+            expect(missing.get_by_role("button", name="生成图谱预览")).to_be_disabled()
             choose.uncheck()
             panel.get_by_role("button", name="导入补充资料", exact=True).click()
             dialog = page.get_by_role("dialog", name="导入补充资料")
@@ -952,9 +1030,24 @@ def test_daily_supplement_upload_starts_analysis_and_closes_the_gap(auto, tmp_pa
                 dialog.get_by_role("button", name="导入并分析", exact=True).click()
             assert queued.value.status == 202
             run = queued.value.json()["data"]
-            assert run["state"] == "queued"
+            assert run["state"] == "queued" and run["analyze_only"]
+            with service.Session() as s:
+                assert not s.scalar(select(Job.id).where(Job.project_id == pid, Job.kind == "graph_evolution_scan",
+                    Job.input_json["auto_graph"]["source"].as_string() == "documents"))
             service.process_job(run["id"])
             result = panel.get_by_role("region", name="图谱更新结果")
+            expect(result.get_by_text("缺口分析已完成", exact=True)).to_be_visible(timeout=15000)
+            findings = panel.get_by_role("region", name="缺口分析清单")
+            expect(results.get_by_text("1 处资料缺口", exact=True)).to_be_visible()
+            expect(findings.get_by_text("已有依据", exact=False).first).to_be_visible()
+            findings.get_by_role("checkbox", name="审批退款超时后如何回查原单？").check()
+            findings.get_by_role("button", name="生成图谱预览").click()
+            preview = page.get_by_role("dialog", name="图谱预览", exact=True)
+            expect(preview.get_by_role("button", name="保存选中图谱")).to_be_disabled()
+            preview.get_by_role("checkbox", name=f"选择保存{label}", exact=True).check()
+            preview.get_by_role("button", name="保存选中图谱").click()
+            expect(preview.get_by_text("已保存 1 张 · 已选 0 张图谱", exact=True)).to_be_visible()
+            preview.get_by_role("button", name="关闭图谱预览", exact=True).click()
             expect(result.get_by_text("图谱已更新", exact=True)).to_be_visible(timeout=15000)
             expect(result.get_by_text("解决 1 处资料缺口", exact=False)).to_be_visible()
             result.get_by_role("button", name="查看更新后的图谱").click()

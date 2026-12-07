@@ -315,6 +315,7 @@ export default function BusinessGraphImport({
           revision_ids: [preview.revision_id],
           auto_migrate: false,
           prepared: !preview.unchanged,
+          ...(supplementOnly && { defer_graph_update: true }),
         }, preview.selection_version),
       });
     });

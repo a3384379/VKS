@@ -9,6 +9,7 @@ const states = {
   queued: "等待分析",
   analyzing: "正在分析资料",
   updating: "正在校验并写入图谱",
+  analysis_ready: "缺口分析已完成",
   preview_ready: "图谱预览已生成",
   applied: "图谱已更新",
   partial: "部分图谱已更新，部分资料分析失败",
@@ -58,6 +59,7 @@ export function GraphGapAnalysisReceipt({ overview, run, submitting, showHistory
   const matching = run?.state === "updating" && !writing?.total;
   const state = submitting ? "queued" : run?.state || "queued";
   const status = submitting ? states.queued : matching ? "正在匹配资料与图谱"
+    : state === "updating" && run?.analyze_only ? "正在核对图谱缺口"
     : state === "updating" && run?.preview ? "正在生成图谱预览"
     : state === "failed" && run?.error ? run.error : states[state];
   const keys = submitting ? [] : run?.graph_keys ?? [];
@@ -89,12 +91,13 @@ export function GraphGapAnalysisReceipt({ overview, run, submitting, showHistory
     </div>}
     {writing && writing.total > 0 && <div className="graph-gap-analysis-progress">
       <p>{`已校验 ${writing.processed} / ${writing.total} 张图谱`}{writing.failed > 0 && ` · ${writing.failed} 张未完成处理`}</p>
-      <progress aria-label={run?.preview ? "图谱预览生成进度" : "图谱校验与写入进度"} max={writing.total} value={writing.processed} />
+      <progress aria-label={run?.analyze_only ? "图谱缺口核对进度" : run?.preview ? "图谱预览生成进度" : "图谱校验与写入进度"}
+        max={writing.total} value={writing.processed} />
     </div>}
     {!submitting && run?.timing && <TaskTiming timing={run.timing} progressTiming={writing?.timing}
       remainingHint={matching ? "匹配完成后估算剩余时间" : undefined}
       state={state === "queued" ? "queued" : active ? "running"
-        : ["preview_ready", "applied", "partial", "needs_attention", "no_change"].includes(state) ? "completed" : state}
+        : ["analysis_ready", "preview_ready", "applied", "partial", "needs_attention", "no_change"].includes(state) ? "completed" : state}
       processed={(writing ?? progress)?.processed} total={(writing ?? progress)?.total} />}
   </div>;
 

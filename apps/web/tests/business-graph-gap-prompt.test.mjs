@@ -66,8 +66,8 @@ test("bulk follow-up includes open gaps with pinned evidence and menus awaiting 
   assert.equal(gap.status, undefined);
   assert.equal(gap.evidence[0].section_revision_id, "revision-sec");
   assert.equal(gap.missing_evidence, overview.modules[0].gaps[0].missing_evidence);
-  assert.match(prompt, /import_business_graph_supplements/);
-  assert.match(prompt, /documents\[\]\.markdown/);
+  assert.match(prompt, /图谱管理 → 资料缺口 → 导入补充资料/);
+  assert.doesNotMatch(prompt, /import_business_graph_supplements/);
   assert.doesNotMatch(prompt, /这里存有图谱结论/);
   assert.doesNotMatch(prompt, /已核实|待验证|项目闭环状态/);
 });

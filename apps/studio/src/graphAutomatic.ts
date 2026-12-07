@@ -9,11 +9,33 @@ export type GraphAutoPreview = {
   can_save: boolean;
 };
 
+export type GraphGapFindingBatch = {
+  graph_key: string;
+  release_id: string;
+  can_generate: boolean;
+  findings: {
+    id: string;
+    kind: string;
+    scenario_key: string;
+    step_label: string;
+    summary: string;
+    evidence: { document_revision_id: string; section_revision_id: string; quote: string };
+    document_label: string;
+    section_label: string;
+    gap_keys: string[];
+    depends_on: string[];
+    review_reason: string | null;
+  }[];
+};
+
+export type GraphFindingSelection = { graph_key: string; finding_ids: string[] };
+
 export type GraphAutoRun = {
   id: string;
-  state: "queued" | "analyzing" | "updating" | "preview_ready" | "applied" | "partial" | "no_change" | "needs_attention" | "failed" | "cancelled";
+  state: "queued" | "analyzing" | "updating" | "analysis_ready" | "preview_ready" | "applied" | "partial" | "no_change" | "needs_attention" | "failed" | "cancelled";
   previews?: GraphAutoPreview[];
   preview?: boolean;
+  analyze_only?: boolean;
   updates: {
     graph_key: string;
     scene_key?: string;
@@ -79,7 +101,7 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
       refreshRequest.current?.abort();
       const request = new AbortController();
       refreshRequest.current = request;
-      const id = requestedRun || (active || tracked?.state === "preview_ready" ? tracked?.id : "");
+      const id = requestedRun || (active || tracked?.state === "preview_ready" || tracked?.analyze_only ? tracked?.id : "");
       const requestPath = id ? `${path}/${id}` : `${path}?analysis_set_id=${encodeURIComponent(analysis)}`;
       void api<GraphAutoRun | null>(requestPath, {
         signal: request.signal,
@@ -167,9 +189,12 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
     }
   }
 
-  const start = (source: "reassess" | "supplement", graphKeys: string[] = [], release?: string) =>
-    submit(path, { analysis_set_id: analysis, source, graph_keys: graphKeys, source_release_id: release,
-      ...(source === "reassess" && { preview: true }) }, source === "supplement");
+  const analyze = (graphKeys: string[]) => submit(path, {
+    analysis_set_id: analysis, source: "reassess", graph_keys: graphKeys, analyze_only: true,
+  });
+  const startSupplement = (release?: string) => submit(path, {
+    analysis_set_id: analysis, source: "supplement", source_release_id: release,
+  }, true);
   const resolve = (choice: string, option: string) => {
     if (current) void submit(`${path}/${current.id}/resolve`, { choice_id: choice, option });
   };
@@ -177,7 +202,10 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
   const savePreviews = async (ids: string[]) => !!current &&
     !!(await submit(`${path}/${current.id}/previews/save`, { preview_ids: ids }, false, true));
 
+  const generatePreviews = async (selections: GraphFindingSelection[]) => current?.analyze_only
+    ? (await submit(`${path}/${current.id}/previews`, { selections }, false, true))?.id : undefined;
+
   return { run: current, error: failure?.scope === scope ? failure.message : undefined,
     pending: sending === scope && !!controller.current, saving: saving === scope && !!controller.current,
-    start, resolve, savePreviews };
+    analyze, startSupplement, resolve, savePreviews, generatePreviews };
 }

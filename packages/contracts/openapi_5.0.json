@@ -164,6 +164,127 @@
         }
       }
     },
+    "/api/v5/projects/{pid}/graphs/automatic/{identity}/findings": {
+      "get": {
+        "summary": "Read Gap Findings",
+        "operationId": "read_gap_findings_api_v5_projects__pid__graphs_automatic__identity__findings_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "identity",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identity"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_list_AutoGapFindings__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v5/projects/{pid}/graphs/automatic/{identity}/previews": {
+      "post": {
+        "summary": "Generate Gap Previews",
+        "operationId": "generate_gap_previews_api_v5_projects__pid__graphs_automatic__identity__previews_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "identity",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identity"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 90,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoGeneratePreviews"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_AutoStatus_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v5/projects/{pid}/graphs/automatic/{identity}/previews/{preview_id}": {
       "get": {
         "summary": "Read Graph Preview",
@@ -7539,6 +7660,165 @@
         ],
         "title": "AutoDecision"
       },
+      "AutoGapFinding": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "scenario_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Scenario Key"
+          },
+          "step_label": {
+            "type": "string",
+            "title": "Step Label"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/Passage"
+          },
+          "document_label": {
+            "type": "string",
+            "title": "Document Label"
+          },
+          "section_label": {
+            "type": "string",
+            "title": "Section Label"
+          },
+          "gap_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "type": "array",
+            "title": "Gap Keys"
+          },
+          "depends_on": {
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "type": "array",
+            "title": "Depends On"
+          },
+          "review_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "scenario_key",
+          "step_label",
+          "summary",
+          "evidence",
+          "document_label",
+          "section_label",
+          "gap_keys",
+          "depends_on",
+          "review_reason"
+        ],
+        "title": "AutoGapFinding"
+      },
+      "AutoGapFindings": {
+        "properties": {
+          "graph_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Graph Key"
+          },
+          "release_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Release Id"
+          },
+          "can_generate": {
+            "type": "boolean",
+            "title": "Can Generate"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/AutoGapFinding"
+            },
+            "type": "array",
+            "title": "Findings"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "graph_key",
+          "release_id",
+          "can_generate",
+          "findings"
+        ],
+        "title": "AutoGapFindings"
+      },
+      "AutoGapSelection": {
+        "properties": {
+          "graph_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Graph Key"
+          },
+          "finding_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "type": "array",
+            "maxItems": 10000,
+            "minItems": 1,
+            "title": "Finding Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "graph_key",
+          "finding_ids"
+        ],
+        "title": "AutoGapSelection"
+      },
+      "AutoGeneratePreviews": {
+        "properties": {
+          "selections": {
+            "items": {
+              "$ref": "#/components/schemas/AutoGapSelection"
+            },
+            "type": "array",
+            "maxItems": 512,
+            "minItems": 1,
+            "title": "Selections"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "selections"
+        ],
+        "title": "AutoGeneratePreviews"
+      },
       "AutoGraphPreview": {
         "properties": {
           "id": {
@@ -7654,6 +7934,11 @@
           "preview": {
             "type": "boolean",
             "title": "Preview",
+            "default": false
+          },
+          "analyze_only": {
+            "type": "boolean",
+            "title": "Analyze Only",
             "default": false
           }
         },
@@ -7788,6 +8073,7 @@
               "queued",
               "analyzing",
               "updating",
+              "analysis_ready",
               "preview_ready",
               "applied",
               "partial",
@@ -7815,6 +8101,11 @@
           "preview": {
             "type": "boolean",
             "title": "Preview",
+            "default": false
+          },
+          "analyze_only": {
+            "type": "boolean",
+            "title": "Analyze Only",
             "default": false
           },
           "review": {
@@ -14213,6 +14504,28 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[dict]"
+      },
+      "PrototypeEnvelope_list_AutoGapFindings__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/AutoGapFindings"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[list[AutoGapFindings]]"
       },
       "PrototypeEnvelope_list_GraphEvolutionPreview__": {
         "properties": {
