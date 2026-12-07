@@ -1,12 +1,12 @@
 import { lazy, Suspense, useState } from "react";
-import type { GraphEvidence, GraphScenario, GraphStep } from "./businessGraph";
+import { graphNodeIntroduction, primaryGraphDocuments, type GraphEvidence, type GraphScenario, type GraphStep } from "./businessGraph";
 import { exactLocationUrl, type Route } from "./studioNavigation";
 import "./GraphScenarioPreview.css";
 
 const operations = { read: "读取", create: "新建", update: "更新", derive: "衍生", delete: "删除" };
 const BusinessGraphCanvas = lazy(() => import("./BusinessGraphCanvas"));
 
-function EvidenceLinks({ evidence, route }: { evidence: GraphEvidence[]; route: Route }) {
+function EvidenceLinks({ evidence, route, compact = false }: { evidence: GraphEvidence[]; route: Route; compact?: boolean }) {
   return (
     <ul>
       {evidence.map((source) => (
@@ -17,7 +17,7 @@ function EvidenceLinks({ evidence, route }: { evidence: GraphEvidence[]; route: 
           })} target="_blank" rel="noopener noreferrer">
             {source.document_label} · {source.label}
           </a>
-          {source.claim && <small>{source.claim}</small>}
+          {!compact && source.claim && <small>{source.claim}</small>}
         </li>
       ))}
     </ul>
@@ -105,6 +105,8 @@ export function GraphScenarioPreview({ scene, route, stepKey, edgeKey }: {
   const module = step && scene.modules.find(({ key }) => key === step.module_key);
   const idToLabel = (id: string) => scene.steps.find(({ key }) => key === id)?.label || id;
   const evidence = scene.evidence.filter(({ key }) => (edge || step)?.evidence_keys?.includes(key));
+  const documents = primaryGraphDocuments(evidence);
+  const prototypes = module?.prototype_refs.slice(0, 2) ?? [];
 
   return (
     <div className="business-graph-generation-flow">
@@ -127,9 +129,19 @@ export function GraphScenarioPreview({ scene, route, stepKey, edgeKey }: {
         <section className="business-graph-generation-selection" aria-label="预览选中项">
           <h5>{edge ? `${idToLabel(edge.from_step)} → ${idToLabel(edge.to_step)}` : step?.label}</h5>
           {module && <small>{module.label}</small>}
-          <p>{edge?.condition || step?.action}</p>
+          <p>{edge?.condition || graphNodeIntroduction(step?.action || "")}</p>
           {edge?.outcome && <p>{edge.outcome}</p>}
-          {evidence.length > 0 && <EvidenceLinks evidence={evidence} route={route} />}
+          {documents.length > 0 && <>
+            <h6>关联文档</h6><EvidenceLinks evidence={documents} route={route} compact />
+          </>}
+          {prototypes.length > 0 && <>
+            <h6>关联原型</h6>
+            <ul>{prototypes.map((source) => <li key={`${source.package_key}:${source.binding_id || source.page_ref}`}>
+              <a href={exactLocationUrl(route, { view: "prototype", package: source.package_key,
+                binding: source.binding_id || "", page_ref: source.binding_id ? "" : source.page_ref || "" })}
+                target="_blank" rel="noopener noreferrer">{source.label}</a>
+            </li>)}</ul>
+          </>}
         </section>
       )}
       <ScenarioText scene={scene} route={route} />

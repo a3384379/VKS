@@ -136,9 +136,9 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
   }, [scope, latestRunId, current?.state, pollRetry]);
 
   async function submit(endpoint: string, body: unknown, allowActive = false, save = false) {
-    if (!path || controller.current) return false;
+    if (!path || controller.current) return;
     const tracked = latest.current?.scope === scope ? latest.current.value : undefined;
-    if (!allowActive && graphRunActive(tracked)) return false;
+    if (!allowActive && graphRunActive(tracked)) return;
     refreshRequest.current?.abort();
     submission.current += 1;
     const request = new AbortController();
@@ -153,7 +153,7 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
       if (!request.signal.aborted) {
         receive(value);
         if (graphRunActive(value) && value.id === tracked?.id) setPollRetry((retry) => retry + 1);
-        return true;
+        return value;
       }
     } catch (error) {
       if (!request.signal.aborted) setFailure({ scope, message: error instanceof Error ? error.message
@@ -165,7 +165,6 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
         setSaving("");
       }
     }
-    return false;
   }
 
   const start = (source: "reassess" | "supplement", graphKeys: string[] = [], release?: string) =>
@@ -175,8 +174,8 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
     if (current) void submit(`${path}/${current.id}/resolve`, { choice_id: choice, option });
   };
 
-  const savePreviews = (ids: string[]) => current
-    ? submit(`${path}/${current.id}/previews/save`, { preview_ids: ids }, false, true) : Promise.resolve(false);
+  const savePreviews = async (ids: string[]) => !!current &&
+    !!(await submit(`${path}/${current.id}/previews/save`, { preview_ids: ids }, false, true));
 
   return { run: current, error: failure?.scope === scope ? failure.message : undefined,
     pending: sending === scope && !!controller.current, saving: saving === scope && !!controller.current,

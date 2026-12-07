@@ -942,14 +942,13 @@ def install_auto_evolution(app, graph_service, actor, envelope):
             row, draft = evolution._load(s, authorized, pid, preview_id, batch_run=identity)
             batch = row.draft["batch"]
             graph = BusinessGraphInput.model_validate(batch["graph"])
-            _, _, choices = evolution._release(s, authorized, pid, draft.target_release_id)
+            analysis, release, choices = evolution._release(s, authorized, pid, draft.target_release_id)
             evidence = graph_service._evidence(s, authorized, pid, choices, graph.evidence)
             if len(evidence) != len(graph.evidence):
                 raise missing()
             projection = BusinessGraphProjection(graph, evidence)
-            # The proposed graph was validated against all downstream links.
-            # The canvas is an in-place flow preview; use the formal graph for navigation.
-            scenes = [projection.scenario(scene, lambda ref: None) for scene in projection.scenarios()]
+            resolve, _ = graph_service.reference_resolvers(s, authorized, pid, analysis, release, choices)
+            scenes = [projection.scenario(scene, resolve) for scene in projection.scenarios()]
             saved_groups = set(batch["group_ids"])
             return envelope(request, AutoGraphPreviewDetail(title=graph.title, release_id=draft.target_release_id, scenes=scenes,
                 groups=[group for group in draft.groups if group.id in saved_groups],

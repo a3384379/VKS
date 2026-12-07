@@ -1,19 +1,19 @@
 """Analyze saved project material and apply selected changes to a working graph."""
 
+import json
 import os
-from collections import defaultdict
+from collections import Counter, defaultdict
 from types import SimpleNamespace
 from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import Depends, Header, Query, Request
-from pydantic import ValidationError
 from sqlalchemy import select, tuple_
 
 from .business_graph_authoring import GraphAuthoring
 from .business_graph_contracts import GraphDigest, GraphEvidenceInput, GraphKey
 from .business_graph_generation import GenerationTarget
-from .business_graphs import BusinessGraphService
+from .business_graphs import MAX_GRAPH_ARCHIVE_BYTES, BusinessGraphService
 from .graph_evolution_contracts import (
     EvidenceReviewPage,
     EvidenceTransfer,
@@ -65,7 +65,68 @@ from .versioning.graphs import graph_origin, graph_revision
 from .versioning.models import ProjectHead
 from .versioning.service import _active_release, _listed_release
 
-MAX_EVOLUTION_SNAPSHOT_BYTES = 1024 * 1024
+MAX_EVOLUTION_SNAPSHOT_BYTES = MAX_GRAPH_ARCHIVE_BYTES
+MAX_EXPANDED_EVOLUTION_BYTES = 4 * MAX_EVOLUTION_SNAPSHOT_BYTES
+_SHARED_GROUP_FIELDS = ("step_label", "document_label", "section_label", "before", "after")
+_COMPACT_SNAPSHOT = "vks.graph-evolution.compact.v1"
+
+
+def _group_text_slots(data):
+    for group in data["groups"] + data["alternative_groups"]:
+        for field in _SHARED_GROUP_FIELDS:
+            yield group, field
+        change = group["change"]
+        if not isinstance(change, dict):
+            raise ValueError("Invalid graph history change")
+        source = change.get("source")
+        if source is not None:
+            yield source, "quote"
+
+
+def _encode_snapshot(snapshot):
+    raw = snapshot.model_dump_json().encode()
+    if len(raw) <= 1024 * 1024:
+        return raw
+    if len(raw) <= MAX_EXPANDED_EVOLUTION_BYTES:
+        data = json.loads(raw)
+        counts = Counter(row[field] for row, field in _group_text_slots(data))
+        shared = {value: index for index, value in enumerate(
+            value for value, count in counts.items() if count > 1 and len(value) >= 8
+        )}
+        if shared:
+            # Repeated descriptions are for display. Keep each original value
+            # once without merging the evidence or losing the history of a node.
+            for row, field in _group_text_slots(data):
+                if row[field] in shared:
+                    row[field] = shared[row[field]]
+            compact = canonical({"format": _COMPACT_SNAPSHOT, "text": list(shared), "snapshot": data}).encode()
+            if len(compact) < len(raw):
+                raw = compact
+        if len(raw) <= MAX_EVOLUTION_SNAPSHOT_BYTES:
+            return raw
+    raise DomainError("VKS_LIMIT_EXCEEDED", "这张图谱的差异记录超出保存容量，请缩小资料范围后重新分析。", 413)
+
+
+def _decode_snapshot(raw):
+    data = json.loads(raw)
+    if not isinstance(data, dict) or data.get("format") != _COMPACT_SNAPSHOT:
+        return GraphEvolutionSnapshot.model_validate(data)
+    text = data["text"]
+    if not isinstance(text, list) or not all(isinstance(value, str) for value in text):
+        raise ValueError("Invalid shared graph history text")
+    data = data["snapshot"]
+    sizes = [len(canonical(value).encode()) for value in text]
+    remaining = MAX_EXPANDED_EVOLUTION_BYTES - len(canonical(data).encode())
+    for row, field in _group_text_slots(data):
+        reference = row[field]
+        if type(reference) is int:
+            if not 0 <= reference < len(text):
+                raise ValueError("Invalid shared graph history text")
+            remaining -= sizes[reference] - len(str(reference))
+            if remaining < 0:
+                raise ValueError("Expanded graph history exceeds the size limit")
+            row[field] = text[reference]
+    return GraphEvolutionSnapshot.model_validate(data)
 
 
 def missing():
@@ -297,8 +358,8 @@ class GraphEvolution:
             return None
         raw = self.service.objects.read(content, session=s, limit=MAX_EVOLUTION_SNAPSHOT_BYTES)
         try:
-            return GraphEvolutionSnapshot.model_validate_json(raw)
-        except ValidationError:
+            return _decode_snapshot(raw)
+        except (ValueError, TypeError, KeyError, RecursionError):
             raise DomainError("VKS_OBJECT_CORRUPT", "图谱增量变更记录无效", 409) from None
 
     def _tracked(self, s, pid, selection, graph_key, base):
@@ -883,8 +944,6 @@ class GraphEvolution:
         seed = seed_graph(pid, preview.graph_key, target) if base is None else None
         projected = project(anchored, ordinary, seed=seed)
         self.authoring._validate_links(s, actor, pid, target, projected, selection=selection)
-        if preview_only:
-            return base, projected
         if expected_projection is not None and projected != expected_projection:
             raise stale()
         locations = affected_fields(projected)
@@ -898,6 +957,9 @@ class GraphEvolution:
             conflict_resolutions=list(decisions.values()), alternative_groups=alternatives, fact_targets=targets,
             evidence_transfers=transfers, published_rules=rules_after(projected, ordinary, rules),
         )
+        if preview_only:
+            _encode_snapshot(snapshot)
+            return base, projected
         resolved = reconcile(base, projected, ordinary) if reconcile and projected != base else None
         return self._finish_apply(s, actor, pid, row, preview, revision, target, projected, snapshot,
                                   changed=projected != base, resolved_gaps=resolved)
@@ -970,10 +1032,7 @@ class GraphEvolution:
                     fact_id=linked.fact.id, fact_digest=linked.fact.digest, element_kind=linked.element_kind,
                     element_key=linked.element_key, field_path=linked.field_path,
                 ))
-            raw = snapshot.model_dump_json().encode("utf-8")
-            if len(raw) > MAX_EVOLUTION_SNAPSHOT_BYTES:
-                raise DomainError("VKS_LIMIT_EXCEEDED", "图谱差异记录超过上限，请分批处理", 413)
-            evolution_hash = self.service.objects.put(s, raw).hash
+            evolution_hash = self.service.objects.put(s, _encode_snapshot(snapshot)).hash
             commit = self.authoring.generator._publish(
                 pid, target, [proposal], session=s, actor=actor, evolution_hash=evolution_hash,
                 history_refs=history_refs, resolved_gaps=resolved_gaps,

@@ -270,7 +270,7 @@ export default function BusinessGraphGapsPanel({
   savingPreviews?: boolean;
   onSavePreviews?: (ids: string[]) => Promise<boolean>;
   onResolve?: (choice: string, option: string) => void;
-  onAssess?: (keys: string[]) => void;
+  onAssess?: (keys: string[]) => Promise<string | undefined> | void;
   onClose?: () => void;
   onImport?: () => void;
   onManage?: () => void;
@@ -288,7 +288,7 @@ export default function BusinessGraphGapsPanel({
   const [retry, setRetry] = useState(0);
   const [status, setStatus] = useState("");
   const [graphPreview, setGraphPreview] = useState<{ target: Partial<Route>; menu?: GraphMenu; title: string }>();
-  const [batchView, setBatchView] = useState<{ id: string; open: boolean }>();
+  const [batchRunId, setBatchRunId] = useState<string>();
   const response = useGraphResource<GraphGapOverview>(
     graphOverviewPath(project, scope),
     `${refreshKey}:${retry}`,
@@ -296,8 +296,7 @@ export default function BusinessGraphGapsPanel({
   );
   const overview = response.phase === "ready" ? response.data : undefined;
   const labels = useMemo(() => new Map(overview?.modules.map((module) => [module.graph_key, module.module_label])), [overview]);
-  const batchOpen = !!onSavePreviews && !!automatic?.previews?.length && (batchView?.id === automatic.id
-    ? batchView.open : automatic.state === "preview_ready");
+  const batchOpen = !!onSavePreviews && !!automatic?.previews?.length && batchRunId === automatic.id;
   const busy = assessing || savingPreviews || graphRunActive(automatic);
   const canUpdate = !!overview?.can_analyze && "analysis_set_id" in scope;
   const canSelect = canUpdate && !dialog && !!onAssess;
@@ -364,6 +363,11 @@ export default function BusinessGraphGapsPanel({
     if (!menu) return;
     menu.querySelector("summary")?.focus({ preventScroll: true });
     menu.open = false;
+  }
+
+  async function analyze(keys: string[]) {
+    const id = await onAssess?.(keys);
+    if (id) setBatchRunId(id);
   }
 
   function previewGraph(target: Partial<Route>, menu?: GraphMenu) {
@@ -455,11 +459,11 @@ export default function BusinessGraphGapsPanel({
                     <button type="button" disabled={busy || !selected.length}
                       onClick={() => { closeBatchMenu(); setSelection(new Set()); }}>清空本次选择</button>
                     {!allSelected && <button type="button" disabled={busy}
-                      onClick={() => { closeBatchMenu(); onAssess?.([]); }}>分析全工作区</button>}
+                      onClick={() => { closeBatchMenu(); void analyze([]); }}>分析全工作区</button>}
                   </div>
                 </details>
                 <button type="button" className="primary" disabled={busy || !selected.length || tooMany}
-                  onClick={() => onAssess?.(allSelected ? [] : selected)}>
+                  onClick={() => void analyze(allSelected ? [] : selected)}>
                   {automatic?.state === "failed" ? "重新分析" : "分析缺口"}
                 </button>
               </div>
@@ -471,7 +475,7 @@ export default function BusinessGraphGapsPanel({
           {(automatic || assessing) && <GraphGapAnalysisReceipt overview={overview} run={automatic} submitting={assessing}
             showHistory={!dialog && !!onManage} onResolve={onResolve} onNavigate={previewGraph}
             onPreview={onSavePreviews && automatic?.previews?.length
-              ? () => setBatchView({ id: automatic.id, open: true }) : undefined} />}
+              ? () => setBatchRunId(automatic.id) : undefined} />}
           <section className="graph-gap-overview-results" aria-label="模块缺口清单">
             {(showSelectAll || showResultCount) &&
               <div className="graph-gap-results-header">
@@ -514,7 +518,7 @@ export default function BusinessGraphGapsPanel({
                 onNavigate(target, graphPreview.menu);
               }} /> : automatic && onSavePreviews && <GraphBatchPreview key={automatic.id} project={project}
                 run={automatic} saving={savingPreviews} error={assessmentNotice} labels={labels} onSave={onSavePreviews}
-                onClose={() => setBatchView({ id: automatic.id, open: false })} />}
+                onClose={() => setBatchRunId(undefined)} />}
           </Suspense>}
         </>
       )}

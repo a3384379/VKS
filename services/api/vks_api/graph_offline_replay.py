@@ -7,13 +7,13 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, Query, Request
-from pydantic import Field, ValidationError
+from pydantic import Field
 from sqlalchemy import select
 
 from .business_graph_contracts import GraphDigest, GraphKey, GraphRecord
 from .business_graph_generation import StoredGraphProposal
 from .business_graphs import MAX_GRAPH_BYTES
-from .graph_evolution_contracts import GraphEvolutionSnapshot
+from .graph_evolution import MAX_EVOLUTION_SNAPSHOT_BYTES, _decode_snapshot
 from .graph_evolution_models import GraphEvolutionFactTarget, GraphOfflineReplay
 from .graph_evolution_projection import claim_passages
 from .graph_evolution_repairs import affected_fields
@@ -37,7 +37,7 @@ from .versioning.service import VersionService
 from .versioning.state_tree import StateTree, encode
 from .versioning.storage import write_fence
 
-MAX_SNAPSHOT_BYTES = 1_048_576
+MAX_SNAPSHOT_BYTES = MAX_EVOLUTION_SNAPSHOT_BYTES
 ReplayDependency = Literal["workspace", "source_version", "previous_revision", "history_revision",
                            "history_commit", "linked_graph", "prototype_menu"]
 
@@ -73,8 +73,8 @@ class GraphReplayPacket(GraphRecord):
             if (sha(graph), sha(facts)) != (self.graph_sha256, self.facts_sha256):
                 raise invalid("离线图谱修订内容与摘要不一致")
             archive = StoredGraphProposal.model_validate_json(graph)
-            snapshot = GraphEvolutionSnapshot.model_validate_json(facts)
-        except (UnicodeError, ValidationError):
+            snapshot = _decode_snapshot(facts)
+        except (ValueError, TypeError, KeyError, RecursionError):
             raise invalid("离线图谱修订格式无效") from None
         if (archive.preview_id, archive.graph.project_id, archive.graph.graph_key, archive.graph.release_id) != (
             self.operation_id, self.project_id, self.graph_key, self.release_id,

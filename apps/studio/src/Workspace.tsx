@@ -4718,7 +4718,8 @@ export default function Workspace({
                   savingPreviews={graphAuto.saving}
                   onSavePreviews={graphAuto.savePreviews}
                   onResolve={graphAuto.resolve}
-                  onAssess={graphGapsAnalysis && !route.graph_update ? (keys) => void graphAuto.start("reassess", keys) : undefined}
+                  onAssess={graphGapsAnalysis && !route.graph_update
+                    ? async (keys) => (await graphAuto.start("reassess", keys))?.id : undefined}
                   onImport={graphGapsAnalysis && !route.graph_update ? () => openGraphImport("materials") : undefined}
                   onManage={route.graph_update ? () => navigate({ graph_update: "" }) : undefined}
                   onNavigate={openGraphGapLocation}

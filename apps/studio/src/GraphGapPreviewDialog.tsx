@@ -10,21 +10,63 @@ const changeLabels: Record<string, string> = {
   evidence: "补充依据", rule: "补充规则", branch: "新增分支", effect: "数据变化", impact: "下游关联",
 };
 
+type PreviewChange = {
+  step_label: string;
+  before: string;
+  after: string;
+  document_label: string;
+  section_label: string;
+  change: { kind: string; scenario_key: string; step_key?: string };
+};
+
 type PreviewDetail = {
   title: string;
   release_id: string;
   scenes: GraphScenario[];
   resolved_gaps: string[];
-  groups: {
-    id: string;
-    step_label: string;
-    before: string;
-    after: string;
-    document_label: string;
-    section_label: string;
-    change: { kind: string; scenario_key: string; step_key?: string; source?: { quote: string } };
-  }[];
+  groups: PreviewChange[];
 };
+
+function GroupedChanges({ groups, scenes }: { groups: PreviewChange[]; scenes: GraphScenario[] }) {
+  const nodes = new Map<string, PreviewChange[]>();
+  for (const group of groups) {
+    const key = JSON.stringify([group.change.scenario_key, group.change.step_key || group.step_label]);
+    const existing = nodes.get(key);
+    if (existing) existing.push(group);
+    else nodes.set(key, [group]);
+  }
+  const labels = new Map(scenes.map(({ key, label }) => [key, label]));
+  return Array.from(nodes, ([key, entries]) => {
+    const structure = new Map<string, PreviewChange>();
+    const chapters = new Set<string>();
+    let knowledge = 0;
+    for (const entry of entries) {
+      const { kind } = entry.change;
+      chapters.add(`${entry.document_label} · ${entry.section_label}`);
+      if (kind === "rule" || kind === "evidence") {
+        knowledge += 1;
+      } else {
+        structure.set(JSON.stringify([kind, entry.before, entry.after]), entry);
+      }
+    }
+    const [first] = entries;
+    return <details key={key}>
+      <summary>{first.step_label}
+        {scenes.length > 1 && <small>{labels.get(first.change.scenario_key)}</small>}
+        {structure.size > 0 && <small>{structure.size} 项图谱变化</small>}
+        {knowledge > 0 && <small>{knowledge} 项知识与依据</small>}
+      </summary>
+      {Array.from(structure, ([id, entry]) => <dl key={id}>
+        <div><dt>当前内容</dt><dd>{entry.before}</dd></div>
+        <div><dt>{changeLabels[entry.change.kind] ?? "预览内容"}</dt><dd>{entry.after}</dd></div>
+      </dl>)}
+      {chapters.size > 0 && <details className="graph-gap-preview-chapters">
+        <summary>相关章节（{chapters.size}）</summary>
+        <ul>{Array.from(chapters, (label) => <li key={label}>{label}</li>)}</ul>
+      </details>}
+    </details>;
+  });
+}
 
 function PreviewDialog({ title, busy, onClose, children, footer }: {
   title: string;
@@ -133,23 +175,13 @@ function ProposedGraph({ project, path }: { project: string; path: string }) {
       <button type="button" onClick={() => {
         changes.current?.scrollIntoView({ block: "start" });
         changes.current?.focus({ preventScroll: true });
-      }}>查看 {groups.length} 项变更</button>
+      }}>查看变更摘要</button>
     </div>
     <PreviewScenes scenes={scenes} active={scene?.key || ""} onSelect={setPicked} />
     {scene && <GraphScenarioPreview key={scene.key} scene={scene} route={route} stepKey={stepKey} />}
     <section ref={changes} tabIndex={-1} className="graph-gap-preview-changes" aria-label="本次图谱变更">
       <h4>本次变更</h4>
-      {groups.map((group) => <details key={group.id} open={groups.length === 1 || undefined}>
-        <summary>{changeLabels[group.change.kind] ?? "更新图谱"} · {group.step_label}</summary>
-        <dl>
-          {group.before && <div><dt>当前内容</dt><dd>{group.before}</dd></div>}
-          <div><dt>预览内容</dt><dd>{group.after}</dd></div>
-        </dl>
-        {group.change.source?.quote && <>
-          <small>{group.document_label} · {group.section_label}</small>
-          <blockquote>{group.change.source.quote}</blockquote>
-        </>}
-      </details>)}
+      <GroupedChanges groups={groups} scenes={scenes} />
     </section>
   </>;
 }
@@ -175,6 +207,7 @@ export function GraphBatchPreview({ project, run, labels, saving, error, onSave,
   const current = items.find(({ id }) => id === active) ?? items[0];
   const endpoint = `/api/v5/projects/${encodeURIComponent(project)}/graphs/automatic/${encodeURIComponent(run.id)}`;
   return <PreviewDialog title="缺口分析预览" busy={saving} onClose={onClose} footer={<>
+    {error && <p role="alert">{error}</p>}
     <p role="status">{saved.size ? `已保存 ${saved.size} 张 · ` : ""}已选 {ids.length} 张图谱</p>
     <button type="button" disabled={saving} onClick={onClose}>关闭</button>
     <button type="button" className="primary" disabled={saving || !ids.length}
@@ -207,14 +240,13 @@ export function GraphBatchPreview({ project, run, labels, saving, error, onSave,
               <button type="button" aria-label={`查看预览：${label}`} aria-pressed={current?.id === item.id}
                 onClick={() => setActive(item.id)}>
                 <strong>{label}</strong>
-                <small>{alreadySaved ? "已保存" : item.can_save ? `${item.change_count} 项变更` : "需接入版本管理后重新分析"}</small>
+                <small>{alreadySaved ? "已保存" : item.can_save ? "预览就绪" : "需接入版本管理后重新分析"}</small>
               </button>
             </li>;
           })}
         </ul>
       </aside>
       <article className="graph-gap-preview-detail" aria-label="生成后的图谱">
-        {error && <p role="alert">{error}</p>}
         {current && <ProposedGraph key={current.id} project={project} path={`${endpoint}/previews/${current.id}`} />}
       </article>
     </div>

@@ -634,6 +634,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
                 "transform => document.querySelector('.react-flow__viewport')?.style.transform === transform",
                 arg=flow_transform,
             )
+            details.get_by_text("更多节点详情", exact=True).click()
             details.get_by_role("button", name="读取 原订单", exact=True).click()
             expect(impact_tab).to_have_attribute("aria-current", "page")
             expect(effect_node).to_have_attribute("aria-pressed", "true")
@@ -683,6 +684,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(page.get_by_role("region", name="数据变化表")).to_contain_text("收款待确认 · 分支")
             page.get_by_role("button", name="业务流程", exact=True).click()
             node.click()
+            details.get_by_text("更多节点详情", exact=True).click()
             expect(details.get_by_role("region", name="此步骤的分支").get_by_role(
                 "button", name="收款待确认", exact=False,
             )).to_be_visible()

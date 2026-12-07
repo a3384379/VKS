@@ -675,6 +675,7 @@ def test_studio_reviews_new_evidence_and_returns_to_the_same_node(evolution, tmp
             expect(dialog.get_by_text("图谱已更新", exact=True)).to_be_visible()
             dialog.get_by_role("button", name="查看原节点", exact=True).click()
             selected = page.get_by_role("complementary", name="选中项详情")
+            selected.get_by_text("更多节点详情", exact=True).click()
             expect(selected.get_by_text(RULE, exact=False).first).to_be_visible()
             expect(page).to_have_url(re.compile("step=secret_step"))
             selected.get_by_text("节点变更记录", exact=True).click()

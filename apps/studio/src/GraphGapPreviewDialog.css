@@ -49,6 +49,11 @@
   color: var(--graph-muted);
 }
 
+.graph-gap-preview-shell > footer p[role="alert"] {
+  flex-basis: 100%;
+  color: #983b30;
+}
+
 .graph-gap-preview-body {
   min-height: 0;
   overflow: auto;
@@ -162,6 +167,15 @@
   color: var(--graph-accent);
   cursor: pointer;
   font-weight: 650;
+}
+
+.graph-gap-preview-changes summary small {
+  margin-inline-start: 10px;
+  font-weight: 500;
+}
+
+.graph-gap-preview-chapters {
+  margin-top: 8px;
 }
 
 .graph-gap-preview-changes dl {

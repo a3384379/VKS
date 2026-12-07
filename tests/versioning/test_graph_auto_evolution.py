@@ -33,8 +33,9 @@ def auto(pilot, request):
     pilot["path"].unlink()
     VersionService(service).save_workspace(owner, pid, {"name": "原资料", "analysis_set_id": aid}, "auto-baseline")
     step = next(row for row in raw["steps"] if row["key"] == "secret_step")
-    step.update(label="审批退款", action="审批退款")
     variant = getattr(request, "param", None)
+    action = "审批退款。\n" + "根据业务登记核对原交易并记录处理结果。" * 75 if variant == "large" else "审批退款"
+    step.update(label="审批退款", action=action)
     raw["gaps"] = [{
         "target_key": "secret_step", "question": "审批退款超时后如何回查原单？",
         "missing_evidence": "审批退款超时时进入渠道回查原单", "evidence_keys": ["public"],
@@ -151,6 +152,42 @@ def test_reassessment_preserves_all_verified_evidence_on_the_same_step(auto):
     assert len(step["evidence_keys"]) > 120
     assert {item["evidence_key"] for item in step["knowledge"]} <= set(step["evidence_keys"])
     assert data(web.get(saved_path, params=saved_query)) == before
+
+
+@pytest.mark.parametrize("auto", ["large"], indirect=True)
+def test_save_one_graph_with_461_changes_and_read_its_complete_history(auto):
+    pilot, pid, aid, base, csrf, versions, _ = auto
+    service, web, owner = pilot["service"], pilot["web"], pilot["owner"]
+    blocks = [
+        "\n".join(f"审批退款时必须核对第 {number} 份原实收单。" for number in range(start, min(start + 60, 462)))
+        for start in range(1, 462, 60)
+    ]
+    document = "\n\n".join(f"## 审批退款 {index + 1}\n\n{block}" for index, block in enumerate(blocks))
+    pending = import_document(auto, document, "example.md")
+    service.cancel_job(owner, pending, pid=pid)
+    original = versions.context(owner, pid)["commit_id"]
+    run = accepted(web.post(base + "/automatic", json={
+        "analysis_set_id": aid, "graph_keys": ["example"], "preview": True,
+    }, headers={"Idempotency-Key": "large-preview", "X-CSRF-Token": csrf}))
+    service.process_job(run["id"])
+    path = base + "/automatic/" + run["id"]
+    receipt = data(web.get(path))
+    assert receipt["state"] == "preview_ready", receipt
+    [preview] = receipt["previews"]
+    assert preview["change_count"] == 461 and preview["can_save"]
+    assert versions.context(owner, pid)["commit_id"] == original
+    saved = data(web.post(path + "/previews/save", json={"preview_ids": [preview["id"]]},
+        headers={"Idempotency-Key": "save-large-preview", "X-CSRF-Token": csrf}))
+    assert saved["state"] == "applied", saved
+    step = next(row for row in scene(auto)["steps"] if row["key"] == "secret_step")
+    assert len(step["knowledge"]) == 461
+    history = data(web.get(f"/api/v5/projects/{pid}/graph-evolution/facts/example", params={"analysis_set_id": aid}))
+    from vks_api.graph_evolution import _decode_snapshot, _encode_snapshot
+    from vks_api.graph_evolution_contracts import GraphEvolutionSnapshot
+    snapshot = GraphEvolutionSnapshot.model_validate(history)
+    assert len(snapshot.groups) == 461 and len(snapshot.model_dump_json().encode()) > 1024 * 1024
+    compact = _encode_snapshot(snapshot)
+    assert len(compact) < 1024 * 1024 and _decode_snapshot(compact) == snapshot
 
 
 def test_automatic_table_extracts_complete_rows_and_applies_verified_parts(auto):
@@ -665,6 +702,8 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             preview = page.get_by_role("dialog", name="缺口分析预览", exact=True)
             expect(preview.get_by_label("生成后的图谱")).to_be_visible(timeout=15000)
             expect(preview.locator(".business-graph-canvas-pane")).to_be_visible()
+            preview.get_by_role("button", name="查看变更摘要", exact=True).click()
+            expect(preview.get_by_role("region", name="本次图谱变更")).to_be_focused()
             if captures:
                 page.screenshot(path=Path(captures) / "graph-gap-preview.png")
             page.set_viewport_size({"width": 390, "height": 844})
@@ -673,7 +712,17 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             save = preview.get_by_role("button", name="保存选中图谱", exact=True)
             expect(save).to_be_disabled()
             preview.get_by_role("button", name="关闭图谱预览", exact=True).click()
+            expect(preview).to_have_count(0)
+            page.reload()
             expect(panel.get_by_text("图谱预览已生成", exact=True)).to_be_visible()
+            expect(preview).to_have_count(0)
+            panel.get_by_role("button", name="查看分析预览", exact=True).click()
+            expect(preview).to_be_visible()
+            preview.get_by_role("button", name="关闭", exact=True).click()
+            expect(preview).to_have_count(0)
+            page.reload()
+            expect(panel.get_by_text("图谱预览已生成", exact=True)).to_be_visible()
+            expect(preview).to_have_count(0)
             panel.get_by_role("button", name="查看分析预览", exact=True).click()
             preview.get_by_role("checkbox", name=f"选择保存{labels['example']}", exact=True).check()
             save.click()
@@ -710,6 +759,8 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             assert "view=links" in page.url and "graph_revision=" not in page.url
             graph_preview.get_by_role("button", name="打开完整图谱").click()
             expect(page).to_have_url(re.compile(r"graph_revision=[0-9a-f-]{36}"))
+            expect(page.get_by_label("业务知识")).not_to_be_visible()
+            page.get_by_text("更多节点详情", exact=True).click()
             knowledge = page.get_by_label("业务知识")
             expect(knowledge.get_by_text("审批退款时必须核对原实收单。", exact=True)).to_be_visible()
             expect(knowledge.get_by_role("table")).to_have_count(1)
@@ -799,6 +850,7 @@ def test_late_focus_refresh_cannot_replace_a_new_run_and_history_opens_its_own_r
             status.get_by_role("button", name="查看更新后的图谱").click()
             page.get_by_role("dialog", name=re.compile("图谱预览")).get_by_role("button", name="打开完整图谱").click()
             expect(page).to_have_url(re.compile("graph_revision=" + old["updates"][0]["revision_id"]))
+            page.get_by_text("更多节点详情", exact=True).click()
             knowledge = page.get_by_label("业务知识")
             expect(knowledge.get_by_text(first, exact=True)).to_be_visible()
             expect(knowledge.get_by_text(second, exact=True)).to_have_count(0)

@@ -106,6 +106,21 @@ export type GraphScenario = {
   gaps: { key?: string; target_key: string; question: string; missing_evidence: string; status?: GraphGapStatus }[];
 };
 
+export function graphNodeIntroduction(action: string) {
+  const text = action.trim();
+  const first = text.match(/^[^\r\n]*?[。！？]/u)?.[0] || text.split(/\r?\n/u, 1)[0];
+  return first.length > 120 ? `${first.slice(0, 119)}…` : first;
+}
+
+export function primaryGraphDocuments(evidence: GraphEvidence[]) {
+  const documents = new Set<string>();
+  return evidence.filter((source) => {
+    if (documents.has(source.document_revision_id) || documents.size >= 3) return false;
+    documents.add(source.document_revision_id);
+    return true;
+  });
+}
+
 export type GraphScope = { release_id: string } | { analysis_set_id: string };
 
 export type GraphViewport = { x: number; y: number; zoom: number };

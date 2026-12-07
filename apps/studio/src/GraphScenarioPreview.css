@@ -26,6 +26,16 @@
   overflow-wrap: anywhere;
 }
 
+.business-graph-generation-selection h5,
+.business-graph-generation-selection h6 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.business-graph-generation-selection h6 {
+  margin-top: 10px;
+}
+
 .business-graph-generation-scenario {
   margin-top: 10px;
   padding: 10px;

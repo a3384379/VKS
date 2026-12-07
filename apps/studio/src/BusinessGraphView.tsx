@@ -20,6 +20,8 @@ import BusinessGraphGeneration from "./BusinessGraphGeneration";
 import { GraphExcerpt, hasGraphMarkdown, isGraphTable } from "./GraphExcerpt";
 import {
   graphEndpoint,
+  graphNodeIntroduction,
+  primaryGraphDocuments,
   useGraphResource,
   type GraphEffect,
   type GraphEvidence,
@@ -139,9 +141,11 @@ function sourceLocation(source: GraphSource): GraphLocation {
 function SourceButton({
   source,
   onPreview,
+  compact = false,
 }: {
   source: GraphSource;
   onPreview: (source: GraphSource) => void;
+  compact?: boolean;
 }) {
   if ("document_revision_id" in source) {
     return (
@@ -158,7 +162,7 @@ function SourceButton({
         <span>
           <b>{source.label}</b>
           <small>{source.document_label}</small>
-          {source.claim && !hasGraphMarkdown(source.claim) && <small>{source.claim}</small>}
+          {!compact && source.claim && !hasGraphMarkdown(source.claim) && <small>{source.claim}</small>}
         </span>
         <ArrowRight size={14} aria-hidden="true" />
       </button>
@@ -516,6 +520,11 @@ function Details({
     ? row.source_effect_keys.includes(effect.key)
     : hasStepSelection && row.source_step_key === step?.key);
   const prototypes = hasStepSelection ? module?.prototype_refs || [] : [];
+  const mainDocuments = hasStepSelection ? primaryGraphDocuments(documents) : documents;
+  const mainDocumentKeys = new Set(mainDocuments.map(({ key }) => key));
+  const moreDocuments = documents.filter(({ key }) => !mainDocumentKeys.has(key));
+  const introduction = hasStepSelection ? graphNodeIntroduction(step.action) : "";
+  const hasMoreIntro = !!introduction && introduction !== step?.action.trim();
   const mainIndex = step ? scene.main_path.indexOf(step.key) : -1;
   const nextMainStep = mainIndex < 0 ? undefined : scene.main_path[mainIndex + 1];
   const branches = hasStepSelection ? scene.transitions.filter((transition) =>
@@ -525,59 +534,7 @@ function Details({
     edge && scene.steps.find((row) => row.key === edge.from_step)?.label;
   const to = edge && scene.steps.find((row) => row.key === edge.to_step)?.label;
   const impactType = impact?.kind === "handoff" ? "业务衔接" : "报表影响";
-  return (
-    <>
-      <p className="business-graph-kicker">
-        {impact ? impactType : effect ? "数据变化" : edge ? transitionNames[edge.kind] : module?.label}
-      </p>
-      <h3>{impact?.label || (effect ? objects.get(effect.object_key)?.label : edge ? `${from || ""} → ${to || ""}` : step?.label)}</h3>
-      {(edge?.outcome || step?.action) && <div className="business-graph-node-text"><GraphExcerpt text={edge?.outcome || step?.action || ""} /></div>}
-      {knowledge.length > 0 && <dl aria-label="业务知识">
-        {knowledge.map((item) => <div key={`${item.kind}:${item.evidence_key}:${item.condition || ""}`}>
-          <dt>{knowledgeLabels[item.kind]}</dt>
-          <dd><GraphExcerpt text={item.text} /></dd>
-        </div>)}
-      </dl>}
-      {edge?.condition && (
-        <dl>
-          <dt>触发条件</dt>
-          <dd><GraphExcerpt text={edge.condition} /></dd>
-        </dl>
-      )}
-      {impact && (
-        <>
-          <p className="business-graph-impact-status" data-pending={impact.status === "needs_confirmation"}>
-            {impact.status === "needs_confirmation" ? "部分影响待核实" : "有资料依据"}
-          </p>
-          <dl>
-            <dt>下游模块</dt><dd>{impact.target_label}</dd>
-            {impact.condition && <><dt>成立条件</dt><dd>{impact.condition}</dd></>}
-            {impact.basis && <><dt>{impact.kind === "handoff" ? "衔接规则" : "统计口径"}</dt><dd><GraphExcerpt text={impact.basis} /></dd></>}
-            {impact.timing && <><dt>可见时点</dt><dd>{impact.timing}</dd></>}
-          </dl>
-          {scene.gaps.filter((gap) => gap.target_key === impact.key && gap.status !== "已核实").map((gap) => (
-            <p key={gap.question} className="business-graph-metric-gap">
-              <b>{gap.question}</b> {gap.missing_evidence}
-            </p>
-          ))}
-          <button type="button" className="business-graph-open-impact" onClick={() => onOpen({
-            view: "business-graph", graph: impact.target_graph_key, scenario: impact.target_scenario_key,
-            panel: "flow", package: "",
-          })}>
-            打开{impact.target_label}图谱 <ArrowRight size={14} aria-hidden="true" />
-          </button>
-        </>
-      )}
-      {effect && (
-        <dl>
-          <dt>处理方式</dt><dd>{operationNames[effect.operation]}</dd>
-          {effect.field && <><dt>字段</dt><dd>{effect.field}</dd></>}
-          {effect.before && <><dt>变化前</dt><dd>{effect.before}</dd></>}
-          {effect.after && <><dt>变化后</dt><dd>{effect.after}</dd></>}
-          {effect.condition && <><dt>触发条件</dt><dd>{effect.condition}</dd></>}
-          {effect.timing && <><dt>发生时点</dt><dd>{effect.timing}</dd></>}
-        </dl>
-      )}
+  const related = <>
       {branches.length > 0 && (
         <section className="business-graph-detail-group" aria-label="此步骤的分支">
           <h4>此步骤的分支</h4>
@@ -622,26 +579,93 @@ function Details({
           ))}
         </section>
       )}
+  </>;
+  return (
+    <>
+      <p className="business-graph-kicker">
+        {impact ? impactType : effect ? "数据变化" : edge ? transitionNames[edge.kind] : module?.label}
+      </p>
+      <h3>{impact?.label || (effect ? objects.get(effect.object_key)?.label : edge ? `${from || ""} → ${to || ""}` : step?.label)}</h3>
+      {hasStepSelection ? <p className="business-graph-node-text">{introduction}</p>
+        : edge?.outcome && <div className="business-graph-node-text"><GraphExcerpt text={edge.outcome} /></div>}
       {prototypes.length > 0 && (
         <section className="business-graph-detail-group" aria-label="关联原型">
           <h4>关联原型</h4>
-          {prototypes.map((source) => (
-            <SourceButton
-              key={`${source.package_key}:${source.binding_id || source.page_ref}`}
-              source={source}
-              onPreview={onPreview}
-            />
+          {prototypes.slice(0, 2).map((source) => (
+            <SourceButton key={`${source.package_key}:${source.binding_id || source.page_ref}`}
+              source={source} onPreview={onPreview} />
           ))}
+          {prototypes.length > 2 && <details>
+            <summary>更多原型（{prototypes.length - 2}）</summary>
+            {prototypes.slice(2).map((source) => <SourceButton key={`${source.package_key}:${source.binding_id || source.page_ref}`}
+              source={source} onPreview={onPreview} />)}
+          </details>}
         </section>
       )}
-      {documents.length > 0 && (
+      {mainDocuments.length > 0 && (
         <section className="business-graph-detail-group" aria-label="关联文档">
           <h4>关联文档</h4>
-          {documents.map((source) => (
-            <SourceButton key={source.key} source={source} onPreview={onPreview} />
+          {mainDocuments.map((source) => (
+            <SourceButton key={source.key} source={source} compact={hasStepSelection} onPreview={onPreview} />
           ))}
+          {moreDocuments.length > 0 && <details>
+            <summary>更多文档依据（{moreDocuments.length}）</summary>
+            {moreDocuments.map((source) => <SourceButton key={source.key} source={source} compact onPreview={onPreview} />)}
+          </details>}
         </section>
       )}
+      {edge?.condition && (
+        <dl>
+          <dt>触发条件</dt>
+          <dd><GraphExcerpt text={edge.condition} /></dd>
+        </dl>
+      )}
+      {impact && (
+        <>
+          <p className="business-graph-impact-status" data-pending={impact.status === "needs_confirmation"}>
+            {impact.status === "needs_confirmation" ? "部分影响待核实" : "有资料依据"}
+          </p>
+          <dl>
+            <dt>下游模块</dt><dd>{impact.target_label}</dd>
+            {impact.condition && <><dt>成立条件</dt><dd>{impact.condition}</dd></>}
+            {impact.basis && <><dt>{impact.kind === "handoff" ? "衔接规则" : "统计口径"}</dt><dd><GraphExcerpt text={impact.basis} /></dd></>}
+            {impact.timing && <><dt>可见时点</dt><dd>{impact.timing}</dd></>}
+          </dl>
+          {scene.gaps.filter((gap) => gap.target_key === impact.key && gap.status !== "已核实").map((gap) => (
+            <p key={gap.question} className="business-graph-metric-gap">
+              <b>{gap.question}</b> {gap.missing_evidence}
+            </p>
+          ))}
+          <button type="button" className="business-graph-open-impact" onClick={() => onOpen({
+            view: "business-graph", graph: impact.target_graph_key, scenario: impact.target_scenario_key,
+            panel: "flow", package: "",
+          })}>
+            打开{impact.target_label}图谱 <ArrowRight size={14} aria-hidden="true" />
+          </button>
+        </>
+      )}
+      {effect && (
+        <dl>
+          <dt>处理方式</dt><dd>{operationNames[effect.operation]}</dd>
+          {effect.field && <><dt>字段</dt><dd>{effect.field}</dd></>}
+          {effect.before && <><dt>变化前</dt><dd>{effect.before}</dd></>}
+          {effect.after && <><dt>变化后</dt><dd>{effect.after}</dd></>}
+          {effect.condition && <><dt>触发条件</dt><dd>{effect.condition}</dd></>}
+          {effect.timing && <><dt>发生时点</dt><dd>{effect.timing}</dd></>}
+        </dl>
+      )}
+      {hasStepSelection ? (hasMoreIntro || knowledge.length > 0 || branches.length > 0 || effects.length > 0 || impacts.length > 0) &&
+        <details className="business-graph-detail-group">
+          <summary>更多节点详情</summary>
+          {hasMoreIntro && <div className="business-graph-node-text"><GraphExcerpt text={step.action} /></div>}
+          {knowledge.length > 0 && <dl aria-label="业务知识">
+            {knowledge.map((item) => <div key={`${item.kind}:${item.evidence_key}:${item.condition || ""}`}>
+              <dt>{knowledgeLabels[item.kind]}</dt>
+              <dd><GraphExcerpt text={item.text} /></dd>
+            </div>)}
+          </dl>}
+          {related}
+        </details> : related}
     </>
   );
 }
@@ -1254,6 +1278,7 @@ export default function BusinessGraphView({
               </p>
             ) : (
               <Details
+                key={`${scene.key}:${(selectedImpact || selectedEffect || selectedEdge || selectedStep)?.key || ""}`}
                 scene={scene}
                 step={selectedStep}
                 edge={selectedEdge}
@@ -1276,7 +1301,8 @@ export default function BusinessGraphView({
                   const groups = factResult.data?.groups?.filter(({ change, evidence_review: review }) =>
                     ("step_key" in change && change.step_key === selectedStep.key) ||
                     review?.affected.some((field) => field.kind === "step" && field.key === selectedStep.key));
-                  return groups?.length ? groups.map((group) => (
+                  if (!groups?.length) return <p>当前图谱修订没有此节点的增量变更记录。</p>;
+                  const records = groups.map((group) => (
                     <section key={group.id}>
                       <h4>{group.document_label} · {group.section_label}</h4>
                       <p>{group.after}</p>
@@ -1291,7 +1317,17 @@ export default function BusinessGraphView({
                           </blockquote>)}
                         </div>)}
                     </section>
-                  )) : <p>当前图谱修订没有此节点的增量变更记录。</p>;
+                  ));
+                  if (groups.length <= 3) return records;
+                  const chapterCount = new Set(groups.map((group) =>
+                    JSON.stringify([group.document_label, group.section_label]))).size;
+                  return <>
+                    <p>本次变更涉及 {chapterCount} 个关联章节。</p>
+                    <details>
+                      <summary>查看完整变更依据</summary>
+                      {records}
+                    </details>
+                  </>;
                 })()}
               </details>
             )}
