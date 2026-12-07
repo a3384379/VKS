@@ -588,10 +588,13 @@ class BusinessGraphService:
                 self.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=release_id, graph=True)
                 return GraphEntryResult(eligible=False)
             if aid:
-                row = self._workspace_menu(s, actor, pid, aid, target=(package_key, page_ref, route, frames))
-                if row is None:
-                    return GraphEntryResult(eligible=False)
+                target = (package_key, page_ref, route, frames)
+                row = self._workspace_menu(s, actor, pid, aid, target=target)
                 selection = self._selected_graphs(s, actor, pid, None, aid)
+                if row is None:
+                    if selection:
+                        return self._workspace_entry(s, actor, pid, aid, selection, target)
+                    return GraphEntryResult(eligible=False)
                 source = self._linked_graph(s, actor, pid, row) if not selection else None
                 return GraphEntryResult(
                     eligible=True, graph_key=row.graph_key, analysis_set_id=aid,
@@ -626,6 +629,34 @@ class BusinessGraphService:
                 return GraphEntryResult(eligible=False)
             _, release, _, _, projection = loaded
             return GraphEntryResult(eligible=True, graph_key=projection.graph.graph_key, release_id=release.id)
+
+    def _workspace_entry(self, s, actor, pid, aid, selection, target):
+        from .versioning.graphs import graph_origin
+
+        choices = self._active_choices(s, actor, pid)
+        pages = [page for page in self.previews._html_pages(s, actor, pid, choices, package_key=str(target[0]))
+                 if self._matches_entry(page, *target)]
+        if len(pages) != 1:
+            return GraphEntryResult(eligible=False)
+        current = pages[0]
+        matches = []
+        tree, root = selection
+        for key, record in tree.records(pid, root, "graphs"):
+            menu_data = record.get("menu")
+            if not menu_data or menu_data.get("package_key") != current.package["package_key"]:
+                continue
+            menu = GraphMenu.model_validate(menu_data)
+            _, _, origin = graph_origin(self, s, actor, pid, record["release_id"])
+            old = self._menu_page(s, actor, pid, origin, menu)
+            if self._same_menu_slot(old, current) and self._load_selection(s, actor, pid, selection, key):
+                matches.append((key, menu))
+        if len(matches) != 1:
+            return GraphEntryResult(eligible=False)
+        key, menu = matches[0]
+        return GraphEntryResult(
+            eligible=True, graph_key=key, analysis_set_id=aid,
+            menu=menu.model_copy(update={"page_ref": current.page["page_ref"]}),
+        )
 
     @staticmethod
     def _matches_entry(page, package_key, page_ref, route, frames):

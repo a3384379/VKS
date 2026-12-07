@@ -20,6 +20,7 @@ export type Task = {
   can_retry: boolean;
   outcome_counts?: Record<string, number>;
   graph_key?: string;
+  run_id?: string;
   source_release_id?: string;
   analysis_set_id?: string;
   preview_id?: string;
@@ -34,13 +35,15 @@ const stateLabels: Record<string, string> = {
   paused: "已暂停", succeeded: "已完成", cancelled: "已取消", failed: "失败",
 };
 const stageLabels: Record<string, string> = {
+  WAITING_WINDOW: "等待原 Studio 窗口继续",
   GRAPH_EVIDENCE: "正在检索证据", GRAPH_MODEL: "模型生成中", GRAPH_VALIDATE: "正在校验图谱及证据",
   GRAPH_MODEL_UNKNOWN: "模型请求结果未知", AUTHORIZATION_FAILED: "任务授权已变化",
+  EXTRACTING: "提取章节事实", MATCHING: "整理事实",
   VALIDATE: "校验任务范围", PREPARE: "准备处理", ASSOCIATE: "匹配关联", EXPLAIN: "生成讲解",
   COMPLETE: "已完成", FAILED: "执行中断", CANCELLED: "已停止",
 };
 const kindLabels: Record<string, string> = {
-  graph_generation_preview: "AI 图谱生成", import: "资料导入", import_preview: "导入预检",
+  graph_evolution_scan: "关联图谱资料分析", graph_generation_preview: "AI 图谱生成", import: "资料导入", import_preview: "导入预检",
   associate_all: "批量关联", reassociation_preview: "重新关联预览", explanation_batch: "批量讲解",
   material_migrate: "资料迁移", version_compare: "版本对比", version_restore: "版本恢复", export: "导出",
   index: "资料索引", knowledge_task: "知识任务", instance_backup: "实例备份",
@@ -113,6 +116,9 @@ export function useTaskPage(project: string, query: string, enabled: boolean, po
 }
 
 export function taskDestination(task: Task): Partial<Route> {
+  if (task.run_id && task.analysis_set_id) {
+    return { view: "business-graphs", analysis: task.analysis_set_id, release: "", graph_tab: "", graph_run: task.run_id };
+  }
   const adopted = Boolean(task.adopted_revision_id && task.source_release_id);
   return {
     view: "business-graph", graph: task.graph_key || "",
@@ -217,7 +223,7 @@ export function TaskDetails({ project, id, navigate, onClose, subject, auditSumm
         {job.timing?.started_at && <div><dt>开始时间</dt><dd>{date(job.timing.started_at)}</dd></div>}
         <div><dt>最近更新</dt><dd>{date(job.updated_at)}</dd></div>
         {!!job.attempt && job.attempt > 1 && <div><dt>尝试次数</dt><dd>{job.attempt}</dd></div>}
-        {active.has(job.state) && stageLabels[job.stage] && <div><dt>当前阶段</dt><dd>{stageLabels[job.stage]}</dd></div>}
+        {(active.has(job.state) || job.stage === "WAITING_WINDOW") && stageLabels[job.stage] && <div><dt>当前阶段</dt><dd>{stageLabels[job.stage]}</dd></div>}
       </dl>
       {job.timing?.started_at && active.has(job.state) && <TaskTiming timing={job.timing} state={job.state} elapsedOnly />}
       {active.has(job.state) && job.progress_mode !== "stage_only" && job.progress > 0 &&
@@ -295,6 +301,7 @@ export function TaskList({ project, rows, onOpen, onRefresh, onNavigate, graphLa
         {task.graph_key && (task.preview_id || task.can_cancel) && <button type="button" onClick={() => onOpen(task)}>
           {task.adopted_revision_id ? "查看图谱" : task.preview_id ? "查看预览" : "查看进度"}
         </button>}
+        {task.run_id && task.analysis_set_id && <button type="button" onClick={() => onOpen(task)}>打开分析记录</button>}
         {task.can_cancel && <button type="button" disabled={pending === task.id} onClick={() => void interact(task, "cancel")}>取消</button>}
         {task.can_retry && <button type="button" disabled={pending === task.id} onClick={() => void interact(task, "retry")}>重试</button>}
         <button type="button" onClick={() => setSelected(task)}>{task.diagnostics_restricted ? "任务摘要" : task.state === "failed" ? "失败原因" : "任务详情"}</button>

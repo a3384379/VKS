@@ -32,7 +32,7 @@ def visible_tasks(service, session, actor, pid, *, project=False):
 def audit_task_view(job):
     return {
         "id": job.id, "kind": job.kind, "state": job.state, "stage": job.stage,
-        "progress": None if job.kind == KIND else job.progress,
+        "progress": None if job.kind in (KIND, "graph_evolution_scan") else job.progress,
         "created_at": job.created_at, "updated_at": job.updated_at,
         "started_at": job.input_json.get("_run_started_at"),
         "can_cancel": False, "can_retry": False, "diagnostics_restricted": True,
@@ -131,13 +131,16 @@ def task_view(job, *, full_sources=False, legacy_preview=None, proven_unsent=Fal
     # A history page should not open every AI preview's candidate artifacts.
     # That task's dedicated endpoint applies its per-item checks on demand.
     graph = job.kind == KIND
+    scan = job.kind == "graph_evolution_scan"
     result = {
         "id": job.id, "kind": job.kind, "state": job.state, "stage": job.stage,
-        "progress": None if graph else job.progress, "created_at": job.created_at, "updated_at": job.updated_at,
+        "progress": None if graph or scan else job.progress, "created_at": job.created_at, "updated_at": job.updated_at,
         "started_at": job.input_json.get("_run_started_at"), "can_cancel": job.state in {"queued", "running", "retry_wait", "paused"},
         "can_retry": job.state in {"failed", "cancelled"} and graph
         and (bool(legacy_preview) or proven_unsent or not job.input_json.get("_graph_sent")),
     }
+    if scan:
+        result.update({key: job.input_json.get(key) for key in ("run_id", "analysis_set_id")})
     if graph:
         result.update({
             "graph_key": job.input_json["graph_key"], "source_release_id": job.input_json["source_release_id"],

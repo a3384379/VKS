@@ -241,7 +241,7 @@ class InteractiveKnowledgeService:
             return None
         return (actor, pid, frozenset(choices.items()))
 
-    def _rows(self, s, actor, pid, choices, *, types=None, revision_ids=None):
+    def _rows(self, s, actor, pid, choices, *, types=None, revision_ids=None, metadata_only=False):
         wanted = frozenset(types) if types is not None else None
         requested = frozenset(revision_ids) if revision_ids is not None else None
         base = self._read_key(s, actor, pid, choices)
@@ -265,7 +265,9 @@ class InteractiveKnowledgeService:
         # every chapter; project and entity/artifact ownership still apply.
         retained = s.info.setdefault("vks_prefetched", {})
         missing = [rid for _, rid in candidates if (Revision, rid) not in retained]
-        revisions = self.reader.reading.revision_rows(s, missing)
+        revisions = self.reader.reading.revision_rows(s, missing, metadata_only=True) if metadata_only else (
+            self.reader.reading.revision_rows(s, missing)
+        )
         retained.update({(Revision, r.id): r for r in revisions})
         complete = self.service._can(s, actor, pid, "source:read") and self.service._can(s, actor, pid, "trace:read")
         result = []

@@ -13,7 +13,7 @@ from ..schemas import DraftInput
 from ..service import Actor, DomainError
 from . import library_exports, schedule
 from .assistant import HistoricalAssistant
-from .backup import newest_records
+from .backup import latest_backup_manifest_status, newest_records
 from .comparison_jobs import ComparisonJobs
 from .contracts import (
     DocumentSnippet,
@@ -515,10 +515,17 @@ def install_versioning(app, service, actor, envelope):
         return envelope(request, reader.document_links(a, pid, commit_id, release_id, stable_id, limit, offset))
 
     @app.get(base + "/graphs/adoption")
-    def preview_graph_adoption(pid: str, request: Request, a: ActorDep):
+    def preview_graph_adoption(
+        pid: str, request: Request, response: Response, a: ActorDep,
+        verify_backup: Annotated[bool, Query(description="为实例所有者核对最近一次备份的清单摘要")] = False,
+    ):
         from .graphs import adopt_graph_workspace
 
-        return envelope(request, adopt_graph_workspace(versions, a, pid))
+        preview = adopt_graph_workspace(versions, a, pid)
+        if verify_backup:
+            response.headers["Cache-Control"] = "no-store"
+            preview["backup_verification"] = latest_backup_manifest_status(service, a)
+        return envelope(request, preview)
 
     @app.post(base + "/graphs/adoption")
     def adopt_legacy_graphs(pid: str, body: GraphAdoptionInput, request: Request, a: ActorDep, key: Key):

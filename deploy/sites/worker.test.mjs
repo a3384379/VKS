@@ -337,6 +337,33 @@ test("routes VKS 5 version operations through the authenticated Site", async (co
   assert.equal((await worker.fetch(request, env)).status, 200);
 });
 
+test("routes graph evolution through the authenticated Site and carries scan preconditions", async (context) => {
+  const env = { VKS_MAC_GATEWAY: "https://gateway.example", VKS_SITES_GATEWAY_TOKEN: "fixture-token" };
+  const root = "/api/v5/projects/fixture/graph-evolution";
+  const fact = "a".repeat(64);
+  for (const [method, paths] of [
+    ["GET", ["workspace", "schedule", "sources/one/two", "runs/one/discoveries", `runs/one/discoveries/section/${fact}/source`,
+      "runs/one/discoveries/targets/refund", "proposals/one", "facts/refund", "issues/one/history", "revisions/one/offline-package", "offline-replays/one"]],
+    ["POST", ["runs/preview", "runs", "runs/one/resume", "runs/one/discoveries/proposal", "runs/one/discoveries/scenario",
+      "runs/one/discoveries/impact", "proposals/one/apply", "revisions/one/revert-preview", "offline-replays/one/retry"]],
+    ["PATCH", ["issues/one", "runs/one/discoveries/decisions"]], ["PUT", ["schedule"]],
+  ]) {
+    for (const path of paths) assert.equal(isStudioApi(`${root}/${path}`, method), true, `${method} ${path}`);
+  }
+  for (const [method, path] of [["POST", "runs/one/internal"], ["GET", "issues/one/other"], ["DELETE", "schedule"]]) {
+    assert.equal(isStudioApi(`${root}/${path}`, method), false);
+  }
+  context.mock.method(globalThis, "fetch", async (url, request) => {
+    assert.equal(new URL(url).pathname, root + "/runs");
+    assert.equal(request.headers.get("if-match"), `"${fact}"`);
+    assert.equal(request.headers.get("x-vks-graph-window"), "window-id");
+    return Response.json({ data: {} });
+  });
+  const request = new Request(site + root + "/runs", { method: "POST", body: "{}",
+    headers: { ...user, Origin: site, "If-Match": `"${fact}"`, "X-VKS-Graph-Window": "window-id" } });
+  assert.equal((await worker.fetch(request, env)).status, 200);
+});
+
 test("proxies Studio 5.2 integration records and tasks with Site identity", async (context) => {
   const env = { VKS_MAC_GATEWAY: "https://gateway.example", VKS_SITES_GATEWAY_TOKEN: "fixture-token" };
   const project = "/api/v5/projects/fixture";

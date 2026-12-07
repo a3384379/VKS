@@ -98,6 +98,7 @@ def publish(
     session.flush()
     # A path-copy update can only change the supplied logical members.
     statement = insert(CommitChange.__table__)
+    graph_sources_changed = False
     for collection, updates in changes.items():
         for batch in batched(updates.items(), 500):
             previous = (
@@ -120,6 +121,7 @@ def publish(
             ]
             if entries:
                 session.execute(statement, entries)
+                graph_sources_changed |= collection in {"entities", "embeds", "references", "material_trash", "graphs"}
     session.add(RetentionRoot(kind="commit", owner_id=commit.id, root_hash=after))
     if head is None:
         session.add(
@@ -135,6 +137,10 @@ def publish(
         head.workspace_generation = commit.sequence
         head.projection_generation = commit.sequence
     record(session, commit.project_id, "commit", commit.id)
+    if graph_sources_changed and kind != "graph.scan.checkpoint":
+        from ..graph_evolution_schedule import record_event
+
+        record_event(session, commit.project_id, "workspace")
     return {**commit_dto(commit), "no_op": False}
 
 

@@ -473,7 +473,11 @@ def update_user(service, actor, user_id, payload, version):
                 raise _error("VKS_STATE_CONFLICT", "不能停用实例管理员", 409)
             _prevent_last_admin_disable(session, user_id)
             _revoke_user_credentials(session, user_id)
+            from .graph_evolution_schedule import record_event
+
             for member in session.scalars(select(Member).where(Member.user_id == user_id)):
+                if member.status == "active":
+                    record_event(session, member.project_id, "visibility")
                 member.status = "disabled"
         if "display_name" in payload:
             identity.display_name = payload["display_name"].strip()
@@ -555,11 +559,11 @@ def set_member(service, actor, project_id, payload, version):
             )
             if len(admins) <= 1:
                 raise _error("VKS_STATE_CONFLICT", "不能移除最后一位管理员", 409)
+        changed = member is None or member.role != payload["role"] or member.status != payload["status"]
         if not member:
             member = Member(project_id=project_id, user_id=target.id, role=payload["role"], status=payload["status"])
             session.add(member)
         else:
-            changed = member.role != payload["role"] or member.status != payload["status"]
             member.role, member.status = payload["role"], payload["status"]
             if changed:
                 _revoke_user_credentials(session, target.id, project_id)
@@ -575,6 +579,10 @@ def set_member(service, actor, project_id, payload, version):
                 grant.permissions = [p for p in grant.permissions if p != "capture:run"]
         project.row_version += 1
         service.audit(session, actor, project_id, "member.update", target.id)
+        if changed:
+            from .graph_evolution_schedule import record_event
+
+            record_event(session, project_id, "visibility")
         session.flush()
         return _member_dtos(service, session, project_id)
 
@@ -602,6 +610,7 @@ def set_member_permissions(service, actor, project_id, payload, version):
         if member.role == "viewer" and "capture:run" in permissions:
             raise _error("VKS_FORBIDDEN", "阅读者不能获准执行录制", 403)
         grant = session.get(MemberGrant, (project_id, member.user_id))
+        changed = permissions != set(grant.permissions if grant else [])
         if not grant:
             grant = MemberGrant(project_id=project_id, user_id=member.user_id, permissions=sorted(permissions))
             session.add(grant)
@@ -610,6 +619,10 @@ def set_member_permissions(service, actor, project_id, payload, version):
         _revoke_user_credentials(session, member.user_id, project_id)
         project.row_version += 1
         service.audit(session, actor, project_id, "member.permissions", member.user_id)
+        if changed:
+            from .graph_evolution_schedule import record_event
+
+            record_event(session, project_id, "visibility")
         return {"user_id": member.user_id, "permissions": sorted(permissions), "row_version": project.row_version}
 
 

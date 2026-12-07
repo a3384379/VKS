@@ -231,6 +231,7 @@ def test_chatgpt_plan_preserves_structured_output_and_stream_usage(tmp_path, mon
     event = {"type": "response.completed", "response": completed(output)}
     sse = ("data: " + json.dumps(event, ensure_ascii=False) + "\r\n\r\n").encode()
     first_utf8 = sse.index("关".encode())
+    observed = []
 
     class ResponseStream(httpx.SyncByteStream):
         def __iter__(self):
@@ -239,6 +240,8 @@ def test_chatgpt_plan_preserves_structured_output_and_stream_usage(tmp_path, mon
             yield sse[-1:]
 
     def provider(request):
+        assert observed == ["authorized"]
+        observed.append("sent")
         assert json.loads(request.content) == {
             "model": "test", "text": {"format": output_format},
             "input": [{"role": "developer", "content": "Use only supplied evidence."},
@@ -255,8 +258,9 @@ def test_chatgpt_plan_preserves_structured_output_and_stream_usage(tmp_path, mon
             "model": "test", "input": [{"role": "system", "content": "Use only supplied evidence."},
                                        {"role": "user", "content": "Synthetic evidence."}],
             "text": {"format": output_format}, "max_output_tokens": 1000, "tools": [{"type": "web_search"}],
-        })
+        }, before_send=lambda: observed.append("authorized"))
         assert response == completed(output)
+        assert observed == ["authorized", "sent"]
 
 
 def test_chatgpt_plan_bounds_unterminated_event_by_bytes(tmp_path, monkeypatch):

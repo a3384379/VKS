@@ -1,0 +1,191 @@
+.graph-evolution.reference-dialog {
+  width: min(940px, calc(100vw - 24px));
+  max-width: none;
+}
+
+.graph-evolution-grid {
+  display: grid;
+  grid-template-columns: minmax(180px, 0.8fr) minmax(0, 1.7fr);
+  gap: 1rem;
+  margin-block: 1rem;
+  align-items: start;
+}
+
+.graph-evolution-scope, .graph-evolution-pagination {
+  display: flex;
+  gap: .75rem;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.graph-evolution-scope > details {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
+.graph-conflicting-evidence {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: .75rem;
+  overflow-wrap: anywhere;
+}
+
+.graph-evolution .graph-evolution-catalog,
+.graph-evolution-groups, .graph-evolution-pending, .graph-evolution-form {
+  display: grid;
+  gap: .5rem;
+  min-width: 0;
+}
+
+.graph-evolution-catalog, .graph-evolution-groups {
+  max-height: min(56vh, 460px);
+  overflow-y: auto;
+  padding-inline: 2px;
+}
+
+.graph-evolution-catalog form, .graph-evolution-catalog > button,
+.graph-evolution-group button, .graph-evolution label {
+  display: grid;
+  gap: .3rem;
+  min-width: 0;
+  text-align: start;
+}
+
+.graph-evolution-catalog > button span, .graph-evolution-group span {
+  color: #526862;
+  font-size: .85em;
+}
+
+.graph-evolution-group {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: .35rem;
+  padding: .25rem .5rem;
+  align-items: center;
+  border: 1px solid #d5dfd9;
+  border-radius: 6px;
+}
+
+.graph-evolution-group[data-active="true"], .graph-evolution-catalog > button[aria-pressed="true"] {
+  background: #edf5ef;
+  border-color: #5d8974;
+}
+
+.graph-evolution-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: .75rem;
+  border: 1px solid #d5dfd9;
+  border-radius: 8px;
+}
+
+.graph-evolution h3, .graph-evolution h4 {
+  margin: 0 0 .45rem;
+}
+
+.graph-evolution p, .graph-evolution blockquote {
+  margin: .45rem 0;
+}
+
+.graph-evolution textarea, .graph-evolution input:not([type="checkbox"]), .graph-evolution select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.graph-evolution textarea {
+  resize: vertical;
+  white-space: pre-wrap;
+}
+
+.graph-evolution-diff {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .65rem;
+  margin-block: .75rem;
+}
+
+.graph-evolution-diff section, .graph-evolution-message {
+  background: #f4f6f2;
+  border-radius: 6px;
+  padding: .65rem;
+}
+
+.graph-evolution-diff section + section {
+  background: #edf5ef;
+}
+
+.graph-evolution blockquote, .graph-evolution-diff p {
+  white-space: pre-wrap;
+}
+
+.graph-evolution blockquote {
+  border-inline-start: 3px solid #5d8974;
+  padding: .45rem .65rem;
+  background: #f4f6f2;
+}
+
+.graph-evolution-pending > div {
+  display: flex;
+  gap: .5rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.graph-evolution-form {
+  margin-top: .75rem;
+}
+
+.graph-evolution .graph-evolution-checkbox {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+}
+
+.graph-evolution-result code {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .graph-evolution-grid, .graph-evolution-diff {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .graph-evolution-catalog, .graph-evolution-groups {
+    max-height: 185px;
+  }
+}
+
+.graph-issue-scope {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
+  gap: .7rem;
+  padding: .6rem;
+}
+
+.graph-issue-scope dd {
+  margin: .2rem 0 0;
+  white-space: pre-wrap;
+}
+
+.graph-issue-scope dt {
+  font-weight: 600;
+}
+
+.graph-issue-evidence {
+  padding: 0;
+  list-style: none;
+}
+
+.graph-issue-evidence li + li {
+  margin-top: .8rem;
+}
+
+.graph-discovery-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr));
+  gap: .7rem;
+  align-items: end;
+  margin-bottom: 1rem;
+}

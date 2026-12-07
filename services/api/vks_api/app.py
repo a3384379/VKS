@@ -743,6 +743,10 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
     from .capture_proposals import install_capture_proposals
 
     install_capture_proposals(app, service, actor, envelope)
+
+    from .graph_evolution import install_graph_evolution
+
+    install_graph_evolution(app, service, actor, envelope)
     return app
 
 
