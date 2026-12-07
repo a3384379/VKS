@@ -1,0 +1,141 @@
+import { useId, useMemo, useState } from "react";
+import { ArrowRight, ChevronDown } from "lucide-react";
+import { graphRunActive, type GraphAutoRun } from "./graphAutomatic";
+import type { GraphGapOverview, GraphMenu } from "./businessGraph";
+import type { Route } from "./studioNavigation";
+import { TaskTiming } from "./TaskTiming";
+
+const states = {
+  queued: "等待分析",
+  analyzing: "正在分析资料",
+  updating: "正在校验并写入图谱",
+  applied: "图谱已更新",
+  partial: "部分图谱已更新，部分资料分析失败",
+  no_change: "资料已分析，图谱未更新",
+  needs_attention: "图谱未更新，有资料需要补充或核对",
+  failed: "图谱更新失败，请重新分析。",
+  cancelled: "本次分析已停止",
+};
+
+function updateSummary(update: GraphAutoRun["updates"][number], showResolved: boolean) {
+  return [
+    update.steps && `更新 ${update.steps} 个步骤`,
+    update.new_steps && `新增 ${update.new_steps} 个步骤`,
+    update.branches && `新增 ${update.branches} 条分支`,
+    update.rules && `补充 ${update.rules} 条规则`,
+    update.effects && `补充 ${update.effects} 项数据变化`,
+    update.relations && `补充 ${update.relations} 条关联`,
+    showResolved && update.resolved_gaps.length && `解决 ${update.resolved_gaps.length} 处资料缺口`,
+  ].filter(Boolean).join(" · ");
+}
+
+export function GraphGapAnalysisReceipt({ overview, run, submitting, showHistory, onResolve, onNavigate }: {
+  overview: GraphGapOverview;
+  run?: GraphAutoRun;
+  submitting: boolean;
+  showHistory: boolean;
+  onResolve?: (choice: string, option: string) => void;
+  onNavigate: (destination: Partial<Route>, menu?: GraphMenu) => void;
+}) {
+  const detailId = useId();
+  const [disclosure, setDisclosure] = useState<{ runId: string; open: boolean }>();
+  const reviews = useMemo(() => {
+    const grouped = new Map<string, { item: GraphAutoRun["review"][number]; count: number }>();
+    for (const item of run?.review ?? []) {
+      const key = JSON.stringify([item.kind, item.graph_key, item.message, item.choice_id, item.quotes, item.choices]);
+      const previous = grouped.get(key);
+      if (previous) previous.count += 1;
+      else grouped.set(key, { item, count: 1 });
+    }
+    return Array.from(grouped.entries());
+  }, [run?.review]);
+  const modules = useMemo(() => new Map(overview.modules.map((module) => [module.graph_key, module])), [overview.modules]);
+  const active = submitting || graphRunActive(run);
+  const progress = submitting ? undefined : run?.progress;
+  const writing = submitting ? undefined : run?.write_progress;
+  const matching = run?.state === "updating" && !writing?.total;
+  const state = submitting ? "queued" : run?.state || "queued";
+  const status = submitting ? states.queued : matching ? "正在匹配资料与图谱"
+    : state === "failed" && run?.error ? run.error : states[state];
+  const keys = submitting ? [] : run?.graph_keys ?? [];
+  const labels = overview.modules.filter((module) => module.has_graph && keys.includes(module.graph_key)).map((module) => module.module_label);
+  const scope = keys.length > 0 && (labels.length <= 3 && labels.length === keys.length ? labels.join("、") : `${keys.length} 个模块`);
+  const updates = submitting ? [] : run?.updates ?? [];
+  const singleUpdate = !active && updates.length === 1 && modules.has(updates[0].graph_key) ? updates[0] : undefined;
+  const resolved = updates.reduce((total, update) => total + update.resolved_gaps.length, 0);
+  const hasTiming = !!(progress?.total || writing?.total || !submitting && run?.timing);
+  const hasDetails = updates.length > 0 || !submitting && reviews.length > 0 || !active && hasTiming;
+  const expanded = !!run && (disclosure?.runId === run.id ? disclosure.open : showHistory);
+
+  function openGraph(update: GraphAutoRun["updates"][number]) {
+    const module = modules.get(update.graph_key);
+    if (!module || !run) return;
+    onNavigate({
+      view: "business-graph", release: "", graph: module.graph_key,
+      analysis: overview.analysis_set_id || "", scenario: update.scene_key || "",
+      graph_revision: update.revision_id, graph_update: run.id,
+      step: update.step_key || "", panel: "flow",
+    }, module.menu);
+  }
+
+  const taskProgress = hasTiming && <div className="graph-gap-analysis-timing">
+    {progress && progress.total > 0 && <div className="graph-gap-analysis-progress">
+      <p>{`已处理 ${progress.processed} / ${progress.total} 章`}{progress.failed > 0 && ` · ${progress.failed} 章未完成分析`}</p>
+      <progress aria-label="资料章节处理进度" max={progress.total} value={progress.processed} />
+    </div>}
+    {writing && writing.total > 0 && <div className="graph-gap-analysis-progress">
+      <p>{`已校验 ${writing.processed} / ${writing.total} 张图谱`}{writing.failed > 0 && ` · ${writing.failed} 张未完成写入`}</p>
+      <progress aria-label="图谱校验与写入进度" max={writing.total} value={writing.processed} />
+    </div>}
+    {!submitting && run?.timing && <TaskTiming timing={run.timing} progressTiming={writing?.timing}
+      remainingHint={matching ? "匹配完成后估算写入时间" : undefined}
+      state={state === "queued" ? "queued" : active ? "running"
+        : ["applied", "partial", "needs_attention", "no_change"].includes(state) ? "completed" : state}
+      processed={(writing ?? progress)?.processed} total={(writing ?? progress)?.total} />}
+  </div>;
+
+  return <section className="graph-gap-analysis-receipt" data-state={state} aria-label="图谱更新结果">
+    <div className="graph-gap-analysis-heading">
+      <div className="graph-gap-analysis-summary">
+        <strong role="status">{status}</strong>
+        {scope && <span>{scope}</span>}
+        {!active && resolved > 0 && <span>{`解决 ${resolved} 处资料缺口`}</span>}
+        {!submitting && reviews.length > 0 && <span>{reviews.length} 类需核对</span>}
+      </div>
+      <div className="graph-gap-analysis-actions">
+        {singleUpdate && <button type="button" onClick={() => openGraph(singleUpdate)}>
+          查看更新后的图谱 <ArrowRight size={14} aria-hidden="true" />
+        </button>}
+        {hasDetails && run && <button type="button" aria-expanded={expanded} aria-controls={detailId}
+          onClick={() => setDisclosure({ runId: run.id, open: !expanded })}>
+          {expanded ? "收起详情" : "分析详情"} <ChevronDown size={14} aria-hidden="true" />
+        </button>}
+      </div>
+    </div>
+    {active && taskProgress}
+    {hasDetails && <div id={detailId} className="graph-gap-analysis-details" hidden={!expanded}>
+      {expanded && <>
+        {!active && taskProgress}
+        {updates.map((update) => {
+          const summary = updateSummary(update, active || updates.length > 1);
+          return <article key={update.revision_id} className="graph-gap-auto-result">
+            <div>
+              <strong>{modules.get(update.graph_key)?.module_label || update.graph_key}</strong>
+              {summary && <p>{summary}</p>}
+            </div>
+            {update !== singleUpdate && modules.has(update.graph_key) &&
+              <button type="button" onClick={() => openGraph(update)}>查看更新后的图谱</button>}
+          </article>;
+        })}
+        {!submitting && reviews.map(([key, { item, count }]) => <article key={key} className="graph-gap-analysis-review">
+          <p>{item.message}{count > 1 && <small> · 同类提示 {count} 条</small>}</p>
+          {item.quotes.map((quote, position) => <div key={item.choices[position] || quote}>
+            <blockquote>{quote}</blockquote>
+            {item.choice_id && item.choices[position] && onResolve && <button type="button" disabled={active}
+              onClick={() => onResolve(item.choice_id!, item.choices[position])}>采用这份资料</button>}
+          </div>)}
+        </article>)}
+      </>}
+    </div>}
+  </section>;
+}
