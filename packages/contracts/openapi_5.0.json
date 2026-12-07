@@ -7421,7 +7421,7 @@
               "pattern": "^[a-z][a-z0-9_-]{0,95}$"
             },
             "type": "array",
-            "maxItems": 24,
+            "maxItems": 128,
             "title": "Graph Keys"
           },
           "source": {
@@ -7452,6 +7452,33 @@
           "analysis_set_id"
         ],
         "title": "AutoInput"
+      },
+      "AutoProgress": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total"
+          },
+          "processed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Processed"
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Failed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "total",
+          "processed",
+          "failed"
+        ],
+        "title": "AutoProgress"
       },
       "AutoReview": {
         "properties": {
@@ -7553,6 +7580,34 @@
             "type": "array",
             "title": "Review"
           },
+          "graph_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "title": "Graph Keys"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "timing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoTiming"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "error": {
             "anyOf": [
               {
@@ -7572,6 +7627,37 @@
           "state"
         ],
         "title": "AutoStatus"
+      },
+      "AutoTiming": {
+        "properties": {
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          },
+          "baseline": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Baseline"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "updated_at",
+          "baseline"
+        ],
+        "title": "AutoTiming"
       },
       "AutoUpdate": {
         "properties": {
@@ -11220,7 +11306,7 @@
               "pattern": "^[a-z][a-z0-9_-]{0,95}$"
             },
             "type": "array",
-            "maxItems": 24,
+            "maxItems": 128,
             "title": "Graph Keys"
           },
           "document_revision_ids": {
@@ -11359,7 +11445,7 @@
               "pattern": "^[a-z][a-z0-9_-]{0,95}$"
             },
             "type": "array",
-            "maxItems": 24,
+            "maxItems": 128,
             "title": "Graph Keys"
           },
           "document_revision_ids": {

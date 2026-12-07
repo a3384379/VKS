@@ -5925,10 +5925,11 @@ export default function Workspace({
               ? graphAssessmentError?.scope === assessmentIdentity ? graphAssessmentError.message : undefined
               : graphAuto.error}
             assessing={graphAuto.pending}
+            canChooseModules={!graphDiagnostic}
             onResolve={graphAuto.resolve}
             onAssess={graphDiagnostic
               ? () => setGraphAssessmentRetry((value) => value + 1)
-              : graphGapsAnalysis ? () => void graphAuto.start() : undefined}
+              : graphGapsAnalysis ? (keys) => void graphAuto.start("reassess", keys) : undefined}
             onClose={() => setGraphGapsAt(undefined)}
             onImport={() => openGraphImport("materials", true)}
             onNavigate={openGraphGapLocation}
@@ -5956,7 +5957,7 @@ export default function Workspace({
             onSupplementLinked={(release) => {
               if (!isCurrent(generation)) return;
               if (graphDiagnostic && release) setImportedGraphSource({ project: route.project, release });
-              else void graphAuto.start("supplement", release);
+              else void graphAuto.start("supplement", [], release);
             }}
             onOpenMaterials={() => {
               setGraphImport(undefined);

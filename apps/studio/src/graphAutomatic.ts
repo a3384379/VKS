@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, api, mutation } from "../../web/src/api";
+import type { Timing } from "./TaskTiming";
 
 export type GraphAutoRun = {
   id: string;
@@ -18,6 +19,9 @@ export type GraphAutoRun = {
     resolved_gaps: string[];
   }[];
   review: { kind: string; graph_key?: string; message: string; quotes: string[]; choice_id?: string; choices: string[] }[];
+  graph_keys?: string[];
+  progress?: { total: number; processed: number; failed: number } | null;
+  timing?: Timing | null;
   error?: string;
 };
 
@@ -115,8 +119,8 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
     }
   }
 
-  const start = (source: "reassess" | "supplement" = "reassess", release?: string) =>
-    submit(path, { analysis_set_id: analysis, source, source_release_id: release });
+  const start = (source: "reassess" | "supplement", graphKeys: string[] = [], release?: string) =>
+    submit(path, { analysis_set_id: analysis, source, graph_keys: graphKeys, source_release_id: release });
   const resolve = (choice: string, option: string) => {
     if (current) void submit(`${path}/${current.id}/resolve`, { choice_id: choice, option });
   };

@@ -101,13 +101,17 @@ def _scope_commit(row):
     return row.scope.get("source_commit_id") or (row.scope.get("automatic") or row.scope.get("window") or {}).get("commit_id")
 
 
+def cited_document_entities(evolution, s, actor, pid, graph, origin):
+    revisions = {str(ref.document_revision_id) for ref in graph.evidence}
+    return {entity.id for entity, _ in evolution._rows(s, actor, pid, origin.choices, revisions)}
+
+
 def _planned_sources(runs, s, actor, pid, form, choices):
     sources = runs.evolution._sources(s, actor, pid, choices)
     selected = {str(item) for item in form.document_revision_ids}
     if form.mode == "module":
         graph, origin, _ = runs.evolution._base(s, actor, pid, form.analysis_set_id, form.graph_keys[0])
-        source_ids = {str(ref.document_revision_id) for ref in graph.evidence}
-        documents = [entity.id for entity, _ in runs.evolution._rows(s, actor, pid, origin.choices, source_ids)]
+        documents = cited_document_entities(runs.evolution, s, actor, pid, graph, origin)
         related = {choices.get(entity_id) for entity_id in documents}
         return [(doc, entity, section) for doc, entity, section in sources if doc.id in related | selected]
     return [(doc, entity, section) for doc, entity, section in sources if not selected or doc.id in selected]
@@ -292,6 +296,10 @@ class GraphScanService:
                     "document_revision_id": entry.document_revision_id, "body_sha256": entry.body_sha256, "state": "removed",
                     "fact_keys": [], "prior_fact_keys": entry.fact_keys or entry.prior_fact_keys,
                 })
+        if evolve:
+            row.scope = {**row.scope, "initial_processed": sum(
+                item["state"] in ("reused", "limited") for item in work
+            )}
         if work:
             s.execute(insert(GraphEvolutionChapter), work)
         elif window:

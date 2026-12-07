@@ -14,7 +14,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 from .models import Base, Credential, Identified, Job, Outbox, now, uid
 
 PERSONAL_TASK = ContextVar("vks_personal_task", default=None)
-TIMED_STUDIO_JOBS = {"material_migrate", "associate_all", "reassociation_preview", "explanation_batch", "export", "graph_generation_preview", "document_reference_rebuild"}
+TIMED_STUDIO_JOBS = {
+    "material_migrate", "associate_all", "reassociation_preview", "explanation_batch", "export",
+    "graph_generation_preview", "graph_evolution_scan", "document_reference_rebuild",
+}
 
 
 def job_timing(job):
@@ -587,9 +590,12 @@ def _execute_job(service, jid):
         job.lease_until = future(60)
         job.updated_at = now()
         if job.kind in TIMED_STUDIO_JOBS:
+            started = job.updated_at
+            if job.kind == "graph_evolution_scan" and job.attempt > 1:
+                started = job.input_json.get("_run_started_at") or job.created_at
             job.input_json = {
                 **job.input_json,
-                "_run_started_at": job.updated_at,
+                "_run_started_at": started,
                 "_run_baseline": job.result_json.get("processed", 0),
             }
         payload = job.input_json

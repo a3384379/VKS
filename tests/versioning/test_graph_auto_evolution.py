@@ -2,15 +2,17 @@
 
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
+from threading import Event
 
 import pytest
 from sqlalchemy import func, select
 from vks_api.graph_evolution_models import GraphEvolutionChapter, GraphEvolutionFactTarget
 from vks_api.graph_evolution_runs import ScanWorker
 from vks_api.materials import MaterialService
-from vks_api.models import Job
+from vks_api.models import Job, Revision
 from vks_api.service import DomainError
 from vks_api.versioning.service import VersionService
 
@@ -156,6 +158,34 @@ def test_large_workspace_reassessment_scans_all_chapters_in_batches(auto, monkey
     assert processed >= chapters
     step = next(row for row in scene(auto)["steps"] if row["key"] == "secret_step")
     assert any(item["text"] == "审批退款时必须核对原实收单。" for item in step["knowledge"])
+
+
+@pytest.mark.parametrize("auto", ["handoff"], indirect=True)
+def test_scoped_reassessment_reads_named_supplements_and_updates_selected_graphs(auto):
+    pilot, pid, aid, base, csrf, _, _ = auto
+    service, web = pilot["service"], pilot["web"]
+    import_document(auto, "# 审批退款\n\n审批退款时必须核对原实收单。\n", "example.md")
+    pending = import_document(auto, "# 财务对账\n\n财务对账查看财务凭据 secret_step 时必须核对结算账户。\n", "finance.md")
+    service.cancel_job(pilot["owner"], pending, pid=pid)
+
+    def analyze(keys, idem):
+        queued = accepted(web.post(base + "/automatic", json={"analysis_set_id": aid, "graph_keys": keys},
+                                   headers={"Idempotency-Key": idem, "X-CSRF-Token": csrf}))
+        assert queued["graph_keys"] == sorted(keys) and queued["progress"] is None
+        service.process_job(queued["id"])
+        result = data(web.get(base + "/automatic/" + queued["id"]))
+        assert result["timing"]["started_at"] and result["timing"]["updated_at"]
+        assert result["progress"]["total"] == result["progress"]["processed"] > 0
+        with service.Session() as s:
+            paths = {row.get("relative_path", "") for row in s.scalars(select(Revision.locator).join(
+                GraphEvolutionChapter, Revision.id == GraphEvolutionChapter.document_revision_id,
+            ).where(GraphEvolutionChapter.run_id == queued["id"], GraphEvolutionChapter.state != "removed"))}
+        return {item["graph_key"] for item in result["updates"]}, {Path(path).name for path in paths}
+
+    updated, files = analyze(["example"], "example-only")
+    assert updated == {"example"} and "example.md" in files and "finance.md" not in files
+    updated, files = analyze(["finance", "example"], "two-selected")
+    assert updated == {"finance"} and {"finance.md", "example.md"} <= files
 
 
 def test_same_scope_conflict_leaves_other_safe_changes_applied(auto):
@@ -386,9 +416,22 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
 
     pilot, pid, aid, _, _, _, _ = auto
     service, web = pilot["service"], pilot["web"]
-    initial = import_document(auto, "# 审批退款\n\n审批退款时必须核对原实收单。\n")
+    extra = "".join(f"\n## 附录 {number}\n\n归档资料。\n" for number in range(65))
+    initial = import_document(auto, "# 审批退款\n\n审批退款时必须核对原实收单。\n" + extra, "example.md")
     # Cancel the automatic document job to exercise the explicit gap action on the same input.
     service.cancel_job(pilot["owner"], initial, pid=pid)
+    first_batch = Event()
+    resume = Event()
+    rule_batch = ScanWorker._rule_batch
+
+    def pause_after_first_batch(worker, ids):
+        result = rule_batch(worker, ids)
+        if not first_batch.is_set():
+            first_batch.set()
+            assert resume.wait(timeout=30)
+        return result
+
+    monkeypatch.setattr(ScanWorker, "_rule_batch", pause_after_first_batch)
     captures = os.getenv("VKS_AUTO_GRAPH_ARTIFACTS")
     with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
@@ -402,13 +445,35 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
                 expect(region.get_by_role("button", name=name, exact=True)).to_have_count(0)
             region.get_by_role("button", name="图谱资料缺口", exact=True).click()
             drawer = page.get_by_role("dialog", name="图谱资料缺口")
+            drawer.get_by_text("分析范围 · 全部模块", exact=True).click()
+            scope_search = drawer.get_by_role("searchbox", name="搜索分析模块")
+            scope_search.fill("没有这个模块")
+            expect(drawer.get_by_text("没有匹配的模块。", exact=True)).to_be_visible()
+            scope_search.clear()
+            module = drawer.get_by_role("group", name="可分析模块").get_by_role("checkbox")
+            module.check()
+            expect(drawer.get_by_text("分析范围 · 已选 1 个模块", exact=True)).to_be_visible()
+            module.uncheck()
+            expect(drawer.get_by_role("button", name="分析缺口", exact=True)).to_be_disabled()
+            module.check()
             with page.expect_response(lambda response: response.url.endswith("/graphs/automatic")
                                       and response.request.method == "POST") as queued:
                 drawer.get_by_role("button", name="分析缺口", exact=True).click()
+            assert queued.value.request.post_data_json["graph_keys"] == ["example"]
             run_id = queued.value.json()["data"]["id"]
             polls = []
             page.on("request", lambda request: polls.append(request.url) if request.method == "GET" and request.url.endswith(run_id) else None)
-            service.process_job(run_id)
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                completion = executor.submit(service.process_job, run_id)
+                try:
+                    assert first_batch.wait(timeout=12)
+                    bar = drawer.get_by_role("progressbar", name="资料章节处理进度")
+                    expect(bar).to_have_attribute("value", "50", timeout=12000)
+                    assert bar.evaluate("node => node.value < node.max")
+                    expect(drawer.get_by_text(re.compile(r"已运行 \d+.*预计剩余"))).to_be_visible()
+                finally:
+                    resume.set()
+                completion.result(timeout=30)
             expect(drawer.get_by_text("图谱已更新", exact=True)).to_be_visible(timeout=15000)
             if captures:
                 page.screenshot(path=Path(captures) / "graph-gap-desktop.png")

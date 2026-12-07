@@ -3,12 +3,13 @@
 import os
 import re
 from collections import Counter, defaultdict
+from pathlib import PurePosixPath
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, Header, Request
 from pydantic import Field, TypeAdapter, ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from .business_graph_contracts import GraphKey, GraphRecord
 from .business_graphs import BusinessGraphService, graph_gap_key, missing
@@ -29,10 +30,10 @@ from .graph_evolution_models import (
     GraphEvolutionRun,
 )
 from .graph_evolution_projection import evidence_for, group_id
-from .graph_evolution_runs import JOB_KIND, ScanWorker, work_rows
-from .graph_evolution_scan_contracts import GraphAssertion, GraphRunInput
+from .graph_evolution_runs import JOB_KIND, ScanWorker, cited_document_entities, work_rows
+from .graph_evolution_scan_contracts import MAX_GRAPH_SCAN_KEYS, GraphAssertion, GraphRunInput
 from .graph_evolution_schedule import _snapshot
-from .jobs import current_actor
+from .jobs import current_actor, job_timing
 from .models import Job, Release, uid
 from .prototype_contracts import PrototypeEnvelope
 from .reading import chunks
@@ -68,7 +69,7 @@ class AutomaticApply(GraphEvolutionApply):
 
 class AutoInput(GraphRecord):
     analysis_set_id: UUID
-    graph_keys: list[GraphKey] = Field(default_factory=list, max_length=24)
+    graph_keys: list[GraphKey] = Field(default_factory=list, max_length=MAX_GRAPH_SCAN_KEYS)
     source: Literal["reassess", "supplement"] = "reassess"
     source_release_id: UUID | None = None
 
@@ -97,11 +98,26 @@ class AutoReview(GraphRecord):
     choices: list[str] = Field(default_factory=list)
 
 
+class AutoProgress(GraphRecord):
+    total: int = Field(ge=0)
+    processed: int = Field(ge=0)
+    failed: int = Field(ge=0)
+
+
+class AutoTiming(GraphRecord):
+    started_at: str | None = None
+    updated_at: str
+    baseline: int = Field(ge=0)
+
+
 class AutoStatus(GraphRecord):
     id: UUID
     state: Literal["queued", "analyzing", "updating", "applied", "partial", "no_change", "needs_attention", "failed", "cancelled"]
     updates: list[AutoUpdate] = Field(default_factory=list)
     review: list[AutoReview] = Field(default_factory=list)
+    graph_keys: list[GraphKey] = Field(default_factory=list)
+    progress: AutoProgress | None = None
+    timing: AutoTiming | None = None
     error: str | None = None
 
 
@@ -430,6 +446,20 @@ def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, fact
         relations=sum(group.change.kind == "impact" for group in safe), resolved_gaps=sorted(resolved)), questions
 
 
+def _module_sources(scan, s, actor, pid, aid, choices, keys, sources):
+    from .business_graph_supplements import GraphSupplements
+
+    documents = {str(link.document_id) for link in GraphSupplements(scan.graphs)._store(pid).links
+                 if link.graph_key in keys}
+    for key in keys:
+        graph, origin, _ = scan.evolution._base(s, actor, pid, aid, key)
+        documents.update(cited_document_entities(scan.evolution, s, actor, pid, graph, origin))
+    related = {choices.get(identity) for identity in documents}
+    filenames = {f"{key}{extension}".casefold() for key in keys for extension in (".md", ".markdown")}
+    return [row for row in sources if row[0].id in related
+            or PurePosixPath(row[0].locator.get("relative_path") or "").name.casefold() in filenames]
+
+
 def run_auto_job(scan, jid, attempt, pid, payload):
     from .business_graph_supplements import GraphSupplements
     from .graph_evolution_extraction import model_config
@@ -465,7 +495,14 @@ def run_auto_job(scan, jid, attempt, pid, payload):
         if run is None:
             commit, choices, _ = _snapshot(scan, s, pid, actor, analysis)
             changed = set(payload["auto_graph"].get("revision_ids", ()))
-            sources = list(evolution._sources(s, actor, pid, choices, document_revision_ids=changed or None))
+            keys = payload["auto_graph"]["graph_keys"]
+            sources = evolution._sources(s, actor, pid, choices, document_revision_ids=changed or None)
+            if keys and payload["auto_graph"]["source"] == "reassess":
+                sources = _module_sources(scan, s, actor, pid, aid, choices, set(keys), sources)
+                if not sources:
+                    return {"auto_result": {"updates": [], "review": [{
+                        "kind": "evidence", "message": "所选模块暂无可分析的关联资料。请先导入该模块的补充资料。",
+                    }]}}
             try:
                 engine = "model" if model_config(s, pid) else "rules"
             except DomainError as error:
@@ -473,7 +510,7 @@ def run_auto_job(scan, jid, attempt, pid, payload):
                     raise
                 engine = "rules"
             run = scan.enqueue(s, actor, pid, GraphRunInput(analysis_set_id=aid, engine=engine,
-                graph_keys=payload["auto_graph"]["graph_keys"]), sources, job=job, evolve=True, source_commit_id=commit.id)
+                graph_keys=keys), list(sources), job=job, evolve=True, source_commit_id=commit.id)
 
     # Extract in bounded batches against one frozen source set so that the final
     # plan can detect conflicts between chapters processed in different batches.
@@ -604,9 +641,22 @@ def _status(service, s, actor, pid, job):
         raise missing()
     authorized = current_actor(service, job.created_by, pid, s, job=job)
     original = job.input_json.get("_authorization", {}).get("scopes", ())
-    if not set(original) <= set(authorized.scopes):
+    if not set(original) <= set(authorized.scopes) & set(actor.scopes):
         raise missing()
     run = s.get(GraphEvolutionRun, job.id)
+    timing = job_timing(job)
+    progress = None
+    if run:
+        # The manifest was frozen after filtering source access for this principal.
+        # Above we recheck the effective grant ceiling before returning its counts.
+        chapter = GraphEvolutionChapter
+        counts = dict(s.execute(select(chapter.state, func.count()).where(chapter.run_id == run.id)
+                                .group_by(chapter.state)).all())
+        failed = sum(counts.get(state, 0) for state in ("failed", "limited", "outcome_unknown"))
+        processed = failed + counts.get("analyzed", 0) + counts.get("reused", 0)
+        total = processed + counts.get("queued", 0) + counts.get("model_inflight", 0)
+        progress = AutoProgress(total=total, processed=processed, failed=failed)
+        timing["baseline"] = run.scope.get("initial_processed", 0)
     data = (job.result_json or {}).get("auto_result", {})
     if not data and run:
         saved = run.scope.get("auto_result", {})
@@ -657,7 +707,8 @@ def _status(service, s, actor, pid, job):
     else:
         state = {"running": "updating" if job.stage.startswith("GRAPH_") else "analyzing", "failed": "failed",
                  "cancelled": "cancelled", "cancelling": "cancelled"}.get(job.state, "queued")
-    return AutoStatus(id=job.id, state=state, updates=updates, review=review,
+    return AutoStatus(id=job.id, state=state, updates=updates, review=review, progress=progress,
+                      graph_keys=job.input_json["auto_graph"]["graph_keys"], timing=AutoTiming(**timing),
                       error=(job.error_json or {}).get("message") if job.state == "failed" else None)
 
 
