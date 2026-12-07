@@ -3,6 +3,7 @@
 import os
 from collections import Counter
 from dataclasses import dataclass
+from functools import partial
 from time import monotonic
 from typing import Annotated, NamedTuple
 from uuid import UUID
@@ -638,6 +639,7 @@ class ScanWorker:
             revisions = {rid for entry in entries for rid in (entry.document_revision_id, entry.section_revision_id)}
             choices = self.scan.choices(s, actor, self.pid, run)
             dependencies = (run.scope.get("automatic") or {}).get("dependencies", {})
+            extract = partial(rule_claims, graph_actions_only=True) if run.scope.get("graph_actions_only") else rule_claims
             sources = {(doc.id, entity.id, chapter.id): chapter for doc, entity, chapter in
                        self.scan.evolution._sources(s, actor, self.pid, choices, revisions)}
             for entry in entries:
@@ -651,8 +653,7 @@ class ScanWorker:
                     entry.fact_keys = cached.fact_keys
                     entry.state = "reused" if cached.complete else "limited"
                     continue
-                claims, complete = rule_claims(chapter.content, chapter.name,
-                                               graph_actions_only=run.scope.get("graph_actions_only", False))
+                claims, complete = extract(chapter.content, chapter.name)
                 self._save_claims(s, entry, key, claims, len(chapter.content), complete)
             job.stage = "MATCHING"
             job.updated_at = now()
