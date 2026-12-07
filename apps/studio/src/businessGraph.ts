@@ -106,6 +106,10 @@ export type GraphScenario = {
   gaps: { key?: string; target_key: string; question: string; missing_evidence: string; status?: GraphGapStatus }[];
 };
 
+export function graphTransitionCondition(condition: string) {
+  return condition.trim().replace(/^[0-9]{1,9}[.)][ \t]+/u, "");
+}
+
 export function graphNodeIntroduction(action: string) {
   const text = action.trim();
   const first = text.match(/^[^\r\n]*?[。！？]/u)?.[0] || text.split(/\r?\n/u, 1)[0];

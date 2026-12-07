@@ -91,7 +91,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             {"key": "checked", "from_step": "check", "to_step": "initial", "kind": "conditional",
              "condition": "核对完成", "outcome": "恢复办理收款", "evidence_keys": ["handbook"]},
             {"key": "check-unclear", "from_step": "check", "to_step": "pending", "kind": "conditional",
-             "condition": long_condition, "outcome": "回查原订单", "evidence_keys": ["handbook"]},
+             "condition": f"4. {long_condition}", "outcome": "回查原订单", "evidence_keys": ["handbook"]},
         ],
         "data_objects": [{"key": "order", "label": "原订单", "evidence_keys": ["handbook"]}],
         "effects": [{"key": "read-order", "step_key": "pending", "object_key": "order", "operation": "read",
@@ -474,6 +474,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
                     node.scrollHeight <= node.clientHeight + 1;
             }""")
             caption = canvas.locator(".business-graph-canvas-edge-label").filter(has_text=long_condition)
+            expect(caption).to_have_text(long_condition)
             expect(caption).to_be_visible()
             assert caption.evaluate("""button => {
                 const label = button.getBoundingClientRect();

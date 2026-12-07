@@ -57,6 +57,7 @@ TIME = re.compile(r"T[+＋]\d+(?:日|天)?|\d+(?:个工作日|小时|分钟|秒)
 HIGH_RISK = re.compile(r"(?:金额|比例|权限|审批人|审核人|主路径|支付方式).{0,16}(?:改为|改成|调整|替换|取消|删除|变更)|(?:取消|无需|不再|跳过|绕过|删除).{0,10}(?:审批|审核|核销|退款步骤)|(?:删除|移除).{0,16}(?:节点|流程)")
 AUTOMATIC_FOLLOWUP = re.compile(r"^(?:由系统|系统)?(?P<label>自动(?:重试|回查|查询|复核)[^，,。！？；;]{0,39})")
 STEP_KEYS = re.compile(r"[a-z][a-z0-9_-]{2,95}", re.ASCII)
+ORDERED_LIST_PREFIX = re.compile(r"^[0-9]{1,9}[.)][ \t]+")
 
 
 class AutomaticPreview(GraphEvolutionPreviewInput):
@@ -303,6 +304,10 @@ def _rank(index, assertion, context_name, *, words=None, explicit=None):
     return best if best_score >= 5 and best_score - runner_up >= 2 else None
 
 
+def _branch_condition(text):
+    return ORDERED_LIST_PREFIX.sub("", text.strip(), count=1)
+
+
 def _structured(assertion, target, source, index):
     quote = source.quote
     common = {"source": source, "step_key": target.step_key, "scenario_key": target.scenario_key}
@@ -335,10 +340,10 @@ def _structured(assertion, target, source, index):
         })
     following = NEXT_STEP.match(body.strip()) if condition else None
     if following and not following["label"].startswith(("不", "无需", "禁止", "必须", "应当")):
-        return GraphChange(kind="branch", label=following["label"], condition=condition, terminates=True, **common)
+        return GraphChange(kind="branch", label=following["label"], condition=_branch_condition(condition), terminates=True, **common)
     failure = AUTOMATIC_FOLLOWUP.match(body.strip()) if condition and EXCEPTION.search(condition) else None
     if failure:
-        return GraphChange(kind="branch", label=failure["label"], condition=condition, terminates=True, **common)
+        return GraphChange(kind="branch", label=failure["label"], condition=_branch_condition(condition), terminates=True, **common)
     kind = (
         "idempotency" if re.search(r"重复|幂等|同一笔", quote) else
         "permission" if re.search(r"权限|角色|经办人", quote) else
@@ -362,7 +367,7 @@ def _same_change(base, change):
     if change.kind == "branch":
         scene = next(row for row in base.scenarios if row.key == change.scenario_key)
         return any(row.key in scene.transition_keys and row.from_step == step.key
-                   and (row.condition, row.outcome) == (change.condition, change.label)
+                   and (_branch_condition(row.condition), row.outcome) == (change.condition, change.label)
                    and any(graph_sources[key] == change.source.quote for key in row.evidence_keys)
                    for row in base.transitions)
     if change.kind == "impact":

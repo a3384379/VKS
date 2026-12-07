@@ -508,7 +508,8 @@ def test_gap_closes_only_after_formal_branch_and_evidence_are_readable(auto):
     query = {"analysis_set_id": aid}
     [initial] = scene(auto)["gaps"]
     assert initial["status"] == "未补资料"
-    job = import_document(auto, "# 渠道回查\n\n审批退款超时时进入渠道回查原单。\n")
+    quote = "4. 审批退款超时时进入渠道回查原单。"
+    job = import_document(auto, f"# 渠道回查\n\n{quote}\n")
     assert scene(auto)["gaps"] == [initial]
     assert data(web.get(overview, params=query))["closed_gap_count"] == 0
 
@@ -520,7 +521,8 @@ def test_gap_closes_only_after_formal_branch_and_evidence_are_readable(auto):
     current = scene(auto)
     assert current["gaps"][0]["status"] == "已核实"
     edge = next(row for row in current["transitions"] if row["outcome"] == "渠道回查原单")
-    assert any(row["key"] in edge["evidence_keys"] and row["claim"] == "审批退款超时时进入渠道回查原单。"
+    assert edge["condition"] == "审批退款超时时"
+    assert any(row["key"] in edge["evidence_keys"] and row["claim"] == quote
                for row in current["evidence"])
     latest = data(web.get(overview, params=query))
     assert latest["gap_count"] == 0 and latest["closed_gap_count"] == 1

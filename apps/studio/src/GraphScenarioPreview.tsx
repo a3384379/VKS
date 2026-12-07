@@ -1,5 +1,8 @@
 import { lazy, Suspense, useState } from "react";
-import { graphNodeIntroduction, primaryGraphDocuments, type GraphEvidence, type GraphScenario, type GraphStep } from "./businessGraph";
+import {
+  graphNodeIntroduction, graphTransitionCondition, primaryGraphDocuments,
+  type GraphEvidence, type GraphScenario, type GraphStep,
+} from "./businessGraph";
 import { exactLocationUrl, type Route } from "./studioNavigation";
 import "./GraphScenarioPreview.css";
 
@@ -61,7 +64,7 @@ function ScenarioText({ scene, route }: { scene: GraphScenario; route: Route }) 
             {scene.transitions.map((link) => (
               <li key={link.key}>
                 <b>{steps.get(link.from_step)?.label} → {steps.get(link.to_step)?.label}</b>
-                <p>{link.condition}</p>
+                <p>{graphTransitionCondition(link.condition)}</p>
                 {link.outcome && <small>{link.outcome}</small>}
               </li>
             ))}
@@ -129,7 +132,7 @@ export function GraphScenarioPreview({ scene, route, stepKey, edgeKey }: {
         <section className="business-graph-generation-selection" aria-label="预览选中项">
           <h5>{edge ? `${idToLabel(edge.from_step)} → ${idToLabel(edge.to_step)}` : step?.label}</h5>
           {module && <small>{module.label}</small>}
-          <p>{edge?.condition || graphNodeIntroduction(step?.action || "")}</p>
+          <p>{graphTransitionCondition(edge?.condition || "") || graphNodeIntroduction(step?.action || "")}</p>
           {edge?.outcome && <p>{edge.outcome}</p>}
           {documents.length > 0 && <>
             <h6>关联文档</h6><EvidenceLinks evidence={documents} route={route} compact />

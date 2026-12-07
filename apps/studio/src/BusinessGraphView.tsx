@@ -21,6 +21,7 @@ import { GraphExcerpt, hasGraphMarkdown, isGraphTable } from "./GraphExcerpt";
 import {
   graphEndpoint,
   graphNodeIntroduction,
+  graphTransitionCondition,
   primaryGraphDocuments,
   useGraphResource,
   type GraphEffect,
@@ -309,7 +310,7 @@ function Flow({
                     <span>{steps.get(edge.to_step)?.label}</span>
                   </span>
                   <small>
-                    {transitionNames[edge.kind]} · {edge.condition}
+                    {transitionNames[edge.kind]} · {graphTransitionCondition(edge.condition)}
                   </small>
                 </button>
                 <button
@@ -546,7 +547,7 @@ function Details({
                 <ArrowRight size={14} aria-hidden="true" />
               </button>
               <button type="button" className="business-graph-link" onClick={() => onSelectEdge(transition.key)}>
-                {transition.condition || transitionNames[transition.kind]}
+                {graphTransitionCondition(transition.condition) || transitionNames[transition.kind]}
               </button>
             </div>
           ))}
@@ -617,7 +618,7 @@ function Details({
       {edge?.condition && (
         <dl>
           <dt>触发条件</dt>
-          <dd><GraphExcerpt text={edge.condition} /></dd>
+          <dd><GraphExcerpt text={graphTransitionCondition(edge.condition)} /></dd>
         </dl>
       )}
       {impact && (

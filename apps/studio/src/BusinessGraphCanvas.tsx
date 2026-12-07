@@ -33,10 +33,11 @@ import {
   type Rect,
   type Viewport,
 } from "@xyflow/react";
-import type {
-  GraphEffect,
-  GraphScenario,
-  GraphTransition,
+import {
+  graphTransitionCondition,
+  type GraphEffect,
+  type GraphScenario,
+  type GraphTransition,
 } from "./businessGraph";
 import {
   canvasColumnGap,
@@ -585,7 +586,7 @@ function buildCanvas(scene: GraphScenario, showImpacts: boolean, activate: (hand
       mainPosition !== undefined &&
       main.get(edge.to_step) === mainPosition + 1;
     const isFeedback = feedbackTransition(edge);
-    const context = edge.condition.trim();
+    const context = graphTransitionCondition(edge.condition);
     const quiet = edge.kind === "next";
     const label = edge.kind === "conditional" && context ? context : transitionNames[edge.kind];
     const feedbackLane = backwardFeedback.has(edge.key) ? feedbackCount++ : undefined;
