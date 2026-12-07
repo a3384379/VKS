@@ -2,6 +2,7 @@
 
 import os
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from pathlib import PurePosixPath
 from typing import Annotated, Literal
@@ -23,6 +24,7 @@ from .graph_evolution_contracts import (
     Passage,
 )
 from .graph_evolution_discovery import GraphDiscoveries, passaged, terms
+from .graph_evolution_extraction import HANDOFF, SPECIFIC
 from .graph_evolution_models import (
     GraphEvolutionChapter,
     GraphEvolutionFactRevision,
@@ -30,11 +32,11 @@ from .graph_evolution_models import (
     GraphEvolutionRun,
 )
 from .graph_evolution_projection import evidence_for, group_id
-from .graph_evolution_runs import JOB_KIND, ScanWorker, cited_document_entities, work_rows
+from .graph_evolution_runs import JOB_KIND, ScanWorker, work_rows
 from .graph_evolution_scan_contracts import MAX_GRAPH_SCAN_KEYS, GraphAssertion, GraphRunInput
 from .graph_evolution_schedule import _snapshot
 from .jobs import current_actor, job_timing
-from .models import Job, Release, uid
+from .models import Entity, Job, Release, uid
 from .prototype_contracts import PrototypeEnvelope
 from .reading import chunks
 from .service import Actor, DomainError, canonical, sha
@@ -52,9 +54,7 @@ EXCEPTION = re.compile(r"驳回|失败|超时|异常|回查|复核|重试|空响
 EFFECT = re.compile(r"(?:将|把)?(?P<entity>[\w]{2,34}?(?:记录|申请|订单|账单|单据|账户|工单))的?(?P<field>状态|标记|结果)?\s*(?:由|从)(?P<before>[^，,。\s]{2,25}?)(?:更新为|改为|变为|转为|到|至)(?P<after>[^，,。！？；;\s]{2,25})")
 SIMPLE_EFFECT = re.compile(r"(新增|创建|生成|写入|更新|回写|删除|移除)(?:了|一条|一笔|新的)?(?P<entity>[\w]{2,34}?(?:记录|申请|订单|账单|单据|账户|工单))")
 TIME = re.compile(r"T[+＋]\d+(?:日|天)?|\d+(?:个工作日|小时|分钟|秒)内|当日|次日|实时|立即|每日|每月|提交后|审核通过后|审批通过后|退款成功后|退款完成后")
-SPECIFIC = re.compile(r"必须|应当|只[能有]|不得|不允许|禁止|不能|无需|校验|核对|生成|回写|更新|落库|输出|输入|返回|进入|转入|随后|然后|失败|超时|驳回|幂等|权限|复核|回查|前置|用于|目的是")
 HIGH_RISK = re.compile(r"(?:金额|比例|权限|审批人|审核人|主路径|支付方式).{0,16}(?:改为|改成|调整|替换|取消|删除|变更)|(?:取消|无需|不再|跳过|绕过|删除).{0,10}(?:审批|审核|核销|退款步骤)|(?:删除|移除).{0,16}(?:节点|流程)")
-HANDOFF = re.compile(r"交接给|交由|传给|同步到|通知给|移交给")
 AUTOMATIC_FOLLOWUP = re.compile(r"^(?:由系统|系统)?(?P<label>自动(?:重试|回查|查询|复核)[^，,。！？；;]{0,39})")
 STEP_KEYS = re.compile(r"[a-z][a-z0-9_-]{2,95}", re.ASCII)
 
@@ -446,23 +446,77 @@ def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, fact
         relations=sum(group.change.kind == "impact" for group in safe), resolved_gaps=sorted(resolved)), questions
 
 
-def _module_sources(scan, s, actor, pid, aid, choices, keys, sources):
+def _module_sources(scan, s, actor, pid, aid, choices, keys):
     from .business_graph_supplements import GraphSupplements
 
-    documents = {str(link.document_id) for link in GraphSupplements(scan.graphs)._store(pid).links
-                 if link.graph_key in keys}
+    supplemental = {choices.get(str(link.document_id)) for link in GraphSupplements(scan.graphs)._store(pid).links
+                    if link.graph_key in keys}
+    documents, sections, search = set(), set(), []
     for key in keys:
         graph, origin, _ = scan.evolution._base(s, actor, pid, aid, key)
-        documents.update(cited_document_entities(scan.evolution, s, actor, pid, graph, origin))
-    related = {choices.get(identity) for identity in documents}
+        references = {str(value) for ref in graph.evidence for value in (ref.document_revision_id, ref.section_revision_id)}
+        for entity, _ in scan.evolution._rows(s, actor, pid, origin.choices, references, metadata_only=True):
+            if entity.type == "document":
+                documents.add(choices.get(entity.id))
+            elif entity.type == "section":
+                sections.add(entity.id)
+        labels = {unicodedata.normalize("NFKC", value.casefold()).strip()
+                  for value in (graph.title, graph.menu.label) if len(value.strip()) >= 2}
+        steps = _terms(" ".join(step.label for step in graph.steps))
+        gaps = _terms(" ".join(gap.question + " " + gap.missing_evidence for gap in graph.gaps))
+        search.append((labels, steps, gaps))
     filenames = {f"{key}{extension}".casefold() for key in keys for extension in (".md", ".markdown")}
-    return [row for row in sources if row[0].id in related
-            or PurePosixPath(row[0].locator.get("relative_path") or "").name.casefold() in filenames]
+    candidates = {choices.get(identity) for identity in s.scalars(select(Entity.id).where(
+        Entity.project_id == pid, Entity.type == "document",
+    ))} - {None}
+    named = scan.graphs.links._rows(s, actor, pid, choices, types={"document"}, revision_ids=candidates,
+                                   metadata_only=True)
+    for _, document in named:
+        filename = PurePosixPath(document.locator.get("relative_path") or "").name.casefold()
+        if filename in filenames:
+            supplemental.add(document.id)
+    scope = (documents | supplemental) - {None}
+    selected = []
+    for document, entity, chapter in scan.evolution._sources(s, actor, pid, choices, document_revision_ids=scope):
+        if entity.id in sections or document.id in supplemental:
+            selected.append((document, entity, chapter))
+            continue
+        path = chapter.metadata_json.get("heading_path")
+        labels_in_path = [label for label in path if isinstance(label, str)] if isinstance(path, list) else []
+        heading = unicodedata.normalize("NFKC", " ".join([chapter.name, *labels_in_path]).casefold())
+        words = _terms(heading)
+        if any(any(label in heading for label in labels) or (
+            len(steps & words) >= 2 and len(gaps & words) >= 2
+        ) for labels, steps, gaps in search):
+            selected.append((document, entity, chapter))
+    return selected
+
+
+def _scoped_snapshot(scan, s, actor, pid, analysis, keys):
+    from .versioning.commits import locked_head
+
+    head = locked_head(s, pid)
+    choices = scan.evolution._source_scope(s, actor, pid, analysis.id, None)
+    sources = _module_sources(scan, s, actor, pid, analysis.id, choices, keys)
+    if not sources:
+        return None, sources, {}
+    selected = {document.entity_id: document.id for document, _, _ in sources}
+    selected.update((entity.id, chapter.id) for _, entity, chapter in sources)
+    commit = s.get(ProjectCommit, head.head_commit_id) if head else None
+    if commit and commit.project_id == pid and commit.analysis_set_id == analysis.id:
+        tree = StateTree(scan.service.objects, s)
+        records = tree.find_many(pid, commit.root_hash, "entities", selected)
+        if all(records.get(identity) and tree.record(records[identity])["id"] == revision
+               for identity, revision in selected.items()):
+            return commit, sources, selected
+    # Older writers may change the draft without recording these revisions in its head.
+    commit, _, _ = _snapshot(scan, s, actor, pid, analysis)
+    return commit, sources, selected
 
 
 def run_auto_job(scan, jid, attempt, pid, payload):
     from .business_graph_supplements import GraphSupplements
-    from .graph_evolution_extraction import model_config
+    from .graph_evolution_window import recover_model_flights
     from .versioning.graphs import adopt_graph_workspace
     from .versioning.service import VersionService
 
@@ -492,25 +546,30 @@ def run_auto_job(scan, jid, attempt, pid, payload):
         actor = current_actor(scan.service, job.created_by, pid, s, job=job)
         analysis = evolution._analysis(s, actor, pid, aid)
         run = s.get(GraphEvolutionRun, jid)
+        if run and run.scope["form"]["engine"] == "model":
+            recover_model_flights(s, run.id)
+            saved = run.scope.get("auto_result", {}).get("updates", {})
+            return {"run_id": jid, "auto_result": {"updates": list(saved.values()), "review": [{
+                "kind": "evidence", "message": "这项任务使用旧版逐章模型分析，请重新发起本地分析。",
+            }]}}
         if run is None:
-            commit, choices, _ = _snapshot(scan, s, pid, actor, analysis)
+            s.info["vks_read_batch"] = True
             changed = set(payload["auto_graph"].get("revision_ids", ()))
             keys = payload["auto_graph"]["graph_keys"]
-            sources = evolution._sources(s, actor, pid, choices, document_revision_ids=changed or None)
+            scoped_choices = None
             if keys and payload["auto_graph"]["source"] == "reassess":
-                sources = _module_sources(scan, s, actor, pid, aid, choices, set(keys), sources)
+                commit, sources, scoped_choices = _scoped_snapshot(scan, s, actor, pid, analysis, set(keys))
                 if not sources:
                     return {"auto_result": {"updates": [], "review": [{
                         "kind": "evidence", "message": "所选模块暂无可分析的关联资料。请先导入该模块的补充资料。",
                     }]}}
-            try:
-                engine = "model" if model_config(s, pid) else "rules"
-            except DomainError as error:
-                if error.code != "VKS_MODEL_NOT_CONFIGURED":
-                    raise
-                engine = "rules"
-            run = scan.enqueue(s, actor, pid, GraphRunInput(analysis_set_id=aid, engine=engine,
+            else:
+                commit, choices, _ = _snapshot(scan, s, pid, actor, analysis)
+                sources = evolution._sources(s, actor, pid, choices, document_revision_ids=changed or None)
+            run = scan.enqueue(s, actor, pid, GraphRunInput(analysis_set_id=aid, engine="rules",
                 graph_keys=keys), list(sources), job=job, evolve=True, source_commit_id=commit.id)
+            if scoped_choices is not None:
+                run.scope = {**run.scope, "source_choices": scoped_choices}
 
     # Extract in bounded batches against one frozen source set so that the final
     # plan can detect conflicts between chapters processed in different batches.
@@ -538,9 +597,11 @@ def run_auto_job(scan, jid, attempt, pid, payload):
         sources = {(doc.id, chapter.id): (doc, chapter)
                    for doc, _, chapter in evolution._sources(s, actor, pid, choices, revisions)} if revisions else {}
         planned, review = defaultdict(list), []
-        extractor_failed = sum(failed[state] for state in ("failed", "limited", "outcome_unknown", "model_inflight"))
+        extractor_failed = sum(failed[state] for state in ("failed", "outcome_unknown", "model_inflight"))
         if extractor_failed:
             review.append(AutoReview(kind="failed", message=f"{extractor_failed} 个章节未能完成分析。"))
+        if failed["limited"]:
+            review.append(AutoReview(kind="limit", message=f"{failed['limited']} 个章节未完成逐段校验，请核对相关原文。"))
         refs = GraphSupplements(scan.graphs)._store(pid).links
         targeted = {(ref.gap_key, str(ref.section_revision_id)) for ref in refs}
         repeat = payload["auto_graph"]["source"] == "reassess"
@@ -628,12 +689,15 @@ def run_auto_job(scan, jid, attempt, pid, payload):
                     continue
                 if error.status in (401, 403) or error.code == "VKS_CANCELLED" or error.retryable:
                     raise
-                review.append(AutoReview(graph_key=graph_key, kind="evidence" if error.status in (409, 412, 422) else "failed",
+                kind = "limit" if error.status == 413 else "evidence" if error.status in (409, 412, 422) else "failed"
+                review.append(AutoReview(graph_key=graph_key, kind=kind,
                                          message=error.message))
                 break
 
+    priorities = {"failed": 0, "conflict": 1, "limit": 2, "evidence": 3, "risk": 4, "unmatched": 5}
+    ordered = sorted(review, key=lambda item: priorities[item.kind])
     return {"run_id": jid, "auto_result": {"updates": list(updates.values()),
-            "review": [item.model_dump(mode="json") for item in review[:MAX_REVIEW]]}}
+            "review": [item.model_dump(mode="json") for item in ordered[:MAX_REVIEW]]}}
 
 
 def _status(service, s, actor, pid, job):

@@ -17,11 +17,14 @@ from .service import DomainError, canonical, sha
 from .token_budget import request_input_tokens
 
 RULES_VERSION = "rules-v1"
+AUTOMATIC_RULES_VERSION = "graph-actions-v1"
 MODEL_VERSION = "structured-v1"
 MAX_CHAPTER_CHARS = 24000
 MAX_CLAIMS = 60
 
 FACT_FIELDS = ("subject", "predicate", "object", "value", "condition", "actor", "applicable_time")
+SPECIFIC = re.compile(r"必须|应当|只[能有]|不得|不允许|禁止|不能|无需|校验|核对|生成|回写|更新|落库|输出|输入|返回|进入|转入|随后|然后|失败|超时|驳回|幂等|权限|复核|回查|前置|用于|目的是")
+HANDOFF = re.compile(r"交接给|交由|传给|同步到|通知给|移交给")
 HEADING_LEVELS = {
     "制度要求": "requirement", "适用要求": "requirement", "业务制度": "requirement",
     "操作步骤": "procedure", "操作说明": "procedure", "业务流程": "procedure",
@@ -34,7 +37,7 @@ def rule_level(heading):
     return HEADING_LEVELS.get(heading.strip().rstrip("：:"), "description")
 
 
-def rule_claims(text, heading=""):
+def rule_claims(text, heading="", *, graph_actions_only=False):
     level = rule_level(heading)
     claims = []
     complete = len(text) <= MAX_CHAPTER_CHARS
@@ -66,6 +69,9 @@ def rule_claims(text, heading=""):
             start = match.start()
         for fragment in [raw] if table_start is not None else re.findall(r"[^。！？]+[。！？]?|[。！？]", raw):
             quote = fragment.strip()
+            if graph_actions_only and (level == "observation" or not (SPECIFIC.search(quote) or HANDOFF.search(quote))):
+                start += len(fragment)
+                continue
             if 6 <= sum(c.isalnum() for c in quote) and len(quote) <= 2000:
                 claims.append(GraphAssertion(level=level, quote=quote, start=start + fragment.index(quote)))
             elif len(quote) > 2000:
@@ -161,28 +167,40 @@ def model_body(config, text):
     raise DomainError("VKS_LIMIT_EXCEEDED", "项目模型输入预算不足", 413)
 
 
+def verified_assertion(item, source):
+    quote = item.quote
+    offset = source.find(quote)
+    if offset < 0 or not quote.strip() or source.find(quote, offset + 1) >= 0:
+        raise ValueError("Ambiguous or unsupported evidence")
+    if any((value := getattr(item, field)) is not None and (not value.strip() or value not in quote)
+           for field in FACT_FIELDS):
+        raise ValueError("Unsupported extracted field")
+    if item.predicate:
+        negation = re.search(r"(?:不(?:会|得|能)?|未(?:能|经)?|无需|禁止|never |not )\s*" + re.escape(item.predicate), quote, re.IGNORECASE)
+        if negation and negation.group().strip() not in (item.value or ""):
+            raise ValueError("A negated predicate cannot be extracted as a positive claim")
+    return GraphAssertion(**item.model_dump(), start=offset)
+
+
 def extract_response(config, response, source):
+    error = DomainError("VKS_INVALID_EVIDENCE", "模型事实需要可逐字核对的唯一引文和字段", 422)
     try:
-        decoded = ModelAssertions.model_validate(structured_model_data(config["protocol"], response))
-        claims = []
-        seen = set()
-        for item in decoded.claims:
-            quote = item.quote
-            offset = source.find(quote)
-            if offset < 0 or not quote.strip() or source.find(quote, offset + 1) >= 0:
-                raise ValueError("Ambiguous or unsupported evidence")
-            if any((value := getattr(item, field)) is not None and (not value.strip() or value not in quote)
-                   for field in FACT_FIELDS):
-                raise ValueError("Unsupported extracted field")
-            if item.predicate:
-                negation = re.search(r"(?:不(?:会|得|能)?|未(?:能|经)?|无需|禁止|never |not )\s*" + re.escape(item.predicate), quote, re.IGNORECASE)
-                if negation and negation.group().strip() not in (item.value or ""):
-                    raise ValueError("A negated predicate cannot be extracted as a positive claim")
-            claim = GraphAssertion(**item.model_dump(), start=offset)
-            fingerprint = sha(canonical(claim.model_dump(mode="json")))
-            if fingerprint not in seen:
-                seen.add(fingerprint)
-                claims.append(claim)
-        return claims, usage(response)
+        decoded = structured_model_data(config["protocol"], response)
+        items = decoded["claims"]
+        if set(decoded) != {"claims"} or not isinstance(items, list) or len(items) > MAX_CLAIMS:
+            raise ValueError("Invalid model claim list")
+        counts = usage(response)
     except (ValueError, AttributeError, KeyError, IndexError, TypeError, ValidationError):
-        raise DomainError("VKS_INVALID_EVIDENCE", "模型事实需要可逐字核对的唯一引文和字段", 422) from None
+        raise error from None
+    claims = {}
+    complete = True
+    for item in items:
+        try:
+            claim = verified_assertion(ModelAssertion.model_validate(item), source)
+        except ValueError:
+            complete = False
+            continue
+        claims.setdefault(sha(canonical(claim.model_dump(mode="json"))), claim)
+    if not complete and not claims:
+        raise error
+    return list(claims.values()), counts, complete

@@ -150,7 +150,7 @@ def test_large_workspace_reassessment_scans_all_chapters_in_batches(auto, monkey
 
     status = data(web.get(base + "/automatic/" + run["id"]))
     assert status["state"] == "applied", status
-    assert len(batches) > 1 and max(batches) <= 50
+    assert len(batches) > 1 and max(batches) <= 200
     with service.Session() as s:
         processed = s.scalar(select(func.count()).select_from(GraphEvolutionChapter).where(
             GraphEvolutionChapter.run_id == run["id"], GraphEvolutionChapter.state.in_(("analyzed", "reused")),
@@ -287,23 +287,15 @@ def test_document_revision_enriches_the_same_step_and_reanchors_old_evidence(aut
     assert evidence["claim"] == old_proof["claim"]
 
 
-def test_unchanged_inputs_do_not_call_the_model_again(auto, monkeypatch):
-    import json
-
+def test_automatic_analysis_uses_local_evidence_even_with_a_configured_model(auto, monkeypatch):
     from vks_api import ai_gateway
-    from vks_api.association_inference import response_for
-    from vks_api.graph_evolution_extraction import FACT_FIELDS
+    from vks_api.graph_evolution_models import GraphEvolutionRun
 
     pilot, pid, aid, base, csrf, versions, _ = auto
     service, web, owner = pilot["service"], pilot["web"], pilot["owner"]
     quote = "审批退款时必须核对原实收单。"
-    calls = []
-
-    def model(_config, body):
-        text = json.loads(body["input"][1]["content"])["source_1"]
-        calls.append(text)
-        claims = [{**dict.fromkeys(FACT_FIELDS), "level": "requirement", "quote": quote}] if quote in text else []
-        return response_for({"claims": claims}, "responses", (120, 28), [])
+    def model(*_args, **_kwargs):
+        pytest.fail("automatic graph analysis must not send a model request")
 
     monkeypatch.setattr(ai_gateway, "request_model", model)
     with service.db() as s:
@@ -313,41 +305,38 @@ def test_unchanged_inputs_do_not_call_the_model_again(auto, monkeypatch):
     job = import_document(auto, "# 审批退款\n\n" + quote + "\n")
     service.process_job(job)
     first = data(web.get(base + "/automatic/" + job))
-    assert first["updates"] and len(calls) == 1 and quote in calls[0], first
+    assert first["updates"], first
     # A user-requested analysis checks all readable chapters once. An unchanged repeat reuses that scope.
     checked = accepted(web.post(base + "/automatic", json={"analysis_set_id": aid},
                         headers={"Idempotency-Key": "check-project", "X-CSRF-Token": csrf}))
     service.process_job(checked["id"])
     assert not data(web.get(base + "/automatic/" + checked["id"]))["updates"]
-    call_count = len(calls)
     retry = accepted(web.post(base + "/automatic", json={"analysis_set_id": aid},
                           headers={"Idempotency-Key": "repeat-model-input", "X-CSRF-Token": csrf}))
     service.process_job(retry["id"])
     result = data(web.get(base + "/automatic/" + retry["id"]))
-    assert not result["updates"] and len(calls) == call_count
+    assert not result["updates"]
+    with service.Session() as s:
+        assert s.get(GraphEvolutionRun, retry["id"]).scope["form"]["engine"] == "rules"
+        counts = dict(s.execute(select(GraphEvolutionChapter.state, func.count()).where(
+            GraphEvolutionChapter.run_id == retry["id"],
+        ).group_by(GraphEvolutionChapter.state)).all())
+        assert counts == {"reused": result["progress"]["total"]}
     assert versions.context(owner, pid)["commit_id"] == first["updates"][0]["commit_id"]
 
 
-def test_model_failure_does_not_claim_a_committed_update(auto, monkeypatch):
-    from vks_api import ai_gateway
+def test_resuming_an_old_automatic_model_scan_requires_a_new_local_task(auto):
+    from vks_api.graph_evolution_models import GraphEvolutionRun
 
-    pilot, pid, _, base, _, versions, _ = auto
-    service, web, owner = pilot["service"], pilot["web"], pilot["owner"]
-
-    def unavailable(*_args, **_kwargs):
-        raise DomainError("VKS_MODEL_UNAVAILABLE", "Fixture model is unavailable", 503)
-
-    monkeypatch.setattr(ai_gateway, "request_model", unavailable)
-    with service.db() as s:
-        s.add(ai_gateway.ModelPolicy(project_id=pid, settings={
-            "enabled": True, "allow_external": True, "allow_source": True, "model_id": "fixture",
-        }))
+    pilot, pid, _, base, _, _, _ = auto
     job = import_document(auto, "# 审批退款\n\n审批退款时必须核对原实收单。\n")
-    before = versions.context(owner, pid)["commit_id"]
-    service.process_job(job)
-    status = data(web.get(base + "/automatic/" + job))
-    assert status["state"] == "failed" and not status["updates"], status
-    assert versions.context(owner, pid)["commit_id"] == before
+    with pilot["service"].db() as s:
+        s.add(GraphEvolutionRun(id=job, job_id=job, project_id=pid, actor_id=pilot["owner"].id,
+                                scope_hash="0" * 64, scope={"form": {"engine": "model"}}))
+    pilot["service"].process_job(job)
+    status = data(pilot["web"].get(base + "/automatic/" + job))
+    assert status["state"] == "needs_attention" and not status["updates"], status
+    assert "重新发起本地分析" in status["review"][0]["message"]
 
 
 @pytest.mark.parametrize("auto", ["handoff"], indirect=True)
@@ -416,7 +405,7 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
 
     pilot, pid, aid, _, _, _, _ = auto
     service, web = pilot["service"], pilot["web"]
-    extra = "".join(f"\n## 附录 {number}\n\n归档资料。\n" for number in range(65))
+    extra = "".join(f"\n## 附录 {number}\n\n归档资料。\n" for number in range(215))
     initial = import_document(auto, "# 审批退款\n\n审批退款时必须核对原实收单。\n" + extra, "example.md")
     # Cancel the automatic document job to exercise the explicit gap action on the same input.
     service.cancel_job(pilot["owner"], initial, pid=pid)
@@ -468,7 +457,7 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
                 try:
                     assert first_batch.wait(timeout=12)
                     bar = drawer.get_by_role("progressbar", name="资料章节处理进度")
-                    expect(bar).to_have_attribute("value", "50", timeout=12000)
+                    expect(bar).to_have_attribute("value", "200", timeout=12000)
                     assert bar.evaluate("node => node.value < node.max")
                     expect(drawer.get_by_text(re.compile(r"已运行 \d+.*预计剩余"))).to_be_visible()
                 finally:

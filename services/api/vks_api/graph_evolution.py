@@ -169,9 +169,19 @@ class GraphEvolution:
             ) if revision.metadata_json.get("status") != "removed"
         ]
 
-    def _sources(self, s, actor, pid, choices, revision_ids=None, *, document_revision_ids=None):
+    def _sources(self, s, actor, pid, choices, revision_ids=None, *, document_revision_ids=None, metadata_only=None):
+        if metadata_only is None:
+            metadata_only = revision_ids is None
+        if document_revision_ids is not None and revision_ids is None:
+            if not document_revision_ids:
+                return
+            selected = self.graphs.links._rows(s, actor, pid, choices, types={"document"},
+                                              revision_ids=document_revision_ids, metadata_only=True)
+            members = [row.metadata_json.get("section_revision_ids") for _, row in selected]
+            if all(isinstance(group, list) and all(isinstance(rid, str) for rid in group) for group in members):
+                revision_ids = set(document_revision_ids).union(*members)
         docs, sections = {}, defaultdict(dict)
-        for entity, revision in self._rows(s, actor, pid, choices, revision_ids, metadata_only=revision_ids is None):
+        for entity, revision in self._rows(s, actor, pid, choices, revision_ids, metadata_only=metadata_only):
             if entity.type == "document":
                 if document_revision_ids is None or revision.id in document_revision_ids:
                     docs[entity.stable_key] = (entity, revision)

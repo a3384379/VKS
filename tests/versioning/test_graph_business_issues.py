@@ -436,6 +436,19 @@ def test_extraction_does_not_turn_a_negative_statement_into_positive_fact():
     assert error.value.code == "VKS_INVALID_EVIDENCE"
 
 
+def test_model_extraction_keeps_only_individually_verified_claims():
+    from vks_api.association_inference import response_for
+    from vks_api.graph_evolution_extraction import FACT_FIELDS, extract_response
+
+    quote = "系统提交前必须检查账单。"
+    valid = {**dict.fromkeys(FACT_FIELDS), "predicate": "检查账单", "quote": quote, "level": "requirement"}
+    invalid = {**valid, "predicate": "签署合同"}
+    response = response_for({"claims": [invalid, {"quote": quote}, valid, valid]}, "responses", (24, 42), [])
+    claims, counts, complete = extract_response({"protocol": "responses"}, response, quote)
+    assert counts == (24, 42) and not complete
+    assert [(claim.quote, claim.predicate, claim.start) for claim in claims] == [(quote, "检查账单", 0)]
+
+
 def test_uncertain_model_submission_is_not_sent_again(notification, monkeypatch):
     from sqlalchemy import select
     from vks_api import ai_gateway
