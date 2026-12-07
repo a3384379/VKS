@@ -217,6 +217,16 @@ export default function BusinessGraphGapsPanel({
   const progress = automatic?.progress;
   const runKeys = automatic?.graph_keys ?? [];
   const runLabels = choices.filter((module) => runKeys.includes(module.graph_key)).map((module) => module.module_label);
+  const reviews = useMemo(() => {
+    const grouped = new Map<string, { item: GraphAutoRun["review"][number]; count: number }>();
+    for (const item of automatic?.review ?? []) {
+      const key = JSON.stringify([item.kind, item.graph_key, item.message, item.choice_id, item.quotes, item.choices]);
+      const previous = grouped.get(key);
+      if (previous) previous.count += 1;
+      else grouped.set(key, { item, count: 1 });
+    }
+    return Array.from(grouped.entries());
+  }, [automatic?.review]);
   const modules = overview ? searchModules(overview.modules, mode, query) : [];
   const shownGaps = modules.reduce((total, row) => total + row.gaps.length, 0);
   const prompt = useMemo(
@@ -352,8 +362,8 @@ export default function BusinessGraphGapsPanel({
                 updating: "正在校验并更新图谱",
                 applied: "图谱已更新",
                 partial: "部分图谱已更新，部分资料分析失败",
-                no_change: "资料已分析，当前图谱无需修改",
-                needs_attention: "有资料需要补充或核对",
+                no_change: "资料已分析，图谱未更新",
+                needs_attention: "图谱未更新，有资料需要补充或核对",
                 failed: automatic.error || "图谱更新失败，请重新分析。",
                 cancelled: "本次分析已停止",
               })[automatic.state] : "等待分析"}</p>
@@ -389,10 +399,10 @@ export default function BusinessGraphGapsPanel({
                   }, module.menu)}>查看更新后的图谱</button>}
                 </article>;
               })}
-              {!!automatic?.review.length && <details>
-                <summary>{automatic.review.length} 项需要补充或核对</summary>
-                {automatic.review.map((item, index) => <article key={index}>
-                  <p>{item.message}</p>
+              {!!reviews.length && <details>
+                <summary>{reviews.length} 类需要补充或核对</summary>
+                {reviews.map(([key, { item, count }]) => <article key={key}>
+                  <p>{item.message}{count > 1 && <small> · 同类提示 {count} 条</small>}</p>
                   {item.quotes.map((quote, position) => <div key={item.choices[position] || quote}>
                     <blockquote>{quote}</blockquote>
                     {item.choice_id && item.choices[position] && onResolve && <button type="button" disabled={busy}

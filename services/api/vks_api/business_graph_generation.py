@@ -503,7 +503,7 @@ def compile_scenarios(draft):
         scenarios.append(GraphScenarioInput(
             **scene.model_dump(include={"key", "label", "applicability", "start_step"}),
             main_path=main_path, terminal_steps=terminals, step_keys=list(member_keys),
-            transition_keys=[edge.key for edge in edges], evidence_keys=list(evidence)[:12],
+            transition_keys=[edge.key for edge in edges], evidence_keys=list(evidence),
         ))
     if used_steps != steps.keys() or len(transitions) > 100:
         raise ValueError("Unused graph steps or excessive transitions")

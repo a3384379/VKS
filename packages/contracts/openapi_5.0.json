@@ -10112,7 +10112,6 @@
               "pattern": "^[a-z][a-z0-9_-]{0,95}$"
             },
             "type": "array",
-            "maxItems": 12,
             "title": "Independent Evidence Keys"
           }
         },

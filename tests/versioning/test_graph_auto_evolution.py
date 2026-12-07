@@ -128,6 +128,30 @@ def test_document_import_updates_formal_graph_without_manual_mapping(auto):
         ))
 
 
+def test_reassessment_preserves_all_verified_evidence_on_the_same_step(auto):
+    pilot, pid, aid, base, csrf, _, frozen = auto
+    service, web = pilot["service"], pilot["web"]
+    saved_path = pilot["prefix"] + "/example/scenarios/normal"
+    saved_query = {"release_id": frozen["release_id"]}
+    before = data(web.get(saved_path, params=saved_query))
+    rules = [f"审批退款时必须核对第 {number} 份原实收单。" for number in range(1, 16)]
+    document_job = import_document(auto, "# 审批退款\n\n" + "\n".join(rules), "example.md")
+    service.cancel_job(pilot["owner"], document_job, pid=pid)
+    queued = accepted(web.post(base + "/automatic", json={"analysis_set_id": aid, "graph_keys": ["example"]},
+                               headers={"Idempotency-Key": "many-step-citations", "X-CSRF-Token": csrf}))
+    service.process_job(queued["id"])
+
+    status = data(web.get(base + "/automatic/" + queued["id"]))
+    assert status["state"] == "applied", status
+    assert len(status["updates"]) == 1
+    current = scene(auto)
+    step = next(row for row in current["steps"] if row["key"] == "secret_step")
+    assert {item["text"] for item in step["knowledge"]} == set(rules)
+    assert len(step["evidence_keys"]) > 12
+    assert {item["evidence_key"] for item in step["knowledge"]} <= set(step["evidence_keys"])
+    assert data(web.get(saved_path, params=saved_query)) == before
+
+
 def test_large_workspace_reassessment_scans_all_chapters_in_batches(auto, monkeypatch):
     pilot, pid, aid, base, csrf, _, _ = auto
     service, web = pilot["service"], pilot["web"]

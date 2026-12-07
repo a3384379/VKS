@@ -8315,7 +8315,6 @@
               "pattern": "^[a-z][a-z0-9_-]{0,95}$"
             },
             "type": "array",
-            "maxItems": 12,
             "minItems": 1,
             "title": "Evidence Keys"
           },
@@ -8378,7 +8377,6 @@
               "$ref": "#/components/schemas/GraphEvidenceInput"
             },
             "type": "array",
-            "maxItems": 120,
             "minItems": 1,
             "title": "Evidence"
           },
@@ -10690,7 +10688,6 @@
               "pattern": "^[a-z][a-z0-9_-]{0,95}$"
             },
             "type": "array",
-            "maxItems": 12,
             "title": "Evidence Keys"
           }
         },
@@ -10773,7 +10770,6 @@
               "pattern": "^[a-z][a-z0-9_-]{0,95}$"
             },
             "type": "array",
-            "maxItems": 12,
             "minItems": 1,
             "title": "Evidence Keys"
           }
@@ -10995,7 +10991,6 @@
               "pattern": "^[a-z][a-z0-9_-]{0,95}$"
             },
             "type": "array",
-            "maxItems": 12,
             "minItems": 1,
             "title": "Evidence Keys"
           }
@@ -11850,7 +11845,6 @@
               "pattern": "^[a-z][a-z0-9_-]{0,95}$"
             },
             "type": "array",
-            "maxItems": 12,
             "minItems": 1,
             "title": "Evidence Keys"
           }
@@ -12407,7 +12401,6 @@
               "pattern": "^[a-z][a-z0-9_-]{0,95}$"
             },
             "type": "array",
-            "maxItems": 12,
             "minItems": 1,
             "title": "Evidence Keys"
           }
@@ -12598,7 +12591,6 @@
               "pattern": "^[a-z][a-z0-9_-]{0,95}$"
             },
             "type": "array",
-            "maxItems": 12,
             "minItems": 1,
             "title": "Evidence Keys"
           },
@@ -12991,7 +12983,6 @@
               "pattern": "^[a-z][a-z0-9_-]{0,95}$"
             },
             "type": "array",
-            "maxItems": 12,
             "minItems": 1,
             "title": "Evidence Keys"
           }

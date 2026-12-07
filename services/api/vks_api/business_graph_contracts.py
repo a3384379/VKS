@@ -10,7 +10,7 @@ GraphKey = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,95}$")]
 GraphDigest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 GraphLabel = Annotated[str, Field(min_length=1, max_length=200)]
 GraphText = Annotated[str, Field(min_length=1, max_length=2000)]
-RequiredEvidence = Annotated[list[GraphKey], Field(min_length=1, max_length=12)]
+RequiredEvidence = Annotated[list[GraphKey], Field(min_length=1)]
 ModuleKind = Literal["menu", "service", "external"]
 TransitionKind = Literal["next", "conditional", "async", "check", "retry"]
 GraphSupplementStatus = Literal["待验证", "待补资料", "已核实"]
@@ -92,7 +92,7 @@ class GraphDataObject(GraphRecord):
 
 
 class GraphDataObjectInput(GraphDataObject):
-    evidence_keys: list[GraphKey] = Field(default_factory=list, max_length=12)
+    evidence_keys: list[GraphKey] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def correlate_with_evidence(self):
@@ -349,7 +349,7 @@ class BusinessGraphInput(GraphRecord):
     transitions: list[GraphTransition] = Field(max_length=240)
     data_objects: list[GraphDataObjectInput] = Field(max_length=100)
     effects: list[GraphEffect] = Field(max_length=240)
-    evidence: list[GraphEvidenceInput] = Field(min_length=1, max_length=120)
+    evidence: list[GraphEvidenceInput] = Field(min_length=1)
     gaps: list[GraphGapInput] = Field(max_length=120)
     impacts: list[GraphImpact] = Field(default_factory=list, max_length=24)
 
