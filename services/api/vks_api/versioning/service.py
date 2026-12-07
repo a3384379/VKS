@@ -27,7 +27,14 @@ from .domains import (
     with_change_entity,
     working_inventory,
 )
-from .models import CommitChange, FrozenVersionView, ProjectCommit, ProjectHead, RetentionRoot
+from .models import (
+    GRAPH_SOURCE_RELEASE_PREFIX,
+    CommitChange,
+    FrozenVersionView,
+    ProjectCommit,
+    ProjectHead,
+    RetentionRoot,
+)
 from .projection import WorkspaceProjection
 from .state_tree import Change, StateTree, encode
 from .storage import protected_read, write_fence
@@ -46,6 +53,10 @@ def _active_release():
             MaterialTrash.kind.in_(("version", "purged_version")),
         ).correlate(Release).exists()
     )
+
+
+def _listed_release():
+    return _active_release() & ~Release.release_no.startswith(GRAPH_SOURCE_RELEASE_PREFIX)
 
 
 def _release_dto(release):
@@ -222,7 +233,8 @@ class VersionService:
 
             def save():
                 release = self._named(s, pid, release_id)
-                if s.get(MaterialTrash, (pid, "version", release_id)) is not None:
+                if (release.release_no.startswith(GRAPH_SOURCE_RELEASE_PREFIX)
+                        or s.get(MaterialTrash, (pid, "version", release_id)) is not None):
                     raise _missing()
                 project.current_release_id = release.id
                 self.service.audit(s, actor, pid, "version.read_default", release.id)
@@ -250,7 +262,7 @@ class VersionService:
                     select(Release.id)
                     .where(
                         Release.project_id == pid,
-                        _active_release(),
+                        _listed_release(),
                     )
                     .order_by(Release.created_at.desc(), Release.id.desc())
                     .limit(1)
@@ -309,7 +321,7 @@ class VersionService:
             releases_feed = select(
                 Release.created_at.label("stamp"), Release.id.label("identity"),
                 literal("release").label("kind"), Release.commit_id.label("anchor"),
-            ).where(Release.project_id == pid, _active_release())
+            ).where(Release.project_id == pid, _listed_release())
             if query := (query or "").strip().lower():
                 commits_feed = commits_feed.where(func.lower(ProjectCommit.kind).contains(query, autoescape=True))
                 releases_feed = releases_feed.where(or_(
@@ -441,7 +453,7 @@ class VersionService:
         with self.reading.db() as s:
             self._authorize(s, actor, pid, "knowledge:edit")
             release = self._named(s, pid, release_id)
-            if release.release_no.startswith("embed-dependency-"):
+            if release.release_no.startswith(("embed-dependency-", GRAPH_SOURCE_RELEASE_PREFIX)):
                 raise _missing()
             workspace = s.get(StudioWorkspace, pid)
             analysis = s.get(Analysis, workspace.analysis_set_id) if workspace else None

@@ -1,5 +1,7 @@
 """Same-scope proof, permissions and independent business issue history."""
 
+import re
+
 import pytest
 from vks_api.materials import MaterialService
 from vks_api.models import Artifact, Revision
@@ -302,7 +304,7 @@ def test_project_discovery_and_issue_entry_in_browser(notification, tmp_path, mo
         browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
         try:
             page = browser.new_page(viewport={"width": 390, "height": 844})
-            page.goto(url + f"/#project={case['pid']}&analysis={case['aid']}&view=business-graphs")
+            page.goto(url + f"/#project={case['pid']}&analysis={case['aid']}&view=business-graphs&graph_diagnostic=1")
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台", exact=True).click()
             page.get_by_role("button", name="项目发现", exact=True).click()
@@ -354,8 +356,9 @@ def test_project_discovery_and_issue_entry_in_browser(notification, tmp_path, mo
             review.get_by_role("button", name="查看图谱", exact=True).click()
             expect(page.get_by_role("button", name="触发失败通知", exact=False).first).to_be_visible()
             assert "scenario=scenario-" in page.url
-            page.goto(url + f"/#project={case['pid']}&analysis={case['aid']}&view=business-graphs")
-            page.get_by_role("button", name="项目任务", exact=True).click()
+            page.get_by_role("button", name="返回图谱目录", exact=True).click()
+            expect(page.get_by_role("region", name="关联图谱目录")).to_be_visible()
+            page.get_by_role("button", name=re.compile(r"^项目任务(?:，|$)")).click()
             tasks = page.get_by_role("dialog", name="项目任务", exact=True)
             tasks.get_by_role("button", name="全部任务", exact=True).click()
             tasks.get_by_role("button", name="打开分析记录", exact=True).click()
@@ -431,6 +434,19 @@ def test_extraction_does_not_turn_a_negative_statement_into_positive_fact():
     with pytest.raises(DomainError) as error:
         extract_response({"protocol": "responses"}, response_for({"claims": [claim]}, "responses", (10, 10), []), quote)
     assert error.value.code == "VKS_INVALID_EVIDENCE"
+
+
+def test_model_extraction_keeps_only_individually_verified_claims():
+    from vks_api.association_inference import response_for
+    from vks_api.graph_evolution_extraction import FACT_FIELDS, extract_response
+
+    quote = "系统提交前必须检查账单。"
+    valid = {**dict.fromkeys(FACT_FIELDS), "predicate": "检查账单", "quote": quote, "level": "requirement"}
+    invalid = {**valid, "predicate": "签署合同"}
+    response = response_for({"claims": [invalid, {"quote": quote}, valid, valid]}, "responses", (24, 42), [])
+    claims, counts, complete = extract_response({"protocol": "responses"}, response, quote)
+    assert counts == (24, 42) and not complete
+    assert [(claim.quote, claim.predicate, claim.start) for claim in claims] == [(quote, "检查账单", 0)]
 
 
 def test_uncertain_model_submission_is_not_sent_again(notification, monkeypatch):

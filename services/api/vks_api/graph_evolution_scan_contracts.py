@@ -10,6 +10,7 @@ from .graph_evolution_contracts import ImpactOutline, Passage, ScenarioMenuChoic
 
 RunMode = Literal["changes", "module", "project"]
 RunEngine = Literal["rules", "model"]
+MAX_GRAPH_SCAN_KEYS = 128
 ScheduleMode = Literal["off", "shadow", "review"]
 DiscoveryState = Literal[
     "unassigned", "suggested", "ambiguous", "mapped", "ignored", "evidence_changed", "verification_needed", "conflict",
@@ -26,7 +27,7 @@ class GraphRunInput(GraphRecord):
     target_release_id: UUID | None = None
     mode: RunMode = "changes"
     engine: RunEngine = "rules"
-    graph_keys: list[GraphKey] = Field(default_factory=list, max_length=24)
+    graph_keys: list[GraphKey] = Field(default_factory=list, max_length=MAX_GRAPH_SCAN_KEYS)
     document_revision_ids: list[UUID] = Field(default_factory=list, max_length=100)
     chapters_per_job: int = Field(default=200, ge=1, le=1000)
 

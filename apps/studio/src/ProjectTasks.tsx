@@ -21,6 +21,7 @@ export type Task = {
   outcome_counts?: Record<string, number>;
   graph_key?: string;
   run_id?: string;
+  automatic_graph?: boolean;
   source_release_id?: string;
   analysis_set_id?: string;
   preview_id?: string;
@@ -39,6 +40,7 @@ const stageLabels: Record<string, string> = {
   GRAPH_EVIDENCE: "正在检索证据", GRAPH_MODEL: "模型生成中", GRAPH_VALIDATE: "正在校验图谱及证据",
   GRAPH_MODEL_UNKNOWN: "模型请求结果未知", AUTHORIZATION_FAILED: "任务授权已变化",
   EXTRACTING: "提取章节事实", MATCHING: "整理事实",
+  GRAPH_UPDATING: "正在校验并更新图谱", GRAPH_ADOPTING: "准备保存图谱版本",
   VALIDATE: "校验任务范围", PREPARE: "准备处理", ASSOCIATE: "匹配关联", EXPLAIN: "生成讲解",
   COMPLETE: "已完成", FAILED: "执行中断", CANCELLED: "已停止",
 };
@@ -116,6 +118,9 @@ export function useTaskPage(project: string, query: string, enabled: boolean, po
 }
 
 export function taskDestination(task: Task): Partial<Route> {
+  if (task.automatic_graph && task.analysis_set_id) {
+    return { view: "business-graphs", analysis: task.analysis_set_id, release: "", graph_tab: "", graph_update: task.id };
+  }
   if (task.run_id && task.analysis_set_id) {
     return { view: "business-graphs", analysis: task.analysis_set_id, release: "", graph_tab: "", graph_run: task.run_id };
   }
@@ -301,7 +306,8 @@ export function TaskList({ project, rows, onOpen, onRefresh, onNavigate, graphLa
         {task.graph_key && (task.preview_id || task.can_cancel) && <button type="button" onClick={() => onOpen(task)}>
           {task.adopted_revision_id ? "查看图谱" : task.preview_id ? "查看预览" : "查看进度"}
         </button>}
-        {task.run_id && task.analysis_set_id && <button type="button" onClick={() => onOpen(task)}>打开分析记录</button>}
+        {task.analysis_set_id && (task.automatic_graph || task.run_id) &&
+          <button type="button" onClick={() => onOpen(task)}>{task.automatic_graph ? "查看图谱更新" : "打开分析记录"}</button>}
         {task.can_cancel && <button type="button" disabled={pending === task.id} onClick={() => void interact(task, "cancel")}>取消</button>}
         {task.can_retry && <button type="button" disabled={pending === task.id} onClick={() => void interact(task, "retry")}>重试</button>}
         <button type="button" onClick={() => setSelected(task)}>{task.diagnostics_restricted ? "任务摘要" : task.state === "failed" ? "失败原因" : "任务详情"}</button>

@@ -10725,7 +10725,8 @@
               "read",
               "create",
               "update",
-              "derive"
+              "derive",
+              "delete"
             ],
             "title": "Operation"
           },
@@ -10752,6 +10753,19 @@
             "maxLength": 2000,
             "minLength": 1,
             "title": "After"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field"
           },
           "evidence_keys": {
             "items": {
@@ -11207,6 +11221,17 @@
             ],
             "title": "Status",
             "default": "未补资料"
+          },
+          "auto_updated": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Updated"
           },
           "target_kind": {
             "type": "string",
@@ -12056,6 +12081,56 @@
         ],
         "title": "GraphJobView"
       },
+      "GraphKnowledgeEntry": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "purpose",
+              "precondition",
+              "rule",
+              "input",
+              "output",
+              "exception",
+              "permission",
+              "idempotency"
+            ],
+            "title": "Kind"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "condition": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Condition"
+          },
+          "evidence_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Evidence Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "text",
+          "evidence_key"
+        ],
+        "title": "GraphKnowledgeEntry"
+      },
       "GraphMenu": {
         "properties": {
           "label": {
@@ -12526,6 +12601,14 @@
             "maxItems": 12,
             "minItems": 1,
             "title": "Evidence Keys"
+          },
+          "knowledge": {
+            "items": {
+              "$ref": "#/components/schemas/GraphKnowledgeEntry"
+            },
+            "type": "array",
+            "maxItems": 24,
+            "title": "Knowledge"
           }
         },
         "additionalProperties": false,

@@ -1,3 +1,4 @@
+import { useGraphAutomatic } from "./graphAutomatic";
 import {
   lazy,
   Suspense,
@@ -127,6 +128,7 @@ import {
 import { DocumentAttachmentPreview } from "./DocumentAttachmentPreview";
 import { DocumentPagePreview } from "./DocumentPagePreview";
 import {
+  graphDiagnostics,
   exactLocationUrl,
   getRoute,
   sameWorkspace,
@@ -407,7 +409,8 @@ export default function Workspace({
   const inMaterials = route.view === "materials";
   const inStorage = route.view === "storage";
   const savedMaterials = inMaterials && !!route.release;
-  const openFirstGraph = inBusinessGraphDirectory && !route.graph_tab && !route.graph_run && history.state?.vksOpenFirstGraph === true;
+  const openFirstGraph = inBusinessGraphDirectory && !route.graph_tab && !route.graph_run && !route.graph_update
+    && history.state?.vksOpenFirstGraph === true;
   const requestedGraphVersion = inBusinessGraphDirectory
     ? history.state?.vksRequestedGraphVersion as Pick<Route, "graph" | "scenario" | "panel"> | undefined
     : undefined;
@@ -3367,6 +3370,7 @@ export default function Workspace({
     graphAssessmentRevision,
   );
   const retryGraphNavigation = () => setGraphNavigationRetry((attempt) => attempt + 1);
+  const graphDiagnostic = graphDiagnostics(route) && !route.graph_update;
   const assessmentSource = importedGraphSource?.project === route.project ? importedGraphSource.release : "";
   const assessmentAnalysis = graphGapsAt === generation ? graphGapsAnalysis : route.analysis;
   const assessmentRelease = graphGapsAt === generation && assessmentAnalysis ? "" : route.release;
@@ -3374,7 +3378,7 @@ export default function Workspace({
   const assessmentScope = assessmentSource || (graphGapsAt === generation ? assessmentRelease || assessmentAnalysis : "");
   const assessmentIdentity = assessmentScope ? `${route.project}:${assessmentScopeKey}:${assessmentScope}` : "";
   useEffect(() => {
-    if (checkingSession || !route.project || !assessmentIdentity) return;
+    if (!graphDiagnostic || checkingSession || !route.project || !assessmentIdentity) return;
     const controller = new AbortController();
     const { signal } = controller;
     // Keep the selected import assessment running while the overview changes scope.
@@ -3410,7 +3414,16 @@ export default function Workspace({
     }
     void assess();
     return () => controller.abort();
-  }, [checkingSession, route.project, assessmentIdentity, assessmentScopeKey, assessmentScope, graphAssessmentRetry]);
+  }, [graphDiagnostic, checkingSession, route.project, assessmentIdentity, assessmentScopeKey, assessmentScope, graphAssessmentRetry]);
+  const graphAuto = useGraphAutomatic(route.project, graphGapsAnalysis,
+    !graphDiagnostic && !checkingSession && !!graphGapsAnalysis && (inBusinessGraphDirectory || inBusinessGraph || graphGapsAt === generation),
+    () => {
+      setGraphCatalogRevision((revision) => revision + 1);
+      setGraphAssessmentRevision((revision) => revision + 1);
+    }, route.graph_update);
+  useEffect(() => {
+    if (inBusinessGraphDirectory && route.graph_update) setGraphGapsAt(generation);
+  }, [generation, inBusinessGraphDirectory, route.graph_update]);
   if (checkingSession) return <div className="splash">正在确认登录状态…</div>;
   const scopeFailed = failedScope === prefix + scope;
   const trackingDestination = !!(bindingId || pageRef || inDocuments && route.doc);
@@ -4451,6 +4464,7 @@ export default function Workspace({
               response={graphNavigation}
               onRetry={retryGraphNavigation}
               requestedGraph={requestedGraphVersion}
+              diagnostic={graphDiagnostic}
               discoveryRun={route.graph_run}
               onCloseDiscovery={() => navigate({ graph_run: "" }, true)}
               onImport={() => openGraphImport()}
@@ -5906,8 +5920,16 @@ export default function Workspace({
             scope={graphGapsScope}
             refreshKey={graphCatalogRevision}
             assessmentRevision={graphAssessmentRevision}
-            assessmentNotice={graphAssessmentError?.scope === assessmentIdentity ? graphAssessmentError.message : undefined}
-            onAssess={() => setGraphAssessmentRetry((value) => value + 1)}
+            automatic={graphAuto.run}
+            assessmentNotice={graphDiagnostic
+              ? graphAssessmentError?.scope === assessmentIdentity ? graphAssessmentError.message : undefined
+              : graphAuto.error}
+            assessing={graphAuto.pending}
+            canChooseModules={!graphDiagnostic}
+            onResolve={graphAuto.resolve}
+            onAssess={graphDiagnostic
+              ? () => setGraphAssessmentRetry((value) => value + 1)
+              : graphGapsAnalysis ? (keys) => void graphAuto.start("reassess", keys) : undefined}
             onClose={() => setGraphGapsAt(undefined)}
             onImport={() => openGraphImport("materials", true)}
             onNavigate={openGraphGapLocation}
@@ -5921,6 +5943,7 @@ export default function Workspace({
             scope={route.release ? { release_id: route.release } : { analysis_set_id: route.analysis }}
             analysis={graphGapsAnalysis}
             initialMode={graphImport.mode}
+            diagnostic={graphDiagnostic}
             onClose={() => {
               setGraphImport(undefined);
               if (graphImport.returnToGaps && isCurrent(generation)) openGraphGaps();
@@ -5932,7 +5955,9 @@ export default function Workspace({
               if (isCurrent(generation)) setGraphCatalogRevision((revision) => revision + 1);
             }}
             onSupplementLinked={(release) => {
-              if (isCurrent(generation)) setImportedGraphSource({ project: route.project, release });
+              if (!isCurrent(generation)) return;
+              if (graphDiagnostic && release) setImportedGraphSource({ project: route.project, release });
+              else void graphAuto.start("supplement", [], release);
             }}
             onOpenMaterials={() => {
               setGraphImport(undefined);

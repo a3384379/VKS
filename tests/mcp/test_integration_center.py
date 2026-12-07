@@ -6,6 +6,9 @@ import httpx
 import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from sqlalchemy import select
+
+from vks_api.models import Job
 
 from tests.interactive import test_business_graphs
 from tests.ui.test_frontend_browser import live_api
@@ -133,6 +136,14 @@ async def test_site_catalog_and_sync_receipt_isolation(pilot):
             assert saved_graph["graph"]["evidence"][0]["section_revision_id"] == section["entity_revision_id"]
             finished = await call("complete_sync_session", sync_session_id=sid, completion_key="billing-complete")
             assert finished["state"] == "completed"
+            with service.Session() as session:
+                [background] = session.scalars(select(Job).where(
+                    Job.project_id == pid, Job.kind == "graph_evolution_scan",
+                    Job.input_json["auto_graph"]["source"].as_string() == "documents",
+                )).all()
+                assert background.state == "queued"
+                assert background.input_json["auto_graph"]["revision_ids"] == [updated["entity_revision_id"]]
+                assert "_integration_sync_id" not in background.input_json
             again = await call("complete_sync_session", sync_session_id=sid, completion_key="billing-complete")
             assert again == finished
             sync = (await audit.get(prefix + f"/sync-sessions/{sid}")).json()["data"]

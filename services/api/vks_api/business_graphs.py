@@ -772,16 +772,21 @@ class BusinessGraphService:
                 raise missing()
             resolve, resolve_impact = self.reference_resolvers(s, actor, pid, analysis, release, choices, selection=selection)
             result = projection.scenario(scene, resolve, resolve_impact)
-            if result.gaps and selection and release_id:
-                tree, root = selection
-                record = tree.record(tree.find(pid, root, "graphs", graph_key))
-                for gap in result.gaps:
-                    gap.status = record.get("gap_statuses", {}).get(gap.key, gap.status)
-            elif result.gaps and not revision_id:
-                target = GraphSupplementTarget(
-                    release, graph_key, projection.graph.menu.page_ref, result.gaps, projection.gap_evidence(),
-                )
-                GraphSupplements(self).apply_statuses(s, actor, pid, [target])
+            if result.gaps and not revision_id:
+                if not (selection and release_id):
+                    target = GraphSupplementTarget(
+                        release, graph_key, projection.graph.menu.page_ref, result.gaps, projection.gap_evidence(),
+                    )
+                    GraphSupplements(self).apply_statuses(s, actor, pid, [target])
+                if selection:
+                    tree, root = selection
+                    record = tree.record(tree.find(pid, root, "graphs", graph_key))
+                    proofs = record.get("auto_resolved_gaps", {})
+                    for gap in result.gaps:
+                        if proofs.get(gap.key) in projection.evidence:
+                            gap.status = "已核实"
+                        elif release_id:
+                            gap.status = record.get("gap_statuses", {}).get(gap.key, gap.status)
             return result
 
     def reference_resolvers(self, s, actor, pid, analysis, release, choices, *, selection=None):
@@ -841,12 +846,14 @@ def install_business_graphs(app, service, actor, envelope):
     from .business_graph_import import install_graph_import
     from .business_graph_overview import gap_overview
     from .business_graph_supplements import install_graph_supplements
+    from .graph_auto_evolution import install_auto_evolution
 
     install_graph_generation(app, graphs, actor, envelope)
     install_graph_authoring(app, graphs, actor, envelope)
     install_graph_import(app, graphs, actor, envelope)
     install_graph_supplements(app, graphs, actor, envelope)
     install_gap_assessment(app, graphs, actor, envelope)
+    install_auto_evolution(app, graphs, actor, envelope)
 
     def require_scope(release_id, analysis_set_id):
         if (release_id is None) == (analysis_set_id is None):

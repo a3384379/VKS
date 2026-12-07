@@ -63,7 +63,7 @@ from .service import Actor, DomainError, canonical, sha
 from .versioning.commits import working_analysis
 from .versioning.graphs import graph_origin, graph_revision
 from .versioning.models import ProjectHead
-from .versioning.service import _active_release
+from .versioning.service import _active_release, _listed_release
 
 MAX_EVOLUTION_SNAPSHOT_BYTES = 1024 * 1024
 
@@ -138,7 +138,7 @@ class GraphEvolution:
             self._analysis(s, actor, pid, aid)
             selection = self.graphs._selected_graphs(s, actor, pid, None, str(aid))
             releases = s.execute(select(Release.id, Release.release_no, Release.change_note).where(
-                Release.project_id == pid, _active_release(),
+                Release.project_id == pid, _listed_release(),
             ).order_by(Release.created_at.desc(), Release.id.desc()).limit(50))
             return EvolutionWorkspace(
                 releases=[EvolutionRelease(id=rid, release_no=label or number) for rid, number, label in releases],
@@ -169,11 +169,22 @@ class GraphEvolution:
             ) if revision.metadata_json.get("status") != "removed"
         ]
 
-    def _sources(self, s, actor, pid, choices, revision_ids=None):
+    def _sources(self, s, actor, pid, choices, revision_ids=None, *, document_revision_ids=None, metadata_only=None):
+        if metadata_only is None:
+            metadata_only = revision_ids is None
+        if document_revision_ids is not None and revision_ids is None:
+            if not document_revision_ids:
+                return
+            selected = self.graphs.links._rows(s, actor, pid, choices, types={"document"},
+                                              revision_ids=document_revision_ids, metadata_only=True)
+            members = [row.metadata_json.get("section_revision_ids") for _, row in selected]
+            if all(isinstance(group, list) and all(isinstance(rid, str) for rid in group) for group in members):
+                revision_ids = set(document_revision_ids).union(*members)
         docs, sections = {}, defaultdict(dict)
-        for entity, revision in self._rows(s, actor, pid, choices, revision_ids, metadata_only=revision_ids is None):
+        for entity, revision in self._rows(s, actor, pid, choices, revision_ids, metadata_only=metadata_only):
             if entity.type == "document":
-                docs[entity.stable_key] = (entity, revision)
+                if document_revision_ids is None or revision.id in document_revision_ids:
+                    docs[entity.stable_key] = (entity, revision)
             else:
                 sections[revision.metadata_json.get("document_key")][revision.id] = (entity, revision)
         documents = self.graphs.links.documents
@@ -468,7 +479,7 @@ class GraphEvolution:
                     raise
                 group.blocked_reason = error.message
 
-    def _preview(self, s, actor, pid, form, *, fact=None, expected_graph_version=None):
+    def _preview(self, s, actor, pid, form, *, fact=None, facts=None, expected_graph_version=None, max_changes=20):
         self._analysis(s, actor, pid, form.analysis_set_id)
         selected = self.graphs._selected_graphs(s, actor, pid, None, str(form.analysis_set_id))
         base, origin, _, target = self._change_context(
@@ -479,8 +490,8 @@ class GraphEvolution:
         changes = [*form.changes, *self._known_alternatives(
             s, actor, pid, form.graph_key, form.target_release_id, form.changes, target.choices,
         )]
-        if len(changes) > 20:
-            raise DomainError("VKS_LIMIT_EXCEEDED", "同一范围的候选与已登记冲突超过 20 组，请缩小核对范围", 413)
+        if len(changes) > max_changes:
+            raise DomainError("VKS_LIMIT_EXCEEDED", f"同一范围的候选与已登记冲突超过 {max_changes} 组，请缩小核对范围", 413)
         ids = {str(value) for change in changes for passage in claim_passages(change)
                for value in (passage.document_revision_id, passage.section_revision_id)}
         sources = {(doc.id, section.id): (doc, section)
@@ -517,7 +528,9 @@ class GraphEvolution:
                 group = describe_structure(base, form.graph_key, change, section, doc, list(supporting.values()), downstream)
             else:
                 group = describe_change(base, change, steps[change.step_key], section, doc)
-            if fact is not None and change == form.changes[0]:
+            if facts:
+                group.fact = facts.get(group.id)
+            elif fact is not None and change == form.changes[0]:
                 group.fact = fact
             if not group.blocked_reason:
                 try:
@@ -780,7 +793,7 @@ class GraphEvolution:
                 return self.service.idem(s, actor, pid, "graph.evolution.sync.apply", context.write_key, payload, apply_once)
             return apply_once()
 
-    def _apply(self, s, actor, pid, row, preview, form):
+    def _apply(self, s, actor, pid, row, preview, form, *, reconcile=None):
         from .graph_evolution_schedule import require_review
 
         if run := self._origin_run(s, pid, preview.origin_run_id):
@@ -866,7 +879,9 @@ class GraphEvolution:
             conflict_resolutions=list(decisions.values()), alternative_groups=alternatives, fact_targets=targets,
             evidence_transfers=transfers, published_rules=rules_after(projected, ordinary, rules),
         )
-        return self._finish_apply(s, actor, pid, row, preview, revision, target, projected, snapshot, changed=projected != base)
+        resolved = reconcile(base, projected, ordinary) if reconcile and projected != base else None
+        return self._finish_apply(s, actor, pid, row, preview, revision, target, projected, snapshot,
+                                  changed=projected != base, resolved_gaps=resolved)
 
     def _apply_revert(self, s, actor, pid, row, preview, form, selection):
         [group] = preview.groups
@@ -925,7 +940,8 @@ class GraphEvolution:
                     targets.setdefault((item.fact.digest, item.element_kind, item.element_key, item.field_path), item)
         return list(rules.values()), list(targets.values())
 
-    def _finish_apply(self, s, actor, pid, row, preview, revision, target, projected, snapshot, *, changed, history_refs=None):
+    def _finish_apply(self, s, actor, pid, row, preview, revision, target, projected, snapshot, *, changed,
+                      history_refs=None, resolved_gaps=None):
         commit = None
         if changed:
             proposal = self.authoring._proposal(actor, target, projected)
@@ -941,7 +957,7 @@ class GraphEvolution:
             evolution_hash = self.service.objects.put(s, raw).hash
             commit = self.authoring.generator._publish(
                 pid, target, [proposal], session=s, actor=actor, evolution_hash=evolution_hash,
-                history_refs=history_refs,
+                history_refs=history_refs, resolved_gaps=resolved_gaps,
             )
             revision = proposal.preview_id
         row.applied = [*row.applied, *(group.id for group in snapshot.groups)]

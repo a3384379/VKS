@@ -1,0 +1,533 @@
+"""Exercise automatic graph writes from a document import and the existing gap panel."""
+
+import os
+import re
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from pathlib import Path
+from threading import Event
+
+import pytest
+from sqlalchemy import func, select
+from vks_api.graph_evolution_models import GraphEvolutionChapter, GraphEvolutionFactTarget
+from vks_api.graph_evolution_runs import ScanWorker
+from vks_api.materials import MaterialService
+from vks_api.models import Job, Revision
+from vks_api.service import DomainError
+from vks_api.versioning.service import VersionService
+
+from tests.interactive import test_business_graphs, test_materials
+from tests.versioning.test_fixed_library_export import accepted, data, login
+
+materials = test_business_graphs.materials
+pilot = test_business_graphs.pilot
+
+
+@pytest.fixture
+def auto(pilot, request):
+    raw = pilot["raw"]
+    pid, aid = raw["project_id"], pilot["aid"]
+    web, service, owner = pilot["web"], pilot["service"], pilot["owner"]
+    service.catalogue_writes = True
+    pilot["path"].unlink()
+    VersionService(service).save_workspace(owner, pid, {"name": "原资料", "analysis_set_id": aid}, "auto-baseline")
+    step = next(row for row in raw["steps"] if row["key"] == "secret_step")
+    step.update(label="审批退款", action="审批退款")
+    variant = getattr(request, "param", None)
+    raw["gaps"] = [{
+        "target_key": "secret_step", "question": "审批退款超时后如何回查原单？",
+        "missing_evidence": "审批退款超时时进入渠道回查原单", "evidence_keys": ["public"],
+    }] if variant == "gap" else []
+    menus = [{"graph_key": "example", "menu": raw["menu"], "source_release_id": raw["release_id"]}]
+    if variant == "handoff":
+        raw["data_objects"][0]["label"] = "退款记录"
+        target = deepcopy(raw)
+        target.update(graph_key="finance", title="财务对账", menu={**pilot["page"], "kind": "menu"})
+        target["scenarios"] = [target["scenarios"][0]]
+        target["steps"] = [row for row in target["steps"] if row["key"] in target["scenarios"][0]["step_keys"]]
+        target["transitions"] = [row for row in target["transitions"] if row["key"] in target["scenarios"][0]["transition_keys"]]
+        for step in target["steps"]:
+            step.update(label="查看财务凭据", action="查看财务凭据")
+        target_path = pilot["path"].parent / "releases" / raw["release_id"] / "finance.json"
+        target_path.parent.mkdir(parents=True)
+        test_business_graphs.private_json(target_path, target)
+        menus.append({"graph_key": "finance", "menu": target["menu"], "source_release_id": raw["release_id"]})
+    test_business_graphs.private_json(pilot["path"], raw)
+    test_business_graphs.private_json(pilot["path"].parent / "projects" / f"{pid}.json", {
+        "schema_version": 1, "project_id": pid,
+        "menus": menus,
+    })
+    csrf = login(web)
+    base = f"/api/v5/projects/{pid}/graphs"
+    if variant != "legacy":
+        adopt = data(web.get(base + "/adoption"))
+        data(web.post(base + "/adoption", json={"fingerprint": adopt["fingerprint"]},
+                      headers={"X-CSRF-Token": csrf, "Idempotency-Key": "adopt-auto-baseline"}))
+    versions = VersionService(service)
+    frozen = versions.save_workspace(owner, pid, {"name": "初始退款图", "analysis_set_id": aid}, "auto-frozen")
+    return pilot, pid, aid, base, csrf, versions, frozen
+
+
+def import_document(auto, text, filename="refund-auto.md", *, package_id=None, with_package=False):
+    pilot, pid, aid, _, _, _, _ = auto
+    service, owner = pilot["service"], pilot["owner"]
+    manager = MaterialService(service)
+    package = test_materials.stage(service, owner, manager, pid, aid, "documents", text, filename=filename, package_id=package_id)
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    with service.Session() as s:
+        job_id = s.scalars(select(Job.id).where(Job.project_id == pid, Job.kind == "graph_evolution_scan",
+            Job.input_json["auto_graph"]["source"].as_string() == "documents",
+        ).order_by(Job.created_at.desc(), Job.id.desc())).first()
+        return (job_id, package) if with_package else job_id
+
+
+def scene(auto):
+    pilot, _, aid, _, _, _, _ = auto
+    return data(pilot["web"].get(pilot["prefix"] + "/example/scenarios/normal", params={"analysis_set_id": aid}))
+
+
+def test_document_import_updates_formal_graph_without_manual_mapping(auto):
+    pilot, pid, aid, base, csrf, versions, frozen = auto
+    web, service, owner = pilot["web"], pilot["service"], pilot["owner"]
+    text = (
+        "# 退款操作说明\n\n"
+        "审批退款时必须核对原实收单。\n"
+        "审批退款驳回时进入人工复核。\n"
+        "审批退款通过后当日将退款记录状态由待审批更新为已批准。\n"
+        "审批退款成功后不得重复发起。\n"
+    )
+    automatic = import_document(auto, text)
+    assert automatic
+    service.process_job(automatic)
+    status = data(web.get(base + "/automatic/" + automatic))
+    assert status["state"] == "applied", status
+    [update] = status["updates"]
+    assert update["graph_key"] == "example" and update["step_key"] == "secret_step"
+    assert update["new_steps"] and update["effects"] == 1
+    current = data(web.get(pilot["prefix"] + "/example/scenarios/normal", params={"analysis_set_id": aid}))
+    node = next(row for row in current["steps"] if row["key"] == "secret_step")
+    assert node["action"] == "审批退款" and {item["kind"] for item in node["knowledge"]} >= {"rule", "idempotency"}
+    assert any(row["from_step"] == "secret_step" and row["outcome"] == "人工复核" for row in current["transitions"])
+    assert any((row["timing"], row["before"], row["after"]) == ("当日", "待审批", "已批准") for row in current["effects"])
+    internal = data(web.get(pilot["prefix"] + "/example", params={"analysis_set_id": aid}))["source_release_id"]
+    assert versions.context(owner, pid, selector="latest_saved")["release_id"] == frozen["release_id"]
+    assert all(row["id"] != internal for row in MaterialService(service).library(owner, pid, aid)["versions"])
+    with pytest.raises(DomainError, match="未找到"):
+        versions.set_version_deleted(owner, pid, internal, True, "internal-delete")
+    old = data(web.get(pilot["prefix"] + "/example/scenarios/normal", params={"release_id": frozen["release_id"]}))
+    assert next(row for row in old["steps"] if row["key"] == "secret_step").get("knowledge") is None
+    retry = accepted(web.post(base + "/automatic", json={"analysis_set_id": aid},
+                          headers={"Idempotency-Key": "repeat-auto", "X-CSRF-Token": csrf}))
+    service.process_job(retry["id"])
+    result = data(web.get(base + "/automatic/" + retry["id"]))
+    assert not result["updates"], result
+    assert versions.context(owner, pid)["commit_id"] == update["commit_id"]
+    with service.Session() as s:
+        assert s.scalar(select(GraphEvolutionFactTarget.fact_id).where(
+            GraphEvolutionFactTarget.project_id == pid, GraphEvolutionFactTarget.graph_key == "example",
+        ))
+
+
+def test_large_workspace_reassessment_scans_all_chapters_in_batches(auto, monkeypatch):
+    pilot, pid, aid, base, csrf, _, _ = auto
+    service, web = pilot["service"], pilot["web"]
+    chapters = 6001
+    text = "# 归档目录\n\n" + "".join(f"## 附录 {number}\n\n归档资料。\n\n" for number in range(chapters - 1))
+    document_job = import_document(auto, text + "## 审批退款\n\n审批退款时必须核对原实收单。\n")
+    service.cancel_job(pilot["owner"], document_job, pid=pid)
+
+    batches = []
+    rule_batch = ScanWorker._rule_batch
+
+    def record_batch(worker, section_ids):
+        batches.append(len(section_ids))
+        return rule_batch(worker, section_ids)
+
+    monkeypatch.setattr(ScanWorker, "_rule_batch", record_batch)
+    run = accepted(web.post(base + "/automatic", json={"analysis_set_id": aid},
+                            headers={"Idempotency-Key": "reassess-large-workspace", "X-CSRF-Token": csrf}))
+    service.process_job(run["id"])
+
+    status = data(web.get(base + "/automatic/" + run["id"]))
+    assert status["state"] == "applied", status
+    assert len(batches) > 1 and max(batches) <= 200
+    with service.Session() as s:
+        processed = s.scalar(select(func.count()).select_from(GraphEvolutionChapter).where(
+            GraphEvolutionChapter.run_id == run["id"], GraphEvolutionChapter.state.in_(("analyzed", "reused")),
+        ))
+    assert processed >= chapters
+    step = next(row for row in scene(auto)["steps"] if row["key"] == "secret_step")
+    assert any(item["text"] == "审批退款时必须核对原实收单。" for item in step["knowledge"])
+
+
+@pytest.mark.parametrize("auto", ["handoff"], indirect=True)
+def test_scoped_reassessment_reads_named_supplements_and_updates_selected_graphs(auto):
+    pilot, pid, aid, base, csrf, _, _ = auto
+    service, web = pilot["service"], pilot["web"]
+    import_document(auto, "# 审批退款\n\n审批退款时必须核对原实收单。\n", "example.md")
+    pending = import_document(auto, "# 财务对账\n\n财务对账查看财务凭据 secret_step 时必须核对结算账户。\n", "finance.md")
+    service.cancel_job(pilot["owner"], pending, pid=pid)
+
+    def analyze(keys, idem):
+        queued = accepted(web.post(base + "/automatic", json={"analysis_set_id": aid, "graph_keys": keys},
+                                   headers={"Idempotency-Key": idem, "X-CSRF-Token": csrf}))
+        assert queued["graph_keys"] == sorted(keys) and queued["progress"] is None
+        service.process_job(queued["id"])
+        result = data(web.get(base + "/automatic/" + queued["id"]))
+        assert result["timing"]["started_at"] and result["timing"]["updated_at"]
+        assert result["progress"]["total"] == result["progress"]["processed"] > 0
+        with service.Session() as s:
+            paths = {row.get("relative_path", "") for row in s.scalars(select(Revision.locator).join(
+                GraphEvolutionChapter, Revision.id == GraphEvolutionChapter.document_revision_id,
+            ).where(GraphEvolutionChapter.run_id == queued["id"], GraphEvolutionChapter.state != "removed"))}
+        return {item["graph_key"] for item in result["updates"]}, {Path(path).name for path in paths}
+
+    updated, files = analyze(["example"], "example-only")
+    assert updated == {"example"} and "example.md" in files and "finance.md" not in files
+    updated, files = analyze(["finance", "example"], "two-selected")
+    assert updated == {"finance"} and {"finance.md", "example.md"} <= files
+
+
+def test_same_scope_conflict_leaves_other_safe_changes_applied(auto):
+    pilot, _, _, base, csrf, _, _ = auto
+    first = import_document(auto, "# 人工复核\n\n审批退款超时时进入人工复核。\n", "manual-review.md")
+    job = import_document(auto, "# 审批退款\n\n"
+        "审批退款超时时进入自动查询。\n审批退款时必须核对原实收单。\n", "auto-query.md")
+    assert first == job
+    pilot["service"].process_job(job)
+    state = data(pilot["web"].get(base + "/automatic/" + job))
+    assert state["state"] == "applied", state
+    [conflict] = [item for item in state["review"] if item["choice_id"]]
+    assert any("人工复核" in quote for quote in conflict["quotes"])
+    assert any("自动查询" in quote for quote in conflict["quotes"])
+    assert any("核对原实收单" in item["text"] for row in scene(auto)["steps"] for item in row.get("knowledge", []))
+    assert not any(row["outcome"] in {"人工复核", "自动查询"} for row in scene(auto)["transitions"])
+
+    selected = next(option for option, quote in zip(conflict["choices"], conflict["quotes"], strict=True) if "人工复核" in quote)
+    queued = accepted(pilot["web"].post(base + "/automatic/" + job + "/resolve",
+        json={"choice_id": conflict["choice_id"], "option": selected},
+        headers={"Idempotency-Key": "choose-real-conflict", "X-CSRF-Token": csrf}))
+    pilot["service"].process_job(queued["id"])
+    finished = data(pilot["web"].get(base + "/automatic/" + queued["id"]))
+    assert finished["state"] == "applied", finished
+    assert any(row["outcome"] == "人工复核" for row in scene(auto)["transitions"])
+
+
+def test_separate_applicability_keeps_both_branches(auto):
+    pilot, _, _, base, _, _, _ = auto
+    import_document(auto, "# 线上退款\n\n审批退款线上渠道超时时进入自动查询。\n", "online.md")
+    job = import_document(auto, "# 线下退款\n\n审批退款线下渠道超时时进入人工复核。\n", "offline.md")
+    pilot["service"].process_job(job)
+    state = data(pilot["web"].get(base + "/automatic/" + job))
+    assert state["state"] == "applied", state
+    assert not [item for item in state["review"] if item["kind"] == "conflict"]
+    assert {row["outcome"] for row in scene(auto)["transitions"]} >= {"自动查询", "人工复核"}
+
+
+@pytest.mark.parametrize("auto", ["legacy"], indirect=True)
+def test_legacy_graph_is_adopted_by_an_ordinary_document_event(auto):
+    pilot, _, _, base, _, _, _ = auto
+    web, service = pilot["web"], pilot["service"]
+    adoption = data(web.get(base + "/adoption"))
+    assert adoption["eligible"] == 1
+    job = import_document(auto, "# 审批退款\n\n审批退款时必须核对原实收单。\n")
+    service.process_job(job)
+    update = data(web.get(base + "/automatic/" + job))
+    assert update["state"] == "applied", update
+    assert next(row for row in scene(auto)["steps"] if row["key"] == "secret_step")["knowledge"]
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_gap_closes_only_after_formal_branch_and_evidence_are_readable(auto):
+    pilot, _, aid, base, _, _, frozen = auto
+    web, service = pilot["web"], pilot["service"]
+    overview = pilot["prefix"] + "/gaps/overview"
+    query = {"analysis_set_id": aid}
+    [initial] = scene(auto)["gaps"]
+    assert initial["status"] == "未补资料"
+    job = import_document(auto, "# 渠道回查\n\n审批退款超时时进入渠道回查原单。\n")
+    assert scene(auto)["gaps"] == [initial]
+    assert data(web.get(overview, params=query))["closed_gap_count"] == 0
+
+    service.process_job(job)
+
+    status = data(web.get(base + "/automatic/" + job))
+    assert status["state"] == "applied", status
+    assert status["updates"][0]["resolved_gaps"] == [initial["key"]]
+    current = scene(auto)
+    assert current["gaps"][0]["status"] == "已核实"
+    edge = next(row for row in current["transitions"] if row["outcome"] == "渠道回查原单")
+    assert any(row["key"] in edge["evidence_keys"] and row["claim"] == "审批退款超时时进入渠道回查原单。"
+               for row in current["evidence"])
+    latest = data(web.get(overview, params=query))
+    assert latest["gap_count"] == 0 and latest["closed_gap_count"] == 1
+    assert latest["modules"][0]["gaps"][0]["auto_updated"]
+    assert data(web.get(overview, params={"release_id": frozen["release_id"]}))["closed_gap_count"] == 0
+
+
+def test_document_revision_enriches_the_same_step_and_reanchors_old_evidence(auto):
+    pilot, _, _, base, _, _, _ = auto
+    web, service = pilot["web"], pilot["service"]
+    original = "# 退款操作说明\n\n## 核对单据\n\n审批退款时必须核对原实收单。\n"
+    first, package = import_document(auto, original, with_package=True)
+    service.process_job(first)
+    before = scene(auto)
+    old_proof = next(row for row in before["evidence"] if "必须核对原实收单" in row["claim"])
+    second = import_document(auto, original + "\n## 驳回后续操作\n\n审批退款驳回时进入人工复核。\n",
+                             package_id=package["package_id"])
+    assert second != first
+    service.process_job(second)
+    status = data(web.get(base + "/automatic/" + second))
+    assert status["state"] == "applied", status
+    after = scene(auto)
+    assert sum(row["label"] == "审批退款" for row in after["steps"]) == 1
+    assert any(row["from_step"] == "secret_step" and row["outcome"] == "人工复核" for row in after["transitions"])
+    evidence = next(row for row in after["evidence"] if row["key"] == old_proof["key"])
+    assert evidence["document_revision_id"] != old_proof["document_revision_id"]
+    assert evidence["claim"] == old_proof["claim"]
+
+
+def test_automatic_analysis_uses_local_evidence_even_with_a_configured_model(auto, monkeypatch):
+    from vks_api import ai_gateway
+    from vks_api.graph_evolution_models import GraphEvolutionRun
+
+    pilot, pid, aid, base, csrf, versions, _ = auto
+    service, web, owner = pilot["service"], pilot["web"], pilot["owner"]
+    quote = "审批退款时必须核对原实收单。"
+    def model(*_args, **_kwargs):
+        pytest.fail("automatic graph analysis must not send a model request")
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    with service.db() as s:
+        s.add(ai_gateway.ModelPolicy(project_id=pid, settings={
+            "enabled": True, "allow_external": True, "allow_source": True, "model_id": "fixture",
+        }))
+    job = import_document(auto, "# 审批退款\n\n" + quote + "\n")
+    service.process_job(job)
+    first = data(web.get(base + "/automatic/" + job))
+    assert first["updates"], first
+    # A user-requested analysis checks all readable chapters once. An unchanged repeat reuses that scope.
+    checked = accepted(web.post(base + "/automatic", json={"analysis_set_id": aid},
+                        headers={"Idempotency-Key": "check-project", "X-CSRF-Token": csrf}))
+    service.process_job(checked["id"])
+    assert not data(web.get(base + "/automatic/" + checked["id"]))["updates"]
+    retry = accepted(web.post(base + "/automatic", json={"analysis_set_id": aid},
+                          headers={"Idempotency-Key": "repeat-model-input", "X-CSRF-Token": csrf}))
+    service.process_job(retry["id"])
+    result = data(web.get(base + "/automatic/" + retry["id"]))
+    assert not result["updates"]
+    with service.Session() as s:
+        assert s.get(GraphEvolutionRun, retry["id"]).scope["form"]["engine"] == "rules"
+        counts = dict(s.execute(select(GraphEvolutionChapter.state, func.count()).where(
+            GraphEvolutionChapter.run_id == retry["id"],
+        ).group_by(GraphEvolutionChapter.state)).all())
+        assert counts == {"reused": result["progress"]["total"]}
+    assert versions.context(owner, pid)["commit_id"] == first["updates"][0]["commit_id"]
+
+
+def test_resuming_an_old_automatic_model_scan_requires_a_new_local_task(auto):
+    from vks_api.graph_evolution_models import GraphEvolutionRun
+
+    pilot, pid, _, base, _, _, _ = auto
+    job = import_document(auto, "# 审批退款\n\n审批退款时必须核对原实收单。\n")
+    with pilot["service"].db() as s:
+        s.add(GraphEvolutionRun(id=job, job_id=job, project_id=pid, actor_id=pilot["owner"].id,
+                                scope_hash="0" * 64, scope={"form": {"engine": "model"}}))
+    pilot["service"].process_job(job)
+    status = data(pilot["web"].get(base + "/automatic/" + job))
+    assert status["state"] == "needs_attention" and not status["updates"], status
+    assert "重新发起本地分析" in status["review"][0]["message"]
+
+
+@pytest.mark.parametrize("auto", ["handoff"], indirect=True)
+def test_cross_module_handoff_uses_the_published_graph_and_existing_entity(auto):
+    pilot, _, _, base, _, _, _ = auto
+    web, service = pilot["web"], pilot["service"]
+    job = import_document(auto, "# 退款与财务交接\n\n"
+                          "审批退款通过后将退款记录交接给财务对账。\n"
+                          "审批退款通过后当日将退款记录状态由待审批更新为已批准。\n")
+    service.process_job(job)
+    status = data(web.get(base + "/automatic/" + job))
+    assert status["state"] == "applied", status
+    current = scene(auto)
+    assert any((row["target_graph_key"], row["target_scenario_key"]) == ("finance", "normal") for row in current["impacts"])
+    assert [row["key"] for row in current["data_objects"] if row["label"] == "退款记录"] == ["amount"]
+    assert any(row["object_key"] == "amount" and row["after"] == "已批准" for row in current["effects"])
+
+
+@pytest.mark.parametrize("reclassified", [False, True])
+def test_concurrent_user_commit_is_preserved_when_worker_replans(auto, monkeypatch, reclassified):
+    from tests.interactive.test_business_graph_authoring import authoring, save, writer
+
+    pilot, pid, aid, base, _, versions, _ = auto
+    service, web, owner = pilot["service"], pilot["web"], pilot["owner"]
+    job = import_document(auto, "# 审批退款\n\n审批退款时必须核对原实收单。\n")
+    info = data(web.get(pilot["prefix"] + "/example", params={"analysis_set_id": aid}))
+    original = ScanWorker.prepare
+    intervening = []
+
+    def change_during_scan(worker):
+        result = original(worker)
+        if intervening:
+            return result
+        headers = writer(pilot)
+        context = authoring(pilot, headers, info["source_release_id"])
+        edited = {**context["graph"], "title": "用户刚刚更新的退款图"}
+        if reclassified:
+            step = next(row for row in edited["steps"] if row["key"] == "secret_step")
+            step.update(label="读取租户名称", action="读取租户名称")
+        response = save(pilot, headers, context, edited)
+        assert response.is_success, response.text
+        intervening.append(versions.context(owner, pid)["commit_id"])
+        return result
+
+    monkeypatch.setattr(ScanWorker, "prepare", change_during_scan)
+    service.process_job(job)
+    status = data(web.get(base + "/automatic/" + job))
+    final = data(web.get(pilot["prefix"] + "/example", params={"analysis_set_id": aid}))
+    assert final["title"] == "用户刚刚更新的退款图"
+    knowledge = [item for row in scene(auto)["steps"] for item in row.get("knowledge", [])]
+    if reclassified:
+        assert status["state"] == "needs_attention", status
+        assert not status["updates"] and not knowledge
+        assert versions.context(owner, pid)["commit_id"] == intervening[0]
+    else:
+        assert status["state"] == "applied", status
+        assert intervening[0] != status["updates"][0]["commit_id"]
+        assert any("必须核对原实收单" in item["text"] for item in knowledge)
+
+
+def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, monkeypatch):
+    from playwright.sync_api import expect, sync_playwright
+
+    from tests.interactive.test_native_documents_browser import native_studio
+    from tests.ui.test_frontend_browser import chromium_path
+
+    pilot, pid, aid, _, _, _, _ = auto
+    service, web = pilot["service"], pilot["web"]
+    extra = "".join(f"\n## 附录 {number}\n\n归档资料。\n" for number in range(215))
+    initial = import_document(auto, "# 审批退款\n\n审批退款时必须核对原实收单。\n" + extra, "example.md")
+    # Cancel the automatic document job to exercise the explicit gap action on the same input.
+    service.cancel_job(pilot["owner"], initial, pid=pid)
+    first_batch = Event()
+    resume = Event()
+    rule_batch = ScanWorker._rule_batch
+
+    def pause_after_first_batch(worker, ids):
+        result = rule_batch(worker, ids)
+        if not first_batch.is_set():
+            first_batch.set()
+            assert resume.wait(timeout=30)
+        return result
+
+    monkeypatch.setattr(ScanWorker, "_rule_batch", pause_after_first_batch)
+    captures = os.getenv("VKS_AUTO_GRAPH_ARTIFACTS")
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.goto(url + f"/#project={pid}&analysis={aid}&view=business-graphs")
+            page.get_by_label("密码", exact=True).fill("owner")
+            page.get_by_role("button", name="打开交互工作台").click()
+            region = page.get_by_role("region", name="关联图谱目录")
+            for name in ("项目证据", "项目发现", "重放离线修订", "业务问题"):
+                expect(region.get_by_role("button", name=name, exact=True)).to_have_count(0)
+            region.get_by_role("button", name="图谱资料缺口", exact=True).click()
+            drawer = page.get_by_role("dialog", name="图谱资料缺口")
+            drawer.get_by_text("分析范围 · 全部模块", exact=True).click()
+            scope_search = drawer.get_by_role("searchbox", name="搜索分析模块")
+            scope_search.fill("没有这个模块")
+            expect(drawer.get_by_text("没有匹配的模块。", exact=True)).to_be_visible()
+            scope_search.clear()
+            module = drawer.get_by_role("group", name="可分析模块").get_by_role("checkbox")
+            module.check()
+            expect(drawer.get_by_text("分析范围 · 已选 1 个模块", exact=True)).to_be_visible()
+            module.uncheck()
+            expect(drawer.get_by_role("button", name="分析缺口", exact=True)).to_be_disabled()
+            module.check()
+            with page.expect_response(lambda response: response.url.endswith("/graphs/automatic")
+                                      and response.request.method == "POST") as queued:
+                drawer.get_by_role("button", name="分析缺口", exact=True).click()
+            assert queued.value.request.post_data_json["graph_keys"] == ["example"]
+            run_id = queued.value.json()["data"]["id"]
+            polls = []
+            page.on("request", lambda request: polls.append(request.url) if request.method == "GET" and request.url.endswith(run_id) else None)
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                completion = executor.submit(service.process_job, run_id)
+                try:
+                    assert first_batch.wait(timeout=12)
+                    bar = drawer.get_by_role("progressbar", name="资料章节处理进度")
+                    expect(bar).to_have_attribute("value", "200", timeout=12000)
+                    assert bar.evaluate("node => node.value < node.max")
+                    expect(drawer.get_by_text(re.compile(r"已运行 \d+.*预计剩余"))).to_be_visible()
+                finally:
+                    resume.set()
+                completion.result(timeout=30)
+            expect(drawer.get_by_text("图谱已更新", exact=True)).to_be_visible(timeout=15000)
+            if captures:
+                page.screenshot(path=Path(captures) / "graph-gap-desktop.png")
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert drawer.evaluate("el => el.scrollWidth <= el.clientWidth")
+            count = len(polls)
+            page.wait_for_timeout(3200)
+            assert count > 0 and len(polls) == count
+            if captures:
+                page.screenshot(path=Path(captures) / "graph-gap-mobile.png")
+            drawer.get_by_role("button", name="关闭图谱资料缺口", exact=True).click()
+            page.get_by_role("button", name=re.compile(r"^项目任务(?:，|$)")).click()
+            tasks = page.get_by_role("dialog", name="项目任务", exact=True)
+            tasks.get_by_role("button", name="已完成", exact=True).click()
+            tasks.get_by_role("button", name="查看图谱更新", exact=True).click()
+            expect(page).to_have_url(re.compile(f"graph_update={run_id}"))
+            expect(drawer.get_by_text("图谱已更新", exact=True)).to_be_visible()
+            drawer.get_by_role("button", name="查看更新后的图谱").click()
+            expect(page.get_by_label("业务知识").get_by_text("审批退款时必须核对原实收单。", exact=True)).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+            expect(page.get_by_role("button", name="分析资料变化", exact=True)).to_have_count(0)
+            expect(page.get_by_role("button", name="AI 生成图谱", exact=True)).to_have_count(0)
+            if captures:
+                page.get_by_label("业务知识").scroll_into_view_if_needed()
+                page.screenshot(path=Path(captures) / "graph-node-mobile.png")
+        finally:
+            browser.close()
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_daily_supplement_upload_starts_analysis_and_closes_the_gap(auto, tmp_path, monkeypatch):
+    from playwright.sync_api import expect, sync_playwright
+
+    from tests.interactive.test_native_documents_browser import native_studio
+    from tests.ui.test_frontend_browser import chromium_path
+
+    pilot, pid, aid, _, _, _, _ = auto
+    service, web = pilot["service"], pilot["web"]
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            page.goto(url + f"/#project={pid}&analysis={aid}&view=business-graphs")
+            page.get_by_label("密码", exact=True).fill("owner")
+            page.get_by_role("button", name="打开交互工作台").click()
+            page.get_by_role("region", name="关联图谱目录").get_by_role("button", name="图谱资料缺口", exact=True).click()
+            drawer = page.get_by_role("dialog", name="图谱资料缺口")
+            drawer.get_by_role("button", name="导入补充资料", exact=True).click()
+            dialog = page.get_by_role("dialog", name="导入补充资料")
+            expect(dialog.get_by_label("目标保存版本")).to_have_count(0)
+            dialog.get_by_label("选择 Markdown 补充资料").set_input_files({
+                "name": "refund-channel.md", "mimeType": "text/markdown",
+                "buffer": "# 渠道回查\n\n审批退款超时时进入渠道回查原单。\n".encode(),
+            })
+            dialog.get_by_role("button", name="解析并预览", exact=True).click()
+            with page.expect_response(lambda response: response.url.endswith("/graphs/automatic")
+                                      and response.request.method == "POST") as queued:
+                dialog.get_by_role("button", name="导入并分析", exact=True).click()
+            assert queued.value.status == 202
+            run = queued.value.json()["data"]
+            assert run["state"] == "queued"
+            service.process_job(run["id"])
+            expect(drawer.get_by_text("图谱已更新", exact=True)).to_be_visible(timeout=15000)
+            expect(drawer.get_by_text("解决 1 处资料缺口", exact=False).first).to_be_visible()
+            drawer.get_by_role("button", name="查看更新后的图谱").click()
+            assert any(row["outcome"] == "渠道回查原单" for row in scene(auto)["transitions"])
+        finally:
+            browser.close()

@@ -64,11 +64,12 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
         browser = playwright.chromium.launch(executable_path=chromium_path(playwright))
         try:
             page = browser.new_page(viewport={"width": 1320, "height": 860})
-            page.goto(url + "/#" + urlencode({"project": pid, "analysis": pilot["aid"], "view": "business-graphs"}))
+            page.goto(url + "/?graph_diagnostic=1#" + urlencode({"project": pid, "analysis": pilot["aid"], "view": "business-graphs"}))
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台", exact=True).click()
             directory = page.get_by_role("region", name="关联图谱目录", exact=True)
             opener = directory.get_by_role("button", name="导入图谱", exact=True)
+            directory.get_by_text("更多", exact=True).click()
             opener.click()
             dialog = page.get_by_role("dialog", name="导入图谱", exact=True)
             dialog.get_by_label("选择图谱 JSON 文件").set_input_files({
@@ -94,9 +95,13 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
                 {"name": "覆盖总表.md", "mimeType": "text/markdown", "buffer": "# 覆盖总表\n\n用于核对。".encode()},
             ])
             dialog.get_by_role("button", name="解析并预览", exact=True).click()
-            expect(dialog.get_by_role("heading", name="资料预览", exact=True)).to_be_visible()
-            dialog.get_by_role("button", name="导入并关联", exact=True).click()
-            expect(dialog.get_by_role("heading", name="补充资料已保存", exact=True)).to_be_visible()
+            expect(dialog.get_by_role("heading", name="资料预览", exact=True)).to_be_visible(timeout=30000)
+            with page.expect_response(lambda response: response.url.endswith("/gaps/assessment")
+                                      and response.request.method == "POST", timeout=30000) as assessed:
+                dialog.get_by_role("button", name="导入并关联", exact=True).click()
+                expect(dialog.get_by_role("heading", name="补充资料已保存", exact=True)).to_be_visible(timeout=30000)
+            assert assessed.value.ok, assessed.value.text()
+            assert assessed.value.json()["data"]["assessed"] > 0
             expect(dialog.get_by_text("已关联 1 份文件、1 处缺口。", exact=False)).to_be_visible()
             expect(dialog.get_by_text("本次缺口状态", exact=False)).to_have_count(0)
             dialog.get_by_text("1 份文件未关联", exact=True).click()
@@ -106,7 +111,7 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
             _, still_open = test_business_graph_supplements.current_gap(pilot, "Visible question")
             assert still_open["key"] == pending["key"]
             dialog.get_by_role("button", name="完成", exact=True).click()
-            page.goto(url + "/#" + urlencode({
+            page.goto(url + "/?graph_diagnostic=1#" + urlencode({
                 "project": pid, "release": release, "view": "business-graph", "graph": "example",
             }))
             graph_view = page.get_by_role("region", name="关联图谱", exact=True)
@@ -127,7 +132,7 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
             expect(gaps.get_by_text(missing, exact=True)).to_be_visible()
             expect(gaps.get_by_role("button", name="查看补充资料")).to_have_count(0)
 
-            page.goto(url + "/#" + urlencode({
+            page.goto(url + "/?graph_diagnostic=1#" + urlencode({
                 "project": pid, "release": link["source_release_id"], "view": "documents",
                 "doc": link["document_revision_id"], "section": link["section_revision_id"], "reader": "standard",
             }))
@@ -209,7 +214,7 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
                     request.continue_()
                 page.unroute(scene_pattern)
             expect(overview_dialog.get_by_text("Visible question", exact=True)).to_have_count(0)
-            overview_dialog.get_by_text("查看补齐提示词", exact=True).click()
+            overview_dialog.get_by_text("导出", exact=True).click()
             assert pending["key"] not in overview_dialog.get_by_role("textbox", name="全部补齐提示词").input_value()
             expect(overview_dialog.get_by_role("option", name="已核实缺口", exact=True)).to_have_count(0)
             overview_dialog.get_by_role("button", name="关闭图谱资料缺口", exact=True).click()

@@ -850,7 +850,7 @@ class GraphGenerator:
         except OSError as error:
             raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "图谱资料目录不可写", 503) from error
 
-    def _publish(self, pid, target, proposals, *, session, actor, evolution_hash=None, history_refs=None):
+    def _publish(self, pid, target, proposals, *, session, actor, evolution_hash=None, history_refs=None, resolved_gaps=None):
         from .business_graphs import load_graph_file
         from .integration_sync import record
 
@@ -905,6 +905,16 @@ class GraphGenerator:
                         record_before = tree.record(previous)
                         if evolution_hash or record_before.get("evolution_hash") or record_before.get("previous_graph_ref"):
                             selection["previous_graph_ref"] = previous
+                    if resolved_gaps is not None:
+                        from .business_graphs import graph_gap_key
+
+                        current = {graph_gap_key(key, gap) for gap in proposal.graph.gaps}
+                        verified = record_before.get("auto_resolved_gaps", {}) if previous else {}
+                        evidence = {ref.key for ref in proposal.graph.evidence}
+                        selection["auto_resolved_gaps"] = {
+                            gap: proof for gap, proof in (verified | resolved_gaps).items()
+                            if gap in current and proof in evidence
+                        }
                 if evolution_hash is not None:
                     selection["evolution_hash"] = evolution_hash
                 if history_refs:

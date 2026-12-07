@@ -3,6 +3,7 @@
 import os
 from collections import Counter
 from dataclasses import dataclass
+from functools import partial
 from time import monotonic
 from typing import Annotated, NamedTuple
 from uuid import UUID
@@ -17,6 +18,7 @@ from .chatgpt_plan import current_selection, studio_plan
 from .graph_evolution import GraphEvolution, missing
 from .graph_evolution_basis import freeze_graph_basis
 from .graph_evolution_extraction import (
+    AUTOMATIC_RULES_VERSION,
     MODEL_VERSION,
     RULES_VERSION,
     eligible,
@@ -101,13 +103,17 @@ def _scope_commit(row):
     return row.scope.get("source_commit_id") or (row.scope.get("automatic") or row.scope.get("window") or {}).get("commit_id")
 
 
+def cited_document_entities(evolution, s, actor, pid, graph, origin):
+    revisions = {str(ref.document_revision_id) for ref in graph.evidence}
+    return {entity.id for entity, _ in evolution._rows(s, actor, pid, origin.choices, revisions)}
+
+
 def _planned_sources(runs, s, actor, pid, form, choices):
     sources = runs.evolution._sources(s, actor, pid, choices)
     selected = {str(item) for item in form.document_revision_ids}
     if form.mode == "module":
         graph, origin, _ = runs.evolution._base(s, actor, pid, form.analysis_set_id, form.graph_keys[0])
-        source_ids = {str(ref.document_revision_id) for ref in graph.evidence}
-        documents = [entity.id for entity, _ in runs.evolution._rows(s, actor, pid, origin.choices, source_ids)]
+        documents = cited_document_entities(runs.evolution, s, actor, pid, graph, origin)
         related = {choices.get(entity_id) for entity_id in documents}
         return [(doc, entity, section) for doc, entity, section in sources if doc.id in related | selected]
     return [(doc, entity, section) for doc, entity, section in sources if not selected or doc.id in selected]
@@ -210,15 +216,20 @@ class GraphScanService:
             job.stage = "WAITING_WINDOW"
         return job
 
-    def enqueue(self, s, actor, pid, form, sources, *, automatic=None, window=None, selection=None, source_commit_id=None):
+    def enqueue(self, s, actor, pid, form, sources, *, automatic=None, window=None, selection=None, source_commit_id=None,
+                job=None, evolve=False):
         payload = form.model_dump(mode="json")
         config = model_config(s, pid, selection) if form.engine == "model" else None
         auth = sorted(scope for scope in actor.scopes if self.service._can(s, actor, pid, scope))
-        config_hash = sha(canonical(config)) if config else RULES_VERSION
+        graph_actions_only = evolve and form.engine == "rules"
+        rules_version = AUTOMATIC_RULES_VERSION if graph_actions_only else RULES_VERSION
+        config_hash = sha(canonical(config)) if config else rules_version
         cache_scope = sha(canonical([pid, actor.id, auth, config_hash]))
         key_fields = [cache_scope, payload["graph_keys"], payload["document_revision_ids"]]
         if automatic:
             key_fields.extend(["automatic", payload["analysis_set_id"]])
+        if evolve:
+            key_fields.append("evolve")
         key_scope = sha(canonical(key_fields))
         previous = s.scalar(select(GraphEvolutionRun).where(
             GraphEvolutionRun.project_id == pid, GraphEvolutionRun.actor_id == actor.id,
@@ -228,12 +239,13 @@ class GraphScanService:
         dependencies = automatic["dependencies"] if automatic else {}
         manifest = [(doc.id, entity.id, chapter.id, chapter_digest(chapter, dependencies.get(entity.id)))
                     for doc, entity, chapter in sources]
-        run_id = uid()
+        run_id = job.id if evolve else uid()
         source_commit_id = source_commit_id or (automatic or {}).get("commit_id")
         basis, keys = freeze_graph_basis(
             self.evolution, s, actor, pid, form.analysis_set_id, run_id, payload["graph_keys"],
         )
-        job = self.new_job(s, actor, pid, run_id, form.analysis_set_id, window=bool(window))
+        if job is None:
+            job = self.new_job(s, actor, pid, run_id, form.analysis_set_id, window=bool(window))
         scope = {"form": payload, "key_scope": key_scope, "cache_scope": cache_scope, "config_hash": config_hash,
                  "scopes": auth, "graph_keys": keys, "graph_basis": basis, "source_commit_id": source_commit_id,
                  "previous_release": previous.scope["form"]["target_release_id"] if previous else None,
@@ -245,6 +257,9 @@ class GraphScanService:
             scope["window"] = window
         if source_commit_id:
             fingerprint.append(source_commit_id)
+        if evolve:
+            scope["evolve"] = True
+            scope["graph_actions_only"] = graph_actions_only
         row = GraphEvolutionRun(
             id=run_id, project_id=pid, actor_id=actor.id, job_id=job.id,
             scope_hash=sha(canonical(fingerprint)), scope=scope,
@@ -286,6 +301,10 @@ class GraphScanService:
                     "document_revision_id": entry.document_revision_id, "body_sha256": entry.body_sha256, "state": "removed",
                     "fact_keys": [], "prior_fact_keys": entry.fact_keys or entry.prior_fact_keys,
                 })
+        if evolve:
+            row.scope = {**row.scope, "initial_processed": sum(
+                item["state"] in ("reused", "limited") for item in work
+            )}
         if work:
             s.execute(insert(GraphEvolutionChapter), work)
         elif window:
@@ -295,6 +314,8 @@ class GraphScanService:
     def choices(self, s, actor, pid, row):
         form = GraphRunInput.model_validate(row.scope["form"])
         self.evolution._analysis(s, actor, pid, form.analysis_set_id)
+        if "source_choices" in row.scope:
+            return row.scope["source_choices"]
         if commit_id := _scope_commit(row):
             return self.commit_choices(s, pid, form.analysis_set_id, commit_id)
         return self.evolution._source_scope(s, actor, pid, form.analysis_set_id, form.target_release_id)
@@ -536,7 +557,19 @@ class ScanWorker:
                 return None
             document, chapter = source
             config = self._model_config(s, actor, run)
-            if sha(canonical(config)) != run.scope["config_hash"] or not eligible(s, document, chapter, config):
+            unchanged = sha(canonical(config)) == run.scope["config_hash"]
+            permitted = unchanged and eligible(s, document, chapter, config)
+            if unchanged and not permitted and run.scope.get("evolve"):
+                key = extraction_key(run.scope["cache_scope"], entry.body_sha256, "rules", chapter.name)
+                cached = s.get(GraphEvolutionExtraction, (self.pid, key))
+                if cached is None:
+                    claims, complete = rule_claims(chapter.content, chapter.name)
+                    self._save_claims(s, entry, key, claims, len(chapter.content), complete)
+                else:
+                    entry.fact_keys = cached.fact_keys
+                    entry.state = "reused" if cached.complete else "limited"
+                return None
+            if not permitted:
                 entry.state = "limited"
                 entry.error_code = "VKS_MODEL_POLICY_CHANGED_OR_RESTRICTED"
                 return None
@@ -574,17 +607,20 @@ class ScanWorker:
     def _save_claims(self, s, chapter, key, claims, coverage, complete):
         cached = s.get(GraphEvolutionExtraction, (self.pid, key))
         if cached is None:
-            keys = []
+            by_digest = {}
             for claim in claims:
                 payload = claim.model_dump(mode="json")
-                digest = sha(canonical(payload))
-                if s.get(GraphEvolutionFactRevision, (self.pid, digest)) is None:
-                    s.add(GraphEvolutionFactRevision(
-                        project_id=self.pid, digest=digest, fact_id=fact_identity(claim), statement=payload,
-                    ))
-                keys.append(digest)
+                by_digest[sha(canonical(payload))] = (claim, payload)
+            if by_digest:
+                existing = set(s.scalars(select(GraphEvolutionFactRevision.digest).where(
+                    GraphEvolutionFactRevision.project_id == self.pid,
+                    GraphEvolutionFactRevision.digest.in_(by_digest),
+                )))
+                s.add_all(GraphEvolutionFactRevision(
+                    project_id=self.pid, digest=digest, fact_id=fact_identity(claim), statement=payload,
+                ) for digest, (claim, payload) in by_digest.items() if digest not in existing)
             cached = GraphEvolutionExtraction(
-                project_id=self.pid, extraction_key=key, fact_keys=list(dict.fromkeys(keys)),
+                project_id=self.pid, extraction_key=key, fact_keys=list(by_digest),
                 coverage=coverage, complete=complete,
             )
             s.add(cached)
@@ -596,11 +632,14 @@ class ScanWorker:
         require_run_enabled()
         with self.service.db() as s:
             run, job, actor = self.active(s)
+            s.info["vks_read_batch"] = True
+            s.info["vks_completion_batch"] = True
             entries = list(s.scalars(work_rows(s, run.id).where(GraphEvolutionChapter.section_id.in_(ids))
                                      .order_by(GraphEvolutionChapter.section_id)))
             revisions = {rid for entry in entries for rid in (entry.document_revision_id, entry.section_revision_id)}
             choices = self.scan.choices(s, actor, self.pid, run)
             dependencies = (run.scope.get("automatic") or {}).get("dependencies", {})
+            extract = partial(rule_claims, graph_actions_only=True) if run.scope.get("graph_actions_only") else rule_claims
             sources = {(doc.id, entity.id, chapter.id): chapter for doc, entity, chapter in
                        self.scan.evolution._sources(s, actor, self.pid, choices, revisions)}
             for entry in entries:
@@ -614,7 +653,7 @@ class ScanWorker:
                     entry.fact_keys = cached.fact_keys
                     entry.state = "reused" if cached.complete else "limited"
                     continue
-                claims, complete = rule_claims(chapter.content, chapter.name)
+                claims, complete = extract(chapter.content, chapter.name)
                 self._save_claims(s, entry, key, claims, len(chapter.content), complete)
             job.stage = "MATCHING"
             job.updated_at = now()
@@ -711,8 +750,8 @@ class ScanWorker:
                 input_tokens, output_tokens = usage(response)
             except (AttributeError, ValueError):
                 pass
-            claims, counts = extract_response(config, response, excerpt)
-            self._persist(section_id, key, claims, len(excerpt), len(excerpt) == full_length,
+            claims, counts, verified = extract_response(config, response, excerpt)
+            self._persist(section_id, key, claims, len(excerpt), verified and len(excerpt) == full_length,
                           usage_id=usage_id, counts=counts, config=config)
         except ai_gateway.ModelNotSent:
             engine.settle(usage_id, config, 0, 0, "not_sent")
@@ -744,8 +783,9 @@ class ScanWorker:
             keys = list(s.scalars(chapters.with_only_columns(GraphEvolutionChapter.section_id)
                                   .order_by(GraphEvolutionChapter.section_id).limit(limit)))
             engine = run.scope["form"]["engine"]
+            automatic = run.scope.get("evolve", False)
         if engine == "rules":
-            for batch in chunks(keys, 50):
+            for batch in chunks(keys, limit if automatic else 50):
                 self._rule_batch(batch)
             return {"run_id": self.identity}
         for section_id in keys:
@@ -768,6 +808,10 @@ class ScanWorker:
 
 def run_graph_analysis(service, jid, attempt, pid, payload):
     scan = GraphScanService(GraphEvolution(BusinessGraphService(service)))
+    if payload.get("auto_graph"):
+        from .graph_auto_evolution import run_auto_job
+
+        return run_auto_job(scan, jid, attempt, pid, payload)
     return ScanWorker(scan, pid, payload["run_id"], jid, attempt).prepare()
 
 

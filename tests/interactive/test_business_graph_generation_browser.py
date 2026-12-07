@@ -146,7 +146,7 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
         browser = playwright.chromium.launch(executable_path=chromium_path(playwright))
         page = browser.new_page(viewport={"width": 1320, "height": 860})
         try:
-            page.goto(url + "/#" + urlencode({
+            page.goto(url + "/?graph_diagnostic=1#" + urlencode({
                 "project": pid, "analysis": aid, "view": "prototype",
                 "package": prototype["package_id"], "page_ref": menu["page_ref"],
             }))
@@ -267,6 +267,7 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             expect(dialog).to_contain_text(f"生成依据 {saved['release_no']}")
             dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
             replace = dialog.get_by_role("button", name="替换图谱", exact=True)
+            expect(replace).to_be_visible(timeout=30000)
             expect(replace).to_be_disabled()
             dialog.get_by_role("checkbox", name="确认替换此版本的已有图谱").check()
             expect(replace).to_be_enabled()

@@ -23,6 +23,8 @@ const fields = [
   "graph_revision",
   "graph_tab",
   "graph_run",
+  "graph_diagnostic",
+  "graph_update",
   "scenario",
   "panel",
   "step",
@@ -106,6 +108,8 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
       !uuid.test(route.integration_revision) || !uuid.test(route.integration_record))) ||
     (!!route.graph_tab && (route.view !== "business-graphs" || !["progress", "records"].includes(route.graph_tab))) ||
     (!!route.graph_run && (route.view !== "business-graphs" || !route.analysis || !uuid.test(route.graph_run))) ||
+    (!!route.graph_update && (route.view !== "business-graphs" || !route.analysis || !uuid.test(route.graph_update))) ||
+    (!!route.graph_diagnostic && route.graph_diagnostic !== "1") ||
     (!!route.graph_revision && (!route.release || !!route.graph_job || !uuid.test(route.graph_revision))) ||
     (!!route.integration_tab && !integrationTabs.includes(route.integration_tab)) ||
     (!!route.integration_profile && !toolProfiles.includes(route.integration_profile)) ||
@@ -151,6 +155,9 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
 }
 
 export const getRoute = () => parseStudioRoute(location.hash).route;
+
+export const graphDiagnostics = (route: Route) =>
+  route.graph_diagnostic === "1" || new URLSearchParams(location.search).get("graph_diagnostic") === "1";
 
 export const sameWorkspace = (a: Route, b: Route) =>
   a.project === b.project && a.analysis === b.analysis && a.release === b.release;
@@ -280,6 +287,8 @@ export function useStudioNavigation() {
       next.graph_tab = patch.graph_tab || "";
     if (next.view !== "business-graphs" || previous.project !== next.project || !sameWorkspace(previous, next))
       next.graph_run = patch.graph_run || "";
+    if (next.view !== "business-graphs" || previous.project !== next.project || !sameWorkspace(previous, next))
+      next.graph_update = patch.graph_update || "";
     if (previous.graph !== next.graph || !sameWorkspace(previous, next))
       next.graph_revision = patch.graph_revision || "";
     if (next.view !== "business-graph")
