@@ -129,6 +129,7 @@ import { DocumentAttachmentPreview } from "./DocumentAttachmentPreview";
 import { DocumentPagePreview } from "./DocumentPagePreview";
 import {
   graphDiagnostics,
+  graphGapsView,
   exactLocationUrl,
   getRoute,
   sameWorkspace,
@@ -3344,6 +3345,7 @@ export default function Workspace({
   }, [retainedWorkbench, returningWorkbench, restoreWorkbench]);
   const referencePanelOpen = currentView === "documents" && referencePanel === workspaceReferenceKey && !!viewDoc && !!referenceContext;
   const associationTab = route.reference_tab || associationPreference || "prototype";
+  const inGraphGaps = graphGapsView(route);
   const [hasOpenedLinks, setHasOpenedLinks] = useState(false);
   useEffect(() => {
     if (currentView === "links" && associationTab === "prototype") setHasOpenedLinks(true);
@@ -3356,7 +3358,9 @@ export default function Workspace({
       : undefined;
   const graphDirectoryOrigin = inBusinessGraph && previousRoute?.view === "business-graphs"
     ? previousRoute : undefined;
-  const graphGapsAnalysis = graphDirectoryOrigin?.analysis || graphOrigin?.analysis || route.analysis;
+  const graphGapManagementOrigin = inBusinessGraph && previousRoute && graphGapsView(previousRoute)
+    ? previousRoute : undefined;
+  const graphGapsAnalysis = graphDirectoryOrigin?.analysis || graphGapManagementOrigin?.analysis || graphOrigin?.analysis || route.analysis;
   const graphGapsScope: GraphScope = graphGapsAnalysis
     ? { analysis_set_id: graphGapsAnalysis }
     : { release_id: route.release };
@@ -3416,14 +3420,17 @@ export default function Workspace({
     return () => controller.abort();
   }, [graphDiagnostic, checkingSession, route.project, assessmentIdentity, assessmentScopeKey, assessmentScope, graphAssessmentRetry]);
   const graphAuto = useGraphAutomatic(route.project, graphGapsAnalysis,
-    !graphDiagnostic && !checkingSession && !!graphGapsAnalysis && (inBusinessGraphDirectory || inBusinessGraph || graphGapsAt === generation),
+    !checkingSession && !!graphGapsAnalysis && (inGraphGaps || !graphDiagnostic &&
+      (inBusinessGraphDirectory || inBusinessGraph || graphGapsAt === generation)),
     () => {
       setGraphCatalogRevision((revision) => revision + 1);
       setGraphAssessmentRevision((revision) => revision + 1);
     }, route.graph_update);
   useEffect(() => {
-    if (inBusinessGraphDirectory && route.graph_update) setGraphGapsAt(generation);
-  }, [generation, inBusinessGraphDirectory, route.graph_update]);
+    if (inBusinessGraphDirectory && route.graph_update) {
+      navigate({ view: "links", reference_tab: "graph-gaps", graph_update: route.graph_update }, true);
+    }
+  }, [inBusinessGraphDirectory, route.graph_update, navigate]);
   if (checkingSession) return <div className="splash">正在确认登录状态…</div>;
   const scopeFailed = failedScope === prefix + scope;
   const trackingDestination = !!(bindingId || pageRef || inDocuments && route.doc);
@@ -3498,7 +3505,7 @@ export default function Workspace({
       : {};
   }
   function returnToGraphMenu(menu?: GraphMenu) {
-    if (previousRoute && (route.graph_revision || previousRoute.view === "business-graphs" ||
+    if (previousRoute && (route.graph_revision || graphGapManagementOrigin || previousRoute.view === "business-graphs" ||
       previousRoute.view === "business-graph" || previousRoute.view === "integrations")) {
       returnToPrevious();
       return;
@@ -3516,6 +3523,15 @@ export default function Workspace({
     });
   }
   const openGraphGaps = () => setGraphGapsAt(generation);
+  function openGraphGapManagement() {
+    if (!isCurrent(generation) || !graphGapsAnalysis) return;
+    setGraphGapsAt(undefined);
+    jump({
+      view: "links", reference_tab: "graph-gaps", reference_document: "", reference_problem: "",
+      analysis: graphGapsAnalysis, release: "", package: "", page_ref: "", binding: "",
+      doc: "", section: "", book: "", reader: "", review: "", graph_update: "",
+    });
+  }
   function openGraphImport(mode: "graphs" | "materials" = "graphs", returnToGaps = false) {
     if (!isCurrent(generation)) return;
     setGraphGapsAt(undefined);
@@ -3953,7 +3969,7 @@ export default function Workspace({
                       ? "每个项目独立维护原型与知识"
                       : associationTab === "prototype"
                         ? `${bindings.filter((b) => !b.excluded).length} 条有效关联`
-                        : associationTab === "check" ? "引用检查" : "文档引用"}
+                        : inGraphGaps ? "图谱资料缺口" : associationTab === "check" ? "引用检查" : "文档引用"}
           </span>
         </div>
         <div>
@@ -4538,7 +4554,7 @@ export default function Workspace({
                 onBack={returnToGraphMenu}
                 onHistory={(title, position) =>
                   openObjectHistory("graphs", route.graph, title, "studio-graph-history", { vksBusinessGraphPosition: position })}
-                backLabel={graphDirectoryOrigin ? "返回图谱目录" : previousRoute?.view === "business-graph" ? "返回来源图谱" : previousRoute?.view === "integrations"
+                backLabel={graphDirectoryOrigin ? "返回图谱目录" : graphGapManagementOrigin ? "返回图谱缺口" : previousRoute?.view === "business-graph" ? "返回来源图谱" : previousRoute?.view === "integrations"
                   ? previousRoute.integration_tab === "requests" ? "返回请求详情" : "返回同步详情" : undefined}
                 onSaved={openSavedBusinessGraph}
                 onOpen={openGraphLocation}
@@ -4635,15 +4651,35 @@ export default function Workspace({
         </Panel>
         {currentView === "links" && (
           <nav className="reference-management-nav" aria-label="关联管理分类">
-            {[["prototype", "原型关联"], ["documents", "文档引用"], ["check", "引用检查"]].map(([key, label]) => (
+            {[["prototype", "原型关联"], ["documents", "文档引用"], ["check", "引用检查"], ["graph-gaps", "图谱缺口"]].map(([key, label]) => (
               <button key={key} type="button" aria-current={associationTab === key ? "page" : undefined} onClick={() => {
-                localStorage.setItem("vks.studio.association-tab", key);
+                if (key !== "graph-gaps") localStorage.setItem("vks.studio.association-tab", key);
                 navigate({ reference_tab: key, reference_document: "", reference_problem: "" });
               }}>{label}</button>
             ))}
           </nav>
         )}
-        {currentView === "links" && associationTab !== "prototype" && referenceContext && catalog && (
+        {inGraphGaps && (
+          <Panel>
+            <BusinessGraphGapsPanel
+              key={`${accountId}:${route.project}:${route.analysis || route.release}:${route.graph_update}`}
+              project={route.project}
+              projectName={projects.find((project) => project.id === route.project)?.name || "当前项目"}
+              scope={graphGapsScope}
+              refreshKey={graphCatalogRevision}
+              assessmentRevision={graphAssessmentRevision}
+              automatic={graphAuto.run}
+              assessmentNotice={graphAuto.error}
+              assessing={graphAuto.pending}
+              onResolve={graphAuto.resolve}
+              onAssess={graphGapsAnalysis && !route.graph_update ? (keys) => void graphAuto.start("reassess", keys) : undefined}
+              onImport={graphGapsAnalysis && !route.graph_update ? () => openGraphImport("materials") : undefined}
+              onManage={route.graph_update ? () => navigate({ graph_update: "" }) : undefined}
+              onNavigate={openGraphGapLocation}
+            />
+          </Panel>
+        )}
+        {currentView === "links" && ["documents", "check"].includes(associationTab) && referenceContext && catalog && (
           <Panel>
             <ReferenceManagement
               key={`${workspaceReferenceKey}:${associationTab}:${route.reference_document}:${route.reference_problem}`}
@@ -5920,18 +5956,13 @@ export default function Workspace({
             scope={graphGapsScope}
             refreshKey={graphCatalogRevision}
             assessmentRevision={graphAssessmentRevision}
-            automatic={graphAuto.run}
             assessmentNotice={graphDiagnostic
               ? graphAssessmentError?.scope === assessmentIdentity ? graphAssessmentError.message : undefined
-              : graphAuto.error}
-            assessing={graphAuto.pending}
-            canChooseModules={!graphDiagnostic}
-            onResolve={graphAuto.resolve}
-            onAssess={graphDiagnostic
-              ? () => setGraphAssessmentRetry((value) => value + 1)
-              : graphGapsAnalysis ? (keys) => void graphAuto.start("reassess", keys) : undefined}
+              : undefined}
+            onAssess={graphDiagnostic ? () => setGraphAssessmentRetry((value) => value + 1) : undefined}
             onClose={() => setGraphGapsAt(undefined)}
-            onImport={() => openGraphImport("materials", true)}
+            onImport={graphDiagnostic ? () => openGraphImport("materials", true) : undefined}
+            onManage={!graphDiagnostic && graphGapsAnalysis ? openGraphGapManagement : undefined}
             onNavigate={openGraphGapLocation}
           />
         </Panel>
@@ -5943,7 +5974,7 @@ export default function Workspace({
             scope={route.release ? { release_id: route.release } : { analysis_set_id: route.analysis }}
             analysis={graphGapsAnalysis}
             initialMode={graphImport.mode}
-            diagnostic={graphDiagnostic}
+            diagnostic={graphDiagnostic && !inGraphGaps}
             onClose={() => {
               setGraphImport(undefined);
               if (graphImport.returnToGaps && isCurrent(generation)) openGraphGaps();
@@ -5956,7 +5987,7 @@ export default function Workspace({
             }}
             onSupplementLinked={(release) => {
               if (!isCurrent(generation)) return;
-              if (graphDiagnostic && release) setImportedGraphSource({ project: route.project, release });
+              if (graphDiagnostic && !inGraphGaps && release) setImportedGraphSource({ project: route.project, release });
               else void graphAuto.start("supplement", [], release);
             }}
             onOpenMaterials={() => {

@@ -119,7 +119,7 @@ export function useTaskPage(project: string, query: string, enabled: boolean, po
 
 export function taskDestination(task: Task): Partial<Route> {
   if (task.automatic_graph && task.analysis_set_id) {
-    return { view: "business-graphs", analysis: task.analysis_set_id, release: "", graph_tab: "", graph_update: task.id };
+    return { view: "links", reference_tab: "graph-gaps", analysis: task.analysis_set_id, release: "", graph_update: task.id };
   }
   if (task.run_id && task.analysis_set_id) {
     return { view: "business-graphs", analysis: task.analysis_set_id, release: "", graph_tab: "", graph_run: task.run_id };

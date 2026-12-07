@@ -18,6 +18,7 @@ import {
   Workflow,
 } from "lucide-react";
 import BusinessGraphGeneration from "./BusinessGraphGeneration";
+import { GraphExcerpt, hasGraphMarkdown, isGraphTable } from "./GraphExcerpt";
 import {
   graphEndpoint,
   useGraphResource,
@@ -101,6 +102,22 @@ const knowledgeLabels = {
   exception: "异常处理", permission: "权限约束", idempotency: "防重复约束",
 };
 
+function visibleKnowledge(knowledge: NonNullable<GraphStep["knowledge"]>, sources: Map<string, GraphEvidence>) {
+  return knowledge.filter((item) => {
+    const source = sources.get(item.evidence_key);
+    if (!source || !isGraphTable(item.text)) return true;
+    // Older scans recorded the same table once for each additional row.
+    const prefix = item.text.trimEnd() + "\n";
+    return !knowledge.some((other) => {
+      if (other.kind !== item.kind || other.condition !== item.condition ||
+          !other.text.replaceAll("\r\n", "\n").startsWith(prefix.replaceAll("\r\n", "\n"))) return false;
+      const otherSource = sources.get(other.evidence_key);
+      return otherSource?.document_revision_id === source.document_revision_id &&
+        otherSource.section_revision_id === source.section_revision_id;
+    });
+  });
+}
+
 type GraphSource = GraphEvidence | GraphPrototype;
 
 function sourceLocation(source: GraphSource): GraphLocation {
@@ -142,7 +159,7 @@ function SourceButton({
         <span>
           <b>{source.label}</b>
           <small>{source.document_label}</small>
-          {source.claim && <small>{source.claim}</small>}
+          {source.claim && !hasGraphMarkdown(source.claim) && <small>{source.claim}</small>}
         </span>
         <ArrowRight size={14} aria-hidden="true" />
       </button>
@@ -436,7 +453,7 @@ function Impact({
                     {!mainSteps.has(step.key) && (
                       <span className="business-graph-branch-tag">分支</span>
                     )}
-                    <small>{step.action}</small>
+                    {!hasGraphMarkdown(step.action) && <small>{step.action}</small>}
                   </span>
                   {!!effects.length && (
                     <span>
@@ -494,6 +511,7 @@ function Details({
     .map((key) => sources.get(key))
     .filter((source) => source !== undefined);
   const hasStepSelection = !!step && !(edge || effect || impact);
+  const knowledge = hasStepSelection && step.knowledge ? visibleKnowledge(step.knowledge, sources) : [];
   const effects = hasStepSelection ? scene.effects.filter((row) => row.step_key === step?.key) : [];
   const impacts = (scene.impacts ?? []).filter((row) => effect
     ? row.source_effect_keys.includes(effect.key)
@@ -514,17 +532,17 @@ function Details({
         {impact ? impactType : effect ? "数据变化" : edge ? transitionNames[edge.kind] : module?.label}
       </p>
       <h3>{impact?.label || (effect ? objects.get(effect.object_key)?.label : edge ? `${from || ""} → ${to || ""}` : step?.label)}</h3>
-      {(edge?.outcome || step?.action) && <p>{edge?.outcome || step?.action}</p>}
-      {hasStepSelection && !!step?.knowledge?.length && <dl aria-label="业务知识">
-        {step.knowledge.map((item) => <div key={`${item.kind}:${item.evidence_key}`}>
+      {(edge?.outcome || step?.action) && <div className="business-graph-node-text"><GraphExcerpt text={edge?.outcome || step?.action || ""} /></div>}
+      {knowledge.length > 0 && <dl aria-label="业务知识">
+        {knowledge.map((item) => <div key={`${item.kind}:${item.evidence_key}:${item.condition || ""}`}>
           <dt>{knowledgeLabels[item.kind]}</dt>
-          <dd>{item.text}</dd>
+          <dd><GraphExcerpt text={item.text} /></dd>
         </div>)}
       </dl>}
       {edge?.condition && (
         <dl>
           <dt>触发条件</dt>
-          <dd>{edge.condition}</dd>
+          <dd><GraphExcerpt text={edge.condition} /></dd>
         </dl>
       )}
       {impact && (
@@ -535,7 +553,7 @@ function Details({
           <dl>
             <dt>下游模块</dt><dd>{impact.target_label}</dd>
             {impact.condition && <><dt>成立条件</dt><dd>{impact.condition}</dd></>}
-            {impact.basis && <><dt>{impact.kind === "handoff" ? "衔接规则" : "统计口径"}</dt><dd>{impact.basis}</dd></>}
+            {impact.basis && <><dt>{impact.kind === "handoff" ? "衔接规则" : "统计口径"}</dt><dd><GraphExcerpt text={impact.basis} /></dd></>}
             {impact.timing && <><dt>可见时点</dt><dd>{impact.timing}</dd></>}
           </dl>
           {scene.gaps.filter((gap) => gap.target_key === impact.key && gap.status !== "已核实").map((gap) => (

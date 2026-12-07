@@ -57,7 +57,7 @@ export type KnowledgeTab = (typeof knowledgeTabs)[number];
 const versionFields = ["version_tab", "selected_commit", "selected_release", "from_commit", "to_commit", "from_release", "to_release", "compare_offset", "version_read", "history_object", "history_domain"] as const;
 const versionTabs = ["history", "changes", "compare"];
 export type HistoryDomain = VersionHistoryDomain;
-const referenceTabs = ["prototype", "documents", "check"];
+const referenceTabs = ["prototype", "documents", "check", "graph-gaps"];
 const readers = ["auto", "standard", "source", "original", "handbook"];
 export const graphPanels = ["flow", "impact", "data"] as const;
 export type GraphPanel = (typeof graphPanels)[number];
@@ -74,6 +74,7 @@ const graphKey = /^[a-z][a-z0-9_-]{0,95}$/;
 const graphHistoryReference = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}_[a-z][a-z0-9_-]{0,95}$/;
 
 export type Route = Record<(typeof fields)[number], string>;
+export const graphGapsView = (route: Route) => route.view === "links" && route.reference_tab === "graph-gaps";
 export type NavigationStatus = {
   phase: "loading" | "runtime" | "locating" | "located" | "degraded" | "failed";
   message: string;
@@ -108,7 +109,8 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
       !uuid.test(route.integration_revision) || !uuid.test(route.integration_record))) ||
     (!!route.graph_tab && (route.view !== "business-graphs" || !["progress", "records"].includes(route.graph_tab))) ||
     (!!route.graph_run && (route.view !== "business-graphs" || !route.analysis || !uuid.test(route.graph_run))) ||
-    (!!route.graph_update && (route.view !== "business-graphs" || !route.analysis || !uuid.test(route.graph_update))) ||
+    (!!route.graph_update && (!(graphGapsView(route) || route.view === "business-graphs") ||
+      !route.analysis || !uuid.test(route.graph_update))) ||
     (!!route.graph_diagnostic && route.graph_diagnostic !== "1") ||
     (!!route.graph_revision && (!route.release || !!route.graph_job || !uuid.test(route.graph_revision))) ||
     (!!route.integration_tab && !integrationTabs.includes(route.integration_tab)) ||
@@ -287,7 +289,8 @@ export function useStudioNavigation() {
       next.graph_tab = patch.graph_tab || "";
     if (next.view !== "business-graphs" || previous.project !== next.project || !sameWorkspace(previous, next))
       next.graph_run = patch.graph_run || "";
-    if (next.view !== "business-graphs" || previous.project !== next.project || !sameWorkspace(previous, next))
+    if (!(graphGapsView(next) || next.view === "business-graphs") || !sameWorkspace(previous, next) ||
+        previous.view !== next.view || previous.reference_tab !== next.reference_tab)
       next.graph_update = patch.graph_update || "";
     if (previous.graph !== next.graph || !sameWorkspace(previous, next))
       next.graph_revision = patch.graph_revision || "";

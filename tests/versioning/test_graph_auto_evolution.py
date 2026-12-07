@@ -421,6 +421,7 @@ def test_concurrent_user_commit_is_preserved_when_worker_replans(auto, monkeypat
         assert any("必须核对原实收单" in item["text"] for item in knowledge)
 
 
+@pytest.mark.parametrize("auto", ["handoff"], indirect=True)
 def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, monkeypatch):
     from playwright.sync_api import expect, sync_playwright
 
@@ -430,9 +431,17 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
     pilot, pid, aid, _, _, _, _ = auto
     service, web = pilot["service"], pilot["web"]
     extra = "".join(f"\n## 附录 {number}\n\n归档资料。\n" for number in range(215))
-    initial = import_document(auto, "# 审批退款\n\n审批退款时必须核对原实收单。\n" + extra, "example.md")
+    table = (
+        "\n\n| 条件 | 核对要求 |\n"
+        "| --- | --- |\n"
+        '| <a id="field-original"></a>跨日 | 审批退款时必须核对原始回执 |\n'
+        "| 跨班 | 审批退款时必须核对班次记录 |\n"
+    )
+    initial = import_document(auto, "# 审批退款\n\n审批退款时必须核对原实收单。\n" + table + extra, "example.md")
     # Cancel the automatic document job to exercise the explicit gap action on the same input.
     service.cancel_job(pilot["owner"], initial, pid=pid)
+    overview = data(web.get(pilot["prefix"] + "/gaps/overview", params={"analysis_set_id": aid}))
+    labels = {row["graph_key"]: row["module_label"] for row in overview["modules"]}
     first_batch = Event()
     resume = Event()
     rule_batch = ScanWorker._rule_batch
@@ -458,20 +467,38 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
                 expect(region.get_by_role("button", name=name, exact=True)).to_have_count(0)
             region.get_by_role("button", name="图谱资料缺口", exact=True).click()
             drawer = page.get_by_role("dialog", name="图谱资料缺口")
-            drawer.get_by_text("分析范围 · 全部模块", exact=True).click()
-            scope_search = drawer.get_by_role("searchbox", name="搜索分析模块")
+            expect(drawer.get_by_role("button", name="分析缺口", exact=True)).to_have_count(0)
+            drawer.get_by_role("button", name="在关联管理分析缺口", exact=True).click()
+            expect(drawer).to_have_count(0)
+            page.get_by_role("navigation", name="关联管理分类").get_by_role("button", name="图谱缺口").click()
+            panel = page.get_by_role("region", name="图谱资料缺口", exact=True)
+            expect(page).to_have_url(re.compile("reference_tab=graph-gaps"))
+            analyze = panel.get_by_role("button", name="分析缺口", exact=True)
+            expect(analyze).to_be_disabled()
+            scope_search = panel.get_by_role("searchbox", name="搜索图谱资料缺口")
             scope_search.fill("没有这个模块")
-            expect(drawer.get_by_text("没有匹配的模块。", exact=True)).to_be_visible()
+            expect(panel.get_by_text("没有匹配的模块或缺口。", exact=True)).to_be_visible()
             scope_search.clear()
-            module = drawer.get_by_role("group", name="可分析模块").get_by_role("checkbox")
+            module = panel.get_by_role("checkbox", name=f"选择模块：{labels['example']}", exact=True)
+            finance = panel.get_by_role("checkbox", name=f"选择模块：{labels['finance']}", exact=True)
             module.check()
-            expect(drawer.get_by_text("分析范围 · 已选 1 个模块", exact=True)).to_be_visible()
-            module.uncheck()
-            expect(drawer.get_by_role("button", name="分析缺口", exact=True)).to_be_disabled()
+            expect(panel.get_by_text("已选 1 个模块", exact=True)).to_be_visible()
+            pick = panel.get_by_role("button", name="筛选图谱模块", exact=True)
+            pick.click()
+            panel.get_by_role("textbox", name="搜索模块或功能").fill(labels["finance"])
+            panel.get_by_role("treeitem", name=labels["finance"], exact=True).click()
+            expect(module).to_have_count(0)
+            expect(finance).not_to_be_checked()
+            panel.get_by_role("button", name="选择全部筛选结果").click()
+            expect(panel.get_by_text("已选 2 个模块", exact=True)).to_be_visible()
+            panel.get_by_role("button", name="清空本次选择").click()
+            expect(analyze).to_be_disabled()
+            pick.click()
+            panel.get_by_role("button", name="全部模块", exact=True).click()
             module.check()
             with page.expect_response(lambda response: response.url.endswith("/graphs/automatic")
                                       and response.request.method == "POST") as queued:
-                drawer.get_by_role("button", name="分析缺口", exact=True).click()
+                analyze.click()
             assert queued.value.request.post_data_json["graph_keys"] == ["example"]
             run_id = queued.value.json()["data"]["id"]
             polls = []
@@ -480,38 +507,51 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
                 completion = executor.submit(service.process_job, run_id)
                 try:
                     assert first_batch.wait(timeout=12)
-                    bar = drawer.get_by_role("progressbar", name="资料章节处理进度")
+                    bar = panel.get_by_role("progressbar", name="资料章节处理进度")
                     expect(bar).to_have_attribute("value", "200", timeout=12000)
                     assert bar.evaluate("node => node.value < node.max")
-                    expect(drawer.get_by_text(re.compile(r"已运行 \d+.*预计剩余"))).to_be_visible()
+                    expect(panel.get_by_text(re.compile(r"已运行 \d+.*预计剩余"))).to_be_visible()
                 finally:
                     resume.set()
                 completion.result(timeout=30)
-            expect(drawer.get_by_text("图谱已更新", exact=True)).to_be_visible(timeout=15000)
+            expect(panel.get_by_text("图谱已更新", exact=True)).to_be_visible(timeout=15000)
             if captures:
                 page.screenshot(path=Path(captures) / "graph-gap-desktop.png")
             page.set_viewport_size({"width": 390, "height": 844})
-            assert drawer.evaluate("el => el.scrollWidth <= el.clientWidth")
+            assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
             count = len(polls)
             page.wait_for_timeout(3200)
             assert count > 0 and len(polls) == count
             if captures:
                 page.screenshot(path=Path(captures) / "graph-gap-mobile.png")
-            drawer.get_by_role("button", name="关闭图谱资料缺口", exact=True).click()
             page.get_by_role("button", name=re.compile(r"^项目任务(?:，|$)")).click()
             tasks = page.get_by_role("dialog", name="项目任务", exact=True)
             tasks.get_by_role("button", name="已完成", exact=True).click()
             tasks.get_by_role("button", name="查看图谱更新", exact=True).click()
             expect(page).to_have_url(re.compile(f"graph_update={run_id}"))
-            expect(drawer.get_by_text("图谱已更新", exact=True)).to_be_visible()
-            drawer.get_by_role("button", name="查看更新后的图谱").click()
-            expect(page.get_by_label("业务知识").get_by_text("审批退款时必须核对原实收单。", exact=True)).to_be_visible()
+            expect(panel.get_by_text("图谱已更新", exact=True)).to_be_visible()
+            assert "view=links" in page.url
+            panel.get_by_role("button", name="查看更新后的图谱").click()
+            knowledge = page.get_by_label("业务知识")
+            expect(knowledge.get_by_text("审批退款时必须核对原实收单。", exact=True)).to_be_visible()
+            expect(knowledge.get_by_role("table")).to_have_count(1)
+            expect(knowledge.get_by_role("columnheader", name="核对要求", exact=True)).to_be_visible()
+            expect(knowledge.get_by_role("cell", name="跨日", exact=True)).to_be_visible()
+            expect(knowledge.get_by_role("cell", name="跨班", exact=True)).to_be_visible()
+            assert '<a id=' not in knowledge.inner_text() and '|' not in knowledge.inner_text()
+            assert knowledge.locator("#field-original").count() == 0
             assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
             expect(page.get_by_role("button", name="分析资料变化", exact=True)).to_have_count(0)
             expect(page.get_by_role("button", name="AI 生成图谱", exact=True)).to_have_count(0)
             if captures:
                 page.get_by_label("业务知识").scroll_into_view_if_needed()
                 page.screenshot(path=Path(captures) / "graph-node-mobile.png")
+            page.get_by_role("button", name="返回图谱缺口", exact=True).click()
+            expect(page).to_have_url(re.compile(f"graph_update={run_id}"))
+            expect(panel.get_by_role("region", name="图谱更新结果").get_by_role("status")).to_have_text("图谱已更新")
+            page.goto(url + f"/#project={pid}&analysis={aid}&view=business-graphs&graph_update={run_id}")
+            expect(page).to_have_url(re.compile(r"reference_tab=graph-gaps"))
+            expect(panel.get_by_role("button", name="查看更新后的图谱")).to_be_visible()
         finally:
             browser.close()
 
@@ -529,12 +569,11 @@ def test_daily_supplement_upload_starts_analysis_and_closes_the_gap(auto, tmp_pa
         browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
         try:
             page = browser.new_page(viewport={"width": 390, "height": 844})
-            page.goto(url + f"/#project={pid}&analysis={aid}&view=business-graphs")
+            page.goto(url + f"/#project={pid}&analysis={aid}&view=links&reference_tab=graph-gaps")
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台").click()
-            page.get_by_role("region", name="关联图谱目录").get_by_role("button", name="图谱资料缺口", exact=True).click()
-            drawer = page.get_by_role("dialog", name="图谱资料缺口")
-            drawer.get_by_role("button", name="导入补充资料", exact=True).click()
+            panel = page.get_by_role("region", name="图谱资料缺口", exact=True)
+            panel.get_by_role("button", name="导入补充资料", exact=True).click()
             dialog = page.get_by_role("dialog", name="导入补充资料")
             expect(dialog.get_by_label("目标保存版本")).to_have_count(0)
             dialog.get_by_label("选择 Markdown 补充资料").set_input_files({
@@ -549,9 +588,10 @@ def test_daily_supplement_upload_starts_analysis_and_closes_the_gap(auto, tmp_pa
             run = queued.value.json()["data"]
             assert run["state"] == "queued"
             service.process_job(run["id"])
-            expect(drawer.get_by_text("图谱已更新", exact=True)).to_be_visible(timeout=15000)
-            expect(drawer.get_by_text("解决 1 处资料缺口", exact=False).first).to_be_visible()
-            drawer.get_by_role("button", name="查看更新后的图谱").click()
+            result = panel.get_by_role("region", name="图谱更新结果")
+            expect(result.get_by_text("图谱已更新", exact=True)).to_be_visible(timeout=15000)
+            expect(result.get_by_text("解决 1 处资料缺口", exact=False)).to_be_visible()
+            result.get_by_role("button", name="查看更新后的图谱").click()
             assert any(row["outcome"] == "渠道回查原单" for row in scene(auto)["transitions"])
         finally:
             browser.close()

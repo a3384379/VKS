@@ -1,8 +1,9 @@
 import { graphRunActive, type GraphAutoRun } from "./graphAutomatic";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ArrowRight, Clipboard, Download, Search, Upload, X } from "lucide-react";
 import {
-  graphEndpoint,
+  graphOverviewPath,
+  groupGraphModules,
   useGraphResource,
   type GraphGapItem,
   type GraphGapLocation,
@@ -13,6 +14,8 @@ import {
 } from "./businessGraph";
 import { buildBusinessGraphGapPrompt } from "./businessGraphGapPrompt";
 import type { Route } from "./studioNavigation";
+import { BindingModulePicker } from "./BindingModulePicker";
+import type { BindingModuleNode } from "./bindingModuleTree";
 import { TaskTiming } from "./TaskTiming";
 import "./BusinessGraphGapsPanel.css";
 
@@ -22,7 +25,7 @@ const targetKinds: Record<GraphGapItem["target_kind"], string> = {
 };
 const modes = {
   todo: "缺口与待生成图谱",
-  all: "全部模块",
+  all: "全部状态",
   gaps: "有资料缺口",
   unavailable: "暂无可读图谱",
   "no-gaps": "暂无资料缺口",
@@ -59,7 +62,7 @@ function searchModules(modules: GraphGapModule[], mode: Mode, query: string) {
   return modules.flatMap((module) => {
     const scopedGaps = gapsInMode(module, mode);
     if (!scopedGaps) return [];
-    const moduleWords = [module.module_label];
+    const moduleWords = [module.module_label, module.menu_group?.label || ""];
     if (matches(moduleWords)) return [{ module, gaps: scopedGaps }];
     const gaps = scopedGaps.filter((gap) => matches([
       ...moduleWords, targetKinds[gap.target_kind], gap.target_label, gap.question, gap.missing_evidence,
@@ -70,6 +73,33 @@ function searchModules(modules: GraphGapModule[], mode: Mode, query: string) {
       return [{ module, gaps: scopedGaps }];
     return gaps.length ? [{ module, gaps }] : [];
   });
+}
+
+function moduleTree(modules: GraphGapModule[]) {
+  const nodes = new Map<string, BindingModuleNode>();
+  const roots: BindingModuleNode[] = [];
+  for (const { group, rows } of groupGraphModules(modules.map((module) => ({ module, scenes: module.scenarios })))) {
+    const children = rows.map(({ module }) => {
+      const label = module.module_label;
+      const node = {
+        id: `graph:${module.graph_key}`, label, path: group ? [group.label, label] : [label],
+        bindingIds: new Set([module.graph_key]), children: [],
+      };
+      nodes.set(node.id, node);
+      return node;
+    });
+    if (!group) {
+      roots.push(...children);
+      continue;
+    }
+    const node = {
+      id: `group:${group.key}`, label: group.label, path: [group.label],
+      bindingIds: new Set(rows.map(({ module }) => module.graph_key)), children,
+    };
+    roots.push(node);
+    nodes.set(node.id, node);
+  }
+  return { roots, nodes };
 }
 
 function graphPosition(overview: GraphGapOverview, module: GraphGapModule, location?: GraphGapLocation): Partial<Route> {
@@ -86,23 +116,32 @@ function ModuleGaps({
   module,
   gaps,
   overview,
+  selected,
+  disabled,
+  onToggle,
   onNavigate,
 }: {
   module: GraphGapModule;
   gaps: GraphGapItem[];
   overview: GraphGapOverview;
+  selected?: boolean;
+  disabled?: boolean;
+  onToggle?: () => void;
   onNavigate: (destination: Partial<Route>, menu?: GraphMenu) => void;
 }) {
+  const selector = useId();
   const release = module.source_release_id || module.release_id || overview.release_id || "";
   const open = module.gaps.filter(({ status }) => status !== "已核实").length;
   return (
     <article className="graph-gap-overview-module">
       <header>
-        <div>
-          <h3>{module.module_label}</h3>
-          <p>
-            {module.has_graph ? (open ? `${open} 处资料缺口` : "暂无资料缺口") : "暂无可读图谱"}
-          </p>
+        <div className="graph-gap-module-heading">
+          {onToggle && <input type="checkbox" id={selector} aria-label={`选择模块：${module.module_label}`}
+            checked={selected} disabled={disabled} onChange={onToggle} />}
+          <div>
+            <h3>{onToggle ? <label htmlFor={selector}>{module.module_label}</label> : module.module_label}</h3>
+            <p>{module.has_graph ? (open ? `${open} 处资料缺口` : "暂无资料缺口") : "暂无可读图谱"}</p>
+          </div>
         </div>
         <button
           type="button"
@@ -119,7 +158,7 @@ function ModuleGaps({
             <li key={gap.key}>
               <small>{targetKinds[gap.target_kind]} · {gap.target_label}</small>
               <h4>{gap.question}</h4>
-              {gap.auto_updated ? <p>图谱已更新</p> : gap.assessment_state && <p>{assessmentText(gap.assessment_state)}</p>}
+              {gap.auto_updated ? <p>已由资料补齐</p> : gap.assessment_state && <p>{assessmentText(gap.assessment_state)}</p>}
               <p>{gap.missing_evidence}</p>
               {gap.locations.length > 0 && (
                 <div className="graph-gap-overview-locations">
@@ -170,11 +209,11 @@ export default function BusinessGraphGapsPanel({
   assessmentNotice,
   automatic,
   assessing = false,
-  canChooseModules = true,
   onResolve,
   onAssess,
   onClose,
   onImport,
+  onManage,
   onNavigate,
 }: {
   project: string;
@@ -185,35 +224,38 @@ export default function BusinessGraphGapsPanel({
   assessmentNotice?: string;
   automatic?: GraphAutoRun;
   assessing?: boolean;
-  canChooseModules?: boolean;
   onResolve?: (choice: string, option: string) => void;
   onAssess?: (keys: string[]) => void;
-  onClose: () => void;
-  onImport: () => void;
+  onClose?: () => void;
+  onImport?: () => void;
+  onManage?: () => void;
   onNavigate: (destination: Partial<Route>, menu?: GraphMenu) => void;
 }) {
   const modal = useRef<HTMLDialogElement>(null);
+  const heading = useId();
+  const dialog = !!onClose;
   const promptDetails = useRef<HTMLDetailsElement>(null);
-  const scopeDetails = useRef<HTMLDetailsElement>(null);
   const [query, setQuery] = useState("");
-  const [scopeQuery, setScopeQuery] = useState("");
-  const [selection, setSelection] = useState<string[] | null>(null);
-  const [mode, setMode] = useState<Mode>("todo");
+  const [moduleFilter, setModuleFilter] = useState("");
+  const [selection, setSelection] = useState<Set<string>>(() => new Set());
+  const [mode, setMode] = useState<Mode>(dialog ? "todo" : "all");
   const [retry, setRetry] = useState(0);
   const [status, setStatus] = useState("");
   const response = useGraphResource<GraphGapOverview>(
-    `${graphEndpoint(project)}/gaps/overview?${new URLSearchParams(scope)}`,
+    graphOverviewPath(project, scope),
     `${refreshKey}:${retry}`,
     assessmentRevision,
   );
   const overview = response.phase === "ready" ? response.data : undefined;
   const busy = assessing || graphRunActive(automatic);
-  const canUpdate = !!onAssess && !!overview?.can_analyze && "analysis_set_id" in scope;
+  const canUpdate = !!overview?.can_analyze && "analysis_set_id" in scope;
+  const canSelect = canUpdate && !dialog && !!onAssess;
   const choices = overview?.modules.filter((module) => module.has_graph) ?? [];
-  const selected = selection?.filter((key) => choices.some((module) => module.graph_key === key));
-  const choiceQuery = scopeQuery.normalize("NFKC").trim().toLowerCase();
-  const shownChoices = choices.filter((module) =>
-    `${module.menu_group?.label || ""} ${module.module_label}`.normalize("NFKC").toLowerCase().includes(choiceQuery));
+  const selected = choices.filter((module) => selection.has(module.graph_key)).map((module) => module.graph_key);
+  const allSelected = selected.length > 0 && selected.length === choices.length;
+  const tooMany = selected.length > maxSelectedModules && !allSelected;
+  const tree = useMemo(() => moduleTree(overview?.modules ?? []), [overview?.modules]);
+  const filteredModule = tree.nodes.get(moduleFilter);
   const progress = automatic?.progress;
   const runKeys = automatic?.graph_keys ?? [];
   const runLabels = choices.filter((module) => runKeys.includes(module.graph_key)).map((module) => module.module_label);
@@ -227,7 +269,9 @@ export default function BusinessGraphGapsPanel({
     }
     return Array.from(grouped.entries());
   }, [automatic?.review]);
-  const modules = overview ? searchModules(overview.modules, mode, query) : [];
+  const modules = overview ? searchModules(overview.modules, mode, query)
+    .filter(({ module }) => !filteredModule || filteredModule.bindingIds.has(module.graph_key)) : [];
+  const visibleKeys = modules.filter(({ module }) => module.has_graph).map(({ module }) => module.graph_key);
   const shownGaps = modules.reduce((total, row) => total + row.gaps.length, 0);
   const prompt = useMemo(
     () => overview && (overview.gap_count || overview.available_count < overview.module_count)
@@ -240,7 +284,7 @@ export default function BusinessGraphGapsPanel({
     const node = modal.current;
     node?.showModal();
     return () => node?.close();
-  }, []);
+  }, [dialog]);
 
   async function copyPrompt() {
     if (!prompt) return;
@@ -263,27 +307,25 @@ export default function BusinessGraphGapsPanel({
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  return (
-    <dialog
-      ref={modal}
-      className="graph-gap-overview"
-      aria-labelledby="graph-gap-overview-title"
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
-      }}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") event.stopPropagation();
-      }}
-    >
+  function toggleModule(key: string) {
+    setSelection((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
+
+  const content = (
+    <>
       <header className="graph-gap-overview-heading">
         <div>
-          <h2 id="graph-gap-overview-title">图谱资料缺口</h2>
+          <h2 id={heading}>图谱资料缺口</h2>
           <p>{projectName} · {"release_id" in scope
             ? ["历史版本（只读）", overview?.release_no].filter(Boolean).join(" · ")
             : "当前工作区"}</p>
         </div>
-        <button type="button" aria-label="关闭图谱资料缺口" onClick={onClose}><X size={17} /></button>
+        {onClose && <button type="button" aria-label="关闭图谱资料缺口" onClick={onClose}><X size={17} /></button>}
       </header>
       {response.phase === "loading" && <p className="graph-gap-overview-note" role="status">正在读取模块图谱…</p>}
       {response.phase === "unavailable" && <p className="graph-gap-overview-note" role="status">当前范围无法读取图谱资料缺口。</p>}
@@ -302,17 +344,16 @@ export default function BusinessGraphGapsPanel({
                 <p>{overview.gap_count} 处资料缺口</p>
               </div>
               <div>
-                {canUpdate && <>
+                {canUpdate && onImport && (
                   <button type="button" className="primary" onClick={onImport}>
                     <Upload size={15} aria-hidden="true" /> 导入补充资料
                   </button>
-                  <button type="button" disabled={busy || selected?.length === 0} onClick={() => {
-                    if (scopeDetails.current) scopeDetails.current.open = false;
-                    onAssess?.(selected ?? []);
-                  }}>
-                    {automatic?.state === "failed" ? "重新分析" : "分析缺口"}
-                  </button>
-                </>}
+                )}
+                {canUpdate && dialog && onAssess && <button type="button" disabled={busy}
+                  onClick={() => onAssess([])}>分析缺口</button>}
+                {onManage && (canUpdate || !dialog) && <button type="button" onClick={onManage}>
+                  {dialog ? "在关联管理分析缺口" : "查看当前分析"}
+                </button>}
                 {prompt && <details ref={promptDetails} className="graph-gap-overview-prompt">
                   <summary>导出</summary>
                   <button type="button" onClick={() => void copyPrompt()}>
@@ -325,34 +366,37 @@ export default function BusinessGraphGapsPanel({
                 </details>}
               </div>
             </div>
-            {canUpdate && canChooseModules && choices.length > 0 && (
-              <details ref={scopeDetails} className="graph-gap-analysis-scope">
-                <summary>分析范围 · {selected ? selected.length ? `已选 ${selected.length} 个模块` : "请选择模块" : "全部模块"}</summary>
-                <fieldset disabled={busy}>
-                  <div className="graph-gap-analysis-tools">
-                    <input type="search" aria-label="搜索分析模块" placeholder="搜索模块" value={scopeQuery}
-                      onChange={(event) => setScopeQuery(event.target.value)} />
-                    <button type="button" aria-pressed={selection === null} onClick={() => setSelection(null)}>选择全部模块</button>
-                  </div>
-                  <p>勾选模块后，使用其引用资料和按模块键命名的补充资料。</p>
-                  <div className="graph-gap-analysis-options" role="group" aria-label="可分析模块">
-                    {shownChoices.map((module) => {
-                      const checked = selected?.includes(module.graph_key) ?? false;
-                      return <label key={module.graph_key}>
-                        <input type="checkbox" checked={checked}
-                          disabled={!checked && (selected?.length ?? 0) >= maxSelectedModules}
-                          onChange={() => setSelection(checked
-                            ? (selected ?? []).filter((key) => key !== module.graph_key)
-                            : [...(selected ?? []), module.graph_key])} />
-                        <span>{module.module_label}{module.menu_group && <small>{module.menu_group.label}</small>}</span>
-                      </label>;
-                    })}
-                    {!shownChoices.length && <p>没有匹配的模块。</p>}
-                  </div>
-                  {(selected?.length ?? 0) >= maxSelectedModules && <p>单次最多指定 {maxSelectedModules} 个模块。</p>}
-                </fieldset>
-              </details>
-            )}
+            <div className="graph-gap-overview-filters">
+              <label>
+                <Search size={16} aria-hidden="true" />
+                <input
+                  type="search"
+                  aria-label="搜索图谱资料缺口"
+                  placeholder="搜索模块、场景、缺口或依据"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+              </label>
+              {!dialog && tree.roots.length > 0 && <BindingModulePicker label="筛选图谱模块"
+                roots={tree.roots} selected={filteredModule} onSelect={setModuleFilter} />}
+              <select aria-label="筛选模块状态" value={mode} onChange={(event) => setMode(event.target.value as Mode)}>
+                {Object.entries(modes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </div>
+            {canSelect && choices.length > 0 && <div className="graph-gap-selection" role="group" aria-label="批量选择分析模块">
+              <p role="status">{selected.length ? `已选 ${selected.length} 个模块` : "请勾选要分析的模块"}</p>
+              <div>
+                <button type="button" disabled={busy || visibleKeys.every((key) => selection.has(key))}
+                  onClick={() => setSelection((previous) => new Set([...previous, ...visibleKeys]))}>选择全部筛选结果</button>
+                <button type="button" disabled={busy || !selected.length}
+                  onClick={() => setSelection(new Set())}>清空本次选择</button>
+                <button type="button" className="primary" disabled={busy || !selected.length || tooMany}
+                  onClick={() => onAssess?.(selected.length > maxSelectedModules ? [] : selected)}>
+                  {automatic?.state === "failed" ? "重新分析" : "分析缺口"}
+                </button>
+              </div>
+              {tooMany && <p role="alert">请选择全部模块，或将本次选择减至 {maxSelectedModules} 个模块以内。</p>}
+            </div>}
             {status && <p role="status">{status}</p>}
             {assessmentNotice && <p className="graph-gap-overview-note" role="alert">{assessmentNotice}</p>}
             {(automatic || assessing) && <section className="graph-gap-overview-note" aria-label="图谱更新结果">
@@ -413,39 +457,34 @@ export default function BusinessGraphGapsPanel({
                 </article>)}
               </details>}
             </section>}
-            <div className="graph-gap-overview-filters">
-              <label>
-                <Search size={16} aria-hidden="true" />
-                <input
-                  type="search"
-                  aria-label="搜索图谱资料缺口"
-                  placeholder="搜索模块、场景、缺口或依据"
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                />
-              </label>
-              <select aria-label="筛选模块状态" value={mode} onChange={(event) => setMode(event.target.value as Mode)}>
-                {Object.entries(modes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-              </select>
-            </div>
           </section>
           <section className="graph-gap-overview-results" aria-label="模块缺口清单">
-            {(query.trim() || mode !== "todo") && (
+            {(query.trim() || filteredModule || mode !== (dialog ? "todo" : "all")) && (
               <p role="status">当前显示 {modules.length} 个模块 · {shownGaps} 处缺口</p>
             )}
             {!overview.modules.length ? (
               <p role="status">当前范围没有可查看的模块图谱。</p>
-            ) : !modules.length && mode === "todo" && !query.trim() ? (
+            ) : !modules.length && mode === "todo" && !query.trim() && !filteredModule ? (
               <p role="status">当前没有资料缺口或待生成的图谱。</p>
             ) : !modules.length ? (
               <p role="status">没有匹配的模块或缺口。</p>
             ) : (
               modules.map(({ module, gaps }) => <ModuleGaps key={module.graph_key} module={module} gaps={gaps}
-                overview={overview} onNavigate={onNavigate} />)
+                overview={overview} onNavigate={onNavigate} selected={selection.has(module.graph_key)} disabled={busy}
+                onToggle={canSelect && module.has_graph ? () => toggleModule(module.graph_key) : undefined} />)
             )}
           </section>
         </>
       )}
+    </>
+  );
+  return onClose ? (
+    <dialog ref={modal} className="graph-gap-overview" aria-labelledby={heading}
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}>
+      {content}
     </dialog>
+  ) : (
+    <section className="graph-gap-overview graph-gap-management" aria-labelledby={heading}>{content}</section>
   );
 }
