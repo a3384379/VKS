@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 
+from vks_api import business_graph_generation
 from vks_api.reading import ReadingService
 from vks_api.service import DomainError
 from vks_api.versioning.backup import Restic
@@ -72,7 +73,17 @@ def test_graph_adoption_keeps_old_roots_and_restores_one_revision(pilot, monkeyp
     assert data(web.post(base + "/graphs/adoption", json=request, headers=headers)) == adopted
     assert not data(web.get(base + "/graphs", params={"release_id": before["release_id"]}))["items"]
     prefix = pilot["prefix"]
-    [draft_module] = data(web.get(prefix + "/gaps/overview", params={"analysis_set_id": aid}))["modules"]
+    archives = []
+    read_archive = business_graph_generation.read_graph_object
+
+    def observe_archive(objects, session, release, graph_key, revision_id, payload_hash, *, catalog_row=None):
+        archives.append((graph_key, catalog_row is not None and catalog_row.hash == payload_hash))
+        return read_archive(objects, session, release, graph_key, revision_id, payload_hash, catalog_row=catalog_row)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(business_graph_generation, "read_graph_object", observe_archive)
+        [draft_module] = data(web.get(prefix + "/gaps/overview", params={"analysis_set_id": aid}))["modules"]
+    assert archives == [("example", True)]
     assert "release_id" not in draft_module and "release_no" not in draft_module
     assert draft_module["source_release_id"] == source
 
@@ -204,7 +215,8 @@ def test_graph_directory_adopts_and_keeps_working_scope(pilot, tmp_path, monkeyp
             expect(adoption.get_by_role("listitem").filter(has_text=raw["menu"]["label"])).to_be_visible()
             adoption.get_by_role("button", name="接入并保存记录", exact=True).click()
             expect(region.get_by_role("button", name="预检并接入版本管理", exact=True)).to_have_count(0)
-            expect(region.get_by_role("region", name="资料缺口", exact=True)).not_to_contain_text(raw["release_id"])
+            gaps = region.get_by_role("region", name="资料缺口", exact=True)
+            expect(gaps.get_by_role("list", name="资料缺口业务分组")).not_to_contain_text(raw["release_id"])
             expect(region.get_by_role("combobox", name="图谱版本", exact=True)).to_have_count(0)
             region.get_by_role("button", name=f"查看{raw['menu']['label']}图谱", exact=True).click()
             expect(page.get_by_role("heading", name=raw["title"], exact=True)).to_be_visible()

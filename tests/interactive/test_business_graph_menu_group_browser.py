@@ -57,7 +57,17 @@ def test_graph_views_follow_server_menu_groups(materials, tmp_path, monkeypatch)
         browser = p.chromium.launch(executable_path=chromium_path(p), headless=True)
         try:
             page = browser.new_page(viewport={"width": 1320, "height": 880})
-            page.route("**/business-graphs/gaps/overview?*", lambda request: request.fulfill(json={"data": overview}))
+            overview_requests = []
+
+            def serve_overview(route):
+                params = parse_qs(urlsplit(route.request.url).query)
+                overview_requests.append(params)
+                data = overview
+                if params.get("construction") == ["true"]:
+                    data = {**overview, "modules": [{**row, "dependency_status": "current"} for row in rows]}
+                route.fulfill(json={"data": data})
+
+            page.route("**/business-graphs/gaps/overview?*", serve_overview)
             page.goto(url + "/" + direct)
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台", exact=True).click()
@@ -130,6 +140,14 @@ def test_graph_views_follow_server_menu_groups(materials, tmp_path, monkeypatch)
             expect(gap_tree.get_by_role("checkbox", name="选择模块：收费规则")).to_have_count(0)
             select_all = gaps_panel.get_by_role("checkbox", name="全选当前结果", exact=True)
             select_fees = gap_tree.get_by_role("checkbox", name="选择分组：收费业务", exact=True)
+            all_box = select_all.bounding_box()
+            all_text = gaps_panel.get_by_text("全选当前结果", exact=True).bounding_box()
+            group_box = select_fees.bounding_box()
+            group_row = gap_fees.bounding_box()
+            assert abs(all_box["x"] - group_box["x"]) < 1
+            assert all_text["x"] >= all_box["x"] + all_box["width"]
+            assert abs(all_box["y"] + all_box["height"] / 2 - all_text["y"] - all_text["height"] / 2) < 1
+            assert abs(group_box["y"] + group_box["height"] / 2 - group_row["y"] - group_row["height"] / 2) < 1
             expect(select_fees).not_to_be_checked()
             select_fees.press("Space")
             expect(gaps_panel.get_by_text("已选 2 个模块", exact=True)).to_be_visible()
@@ -156,6 +174,7 @@ def test_graph_views_follow_server_menu_groups(materials, tmp_path, monkeypatch)
             expect(desk_checkbox).to_be_checked()
             gap_fees.click()
             gap_search = gaps_panel.get_by_role("searchbox", name="搜索图谱资料缺口")
+            overview_reads_before_filter = len(overview_requests)
             gap_search.fill("稽核依据")
             expect(gap_fees).to_have_attribute("aria-expanded", "true")
             expect(checkbox).to_be_checked()
@@ -177,7 +196,9 @@ def test_graph_views_follow_server_menu_groups(materials, tmp_path, monkeypatch)
             expect(select_fees).to_be_checked()
             select_fees.uncheck()
             expect(gaps_panel.get_by_role("button", name="分析缺口", exact=True)).to_be_disabled()
+            assert len(overview_requests) == overview_reads_before_filter
 
+            overview_requests.clear()
             page.get_by_role("navigation", name="图谱管理分类").get_by_role("button", name="构建进度", exact=True).click()
             build = page.get_by_role("region", name="构建进度", exact=True)
             build_tree = build.get_by_role("list", name="构建业务分组")
@@ -189,6 +210,8 @@ def test_graph_views_follow_server_menu_groups(materials, tmp_path, monkeypatch)
             build_fee_modules = build_tree.get_by_role("list", name="收费业务", exact=True)
             expect(build_fee_modules.get_by_text("收费规则")).to_be_visible()
             expect(build_fee_modules.get_by_text("1 处资料缺口")).to_be_visible()
+            expect(build_fee_modules.get_by_text("引用资料一致")).to_have_count(2)
+            assert overview_requests == [{"analysis_set_id": [aid], "summary": ["true"], "construction": ["true"]}]
             expect(build.get_by_role("heading", name="近期图谱任务")).to_be_visible()
             build_search = build.get_by_role("searchbox", name="查找构建菜单")
             build_search.fill("摘要结果")

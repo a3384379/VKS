@@ -274,10 +274,10 @@ def generated_graph_exists(directory, release_id, graph_key, index):
     return bool(index and graph_key in index.revisions) or generated_graph_path(directory, release_id, graph_key).is_file()
 
 
-def read_graph_object(objects, session, release, graph_key, revision_id, payload_hash):
+def read_graph_object(objects, session, release, graph_key, revision_id, payload_hash, *, catalog_row=None):
     from .business_graphs import MAX_GRAPH_ARCHIVE_BYTES
 
-    raw = objects.read(payload_hash, session=session, limit=MAX_GRAPH_ARCHIVE_BYTES)
+    raw = objects.read(payload_hash, session=session, row=catalog_row, limit=MAX_GRAPH_ARCHIVE_BYTES)
     try:
         record = GRAPH_ARCHIVE.validate_json(raw)
     except ValidationError as exc:

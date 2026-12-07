@@ -197,12 +197,14 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 12px;
+  padding-inline: 1px;
   color: #476459;
   font-size: 13px;
 }
 
 .graph-gap-scope-checkbox {
   display: inline-flex;
+  flex-direction: row;
   align-items: center;
   gap: 8px;
   min-height: 36px;
@@ -462,9 +464,11 @@
 
 .graph-gap-scope-checkbox input,
 .graph-gap-module-row input[type="checkbox"] {
+  flex: none;
   width: 18px;
   height: 18px;
   margin: 0;
+  padding: 0;
   accent-color: #237a5e;
 }
 

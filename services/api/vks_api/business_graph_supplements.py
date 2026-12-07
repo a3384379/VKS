@@ -590,7 +590,8 @@ class GraphSupplements:
         revisions = self.graphs.reading.revision_rows(s, revision_ids)
         tree = StateTree(self.service.objects, s)
         selected = tree.find_many(pid, release.root_hash, "entities", [row.entity_id for row in revisions])
-        return release, {entity: tree.record(key)["id"] for entity, key in selected.items() if key}
+        records = tree.record_values(key for key in selected.values() if key)
+        return release, {entity: records[key]["id"] for entity, key in selected.items() if key}
 
     def _visible_sources(self, s, actor, pid, references):
         by_release = defaultdict(list)
@@ -668,9 +669,9 @@ class GraphSupplements:
             return result if result.source_root_hash in (None, root) else None
         return result if result.source_manifest_sha256 == release.manifest_sha256 else None
 
-    def _coverage(self, s, actor, pid, ref, source, gap, evidence, *, allowed_sections=None):
+    def _coverage(self, s, actor, pid, ref, source, gap, evidence, *, allowed_sections=None, saved=None):
         release, doc, _ = source
-        result = self._saved_coverage(pid, ref, release)
+        result = saved if saved is not None else self._saved_coverage(pid, ref, release)
         if result is None:
             return None
         # The source release freezes the cited document and its ordered sections.
@@ -896,7 +897,7 @@ class GraphSupplements:
             or (str(ref.document_revision_id), str(ref.section_revision_id)) in allowed_sections
         ]
         visible = self._visible_sources(s, actor, pid, (ref for ref, _, _ in matches))
-        overlays = {}
+        scoped_matches = []
         for ref, gap, evidence in matches:
             source = visible.get(_key(ref))
             if source is None:
@@ -908,7 +909,19 @@ class GraphSupplements:
                 if sid not in shared:
                     continue
                 permitted = allowed_sections | {(did, section_id) for section_id in shared}
-            assessment = self._coverage(s, actor, pid, ref, source, gap, evidence, allowed_sections=permitted)
+            saved = self._saved_coverage(pid, ref, source[0])
+            scoped_matches.append((ref, gap, evidence, source, permitted, saved))
+        self.graphs.reading.revision_rows(s, {
+            str(sid)
+            for _, _, _, (_, doc, _), permitted, saved in scoped_matches if saved
+            for sid, _ in saved.inputs
+            if permitted is None or (doc.id, str(sid)) in permitted
+        })
+        overlays = {}
+        for ref, gap, evidence, source, permitted, saved in scoped_matches:
+            assessment = self._coverage(
+                s, actor, pid, ref, source, gap, evidence, allowed_sections=permitted, saved=saved,
+            ) if saved else None
             overlays[_key(ref)] = (gap, ref.status, assessment)
         # Projections share their gap objects with the rendered response.
         # Validate all fingerprints before replacing any original gap wording.

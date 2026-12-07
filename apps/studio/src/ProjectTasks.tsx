@@ -389,8 +389,8 @@ export function ProjectTasks({ project, onOpen, onNavigate, openRequest }: {
   </>;
 }
 
-export function GraphBuildProgress({ project, scope, overview, construction, mode, onOpen, onNavigate, onGraph }: {
-  project: string; scope: GraphScope; overview: GraphGapOverview; construction?: GraphGapOverview;
+export function GraphBuildProgress({ project, scope, overview, mode, onOpen, onNavigate, onGraph }: {
+  project: string; scope: GraphScope; overview: GraphGapOverview;
   mode: "progress" | "records";
   onOpen: (task: Task) => void; onNavigate: (target: Partial<Route>) => void;
   onGraph: (key: string) => void;
@@ -417,7 +417,6 @@ export function GraphBuildProgress({ project, scope, overview, construction, mod
   }).toString();
   const snapshot = useTaskPage(project, query, true, !cursor, refresh);
   const latest = new Map(snapshot?.latest?.map((row) => [row.graph_key, row]));
-  const dependencies = new Map(construction?.modules.map((row) => [row.graph_key, row.dependency_status]));
   const graphLabels = new Map(overview.modules.map((row) => [row.graph_key, row.module_label]));
   const menuRows = useMemo(() => mode === "progress" ? matchGraphModules(overview.modules, search) : [],
     [mode, overview.modules, search]);
@@ -461,7 +460,7 @@ export function GraphBuildProgress({ project, scope, overview, construction, mod
           renderSummary={(rows) => `${rows.filter(({ module }) => module.has_graph).length} / ${rows.length} 张可读`}
           renderRow={({ module }) => {
             const task = latest.get(module.graph_key);
-            const dependency = dependencies.get(module.graph_key);
+            const dependency = module.dependency_status;
             const gapCount = module.open_gap_count ?? module.gaps.filter(({ status }) => status !== "已核实").length;
             const source = module.source_release_no;
             return <li className="graph-build-module-row" key={module.graph_key}>

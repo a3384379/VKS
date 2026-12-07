@@ -5,6 +5,8 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import cache, partial
 
+from sqlalchemy import select
+
 from .business_graph_contracts import (
     GraphGapLocation,
     GraphGapOverview,
@@ -25,8 +27,10 @@ from .business_graphs import (
 )
 from .materials import StudioWorkspace
 from .models import Release, Revision
+from .object_store import ObjectCatalog
 from .prototype_menu import menu_position_lookup
 from .prototype_previews import PreviewTarget
+from .reading import chunks
 
 
 @dataclass(frozen=True)
@@ -130,7 +134,11 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         root = graph_read_root(s, pid, release_id, aid)
         managed = graph_workspace(tree, pid, root)
         pinned = dict(tree.records(pid, root, "graphs")) if managed else {}
-
+        archived_graphs = {
+            row.hash: row
+            for batch in chunks({record["payload_hash"] for record in pinned.values()})
+            for row in s.scalars(select(ObjectCatalog).where(ObjectCatalog.hash.in_(batch)))
+        }
 
         @cache
         def current_choices():
@@ -158,7 +166,8 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             if managed:
                 record = pinned.get(key)
                 return (
-                    graph_revision(graphs.links.service, s, pid, record)
+                    graph_revision(graphs.links.service, s, pid, record,
+                                   catalog_row=archived_graphs.get(record["payload_hash"]))
                     if record and record["release_id"] == rid else None, None,
                 )
             saved, _ = saved_scope(rid)
@@ -279,6 +288,20 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                         return "unknown"
                     changed = True
             return "changed" if changed else "current"
+
+        if construction:
+            source_ids = {
+                str(key)
+                for evidence in references.values()
+                for ref in evidence.values()
+                for key in (ref.document_revision_id, ref.section_revision_id)
+            }
+            revisions = graphs.reading.revision_rows(s, source_ids)
+            changed_ids = {
+                candidate for row in revisions
+                if (candidate := choices.get(row.entity_id)) and candidate != row.id
+            }
+            graphs.reading.revision_rows(s, changed_ids)
 
         def resolve_page(rid, plan, menu):
             page = pages(rid, str(menu.package_key)).get(menu.page_ref)

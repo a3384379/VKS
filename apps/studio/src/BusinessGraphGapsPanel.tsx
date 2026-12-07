@@ -66,17 +66,18 @@ function gapsInMode(module: GraphGapModule, mode: Mode): GraphGapItem[] | null {
   return gaps.length ? gaps : null;
 }
 
-function searchModules(modules: GraphGapModule[], mode: Mode, query: string) {
+function searchModules(modules: GraphGapModule[], mode: Mode, query: string, scope?: ReadonlySet<string>) {
   const terms = query.normalize("NFKC").toLowerCase().trim().split(/\s+/).filter(Boolean);
   const matches = (words: string[]) => {
     const text = words.join(" ").normalize("NFKC").toLowerCase();
     return terms.every((term) => text.includes(term));
   };
   return modules.flatMap((module) => {
+    if (scope && !scope.has(module.graph_key)) return [];
     const scopedGaps = gapsInMode(module, mode);
     if (!scopedGaps) return [];
     const moduleWords = [module.module_label, module.menu_group?.label || ""];
-    if (matches(moduleWords)) return [{ module, gaps: scopedGaps }];
+    if (!terms.length || matches(moduleWords)) return [{ module, gaps: scopedGaps }];
     const gaps = scopedGaps.filter((gap) => matches([
       ...moduleWords, targetKinds[gap.target_kind], gap.target_label, gap.question, gap.missing_evidence,
       ...gap.locations.map((location) => location.scenario_label),
@@ -233,7 +234,7 @@ function ScopeCheckbox({ label, showLabel, keys, selection, disabled, onToggle }
     <input type="checkbox" aria-label={label} checked={count > 0 && count === keys.length}
       ref={(input) => { if (input) input.indeterminate = count > 0 && count < keys.length; }}
       disabled={disabled || !keys.length} onChange={() => onToggle(keys)} />
-    {showLabel && label}
+    {showLabel && <span>{label}</span>}
   </label>;
 }
 
@@ -294,8 +295,7 @@ export default function BusinessGraphGapsPanel({
   const tooMany = selected.length > maxSelectedModules && !allSelected;
   const tree = useMemo(() => moduleTree(overview?.modules ?? []), [overview?.modules]);
   const filteredModule = tree.nodes.get(moduleFilter);
-  const modules = useMemo(() => overview ? searchModules(overview.modules, mode, query)
-    .filter(({ module }) => !filteredModule || filteredModule.bindingIds.has(module.graph_key)) : [],
+  const modules = useMemo(() => overview ? searchModules(overview.modules, mode, query, filteredModule?.bindingIds) : [],
   [overview, mode, query, filteredModule]);
   const visibleKeys = modules.filter(({ module }) => module.has_graph).map(({ module }) => module.graph_key);
   const showSelectAll = canSelect && visibleKeys.length > 0;

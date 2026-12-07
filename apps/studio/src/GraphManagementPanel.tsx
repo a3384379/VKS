@@ -8,8 +8,6 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Upload } from "lucide-react";
 import {
   graphDestination,
-  graphOverviewPath,
-  useGraphResource,
   type GraphGapOverview,
   type GraphResult,
   type GraphScope,
@@ -36,7 +34,6 @@ export default function GraphManagementPanel({
   project,
   projectName,
   scope,
-  refreshKey,
   response,
   onRetry,
   diagnostic,
@@ -55,7 +52,6 @@ export default function GraphManagementPanel({
   project: string;
   projectName: string;
   scope: GraphScope;
-  refreshKey: number;
   response: GraphResult<GraphGapOverview>;
   onRetry: () => void;
   diagnostic: boolean;
@@ -81,12 +77,8 @@ export default function GraphManagementPanel({
   const [adoptionError, setAdoptionError] = useState("");
   const adoptionRequest = useRef<AbortController | undefined>(undefined);
   const adoptionPath = `/api/v5/projects/${encodeURIComponent(project)}/graphs/adoption`;
-  const path = graphOverviewPath(project, scope);
   const overview = response.phase === "ready" ? response.data : undefined;
   const canAnalyze = overview?.can_analyze ?? canAdopt;
-  const construction = useGraphResource<GraphGapOverview>(
-    tab === "progress" && path ? `${path}&construction=true` : "", String(refreshKey),
-  );
   const scopeLabel = "release_id" in scope
     ? ["历史版本（只读）", overview?.release_no].filter(Boolean).join(" · ")
     : "当前工作区";
@@ -174,7 +166,6 @@ export default function GraphManagementPanel({
             onClick={() => { if (tab !== value) onTab(value); }}>{label}</button>)}
       </nav>
       {tab && overview && <GraphBuildProgress key={`${key}:${tab}`} project={project} scope={scope} overview={overview}
-        construction={construction.phase === "ready" ? construction.data : undefined}
         mode={tab} onOpen={onTask}
         onNavigate={onNavigate}
         onGraph={(key) => {

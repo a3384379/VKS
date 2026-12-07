@@ -212,7 +212,7 @@ def graph_origin(graphs, s, actor, pid, rid):
     return analysis, release, choices
 
 
-def graph_revision(service, s, pid, record):
+def graph_revision(service, s, pid, record, *, catalog_row=None):
     from ..business_graph_generation import read_graph_object
 
     origin = s.get(Release, record["release_id"])
@@ -220,6 +220,7 @@ def graph_revision(service, s, pid, record):
         raise DomainError("VKS_OBJECT_CORRUPT", "图谱来源与固定版本范围不一致", 409)
     return read_graph_object(
         service.objects, s, origin, record["graph_key"], record["revision_id"], record["payload_hash"],
+        catalog_row=catalog_row,
     )
 
 

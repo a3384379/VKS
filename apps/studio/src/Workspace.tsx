@@ -3379,9 +3379,11 @@ export default function Workspace({
   const graphDiagnostic = graphDiagnostics(route) && !route.graph_update;
   const diagnosticGraphImport = graphDiagnostic && (!inGraphGaps || graphImport?.mode === "graphs");
   const readsGraphSummary = browsesGraphs || inGraphManagement && (!!graphManagementTab || graphDiagnostic || !!route.graph_run);
+  const graphSummaryPath = navigationPath && inGraphManagement && graphManagementTab === "progress"
+    ? `${navigationPath}&construction=true` : navigationPath;
   // Reuse the authorized module summary when returning from management to the canvas.
   const graphNavigation = useGraphResource<GraphGapOverview>(
-    !checkingSession && (readsGraphSummary || inGraphGaps && lastNavigationScope.current === navigationScope) ? navigationPath : "",
+    !checkingSession && (readsGraphSummary || inGraphGaps && lastNavigationScope.current === navigationScope) ? graphSummaryPath : "",
     `${accountId}:${graphCatalogRevision}:${graphNavigationRetry}`,
     graphAssessmentRevision,
   );
@@ -4688,7 +4690,6 @@ export default function Workspace({
               project={route.project}
               projectName={projects.find((project) => project.id === route.project)?.name || "当前项目"}
               scope={graphGapsScope}
-              refreshKey={graphCatalogRevision}
               response={graphNavigation}
               onRetry={retryGraphNavigation}
               diagnostic={graphDiagnostic}
