@@ -136,4 +136,3 @@ export function GraphScenarioPreview({ scene, route, stepKey, edgeKey }: {
     </div>
   );
 }
-

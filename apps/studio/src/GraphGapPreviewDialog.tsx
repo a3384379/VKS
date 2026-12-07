@@ -22,7 +22,7 @@ type PreviewDetail = {
     after: string;
     document_label: string;
     section_label: string;
-    change: { kind: string; scenario_key: string; source?: { quote: string } };
+    change: { kind: string; scenario_key: string; step_key?: string; source?: { quote: string } };
   }[];
 };
 
@@ -114,6 +114,7 @@ export function SavedGraphPreview({ project, title, target, onClose, onOpen }: {
 function ProposedGraph({ project, path }: { project: string; path: string }) {
   const [retry, setRetry] = useState(0);
   const [picked, setPicked] = useState("");
+  const changes = useRef<HTMLElement>(null);
   const result = useGraphResource<PreviewDetail>(path, retry);
   if (result.phase === "loading") return <p role="status">正在读取图谱预览…</p>;
   if (result.phase !== "ready") return <p role="alert">暂时无法读取预览。{" "}
@@ -121,14 +122,22 @@ function ProposedGraph({ project, path }: { project: string; path: string }) {
   const { title, release_id, scenes, groups, resolved_gaps } = result.data;
   const sceneKey = picked || groups[0]?.change.scenario_key;
   const scene = scenes.find((row) => row.key === sceneKey) ?? scenes[0];
+  const stepKey = groups.find(({ change }) => change.scenario_key === scene?.key)?.change.step_key;
   const route = { ...parseStudioRoute(location.hash).route, project, release: release_id };
   return <>
-    <h3>{title}</h3>
-    <p className="graph-gap-preview-count">{groups.length} 项变更
-      {resolved_gaps.length > 0 && ` · 预计解决 ${resolved_gaps.length} 处资料缺口`}</p>
+    <div className="graph-gap-preview-topline">
+      <div>
+        <h3>{title}</h3>
+        {resolved_gaps.length > 0 && <p className="graph-gap-preview-count">预计解决 {resolved_gaps.length} 处资料缺口</p>}
+      </div>
+      <button type="button" onClick={() => {
+        changes.current?.scrollIntoView({ block: "start" });
+        changes.current?.focus({ preventScroll: true });
+      }}>查看 {groups.length} 项变更</button>
+    </div>
     <PreviewScenes scenes={scenes} active={scene?.key || ""} onSelect={setPicked} />
-    {scene && <GraphScenarioPreview key={scene.key} scene={scene} route={route} />}
-    <section className="graph-gap-preview-changes" aria-label="本次图谱变更">
+    {scene && <GraphScenarioPreview key={scene.key} scene={scene} route={route} stepKey={stepKey} />}
+    <section ref={changes} tabIndex={-1} className="graph-gap-preview-changes" aria-label="本次图谱变更">
       <h4>本次变更</h4>
       {groups.map((group) => <details key={group.id} open={groups.length === 1 || undefined}>
         <summary>{changeLabels[group.change.kind] ?? "更新图谱"} · {group.step_label}</summary>
