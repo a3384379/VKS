@@ -14,7 +14,6 @@ import {
   PanelsTopLeft,
   Server,
   Sparkles,
-  Upload,
   Workflow,
 } from "lucide-react";
 import BusinessGraphGeneration from "./BusinessGraphGeneration";
@@ -795,8 +794,6 @@ export default function BusinessGraphView({
   onNavigate,
   onRememberPosition,
   onGaps,
-  onDirectory,
-  onImport,
   onBack,
   onHistory,
   backLabel,
@@ -814,9 +811,7 @@ export default function BusinessGraphView({
   onNavigate: (patch: Partial<Route>, position: GraphReadPosition) => void;
   onRememberPosition: (position: GraphReadPosition) => void;
   onGaps: (position: GraphReadPosition) => void;
-  onDirectory?: () => void;
-  onImport?: () => void;
-  onBack: (menu?: GraphMenu) => void;
+  onBack?: (menu?: GraphMenu) => void;
   onHistory?: (title: string, position: GraphReadPosition) => void;
   backLabel?: string;
   onOpen: (target: GraphLocation, position: GraphReadPosition) => void;
@@ -1020,22 +1015,22 @@ export default function BusinessGraphView({
   }
 
   return (
-    <section className="business-graph" ref={view} aria-label="关联图谱">
+    <section className="business-graph" ref={view} aria-label="图谱">
       <div className="business-graph-frame">
         <header className="business-graph-header">
           <div>
-            <button
+            {onBack && <button
               type="button"
               className="business-graph-back"
               onClick={() => onBack(summary?.menu)}
             >
               <ArrowLeft size={15} aria-hidden="true" />
               {backLabel || (summary ? `返回${summary.menu.label}` : "返回原型")}
-            </button>
+            </button>}
             <div className="business-graph-title">
               <h1>
                 <Network size={25} aria-hidden="true" />
-                {summary?.title || "关联图谱"}
+                {summary?.title || "图谱"}
               </h1>
               {summary && <span>{route.graph_revision ? "固定图谱修订（只读）" : route.release && !generationAnalysis
                 ? <>历史版本（只读）{summary.release_no && <> · <b>{summary.release_no}</b></>}</>
@@ -1079,14 +1074,6 @@ export default function BusinessGraphView({
               >
                 <summary><Ellipsis size={16} aria-hidden="true" /> 更多</summary>
                 <div>
-                  {onDirectory && <button type="button" onClick={() => { closeMore(); onDirectory(); }}>
-                    <Network size={15} aria-hidden="true" />
-                    图谱目录
-                  </button>}
-                  {!route.graph_revision && onImport && <button type="button" onClick={() => { closeMore(); onImport(); }}>
-                    <Upload size={15} aria-hidden="true" />
-                    导入图谱
-                  </button>}
                   {!!summary.scenarios.length && (
                     <button type="button" onClick={() => { closeMore(); void exportImage(); }}
                       disabled={!scene || missingTarget || exportStatus === "loading"}>
@@ -1096,7 +1083,7 @@ export default function BusinessGraphView({
                   )}
                   <button type="button" onClick={() => { closeMore(); onGaps(readingPosition()); }}>
                     <ListChecks size={15} aria-hidden="true" />
-                    图谱资料缺口
+                    资料缺口
                   </button>
                 </div>
               </details>

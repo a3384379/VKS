@@ -122,7 +122,7 @@ export function taskDestination(task: Task): Partial<Route> {
     return { view: "links", reference_tab: "graph-gaps", analysis: task.analysis_set_id, release: "", graph_update: task.id };
   }
   if (task.run_id && task.analysis_set_id) {
-    return { view: "business-graphs", analysis: task.analysis_set_id, release: "", graph_tab: "", graph_run: task.run_id };
+    return { view: "links", reference_tab: "graph-gaps", analysis: task.analysis_set_id, release: "", graph_tab: "records", graph_run: task.run_id };
   }
   const adopted = Boolean(task.adopted_revision_id && task.source_release_id);
   return {

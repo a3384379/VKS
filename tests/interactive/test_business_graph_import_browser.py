@@ -64,11 +64,11 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
         browser = playwright.chromium.launch(executable_path=chromium_path(playwright))
         try:
             page = browser.new_page(viewport={"width": 1320, "height": 860})
-            page.goto(url + "/?graph_diagnostic=1#" + urlencode({"project": pid, "analysis": pilot["aid"], "view": "business-graphs"}))
+            page.goto(url + "/?graph_diagnostic=1#" + urlencode({"project": pid, "analysis": pilot["aid"], "view": "links", "reference_tab": "graph-gaps"}))
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台", exact=True).click()
-            directory = page.get_by_role("region", name="关联图谱目录", exact=True)
-            opener = directory.get_by_role("button", name="导入图谱", exact=True)
+            management = page.get_by_role("region", name="图谱管理", exact=True)
+            opener = management.get_by_role("button", name="导入图谱", exact=True)
             opener.click()
             dialog = page.get_by_role("dialog", name="导入图谱", exact=True)
             dialog.get_by_label("选择图谱 JSON 文件").set_input_files({
@@ -113,7 +113,7 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
             page.goto(url + "/?graph_diagnostic=1#" + urlencode({
                 "project": pid, "release": release, "view": "business-graph", "graph": "example",
             }))
-            graph_view = page.get_by_role("region", name="关联图谱", exact=True)
+            graph_view = page.get_by_role("region", name="图谱", exact=True)
             gap_action = graph_view.get_by_role("button", name=re.compile(r"^资料缺口 · \d+$"))
             gaps = page.get_by_role("region", name="资料缺口", exact=True)
             expect(gap_action).to_be_visible()
@@ -136,15 +136,12 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
                 "doc": link["document_revision_id"], "section": link["section_revision_id"], "reader": "standard",
             }))
             expect(page.get_by_role("heading", name=link["section_label"], exact=True)).to_be_visible()
-            studio_primary_action(page, "打开关联图谱").click()
-            show_current = directory.get_by_role("button", name="查看当前资料的关联图谱", exact=True)
+            studio_primary_action(page, "图谱").click()
+            show_current = page.get_by_role("button", name="查看当前工作区的图谱", exact=True)
             expect(show_current).to_be_visible()
-            expect(directory.get_by_text("1 个模块 · 0 张图谱", exact=False)).to_be_visible()
+            expect(page.get_by_text("当前范围暂无可读图谱。", exact=True)).to_be_visible()
             assert parse_qs(urlsplit(page.url).fragment)["release"] == [link["source_release_id"]]
             show_current.click()
-            expect(directory.get_by_text("1 个模块 · 1 张图谱", exact=False)).to_be_visible()
-            assert parse_qs(urlsplit(page.url).fragment)["analysis"] == [pilot["aid"]]
-            directory.locator(".graph-directory-open").click()
             expect(gap_action).to_be_visible()
             expect(gaps).not_to_be_visible()
             gap_action.click()
@@ -154,12 +151,12 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
             gap_action.press("Escape")
             expect(gaps).not_to_be_visible()
 
-            overview_action = graph_view.get_by_role("button", name="图谱资料缺口", exact=True)
+            overview_action = graph_view.get_by_role("button", name="资料缺口", exact=True)
             import_action = graph_view.get_by_role("button", name="导入图谱", exact=True)
             expect(overview_action).not_to_be_visible()
             expect(import_action).not_to_be_visible()
             graph_view.get_by_text("更多", exact=True).click()
-            expect(import_action).to_be_visible()
+            expect(import_action).to_have_count(0)
             overview_action.click()
             overview_dialog = page.get_by_role("dialog", name="图谱资料缺口", exact=True)
             overview_dialog.get_by_role("button", name="导入补充资料", exact=True).click()

@@ -100,18 +100,11 @@ def test_sidebar_and_directory_follow_server_menu_groups(materials, tmp_path, mo
             assert page.evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth")
 
             page.goto(url + "/" + directory_route)
-            directory = page.get_by_role("region", name="关联图谱目录", exact=True)
-            expect(directory.get_by_role("list", name="收费业务", exact=True)).to_contain_text("收费规则")
-            expect(directory.get_by_role("list", name="业务报表", exact=True)).to_contain_text("入账摘要结果")
-            expect(directory.get_by_role("button", name="查看兼容模块图谱", exact=True)).to_be_visible()
-            directory.get_by_role("searchbox", name="搜索关联图谱", exact=True).fill("业务报表")
-            expect(directory.get_by_role("heading", name="收费业务", exact=True)).to_have_count(0)
-            expect(directory.get_by_role("list", name="业务报表", exact=True)).to_contain_text("收款汇总")
-
             page.set_viewport_size({"width": 1320, "height": 880})
-            page.goto(url + "/#" + urlencode({**base, "view": "documents"}))
-            page.get_by_role("navigation", name="项目工作区").get_by_role("button", name="打开关联图谱").click()
-            expect(tree.get_by_role("button", name="收费规则", exact=True)).to_have_attribute("aria-current", "page")
-            assert parse_qs(urlsplit(page.url).fragment)["graph"] == ["rules"]
+            expect(summary).to_have_attribute("aria-current", "page")
+            migrated = parse_qs(urlsplit(page.url).fragment)
+            assert migrated["graph"] == ["summary"] and migrated["scenario"] == ["reconcile"]
+            assert "graph_tab" not in migrated
+            expect(page.get_by_role("region", name="关联图谱目录", exact=True)).to_have_count(0)
         finally:
             browser.close()

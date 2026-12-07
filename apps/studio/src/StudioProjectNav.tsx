@@ -5,7 +5,7 @@ import "./StudioProjectNav.css";
 const primary = [
   ["prototype", "原型"],
   ["documents", "文档"],
-  ["business-graphs", "关联图谱"],
+  ["business-graphs", "图谱"],
   ["links", "关联管理"],
 ] as const;
 
@@ -63,7 +63,6 @@ export function StudioProjectNav({
     return (
       <button key={id} type="button"
         disabled={!hasProject}
-        aria-label={id === "business-graphs" ? "打开关联图谱" : undefined}
         aria-current={current === id ? "page" : undefined}
         onClick={(event) => {
           const menu = event.currentTarget.closest("details");

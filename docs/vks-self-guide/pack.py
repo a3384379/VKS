@@ -15,7 +15,7 @@ VIEWS = {
     "documents": ("文档阅读与引用", "通过文档目录、正文、引用和嵌入检查原文位置。", ("library", "links")),
     "materials": ("资料管理与保存版本", "示例包含两类资料包和两次保存版本。", ("prototype", "documents")),
     "links": ("关联管理", "示例展示三个业务控件与原文的关系。", ("desk", "documents")),
-    "graphs": ("关联图谱目录", "打开星桥服务台的模拟收据更正流程。", ("receipt-graph",)),
+    "graphs": ("图谱", "查看星桥服务台的模拟收据更正流程。", ("receipt-graph",)),
     "receipt-graph": ("图谱 · 金额一致", "核对通过后补发收据。还有一条人工核对分支。", ("receipt-manual", "desk")),
     "receipt-manual": ("图谱 · 人工核对", "保留原单与依据缺口。", ("receipt-graph", "documents")),
     "library": ("知识工作台 · 资料库", "模拟知识文档可按标题、业务模块和资料类型筛选。", ("documents", "evidence")),
@@ -39,11 +39,14 @@ def title(view):
 
 
 def link(view, label=None, current=False):
-    return f'<a href="{view}.html"{" aria-current=page" if current else ""}>{html.escape(label or title(view))}</a>'
+    destination = "receipt-graph" if view == "graphs" else view
+    return f'<a href="{destination}.html"{" aria-current=page" if current else ""}>{html.escape(label or title(view))}</a>'
 
 
 def control(hotspot, *, positioned):
     key, dest = hotspot["id"], hotspot["dest"]
+    if key == "nav-graphs" and dest == "graphs":
+        dest = "receipt-graph"
     label = html.escape(hotspot["label"])
     fields = f'id="{key}"' if positioned else ""
     if positioned:
@@ -64,7 +67,7 @@ def control(hotspot, *, positioned):
 
 def page(view, hotspots):
     name, description, destinations = VIEWS[view]
-    primary = "".join(link(item, current=view == item) for item in NAVIGATION)
+    primary = "".join(link(item, current=view == item or item == "graphs" and view in ("receipt-graph", "receipt-manual")) for item in NAVIGATION)
     if view in WORKBENCH_NAV:
         nav = "".join(link(item, VIEWS[item][0].split(" · ")[1], view == item) for item in WORKBENCH_NAV)
         primary += f'</nav><nav aria-label="知识工作台演示">{nav}'

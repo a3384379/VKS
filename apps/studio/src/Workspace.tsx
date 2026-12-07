@@ -89,7 +89,8 @@ import { AssistantFailure, assistantProblem, type AssistantProblem } from "./Ass
 import { chatSourceFingerprint } from "./chatSourceFingerprint";
 import { PrototypePreviewAction } from "./PrototypePreviewAction";
 import {
-  graphOverviewPath, useBusinessGraphEntry, useGraphResource, type GraphEvidence, type GraphGapOverview,
+  graphDestination, graphOverviewPath, groupGraphModules, matchGraphModules, useBusinessGraphEntry, useGraphResource,
+  type GraphEvidence, type GraphGapOverview,
   type GraphMenu, type GraphPrototype, type GraphReadPosition, type GraphScope, type SavedGraph,
 } from "./businessGraph";
 import type { GraphLocation } from "./BusinessGraphView";
@@ -130,6 +131,8 @@ import { DocumentPagePreview } from "./DocumentPagePreview";
 import {
   graphDiagnostics,
   graphGapsView,
+  graphManagementView,
+  graphPanels,
   exactLocationUrl,
   getRoute,
   sameWorkspace,
@@ -372,7 +375,7 @@ const GraphPrototypePreview = lazy(() =>
 );
 const PrototypeDirectory = lazy(() => import("./PrototypeDirectory"));
 const BusinessGraphView = lazy(() => import("./BusinessGraphView"));
-const BusinessGraphDirectory = lazy(() => import("./BusinessGraphDirectory"));
+const GraphManagementPanel = lazy(() => import("./GraphManagementPanel"));
 const BusinessGraphSwitcher = lazy(() => import("./BusinessGraphSwitcher"));
 const BusinessGraphGapsPanel = lazy(() => import("./BusinessGraphGapsPanel"));
 const BusinessGraphImport = lazy(() => import("./BusinessGraphImport"));
@@ -406,13 +409,11 @@ export default function Workspace({
   const inDocuments = route.view === "documents";
   const inBusinessGraph = route.view === "business-graph";
   const [projectTasksOpen, setProjectTasksOpen] = useState(0);
-  const inBusinessGraphDirectory = route.view === "business-graphs";
+  const inGraphLanding = route.view === "business-graphs";
   const inMaterials = route.view === "materials";
   const inStorage = route.view === "storage";
   const savedMaterials = inMaterials && !!route.release;
-  const openFirstGraph = inBusinessGraphDirectory && !route.graph_tab && !route.graph_run && !route.graph_update
-    && (!graphDiagnostics(route) || history.state?.vksOpenFirstGraph === true);
-  const requestedGraphVersion = inBusinessGraphDirectory
+  const requestedGraphVersion = inGraphLanding
     ? history.state?.vksRequestedGraphVersion as Pick<Route, "graph" | "scenario" | "panel"> | undefined
     : undefined;
   const [graphSourcePreview, setGraphSourcePreview] = useState<{
@@ -3251,17 +3252,17 @@ export default function Workspace({
       reference_document: "",
       reference_problem: "",
       reader: hostedStudio ? "standard" : "",
-      view: inStorage ? "storage" : inBusinessGraphDirectory || inBusinessGraph ? "business-graphs" : defaultWorkspaceView,
-    }, false, { vksOpenFirstGraph: inBusinessGraphDirectory || inBusinessGraph });
+      view: inStorage ? "storage" : inGraphLanding || inBusinessGraph ? "business-graphs" : defaultWorkspaceView,
+    });
   }
-  function openWorkingDraft(view: string = currentView, enterFirstGraph = false) {
+  function openWorkingDraft(view: string = currentView) {
     const nextView = view === "business-graph" ? "business-graphs" : view;
     navigate({
       ...materialsWorkspaceRoute(),
       view: nextView,
       knowledge_tab: nextView === "knowledge-workbench" ? route.knowledge_tab || "library" : "",
       reference_tab: "", reference_document: "", reference_problem: "",
-    }, false, { vksReturnKey: undefined, vksOpenFirstGraph: enterFirstGraph || undefined });
+    }, false, { vksReturnKey: undefined });
   }
   async function materialsChanged(result: { analysis_set_id: string }) {
     if (
@@ -3345,7 +3346,9 @@ export default function Workspace({
   }, [retainedWorkbench, returningWorkbench, restoreWorkbench]);
   const referencePanelOpen = currentView === "documents" && referencePanel === workspaceReferenceKey && !!viewDoc && !!referenceContext;
   const associationTab = route.reference_tab || associationPreference || "prototype";
+  const inGraphManagement = graphManagementView(route);
   const inGraphGaps = graphGapsView(route);
+  const graphManagementTab = route.graph_tab === "progress" || route.graph_tab === "records" ? route.graph_tab : "";
   const [hasOpenedLinks, setHasOpenedLinks] = useState(false);
   useEffect(() => {
     if (currentView === "links" && associationTab === "prototype") setHasOpenedLinks(true);
@@ -3356,31 +3359,79 @@ export default function Workspace({
     !previousRoute.release && previousRoute.analysis && previousRoute.package && previousRoute.page_ref
       ? previousRoute
       : undefined;
-  const graphDirectoryOrigin = inBusinessGraph && previousRoute?.view === "business-graphs"
+  const graphLandingOrigin = inBusinessGraph && previousRoute?.view === "business-graphs"
     ? previousRoute : undefined;
-  const graphGapManagementOrigin = inBusinessGraph && previousRoute && graphGapsView(previousRoute)
+  const graphManagementOrigin = inBusinessGraph && previousRoute && graphManagementView(previousRoute)
     ? previousRoute : undefined;
-  const graphGapsAnalysis = graphDirectoryOrigin?.analysis || graphGapManagementOrigin?.analysis || graphOrigin?.analysis || route.analysis;
+  const graphGapsAnalysis = graphLandingOrigin?.analysis || graphManagementOrigin?.analysis || graphOrigin?.analysis || route.analysis;
   const graphGapsScope: GraphScope = graphGapsAnalysis
     ? { analysis_set_id: graphGapsAnalysis }
     : { release_id: route.release };
-  const graphDirectoryScope: GraphScope = route.release ? { release_id: route.release } : { analysis_set_id: route.analysis };
-  const navigationPath = graphOverviewPath(route.project, inBusinessGraphDirectory ? graphDirectoryScope : graphGapsScope, true);
+  const graphLandingScope: GraphScope = route.release ? { release_id: route.release } : { analysis_set_id: route.analysis };
+  const navigationPath = graphOverviewPath(route.project, inGraphLanding ? graphLandingScope : graphGapsScope, true);
   const navigationScope = `${accountId}:${navigationPath}`;
-  const browsesGraphs = inBusinessGraphDirectory || inBusinessGraph && !route.graph_revision;
+  const browsesGraphs = inGraphLanding || inBusinessGraph && !route.graph_revision;
   const lastNavigationScope = useRef("");
   useEffect(() => {
     if (browsesGraphs) lastNavigationScope.current = navigationScope;
     else if (!inGraphGaps) lastNavigationScope.current = "";
   }, [browsesGraphs, inGraphGaps, navigationScope]);
-  // Returning from gap management can reuse the directory for the same account and scope.
+  const graphDiagnostic = graphDiagnostics(route) && !route.graph_update;
+  const diagnosticGraphImport = graphDiagnostic && (!inGraphGaps || graphImport?.mode === "graphs");
+  const readsGraphSummary = browsesGraphs || inGraphManagement && (!!graphManagementTab || graphDiagnostic || !!route.graph_run);
+  // Reuse the authorized module summary when returning from management to the canvas.
   const graphNavigation = useGraphResource<GraphGapOverview>(
-    !checkingSession && (browsesGraphs || inGraphGaps && lastNavigationScope.current === navigationScope) ? navigationPath : "",
+    !checkingSession && (readsGraphSummary || inGraphGaps && lastNavigationScope.current === navigationScope) ? navigationPath : "",
     `${accountId}:${graphCatalogRevision}:${graphNavigationRetry}`,
     graphAssessmentRevision,
   );
   const retryGraphNavigation = () => setGraphNavigationRetry((attempt) => attempt + 1);
-  const graphDiagnostic = graphDiagnostics(route) && !route.graph_update;
+  const graphLandingOverview = inGraphLanding && graphNavigation.phase === "ready" ? graphNavigation.data : undefined;
+  const graphReadingKey = `vks.studio.graph-position:${navigationScope}`;
+  const lastGraph = useMemo(() => {
+    if (!inGraphLanding) return;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(graphReadingKey) || "null") as Partial<Route> | null;
+      if (typeof saved?.graph === "string" && typeof saved.scenario === "string") {
+        return {
+          graph: saved.graph,
+          scenario: saved.scenario,
+          panel: graphPanels.find((panel) => panel === saved.panel) || "",
+        };
+      }
+    } catch {
+      // Opening the first readable graph still works with storage disabled.
+    }
+  }, [graphReadingKey, inGraphLanding]);
+  useEffect(() => {
+    if (checkingSession || invalid || !inBusinessGraph || route.graph_revision || route.graph_job ||
+        graphNavigation.phase !== "ready" || !graphNavigation.data.modules.some((module) => module.has_graph && module.graph_key === route.graph)) return;
+    try {
+      sessionStorage.setItem(graphReadingKey, JSON.stringify({ graph: route.graph, scenario: route.scenario, panel: route.panel }));
+    } catch {
+      // The reading position is optional when browser storage is unavailable.
+    }
+  }, [checkingSession, graphNavigation, graphReadingKey, inBusinessGraph, invalid,
+    route.graph, route.graph_job, route.graph_revision, route.panel, route.scenario]);
+  const graphLandingTarget = useMemo(() => {
+    if (!graphLandingOverview) return;
+    const preferred = requestedGraphVersion || lastGraph;
+    const selected = preferred ? graphLandingOverview.modules.find((module) => module.has_graph && module.graph_key === preferred.graph) : undefined;
+    const module = selected || (!requestedGraphVersion
+      ? groupGraphModules(matchGraphModules(graphLandingOverview.modules, ""))
+        .flatMap((group) => group.rows).find((row) => row.module.has_graph)?.module
+      : undefined);
+    if (!module) return;
+    const scenario = selected && module.scenarios.some((item) => item.key === preferred?.scenario) ? preferred?.scenario : undefined;
+    const destination = graphDestination(graphLandingOverview, module, scenario);
+    if (selected && preferred?.panel) destination.panel = preferred.panel;
+    return destination;
+  }, [graphLandingOverview, lastGraph, requestedGraphVersion]);
+  useEffect(() => {
+    if (checkingSession || invalid || !isCurrent(generation) || !graphLandingTarget) return;
+    switchDirectoryGraph(graphLandingTarget, { analysis: route.analysis, release: route.release }, true);
+  }, [checkingSession, generation, graphLandingTarget, invalid, isCurrent, route.analysis, route.release, switchDirectoryGraph]);
+  const graphLandingEmpty = graphLandingOverview && !graphLandingTarget;
   const assessmentSource = importedGraphSource?.project === route.project ? importedGraphSource.release : "";
   const assessmentAnalysis = graphGapsAt === generation ? graphGapsAnalysis : route.analysis;
   const assessmentRelease = graphGapsAt === generation && assessmentAnalysis ? "" : route.release;
@@ -3427,16 +3478,11 @@ export default function Workspace({
   }, [graphDiagnostic, checkingSession, route.project, assessmentIdentity, assessmentScopeKey, assessmentScope, graphAssessmentRetry]);
   const graphAuto = useGraphAutomatic(route.project, graphGapsAnalysis,
     !checkingSession && !route.graph_revision && !!graphGapsAnalysis && (inGraphGaps || !graphDiagnostic &&
-      (inBusinessGraphDirectory || inBusinessGraph || graphGapsAt === generation)),
+      (inGraphLanding || inBusinessGraph || graphGapsAt === generation)),
     () => {
       setGraphCatalogRevision((revision) => revision + 1);
       setGraphAssessmentRevision((revision) => revision + 1);
     }, route.graph_update);
-  useEffect(() => {
-    if (inBusinessGraphDirectory && route.graph_update) {
-      navigate({ view: "links", reference_tab: "graph-gaps", graph_update: route.graph_update }, true);
-    }
-  }, [inBusinessGraphDirectory, route.graph_update, navigate]);
   if (checkingSession) return <div className="splash">正在确认登录状态…</div>;
   const scopeFailed = failedScope === prefix + scope;
   const trackingDestination = !!(bindingId || pageRef || inDocuments && route.doc);
@@ -3511,17 +3557,13 @@ export default function Workspace({
       : {};
   }
   function returnToGraphMenu(menu?: GraphMenu) {
-    if (previousRoute && (route.graph_revision || graphGapManagementOrigin || previousRoute.view === "business-graphs" ||
-      previousRoute.view === "business-graph" || previousRoute.view === "integrations")) {
+    if (previousRoute && (route.graph_revision || graphManagementOrigin || previousRoute.view === "business-graph" ||
+      previousRoute.view === "documents" || previousRoute.view === "integrations")) {
       returnToPrevious();
       return;
     }
     if (previousRoute?.view === "prototype" && (!menu || !!previousRoute.analysis && !!route.release)) {
       returnToPrevious();
-      return;
-    }
-    if (!previousRoute && !graphDiagnostic && !route.graph_revision) {
-      openGraphIndex();
       return;
     }
     navigate({
@@ -3534,11 +3576,12 @@ export default function Workspace({
   }
   const openGraphGaps = () => setGraphGapsAt(generation);
   function openGraphGapManagement() {
-    if (!isCurrent(generation) || !graphGapsAnalysis) return;
+    if (!isCurrent(generation) || !(graphGapsAnalysis || route.release)) return;
     setGraphGapsAt(undefined);
     jump({
       view: "links", reference_tab: "graph-gaps", reference_document: "", reference_problem: "",
-      analysis: graphGapsAnalysis, release: "", package: "", page_ref: "", binding: "",
+      analysis: graphGapsAnalysis, release: graphGapsAnalysis ? "" : route.release,
+      graph_tab: "", graph_run: "", package: "", page_ref: "", binding: "",
       doc: "", section: "", book: "", reader: "", review: "", graph_update: "",
     });
   }
@@ -3583,16 +3626,12 @@ export default function Workspace({
       ? retainRuntimeForGraphPage(destination.package, destination.page_ref) : {}, undefined, replacePreview);
   }
   function openGraphWorkspace() {
-    if (inBusinessGraphDirectory) {
-      if (route.graph_tab) navigate({ graph_tab: "", graph_run: "" }, false, { vksOpenFirstGraph: true });
-      return;
-    }
-    if (graphDirectoryOrigin) return;
+    if (inGraphLanding || graphLandingOrigin) return;
     const sourceGraph = inDocuments && route.release && previousRoute?.release !== route.release &&
       (previousRoute?.view === "business-graph" || previousRoute?.view === "business-graphs")
       ? previousRoute : undefined;
     if (!graphOrigin && route.release && history.state?.vksDraftLinkedSnapshot === route.project) {
-      openWorkingDraft("business-graphs", true);
+      openWorkingDraft("business-graphs");
       return;
     }
     if (inBusinessGraph && !graphOrigin) return;
@@ -3600,14 +3639,6 @@ export default function Workspace({
       view: "business-graphs",
       ...(graphOrigin && { analysis: graphOrigin.analysis, release: "" }),
       ...(sourceGraph && { analysis: sourceGraph.analysis, release: sourceGraph.release }),
-    }, false, { vksReturnKey: undefined, vksOpenFirstGraph: true });
-  }
-  function openGraphIndex() {
-    if (!isCurrent(generation)) return;
-    const linkedDraft = history.state?.vksDraftLinkedSnapshot === route.project;
-    navigate({
-      ...(graphGapsAnalysis ? { analysis: graphGapsAnalysis, release: "" } : linkedDraft ? materialsWorkspaceRoute() : {}),
-      view: "business-graphs", graph_tab: "directory", graph_run: "", graph_update: "",
     }, false, { vksReturnKey: undefined });
   }
   function openGraphGapLocation(location: Partial<Route>) {
@@ -3622,7 +3653,7 @@ export default function Workspace({
       navigate(target, false, { vksBusinessGraphPosition: history.state?.vksBusinessGraphPosition });
       return;
     }
-    if (graphDirectoryOrigin && target.view === "business-graph" && replaceDirectoryGraph(target)) {
+    if ((graphLandingOrigin || graphManagementOrigin) && target.view === "business-graph" && replaceDirectoryGraph(target)) {
       return;
     }
     jump(target);
@@ -3637,7 +3668,7 @@ export default function Workspace({
       release: saved.analysis_set_id ? "" : saved.release_id, analysis: saved.analysis_set_id || "",
       scenario: saved.scenario_key || "", panel: "", step: "", edge: "", page_ref: "", binding: "",
     };
-    if (graphDirectoryOrigin && replaceDirectoryGraph(destination)) {
+    if ((graphLandingOrigin || graphManagementOrigin) && replaceDirectoryGraph(destination)) {
       setNotice(notice);
       return;
     }
@@ -3873,7 +3904,7 @@ export default function Workspace({
         (readerChoice === "standard" || !catalog.documents.some((doc) => doc.native_package_id)) && {
           doc: firstNavigationDocument(catalog.navigation, catalog.documents),
         }),
-    }, false, inBusinessGraph || inBusinessGraphDirectory ? { vksReturnKey: undefined } : {});
+    }, false, inBusinessGraph || inGraphLanding ? { vksReturnKey: undefined } : {});
   }
 
   const body = (
@@ -3920,7 +3951,7 @@ export default function Workspace({
               if (inDocuments) rememberReadingPosition();
               jump(taskDestination(task));
             }} onNavigate={(target) => jump(target)} />}
-          {!inStorage && !inBusinessGraph && !inBusinessGraphDirectory && <span className="draft">
+          {!inStorage && !inBusinessGraph && !inGraphLanding && <span className="draft">
             <i />
             <span title={route.release || undefined}>
               {inFixedVersion ? "历史版本（只读）" : route.release ? `知识快照（只读） · ${route.release.slice(0, 8)}` : "当前资料"}
@@ -3943,8 +3974,8 @@ export default function Workspace({
           )}
           {!history.state?.vksReferenceOrigin && !canReturnToReading && previousRoute && (currentView === "documents" || currentView === "prototype") && (
             <button type="button" className="document-overview-action" disabled={editing} onClick={returnToPrevious}>
-              <ArrowLeft size={14} /> {previousRoute.view === "business-graphs" ? "返回图谱目录"
-                : previousRoute.view === "business-graph" ? "返回关联图谱"
+              <ArrowLeft size={14} /> {graphManagementView(previousRoute) ? "返回图谱管理"
+                : previousRoute.view === "business-graph" ? "返回图谱"
                 : previousRoute.view === "prototypes" ? "返回原型目录" : "返回上一步"}
             </button>
           )}
@@ -3962,7 +3993,7 @@ export default function Workspace({
             {currentView === "prototype"
               ? "原始交互"
               : inPrototypeDirectory ? "原型" : inKnowledgeWorkbench ? "知识工作台"
-              : inBusinessGraph || inBusinessGraphDirectory ? "关联图谱" : currentView === "documents"
+              : inBusinessGraph || inGraphLanding ? "图谱" : currentView === "documents"
                 ? "知识文档"
                 : currentView === "ai"
                   ? "AI 设置"
@@ -3977,7 +4008,7 @@ export default function Workspace({
             {currentView === "prototype"
               ? target?.label || "在原页面操作，即可查看相关知识"
               : inPrototypeDirectory ? "目录" : inKnowledgeWorkbench ? route.release ? "固定保存版" : "当前工作草稿"
-              : inBusinessGraph || inBusinessGraphDirectory ? inBusinessGraphDirectory ? route.graph_tab === "progress" ? "构建进度" : route.graph_tab === "records" ? "构建记录" : "目录" : "业务知识" : currentView === "documents"
+              : inBusinessGraph || inGraphLanding ? "业务知识" : currentView === "documents"
                 ? viewDoc?.name ||
                   (originalBook ? nativePackage?.name : "独立阅读与章节关联")
                 : currentView === "ai"
@@ -3988,7 +4019,9 @@ export default function Workspace({
                       ? "每个项目独立维护原型与知识"
                       : associationTab === "prototype"
                         ? `${bindings.filter((b) => !b.excluded).length} 条有效关联`
-                        : inGraphGaps ? "图谱资料缺口" : associationTab === "check" ? "引用检查" : "文档引用"}
+                        : inGraphManagement ? graphManagementTab === "progress" ? "图谱管理 / 构建进度"
+                          : graphManagementTab === "records" ? "图谱管理 / 构建记录" : "图谱管理 / 资料缺口"
+                          : associationTab === "check" ? "引用检查" : "文档引用"}
           </span>
         </div>
         <div>
@@ -4488,48 +4521,18 @@ export default function Workspace({
               onImport={catalog?.editable ? () => navigate({ view: "materials" }) : undefined}
             />
           )}
-          {inBusinessGraphDirectory && route.project && (route.release || route.analysis) && (
-            <BusinessGraphDirectory
-              key={`${accountId}:${route.project}:${route.release || route.analysis}`}
-              accountId={accountId}
-              project={route.project}
-              projectName={projects.find((project) => project.id === route.project)?.name || "当前项目"}
-              scope={graphDirectoryScope}
-              refreshKey={graphCatalogRevision}
-              response={graphNavigation}
-              onRetry={retryGraphNavigation}
-              requestedGraph={requestedGraphVersion}
-              diagnostic={graphDiagnostic}
-              discoveryRun={route.graph_run}
-              onCloseDiscovery={() => navigate({ graph_run: "" }, true)}
-              onImport={() => openGraphImport()}
-              tab={route.graph_tab === "progress" || route.graph_tab === "records" ? route.graph_tab : ""}
-              onTab={(tab, position) => {
-                history.replaceState({ ...history.state, ...position }, "");
-                navigate({ graph_tab: tab || "directory" });
-              }}
-              onNavigate={(target) => jump(target)}
-              onTask={(task, position) => jump(taskDestination(task), position)}
-              canAdopt={!!catalog?.editable}
-              onAdopted={() => setGraphCatalogRevision((revision) => revision + 1)}
-              onOpenCurrent={() => navigate({ ...materialsWorkspaceRoute(), view: "business-graphs" }, false, {
-                vksReturnKey: undefined, vksDraftLinkedSnapshot: undefined,
-              })}
-              onOpenDefault={openFirstGraph || requestedGraphVersion ? (destination) => {
-                if (isCurrent(generation)) switchDirectoryGraph(destination, {
-                  analysis: route.analysis,
-                  release: route.release,
-                }, true);
-              } : undefined}
-              onGaps={graphDiagnostic ? (fromState) => {
-                if (!isCurrent(generation)) return;
-                history.replaceState({ ...history.state, ...fromState }, "");
-                openGraphGaps();
-              } : undefined}
-              onOpen={(destination, _menu, fromState) => {
-                if (isCurrent(generation)) jump(destination, fromState);
-              }}
-            />
+          {inGraphLanding && (
+            <section className="graph-workspace-empty" aria-label="图谱">
+              {!navigationPath ? <p role="status">正在读取项目资料范围…</p> :
+                graphNavigation.phase === "failed" ? <div role="alert">图谱暂时无法读取 <button type="button" onClick={retryGraphNavigation}>重试</button></div> :
+                  graphNavigation.phase === "unavailable" ? <p role="status">当前范围无法读取图谱。</p> :
+                    graphLandingEmpty ? <p role="status">{requestedGraphVersion ? "所选版本暂无该模块的可读图谱。" : "当前范围暂无可读图谱。"}</p>
+                      : <p role="status">正在打开图谱…</p>}
+              {(graphLandingEmpty || graphNavigation.phase === "unavailable") &&
+                <button type="button" onClick={openGraphGapManagement}>打开图谱管理</button>}
+              {route.release && graphLandingEmpty &&
+                <button type="button" onClick={() => openWorkingDraft("business-graphs")}>查看当前工作区的图谱</button>}
+            </section>
           )}
           {inBusinessGraph && (
             <div className="business-graph-workspace">
@@ -4565,17 +4568,15 @@ export default function Workspace({
                 onGaps={(position) => {
                   if (!isCurrent(generation)) return;
                   rememberGraphPosition(position);
-                  if (graphDiagnostic || !graphGapsAnalysis || route.graph_revision) openGraphGaps();
+                  if (graphDiagnostic || route.graph_revision) openGraphGaps();
                   else openGraphGapManagement();
                 }}
-                onDirectory={!graphDiagnostic && !!previousRoute && !graphDirectoryOrigin && !route.graph_revision
-                  ? openGraphIndex : undefined}
-                onImport={graphDiagnostic ? () => openGraphImport() : undefined}
-                onBack={returnToGraphMenu}
+                onBack={previousRoute && !graphLandingOrigin ? returnToGraphMenu : undefined}
                 onHistory={(title, position) =>
                   openObjectHistory("graphs", route.graph, title, "studio-graph-history", { vksBusinessGraphPosition: position })}
-                backLabel={graphDirectoryOrigin || (!previousRoute && !graphDiagnostic && !route.graph_revision)
-                  ? "返回图谱目录" : graphGapManagementOrigin ? "返回图谱缺口" : previousRoute?.view === "business-graph" ? "返回来源图谱" : previousRoute?.view === "integrations"
+                backLabel={graphManagementOrigin ? graphManagementOrigin.graph_tab === "progress" ? "返回构建进度"
+                  : graphManagementOrigin.graph_tab === "records" ? "返回构建记录" : "返回资料缺口"
+                  : previousRoute?.view === "documents" ? "返回文档" : previousRoute?.view === "business-graph" ? "返回来源图谱" : previousRoute?.view === "integrations"
                   ? previousRoute.integration_tab === "requests" ? "返回请求详情" : "返回同步详情" : undefined}
                 onSaved={openSavedBusinessGraph}
                 onOpen={openGraphLocation}
@@ -4672,32 +4673,55 @@ export default function Workspace({
         </Panel>
         {currentView === "links" && (
           <nav className="reference-management-nav" aria-label="关联管理分类">
-            {[["prototype", "原型关联"], ["documents", "文档引用"], ["check", "引用检查"], ["graph-gaps", "图谱缺口"]].map(([key, label]) => (
+            {[["prototype", "原型关联"], ["documents", "文档引用"], ["check", "引用检查"], ["graph-gaps", "图谱管理"]].map(([key, label]) => (
               <button key={key} type="button" aria-current={associationTab === key ? "page" : undefined} onClick={() => {
                 if (key !== "graph-gaps") localStorage.setItem("vks.studio.association-tab", key);
-                navigate({ reference_tab: key, reference_document: "", reference_problem: "" });
+                navigate({ reference_tab: key, reference_document: "", reference_problem: "", graph_tab: "", graph_run: "", graph_update: "" });
               }}>{label}</button>
             ))}
           </nav>
         )}
-        {inGraphGaps && (
+        {inGraphManagement && (
           <Panel>
-            <BusinessGraphGapsPanel
-              key={`${accountId}:${route.project}:${route.analysis || route.release}:${route.graph_update}`}
+            <GraphManagementPanel
+              key={navigationScope}
               project={route.project}
               projectName={projects.find((project) => project.id === route.project)?.name || "当前项目"}
               scope={graphGapsScope}
               refreshKey={graphCatalogRevision}
-              assessmentRevision={graphAssessmentRevision}
-              automatic={graphAuto.run}
-              assessmentNotice={graphAuto.error}
-              assessing={graphAuto.pending}
-              onResolve={graphAuto.resolve}
-              onAssess={graphGapsAnalysis && !route.graph_update ? (keys) => void graphAuto.start("reassess", keys) : undefined}
-              onImport={graphGapsAnalysis && !route.graph_update ? () => openGraphImport("materials") : undefined}
-              onManage={route.graph_update ? () => navigate({ graph_update: "" }) : undefined}
-              onNavigate={openGraphGapLocation}
-            />
+              response={graphNavigation}
+              onRetry={retryGraphNavigation}
+              diagnostic={graphDiagnostic}
+              discoveryRun={route.graph_run}
+              onCloseDiscovery={() => navigate({ graph_run: "" }, true)}
+              onImport={route.analysis && catalog?.editable && !route.graph_update ? () => openGraphImport() : undefined}
+              canAdopt={!!catalog?.editable}
+              onAdopted={() => setGraphCatalogRevision((revision) => revision + 1)}
+              tab={graphManagementTab}
+              onTab={(tab) => navigate({ graph_tab: tab, graph_run: "", graph_update: "" })}
+              onNavigate={(target) => jump(target)}
+              onTask={(task) => jump(taskDestination(task))}
+              onOpen={openGraphGapLocation}
+            >
+              {inGraphGaps && (
+                <BusinessGraphGapsPanel
+                  key={route.graph_update}
+                  project={route.project}
+                  projectName={projects.find((project) => project.id === route.project)?.name || "当前项目"}
+                  scope={graphGapsScope}
+                  refreshKey={graphCatalogRevision}
+                  assessmentRevision={graphAssessmentRevision}
+                  automatic={graphAuto.run}
+                  assessmentNotice={graphAuto.error}
+                  assessing={graphAuto.pending}
+                  onResolve={graphAuto.resolve}
+                  onAssess={graphGapsAnalysis && !route.graph_update ? (keys) => void graphAuto.start("reassess", keys) : undefined}
+                  onImport={graphGapsAnalysis && !route.graph_update ? () => openGraphImport("materials") : undefined}
+                  onManage={route.graph_update ? () => navigate({ graph_update: "" }) : undefined}
+                  onNavigate={openGraphGapLocation}
+                />
+              )}
+            </GraphManagementPanel>
           </Panel>
         )}
         {currentView === "links" && ["documents", "check"].includes(associationTab) && referenceContext && catalog && (
@@ -5995,7 +6019,7 @@ export default function Workspace({
             scope={route.release ? { release_id: route.release } : { analysis_set_id: route.analysis }}
             analysis={graphGapsAnalysis}
             initialMode={graphImport.mode}
-            diagnostic={graphDiagnostic && !inGraphGaps}
+            diagnostic={diagnosticGraphImport}
             onClose={() => {
               setGraphImport(undefined);
               if (graphImport.returnToGaps && isCurrent(generation)) openGraphGaps();
@@ -6008,7 +6032,7 @@ export default function Workspace({
             }}
             onSupplementLinked={(release) => {
               if (!isCurrent(generation)) return;
-              if (graphDiagnostic && !inGraphGaps && release) setImportedGraphSource({ project: route.project, release });
+              if (diagnosticGraphImport && release) setImportedGraphSource({ project: route.project, release });
               else void graphAuto.start("supplement", [], release);
             }}
             onOpenMaterials={() => {

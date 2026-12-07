@@ -329,7 +329,7 @@ export default function BusinessGraphGapsPanel({
     <>
       <header className="graph-gap-overview-heading">
         <div>
-          <h2 id={heading}>图谱资料缺口</h2>
+          <h2 id={heading}>{dialog ? "图谱资料缺口" : "资料缺口"}</h2>
           <p>{projectName} · {"release_id" in scope
             ? ["历史版本（只读）", overview?.release_no].filter(Boolean).join(" · ")
             : "当前工作区"}</p>
