@@ -17,6 +17,7 @@ import type { Route } from "./studioNavigation";
 import { BindingModulePicker } from "./BindingModulePicker";
 import type { BindingModuleNode } from "./bindingModuleTree";
 import { TaskTiming } from "./TaskTiming";
+import { GraphModuleGroups } from "./GraphModuleGroups";
 import "./BusinessGraphGapsPanel.css";
 
 const targetKinds: Record<GraphGapItem["target_kind"], string> = {
@@ -78,7 +79,7 @@ function searchModules(modules: GraphGapModule[], mode: Mode, query: string) {
 function moduleTree(modules: GraphGapModule[]) {
   const nodes = new Map<string, BindingModuleNode>();
   const roots: BindingModuleNode[] = [];
-  for (const { group, rows } of groupGraphModules(modules.map((module) => ({ module, scenes: module.scenarios })))) {
+  for (const { group, rows } of groupGraphModules(modules.map((module) => ({ module })))) {
     const children = rows.map(({ module }) => {
       const label = module.module_label;
       const node = {
@@ -278,8 +279,9 @@ export default function BusinessGraphGapsPanel({
     }
     return Array.from(grouped.entries());
   }, [automatic?.review]);
-  const modules = overview ? searchModules(overview.modules, mode, query)
-    .filter(({ module }) => !filteredModule || filteredModule.bindingIds.has(module.graph_key)) : [];
+  const modules = useMemo(() => overview ? searchModules(overview.modules, mode, query)
+    .filter(({ module }) => !filteredModule || filteredModule.bindingIds.has(module.graph_key)) : [],
+  [overview, mode, query, filteredModule]);
   const visibleKeys = modules.filter(({ module }) => module.has_graph).map(({ module }) => module.graph_key);
   const shownGaps = modules.reduce((total, row) => total + row.gaps.length, 0);
   const prompt = useMemo(
@@ -486,11 +488,18 @@ export default function BusinessGraphGapsPanel({
             ) : !modules.length ? (
               <p role="status">没有匹配的模块或缺口。</p>
             ) : (
-              <ul className="graph-gap-module-list" role="list" data-selectable={canSelect || undefined}>
-                {modules.map(({ module, gaps }) => <ModuleGaps key={module.graph_key} module={module} gaps={gaps}
+              <GraphModuleGroups rows={modules} label="资料缺口业务分组"
+                className={canSelect ? "graph-gap-module-list-selectable" : undefined}
+                filter={query.trim() || filteredModule?.id || ""}
+                positionKey={`gaps:${project}:${new URLSearchParams(scope)}`}
+                renderSummary={(rows) => {
+                  const count = rows.reduce((total, row) => total + row.gaps.filter(({ status }) => status !== "已核实").length, 0);
+                  return `${rows.length} 个模块 · ${count} 处待补`;
+                }}
+                renderRow={({ module, gaps }) => <ModuleGaps key={module.graph_key} module={module} gaps={gaps}
                   overview={overview} onNavigate={onNavigate} selected={selection.has(module.graph_key)} disabled={busy}
-                  onToggle={canSelect && module.has_graph ? () => toggleModule(module.graph_key) : undefined} />)}
-              </ul>
+                  onToggle={canSelect && module.has_graph ? () => toggleModule(module.graph_key) : undefined} />}
+              />
             )}
           </section>
         </>

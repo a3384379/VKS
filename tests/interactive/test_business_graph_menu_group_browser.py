@@ -1,4 +1,4 @@
-"""Exercise the authenticated Studio sidebar using server-shaped menu hierarchy data."""
+"""Exercise the same server-shaped menu hierarchy across Studio graph views."""
 
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -11,13 +11,13 @@ from tests.ui.test_frontend_browser import chromium_path
 materials = test_materials.materials
 
 
-def test_sidebar_and_directory_follow_server_menu_groups(materials, tmp_path, monkeypatch):
+def test_graph_views_follow_server_menu_groups(materials, tmp_path, monkeypatch):
     web, _, _, _, projects = materials
     pid, aid = projects[0]
     fee_group = {"key": "fees", "label": "收费业务", "order": 5}
     report_group = {"key": "reports", "label": "业务报表", "order": 8}
 
-    def module(key, label, *, group=None, order=None, scenes=()):
+    def module(key, label, *, group=None, order=None, scenes=(), gaps=()):
         return {
             "graph_key": key,
             "module_label": label,
@@ -25,21 +25,28 @@ def test_sidebar_and_directory_follow_server_menu_groups(materials, tmp_path, mo
             "has_graph": True,
             "release_no": "v1",
             "scenarios": [{"key": key, "label": label} for key, label in scenes],
-            "gaps": [],
+            "gaps": list(gaps),
+            "open_gap_count": sum(row["status"] != "已核实" for row in gaps),
             **({"menu_group": group, "menu_order": order} if group else {}),
         }
 
+    missing_rule = {
+        "key": "missing", "target_key": "rules", "target_kind": "module", "target_label": "收费规则",
+        "question": "审批阈值是什么？", "missing_evidence": "缺少稽核依据", "status": "待补资料",
+        "locations": [], "evidence": [],
+    }
     rows = [
         module("legacy", "兼容模块"),
         module("summary", "收款汇总", group=report_group, order=0, scenes=[("reconcile", "入账摘要结果")]),
         module("desk", "收费台", group=fee_group, order=30),
-        module("rules", "收费规则", group=fee_group, order=2),
+        module("rules", "收费规则", group=fee_group, order=2, gaps=[missing_rule]),
     ]
     overview = {
         "analysis_set_id": aid,
         "module_count": len(rows),
         "available_count": len(rows),
-        "gap_count": 0,
+        "gap_count": 1,
+        "can_analyze": True,
         "modules": rows,
     }
     base = {"project": pid, "analysis": aid}
@@ -106,5 +113,65 @@ def test_sidebar_and_directory_follow_server_menu_groups(materials, tmp_path, mo
             assert migrated["graph"] == ["summary"] and migrated["scenario"] == ["reconcile"]
             assert "graph_tab" not in migrated
             expect(page.get_by_role("region", name="关联图谱目录", exact=True)).to_have_count(0)
+
+            nav = page.get_by_role("navigation", name="项目工作区")
+            nav.get_by_role("button", name="关联管理", exact=True).click()
+            page.get_by_role("navigation", name="关联管理分类").get_by_role("button", name="图谱管理", exact=True).click()
+            gaps_panel = page.get_by_role("region", name="资料缺口", exact=True)
+            gap_tree = gaps_panel.get_by_role("list", name="资料缺口业务分组")
+            gap_fees = gap_tree.get_by_role("button", name="收费业务", exact=True)
+            gap_reports = gap_tree.get_by_role("button", name="业务报表", exact=True)
+            expect(gap_fees).to_have_attribute("aria-expanded", "false")
+            expect(gap_fees).to_have_accessible_description("2 个模块 · 1 处待补")
+            expect(gap_reports).to_have_attribute("aria-expanded", "false")
+            expect(gap_tree.get_by_role("checkbox", name="选择模块：收费规则")).to_have_count(0)
+            gaps_panel.get_by_role("button", name="选择全部筛选结果", exact=True).click()
+            expect(gaps_panel.get_by_text("已选 4 个模块", exact=False)).to_be_visible()
+            expect(gap_fees).to_have_attribute("aria-expanded", "false")
+            gaps_panel.get_by_role("button", name="清空本次选择", exact=True).click()
+
+            gap_fees.press("Enter")
+            fee_modules = gap_tree.get_by_role("list", name="收费业务", exact=True)
+            expect(fee_modules.get_by_role("heading")).to_have_text(["收费规则", "收费台"])
+            checkbox = fee_modules.get_by_role("checkbox", name="选择模块：收费规则")
+            checkbox.check()
+            gap_fees.click()
+            gap_search = gaps_panel.get_by_role("searchbox", name="搜索图谱资料缺口")
+            gap_search.fill("稽核依据")
+            expect(gap_fees).to_have_attribute("aria-expanded", "true")
+            expect(checkbox).to_be_checked()
+            expect(gap_reports).to_have_count(0)
+            expect(gap_tree.get_by_role("heading", name="收费台")).to_have_count(0)
+            page.set_viewport_size({"width": 390, "height": 840})
+            fee_modules.get_by_role("button", name="收费规则", exact=True).click()
+            expect(fee_modules.get_by_text("缺少稽核依据")).to_be_visible()
+            assert gaps_panel.evaluate("el => el.scrollWidth === el.clientWidth")
+            gap_search.clear()
+            expect(gap_fees).to_have_attribute("aria-expanded", "false")
+            expect(gaps_panel.get_by_text("已选 1 个模块", exact=True)).to_be_visible()
+
+            page.get_by_role("navigation", name="图谱管理分类").get_by_role("button", name="构建进度", exact=True).click()
+            build = page.get_by_role("region", name="构建进度", exact=True)
+            build_tree = build.get_by_role("list", name="构建业务分组")
+            build_fees = build_tree.get_by_role("button", name="收费业务", exact=True)
+            expect(build_fees).to_have_accessible_description("2 / 2 张可读")
+            expect(build_fees).to_have_attribute("aria-expanded", "false")
+            build_fees.click()
+            build_fee_modules = build_tree.get_by_role("list", name="收费业务", exact=True)
+            expect(build_fee_modules.get_by_text("收费规则")).to_be_visible()
+            expect(build_fee_modules.get_by_text("1 处资料缺口")).to_be_visible()
+            expect(build.get_by_role("heading", name="近期图谱任务")).to_be_visible()
+            build_search = build.get_by_role("searchbox", name="查找构建菜单")
+            build_search.fill("摘要结果")
+            build_reports = build_tree.get_by_role("button", name="业务报表", exact=True)
+            expect(build_reports).to_have_attribute("aria-expanded", "true")
+            expect(build_tree.get_by_text("收款汇总")).to_be_visible()
+            expect(build_fees).to_have_count(0)
+            assert page.evaluate("document.documentElement.scrollWidth === document.documentElement.clientWidth")
+            build_search.clear()
+            expect(build_fees).to_have_attribute("aria-expanded", "true")
+            build_fee_modules.get_by_role("listitem").filter(has_text="收费规则").get_by_role("button", name="查看图谱").click()
+            page.get_by_role("button", name="返回构建进度", exact=True).click()
+            expect(build_fees).to_have_attribute("aria-expanded", "true")
         finally:
             browser.close()

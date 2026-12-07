@@ -176,19 +176,6 @@
   min-height: 40px;
 }
 
-.graph-gap-module-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  border: 1px solid #dce7df;
-  border-radius: 8px;
-  background: white;
-}
-
-.graph-gap-overview-module + .graph-gap-overview-module {
-  border-top: 1px solid #dce7df;
-}
-
 .graph-gap-module-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 9em 8em;
@@ -198,7 +185,7 @@
   padding: 4px 12px;
 }
 
-.graph-gap-module-list[data-selectable] .graph-gap-module-row {
+.graph-gap-module-list-selectable .graph-gap-module-row {
   grid-template-columns: 20px minmax(0, 1fr) 9em 8em;
 }
 
@@ -274,7 +261,7 @@
 }
 
 @media (max-width: 600px) {
-  .graph-gap-module-list[data-selectable] .graph-gap-module-row {
+  .graph-gap-module-list-selectable .graph-gap-module-row {
     grid-template-columns: 20px minmax(0, 1fr) max-content;
   }
   .graph-gap-module-row {

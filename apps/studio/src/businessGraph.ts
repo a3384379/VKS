@@ -257,8 +257,8 @@ export function matchGraphModules(modules: GraphGapModule[], query: string) {
   });
 }
 
-export function groupGraphModules(rows: GraphModuleMatch[]) {
-  const groups = new Map<string, { group: GraphMenuGroup | null; rows: GraphModuleMatch[] }>();
+export function groupGraphModules<Row extends { module: GraphGapModule }>(rows: Row[]) {
+  const groups = new Map<string, { group: GraphMenuGroup | null; rows: Row[] }>();
   for (const row of rows) {
     const group = row.module.menu_group || null;
     const key = group?.key ?? "";

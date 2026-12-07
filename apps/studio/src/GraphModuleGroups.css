@@ -1,0 +1,80 @@
+.graph-module-groups,
+.graph-module-group > ul {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.graph-module-groups {
+  min-width: 0;
+  border: 1px solid #dce7df;
+  border-radius: 8px;
+  background: white;
+}
+
+.graph-module-groups > li + li,
+.graph-module-group > ul > li {
+  border-top: 1px solid #dce7df;
+}
+
+.graph-module-group > ul {
+  margin-inline-start: 18px;
+  border-inline-start: 2px solid #e1eee6;
+}
+
+.graph-module-group-toggle {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 46px;
+  padding: 7px 12px;
+  border: 0;
+  border-radius: 0;
+  background: #f3f8f5;
+  color: #20372b;
+  font-weight: 650;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.graph-module-group:first-child > .graph-module-group-toggle {
+  border-start-start-radius: 7px;
+  border-start-end-radius: 7px;
+}
+
+.graph-module-group:last-child > .graph-module-group-toggle[aria-expanded="false"] {
+  border-end-start-radius: 7px;
+  border-end-end-radius: 7px;
+}
+
+.graph-module-group-toggle:hover,
+.graph-module-group-toggle[aria-expanded="true"] {
+  background: #e8f3ec;
+}
+
+.graph-module-group-toggle > svg {
+  color: #176752;
+}
+
+.graph-module-group-toggle[aria-expanded="true"] > svg {
+  transform: rotate(90deg);
+}
+
+.graph-module-group-toggle > small {
+  color: #476459;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+@media (max-width: 430px) {
+  .graph-module-group > ul {
+    margin-inline-start: 8px;
+  }
+
+  .graph-module-group-toggle {
+    padding-inline: 8px;
+  }
+}

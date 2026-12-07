@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, ListChecks, RefreshCw } from "lucide-react";
 import { ApiError, api, apiPage, date, mutation } from "../../web/src/api";
-import { groupGraphModules, matchGraphModules, type GraphGapOverview, type GraphScope } from "./businessGraph";
+import { matchGraphModules, type GraphGapOverview, type GraphScope } from "./businessGraph";
+import { GraphModuleGroups } from "./GraphModuleGroups";
 import type { Route } from "./studioNavigation";
 import { TaskTiming } from "./TaskTiming";
 import { OutcomeCounts, TaskExecution, type JobOutput } from "./TaskExecution";
@@ -388,11 +389,11 @@ export function ProjectTasks({ project, onOpen, onNavigate, openRequest }: {
   </>;
 }
 
-export function GraphBuildProgress({ project, scope, overview, construction, mode, onOpen, onNavigate, onGraph, onRecords }: {
+export function GraphBuildProgress({ project, scope, overview, construction, mode, onOpen, onNavigate, onGraph }: {
   project: string; scope: GraphScope; overview: GraphGapOverview; construction?: GraphGapOverview;
   mode: "progress" | "records";
   onOpen: (task: Task) => void; onNavigate: (target: Partial<Route>) => void;
-  onGraph: (key: string) => void; onRecords: () => void;
+  onGraph: (key: string) => void;
 }) {
   const scopeId = "release_id" in scope ? scope.release_id : scope.analysis_set_id;
   const storageKey = `${project}:${scopeId}:${mode}`;
@@ -418,8 +419,8 @@ export function GraphBuildProgress({ project, scope, overview, construction, mod
   const latest = new Map(snapshot?.latest?.map((row) => [row.graph_key, row]));
   const dependencies = new Map(construction?.modules.map((row) => [row.graph_key, row.dependency_status]));
   const graphLabels = new Map(overview.modules.map((row) => [row.graph_key, row.module_label]));
-  const groups = groupGraphModules(matchGraphModules(overview.modules, ""));
-  const menuRows = matchGraphModules(overview.modules, search);
+  const menuRows = useMemo(() => mode === "progress" ? matchGraphModules(overview.modules, search) : [],
+    [mode, overview.modules, search]);
   const { module_count: targets, available_count: readable, gap_count: gaps } = overview;
   const refreshTasks = () => setRefresh((n) => n + 1);
 
@@ -443,64 +444,62 @@ export function GraphBuildProgress({ project, scope, overview, construction, mod
 
   return <section className="graph-build" aria-label="构建进度">
     <div className="graph-build-metrics">
-      <div><span>目标菜单</span><strong>{targets}</strong><small>当前可见范围</small></div>
-      <div><span>已有可读图谱</span><strong>{readable}</strong><small>覆盖率 {targets ? `${(readable / targets * 100).toFixed(1)}%` : "—"}</small></div>
-      <div><span>暂无可读图谱</span><strong>{targets - readable}</strong><small>{gaps} 处待处理资料缺口</small></div>
-      <div><span>构建执行中</span><strong>{snapshot?.activeCount ?? "—"}</strong><small>已有图谱可同时重建</small></div>
+      <div><span>图谱覆盖</span><strong>{readable} / {targets}</strong><small>{targets ? `${(readable / targets * 100).toFixed(1)}% 的菜单已有可读图谱` : "当前范围无目标菜单"}</small></div>
+      <div><span>暂无可读图谱</span><strong>{targets - readable}</strong></div>
+      <div><span>待补资料缺口</span><strong>{gaps}</strong></div>
+      <div><span>构建执行中</span><strong>{snapshot?.activeCount ?? "—"}</strong></div>
     </div>
     <div className="graph-build-grid">
       <section className="graph-build-panel">
-        <h2>各模块图谱覆盖率</h2>
-        {groups.length ? <ul className="graph-build-coverage">{groups.map(({ group, rows }) => {
-          const count = rows.filter(({ module }) => module.has_graph).length;
-          return <li key={group?.key || "ungrouped"}><span>{group?.label || "未分组"}</span>
-            <progress aria-label={(group?.label || "未分组") + "图谱覆盖"} max={rows.length} value={count} />
-            <small>{count} / {rows.length}</small></li>;
-        })}</ul> : <p>当前范围没有目标菜单。</p>}
+        <div className="graph-build-section-head">
+          <h2>菜单与图谱</h2>
+          <input aria-label="查找构建菜单" type="search" placeholder="搜索菜单、模块或场景"
+            value={search} onChange={(event) => updateFilters({ search: event.target.value })} />
+        </div>
+        {menuRows.length ? <GraphModuleGroups rows={menuRows} label="构建业务分组" filter={search.trim()}
+          positionKey={`build:${storageKey}`}
+          renderSummary={(rows) => `${rows.filter(({ module }) => module.has_graph).length} / ${rows.length} 张可读`}
+          renderRow={({ module }) => {
+            const task = latest.get(module.graph_key);
+            const dependency = dependencies.get(module.graph_key);
+            const gapCount = module.open_gap_count ?? module.gaps.filter(({ status }) => status !== "已核实").length;
+            const source = module.source_release_no;
+            return <li className="graph-build-module-row" key={module.graph_key}>
+              <div className="graph-build-module-label">
+                <strong>{module.module_label}</strong>
+                {"analysis_set_id" in scope && module.has_graph && source &&
+                  <small>来源 · {source.startsWith("graph-source-") ? "图谱资料快照" : source}</small>}
+              </div>
+              <div className="graph-build-module-status">
+                <span className="studio-task-state" data-state={module.has_graph ? "succeeded" : "idle"}>
+                  {module.has_graph ? "已有图谱" : "暂无可读图谱"}
+                </span>
+                {task && <span className="studio-task-state" data-state={task.state}>
+                  {task.adopted_revision_id ? "已采用" : task.preview_stale ? "预览已过期" : task.preview_id ? "预览就绪" :
+                    stateLabels[task.state] || task.state}
+                </span>}
+                {dependency && <small>{dependency === "changed" ? "资料有变动" : dependency === "current" ? "引用资料一致" : "无法核对引用资料"}</small>}
+                {gapCount > 0 && <small>{gapCount} 处资料缺口</small>}
+              </div>
+              <div className="graph-build-module-actions">
+                <button type="button" onClick={() => onGraph(module.graph_key)}>
+                  {module.has_graph ? "查看图谱" : "打开入口"} <ArrowRight size={14} aria-hidden="true" />
+                </button>
+                {task && (task.preview_id || task.can_cancel) &&
+                  <button type="button" onClick={() => onOpen(task)}>{task.adopted_revision_id ? "查看已保存图谱" :
+                    task.preview_id ? "查看预览" : "查看任务"}</button>}
+              </div>
+            </li>;
+          }}
+        /> : <p>{targets ? "没有匹配的菜单。" : "当前范围没有目标菜单。"}</p>}
       </section>
       <section className="graph-build-panel">
-        <div className="graph-build-section-head"><h2>近期图谱任务</h2>
-          <button type="button" onClick={onRecords}>查看构建记录 <ArrowRight size={14} /></button>
-        </div>
+        <h2>近期图谱任务</h2>
         {snapshot?.error && <p role="alert">{snapshot.error}</p>}
         {!snapshot && <p role="status">正在读取近期任务…</p>}
         {snapshot && <TaskList {...{ project, onOpen, onNavigate, graphLabels }} rows={snapshot.rows}
           onRefresh={refreshTasks} />}
       </section>
     </div>
-    <section className="graph-build-panel">
-      <div className="graph-build-section-head"><h2>菜单与图谱</h2>
-        <input aria-label="查找构建菜单" type="search" placeholder="搜索菜单、模块或场景"
-          value={search} onChange={(event) => updateFilters({ search: event.target.value })} />
-      </div>
-      {menuRows.length ? <div className="graph-build-table"><table>
-        <thead><tr><th scope="col">菜单</th><th scope="col">业务模块</th><th scope="col">保存情况</th>
-          <th scope="col">构建与资料状态</th><th scope="col">操作</th></tr></thead>
-        <tbody>{menuRows.map(({ module }) => {
-          const task = latest.get(module.graph_key);
-          const dependency = dependencies.get(module.graph_key);
-          const gapCount = module.gaps.filter((gap) => gap.status !== "已核实").length;
-          return <tr key={module.graph_key}>
-            <th scope="row">{module.module_label}</th><td>{module.menu_group?.label || "—"}</td>
-            <td><span className="studio-task-state" data-state={module.has_graph ? "succeeded" : "idle"}>
-              {module.has_graph ? "已有图谱" : "暂无可读图谱"}</span>
-              {"analysis_set_id" in scope && module.has_graph && module.source_release_no &&
-                <small>来源 · {module.source_release_no}</small>}</td>
-            <td>
-              {task && <span className="studio-task-state" data-state={task.state}>
-                {task.adopted_revision_id ? "已采用" : task.preview_stale ? "预览已过期" : task.preview_id ? "预览就绪" :
-                  stateLabels[task.state] || task.state}</span>}
-              {dependency && <small>{dependency === "changed" ? "资料有变动" : dependency === "current" ? "引用资料一致" : "无法核对引用资料"}</small>}
-              {gapCount > 0 && <small>{gapCount} 处资料缺口</small>}
-              {!task && !gapCount && !dependency && "—"}
-            </td>
-            <td><button type="button" onClick={() => onGraph(module.graph_key)}>{module.has_graph ? "查看图谱" : "打开入口"}</button>
-              {task && (task.preview_id || task.can_cancel) &&
-                <button type="button" onClick={() => onOpen(task)}>{task.adopted_revision_id ? "查看已保存图谱" :
-                  task.preview_id ? "查看预览" : "查看任务"}</button>}</td>
-          </tr>;
-        })}</tbody>
-      </table></div> : <p>{targets ? "没有匹配的菜单。" : "当前范围没有目标菜单。"}</p>}
-    </section>
   </section>;
 }

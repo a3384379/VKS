@@ -176,7 +176,7 @@ export default function GraphManagementPanel({
       {tab && overview && <GraphBuildProgress key={`${key}:${tab}`} project={project} scope={scope} overview={overview}
         construction={construction.phase === "ready" ? construction.data : undefined}
         mode={tab} onOpen={onTask}
-        onNavigate={onNavigate} onRecords={() => onTab("records")}
+        onNavigate={onNavigate}
         onGraph={(key) => {
           const module = overview.modules.find((item) => item.graph_key === key);
           if (module) onOpen(graphDestination(overview, module));

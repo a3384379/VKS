@@ -519,7 +519,8 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             for name in ("项目证据", "项目发现", "重放离线修订", "业务问题"):
                 expect(management.get_by_role("button", name=name, exact=True)).to_have_count(0)
             expect(management.get_by_role("button", name="导入图谱", exact=True)).to_be_visible()
-            progress.get_by_role("row").filter(has_text=labels["example"]).get_by_role("button", name="查看图谱", exact=True).click()
+            build_menu = progress.get_by_role("list", name="构建业务分组")
+            build_menu.get_by_role("listitem").filter(has_text=labels["example"]).get_by_role("button", name="查看图谱", exact=True).click()
             expect(graph.get_by_role("region", name="业务流程节点画布")).to_be_visible()
             graph.get_by_role("button", name="返回构建进度", exact=True).click()
             expect(progress).to_be_visible()

@@ -89,26 +89,46 @@
 .graph-build :is(small, .graph-build-metrics span) { color: #567164; }
 .graph-build-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
   gap: 14px;
   align-items: start;
 }
 
 .graph-build-section-head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
 .graph-build-section-head h2 { margin-inline-end: auto; }
-.graph-build h2 { font-size: 1.05rem; }
-.graph-build-coverage { display: grid; gap: 10px; margin: 0; padding: 0; }
-.graph-build-coverage li { display: grid; grid-template-columns: minmax(65px, .7fr) minmax(0, 2fr) auto; gap: 8px; align-items: center; }
-.graph-build-coverage progress { width: 100%; height: .75rem; accent-color: #176752; }
-.graph-build-table { overflow: auto; }
-.graph-build-table table { width: 100%; border-collapse: collapse; text-align: start; font-size: .9rem; }
-.graph-build-table :is(th,td) { min-width: 105px; border-block-end: 1px solid #dce7df; padding: 9px; text-align: start; }
-.graph-build-table thead { background: #edf5f0; }
-.graph-build-table small { display: block; margin-top: 4px; }
-.graph-build-table button { margin: 3px; }
+.graph-build h2 { margin-block: 0; font-size: 1.05rem; }
+.graph-build-section-head input[type="search"] { max-width: 100%; }
+
+.graph-build-module-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+}
+
+.graph-build-module-label > small { display: block; margin-top: 3px; }
+.graph-build-module-status,
+.graph-build-module-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; }
+.graph-build-module-actions { justify-content: end; }
+.graph-build-module-actions > button { padding: 5px 8px; font-size: 13px; }
+
+@media (max-width: 1100px) {
+  .graph-build-module-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .graph-build-module-status { grid-column: 1 / -1; grid-row: 2; }
+  .graph-build-module-actions { grid-column: 2; grid-row: 1; }
+}
 
 @media (max-width: 760px) {
   .graph-build-grid { grid-template-columns: minmax(0, 1fr); }
   .graph-build-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .graph-build-metrics > div, .graph-build-panel { padding: 10px; }
+}
+
+@media (max-width: 430px) {
+  .graph-build-module-row { grid-template-columns: minmax(0, 1fr); }
+  .graph-build-module-status,
+  .graph-build-module-actions { grid-column: auto; grid-row: auto; }
+  .graph-build-module-actions { justify-content: start; }
 }
