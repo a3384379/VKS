@@ -5,7 +5,7 @@ import BusinessGraphEvolution from "./BusinessGraphEvolution";
 import { GraphBuildProgress, type Task } from "./ProjectTasks";
 import { api, mutation } from "../../web/src/api";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Clock3, ListChecks, Network, Search, Upload } from "lucide-react";
+import { ArrowRight, ListChecks, Network, Search, Upload } from "lucide-react";
 import {
   graphDestination,
   graphOverviewPath,
@@ -88,7 +88,6 @@ export default function BusinessGraphDirectory({
   onOpenCurrent,
   onOpen,
   onOpenDefault,
-  onHistory,
   canAdopt,
   onAdopted,
   onTask,
@@ -108,14 +107,13 @@ export default function BusinessGraphDirectory({
   discoveryRun?: string;
   onCloseDiscovery?: () => void;
   onOpenDefault?: (destination: Partial<Route>) => void;
-  onHistory?: (graph: string, label: string, fromState: DirectoryPositionState) => void;
   canAdopt?: boolean;
   onAdopted?: () => void;
   tab: "" | "progress" | "records";
   onTab: (tab: "" | "progress" | "records", position: DirectoryPositionState) => void;
   onNavigate: (target: Partial<Route>) => void;
   onTask: (task: Task, position: DirectoryPositionState) => void;
-  onGaps: (fromState: DirectoryPositionState) => void;
+  onGaps?: (fromState: DirectoryPositionState) => void;
   onImport: () => void;
   onOpenCurrent: () => void;
   onOpen: (
@@ -212,6 +210,10 @@ export default function BusinessGraphDirectory({
     };
   }
 
+  if (onOpenDefault && (response.phase === "loading" || destinationModule)) {
+    return <div className="splash" role="status">正在打开关联图谱…</div>;
+  }
+
   return (
     <section className="graph-directory" ref={directory} aria-label="关联图谱目录">
       {showReplay && (overview?.can_replay || response.phase === "loading") && <BusinessGraphOfflineReplay project={project}
@@ -257,15 +259,14 @@ export default function BusinessGraphDirectory({
             )}
             {diagnostic && overview?.can_replay && <button type="button" onClick={() => setShowReplay(true)}>重放离线修订</button>}
             {diagnostic && <button type="button" onClick={() => setShowIssues(true)}>业务问题</button>}
-            <button type="button" className="primary" disabled={!ready} onClick={() => onGaps(capturePosition())}>
+            {onGaps && <button type="button" disabled={!ready} onClick={() => onGaps(capturePosition())}>
               <ListChecks size={16} aria-hidden="true" /> 图谱资料缺口
-            </button>
-            <details className="graph-directory-more">
-              <summary>更多</summary>
+            </button>}
+            {!tab && (diagnostic || canAdopt && "analysis_set_id" in scope) && (
               <button type="button" disabled={!ready} onClick={onImport}>
                 <Upload size={16} aria-hidden="true" /> 导入图谱
               </button>
-            </details>
+            )}
           </div>
         </header>
         <nav className="graph-directory-tabs" aria-label="关联图谱页面">
@@ -326,8 +327,7 @@ export default function BusinessGraphDirectory({
             <button type="button" onClick={onRetry}>重试</button>
           </div>
         )}
-        {overview && destinationModule && onOpenDefault && <p className="graph-directory-note" role="status">正在打开图谱…</p>}
-        {!tab && overview && !(destinationModule && onOpenDefault) && (
+        {!tab && overview && (
           <>
             <div className="graph-directory-toolbar">
               <p>{overview.module_count} 个模块 · {overview.available_count} 张图谱 · {overview.gap_count} 处资料缺口</p>
@@ -366,7 +366,7 @@ export default function BusinessGraphDirectory({
             ) : (
               <div className="graph-directory-results">
                 <div className="graph-directory-columns" aria-hidden="true">
-                  <span>模块</span><span>业务场景</span><span>资料缺口</span><span>操作</span>
+                  <span>模块</span><span>业务场景</span><span>资料缺口</span><span />
                 </div>
                 <ul role="list" aria-label="模块图谱">
                   {groups.map(({ group, rows: modules }) => {
@@ -374,36 +374,26 @@ export default function BusinessGraphDirectory({
                       const openGaps = openGapCount(module);
                       return (
                         <li key={module.graph_key} className="graph-directory-row">
-                          <div className="graph-directory-module">
-                            {group ? <h3>{module.module_label}</h3> : <h2>{module.module_label}</h2>}
-                            {!module.has_graph && <p>暂无可读图谱</p>}
-                          </div>
-                          <p className="graph-directory-scenes" title={scenes.map((scene) => scene.label).join("、")}>
-                            {scenes.slice(0, 3).map((scene) => scene.label).join("、") || "—"}
-                            {scenes.length > 3 && <small>另 {scenes.length - 3} 个</small>}
-                          </p>
-                          <p className={"graph-directory-gaps" + (openGaps ? " has-gaps" : "")}>
-                            {module.has_graph ? <>{openGaps} <span className="graph-directory-mobile-caption">处待处理</span></> : "—"}
-                          </p>
-                          <div className="graph-directory-row-actions">
-                            <button
+                          <button
                             type="button"
                             className="graph-directory-open"
                             disabled={adoptionBusy}
                             aria-label={module.has_graph ? `查看${module.module_label}图谱` : `打开${module.module_label}图谱入口`}
                             onClick={() => onOpen(graphDestination(overview, module, scenario), module.menu, capturePosition())}
                           >
-                            {module.has_graph ? "查看图谱" : "打开入口"}
+                            <span className="graph-directory-module">
+                              <strong>{module.module_label}</strong>
+                              {!module.has_graph && <small>暂无可读图谱</small>}
+                            </span>
+                            <span className="graph-directory-scenes" title={scenes.map((scene) => scene.label).join("、")}>
+                              {scenes.slice(0, 3).map((scene) => scene.label).join("、") || "—"}
+                              {scenes.length > 3 && <small>另 {scenes.length - 3} 个</small>}
+                            </span>
+                            <span className={"graph-directory-gaps" + (openGaps ? " has-gaps" : "")}>
+                              {module.has_graph ? <>{openGaps} <span className="graph-directory-mobile-caption">处待处理</span></> : "—"}
+                            </span>
                             <ArrowRight size={14} aria-hidden="true" />
-                            </button>
-                            {module.has_graph && onHistory && (
-                              <button type="button" id={"studio-directory-history-" + module.graph_key}
-                                className="workspace-history-action" aria-label={`查看${module.module_label}图谱历史`}
-                                onClick={() => onHistory(module.graph_key, module.module_label, capturePosition())}>
-                                <Clock3 size={14} aria-hidden="true" /> 历史
-                              </button>
-                            )}
-                          </div>
+                          </button>
                         </li>
                       );
                     });

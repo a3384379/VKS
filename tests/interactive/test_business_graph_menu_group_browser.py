@@ -44,7 +44,7 @@ def test_sidebar_and_directory_follow_server_menu_groups(materials, tmp_path, mo
     }
     base = {"project": pid, "analysis": aid}
     direct = "#" + urlencode({**base, "view": "business-graph", "graph": "desk"})
-    directory_route = "#" + urlencode({**base, "view": "business-graphs"})
+    directory_route = "#" + urlencode({**base, "view": "business-graphs", "graph_tab": "directory"})
 
     with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as p:
         browser = p.chromium.launch(executable_path=chromium_path(p), headless=True)
@@ -103,14 +103,14 @@ def test_sidebar_and_directory_follow_server_menu_groups(materials, tmp_path, mo
             directory = page.get_by_role("region", name="关联图谱目录", exact=True)
             expect(directory.get_by_role("list", name="收费业务", exact=True)).to_contain_text("收费规则")
             expect(directory.get_by_role("list", name="业务报表", exact=True)).to_contain_text("入账摘要结果")
-            expect(directory.get_by_role("heading", name="兼容模块", exact=True)).to_be_visible()
+            expect(directory.get_by_role("button", name="查看兼容模块图谱", exact=True)).to_be_visible()
             directory.get_by_role("searchbox", name="搜索关联图谱", exact=True).fill("业务报表")
             expect(directory.get_by_role("heading", name="收费业务", exact=True)).to_have_count(0)
             expect(directory.get_by_role("list", name="业务报表", exact=True)).to_contain_text("收款汇总")
 
             page.set_viewport_size({"width": 1320, "height": 880})
             page.goto(url + "/#" + urlencode({**base, "view": "documents"}))
-            page.get_by_role("navigation", name="项目工作区").get_by_role("button", name="关联图谱目录").click()
+            page.get_by_role("navigation", name="项目工作区").get_by_role("button", name="打开关联图谱").click()
             expect(tree.get_by_role("button", name="收费规则", exact=True)).to_have_attribute("aria-current", "page")
             assert parse_qs(urlsplit(page.url).fragment)["graph"] == ["rules"]
         finally:

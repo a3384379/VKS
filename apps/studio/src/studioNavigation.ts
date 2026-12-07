@@ -108,7 +108,7 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
     (route.view !== "integrations" && integrationFields.some((field) => !!route[field])) ||
     (!!route.integration_revision && (route.integration_tab !== "sync" ||
       !uuid.test(route.integration_revision) || !uuid.test(route.integration_record))) ||
-    (!!route.graph_tab && (route.view !== "business-graphs" || !["progress", "records"].includes(route.graph_tab))) ||
+    (!!route.graph_tab && (route.view !== "business-graphs" || !["directory", "progress", "records"].includes(route.graph_tab))) ||
     (!!route.graph_run && (route.view !== "business-graphs" || !route.analysis || !uuid.test(route.graph_run))) ||
     (!!route.graph_update && (!(graphGapsView(route) || route.view === "business-graphs" || taskGraphView(route)) ||
       !route.analysis || !uuid.test(route.graph_update))) ||
@@ -404,7 +404,7 @@ export function useStudioNavigation() {
       return;
     }
     if (replaceDirectoryGraph(target)) return;
-    const directory: Route = { ...displayed, ...directoryScope, view: "business-graphs" };
+    const directory: Route = { ...displayed, ...directoryScope, view: "business-graphs", graph_tab: "directory", graph_run: "" };
     for (const field of [...graphFields, ...graphDirectoryExcludedFields]) directory[field] = "";
     const key = rememberReturn({
       route: directory,

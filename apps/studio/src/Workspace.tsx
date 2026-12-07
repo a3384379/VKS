@@ -411,7 +411,7 @@ export default function Workspace({
   const inStorage = route.view === "storage";
   const savedMaterials = inMaterials && !!route.release;
   const openFirstGraph = inBusinessGraphDirectory && !route.graph_tab && !route.graph_run && !route.graph_update
-    && history.state?.vksOpenFirstGraph === true;
+    && (!graphDiagnostics(route) || history.state?.vksOpenFirstGraph === true);
   const requestedGraphVersion = inBusinessGraphDirectory
     ? history.state?.vksRequestedGraphVersion as Pick<Route, "graph" | "scenario" | "panel"> | undefined
     : undefined;
@@ -3520,6 +3520,10 @@ export default function Workspace({
       returnToPrevious();
       return;
     }
+    if (!previousRoute && !graphDiagnostic && !route.graph_revision) {
+      openGraphIndex();
+      return;
+    }
     navigate({
       view: "prototype", package: menu?.package_key || "",
       page_ref: menu?.page_ref || "", binding: "",
@@ -3578,24 +3582,33 @@ export default function Workspace({
     jump(destination, { vksBusinessGraphPosition: position, vksGraphSourcePreview: undefined }, "page_ref" in destination
       ? retainRuntimeForGraphPage(destination.package, destination.page_ref) : {}, undefined, replacePreview);
   }
-  function openGraphDirectory() {
-    if (inBusinessGraphDirectory) return;
+  function openGraphWorkspace() {
+    if (inBusinessGraphDirectory) {
+      if (route.graph_tab) navigate({ graph_tab: "", graph_run: "" }, false, { vksOpenFirstGraph: true });
+      return;
+    }
+    if (graphDirectoryOrigin) return;
     const sourceGraph = inDocuments && route.release && previousRoute?.release !== route.release &&
       (previousRoute?.view === "business-graph" || previousRoute?.view === "business-graphs")
       ? previousRoute : undefined;
-    if (graphDirectoryOrigin) {
-      returnToPrevious();
-      return;
-    }
     if (!graphOrigin && route.release && history.state?.vksDraftLinkedSnapshot === route.project) {
       openWorkingDraft("business-graphs", true);
       return;
     }
+    if (inBusinessGraph && !graphOrigin) return;
     navigate({
       view: "business-graphs",
       ...(graphOrigin && { analysis: graphOrigin.analysis, release: "" }),
       ...(sourceGraph && { analysis: sourceGraph.analysis, release: sourceGraph.release }),
-    }, false, { vksReturnKey: undefined, vksOpenFirstGraph: !inBusinessGraph });
+    }, false, { vksReturnKey: undefined, vksOpenFirstGraph: true });
+  }
+  function openGraphIndex() {
+    if (!isCurrent(generation)) return;
+    const linkedDraft = history.state?.vksDraftLinkedSnapshot === route.project;
+    navigate({
+      ...(graphGapsAnalysis ? { analysis: graphGapsAnalysis, release: "" } : linkedDraft ? materialsWorkspaceRoute() : {}),
+      view: "business-graphs", graph_tab: "directory", graph_run: "", graph_update: "",
+    }, false, { vksReturnKey: undefined });
   }
   function openGraphGapLocation(location: Partial<Route>) {
     if (!isCurrent(generation)) return;
@@ -3828,7 +3841,7 @@ export default function Workspace({
       return;
     }
     if (destination === "business-graphs") {
-      openGraphDirectory();
+      openGraphWorkspace();
       return;
     }
     if (route.release && (destination === "materials" || (
@@ -4493,7 +4506,7 @@ export default function Workspace({
               tab={route.graph_tab === "progress" || route.graph_tab === "records" ? route.graph_tab : ""}
               onTab={(tab, position) => {
                 history.replaceState({ ...history.state, ...position }, "");
-                navigate({ graph_tab: tab });
+                navigate({ graph_tab: tab || "directory" });
               }}
               onNavigate={(target) => jump(target)}
               onTask={(task, position) => jump(taskDestination(task), position)}
@@ -4508,16 +4521,14 @@ export default function Workspace({
                   release: route.release,
                 }, true);
               } : undefined}
-              onGaps={(fromState) => {
+              onGaps={graphDiagnostic ? (fromState) => {
                 if (!isCurrent(generation)) return;
                 history.replaceState({ ...history.state, ...fromState }, "");
                 openGraphGaps();
-              }}
+              } : undefined}
               onOpen={(destination, _menu, fromState) => {
                 if (isCurrent(generation)) jump(destination, fromState);
               }}
-              onHistory={(graph, label, fromState) =>
-                openObjectHistory("graphs", graph, label, "studio-directory-history-" + graph, fromState)}
             />
           )}
           {inBusinessGraph && (
@@ -4554,13 +4565,17 @@ export default function Workspace({
                 onGaps={(position) => {
                   if (!isCurrent(generation)) return;
                   rememberGraphPosition(position);
-                  openGraphGaps();
+                  if (graphDiagnostic || !graphGapsAnalysis || route.graph_revision) openGraphGaps();
+                  else openGraphGapManagement();
                 }}
-                onImport={() => openGraphImport()}
+                onDirectory={!graphDiagnostic && !!previousRoute && !graphDirectoryOrigin && !route.graph_revision
+                  ? openGraphIndex : undefined}
+                onImport={graphDiagnostic ? () => openGraphImport() : undefined}
                 onBack={returnToGraphMenu}
                 onHistory={(title, position) =>
                   openObjectHistory("graphs", route.graph, title, "studio-graph-history", { vksBusinessGraphPosition: position })}
-                backLabel={graphDirectoryOrigin ? "返回图谱目录" : graphGapManagementOrigin ? "返回图谱缺口" : previousRoute?.view === "business-graph" ? "返回来源图谱" : previousRoute?.view === "integrations"
+                backLabel={graphDirectoryOrigin || (!previousRoute && !graphDiagnostic && !route.graph_revision)
+                  ? "返回图谱目录" : graphGapManagementOrigin ? "返回图谱缺口" : previousRoute?.view === "business-graph" ? "返回来源图谱" : previousRoute?.view === "integrations"
                   ? previousRoute.integration_tab === "requests" ? "返回请求详情" : "返回同步详情" : undefined}
                 onSaved={openSavedBusinessGraph}
                 onOpen={openGraphLocation}

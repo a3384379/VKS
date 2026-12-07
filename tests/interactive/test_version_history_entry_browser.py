@@ -165,7 +165,7 @@ def test_storage_keeps_its_own_location_and_controls_at_all_widths(materials, tm
         for width in (1440, 1024, 736, 390, 320):
             page.set_viewport_size({"width": width, "height": 900})
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), width
-            expect(navigation.get_by_role("button", name="关联图谱目录", exact=True)).to_be_visible()
+            expect(navigation.get_by_role("button", name="打开关联图谱", exact=True)).to_be_visible()
             workbench = navigation.get_by_role("button", name="知识工作台", exact=True)
             expect(workbench).to_have_count(0)
             expect(navigation.get_by_role("button", name="版本管理", exact=True)).to_have_count(0)

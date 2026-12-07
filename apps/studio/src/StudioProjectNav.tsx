@@ -63,7 +63,7 @@ export function StudioProjectNav({
     return (
       <button key={id} type="button"
         disabled={!hasProject}
-        aria-label={id === "business-graphs" ? "关联图谱目录" : undefined}
+        aria-label={id === "business-graphs" ? "打开关联图谱" : undefined}
         aria-current={current === id ? "page" : undefined}
         onClick={(event) => {
           const menu = event.currentTarget.closest("details");

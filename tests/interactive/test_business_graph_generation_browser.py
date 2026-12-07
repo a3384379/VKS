@@ -237,7 +237,7 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             expect(entry).to_be_visible(timeout=30000)
             assert f"analysis={aid}" in page.url
             newer = manager.checkpoint(owner, pid, aid, "更新图谱参考资料", uid())
-            studio_primary_action(page, "关联图谱目录").click()
+            studio_primary_action(page, "打开关联图谱").click()
             expect(graph.get_by_role("heading", name="填写名称及类别", exact=True)).to_be_visible()
             assert len(calls) == 1
             graph.get_by_role("button", name="AI 生成图谱", exact=True).click()

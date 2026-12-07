@@ -1,6 +1,6 @@
 import { graphRunActive, type GraphAutoRun } from "./graphAutomatic";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowRight, Clipboard, Download, Search, Upload, X } from "lucide-react";
+import { ArrowRight, ChevronRight, Clipboard, Download, Search, Upload, X } from "lucide-react";
 import {
   graphOverviewPath,
   groupGraphModules,
@@ -129,20 +129,27 @@ function ModuleGaps({
   onToggle?: () => void;
   onNavigate: (destination: Partial<Route>, menu?: GraphMenu) => void;
 }) {
-  const selector = useId();
+  const detailsId = useId();
+  const [expanded, setExpanded] = useState(false);
   const release = module.source_release_id || module.release_id || overview.release_id || "";
   const open = module.gaps.filter(({ status }) => status !== "已核实").length;
   return (
-    <article className="graph-gap-overview-module">
-      <header>
-        <div className="graph-gap-module-heading">
-          {onToggle && <input type="checkbox" id={selector} aria-label={`选择模块：${module.module_label}`}
-            checked={selected} disabled={disabled} onChange={onToggle} />}
-          <div>
-            <h3>{onToggle ? <label htmlFor={selector}>{module.module_label}</label> : module.module_label}</h3>
-            <p>{module.has_graph ? (open ? `${open} 处资料缺口` : "暂无资料缺口") : "暂无可读图谱"}</p>
-          </div>
-        </div>
+    <li className="graph-gap-overview-module">
+      <div className="graph-gap-module-row" data-selected={selected || undefined}>
+        {onToggle && <input type="checkbox" aria-label={`选择模块：${module.module_label}`}
+          checked={selected} disabled={disabled} onChange={onToggle} />}
+        <h3>
+          {gaps.length > 0 ? (
+            <button type="button" aria-expanded={expanded} aria-controls={detailsId}
+              onClick={() => setExpanded((value) => !value)}>
+              <ChevronRight size={16} aria-hidden="true" />
+              <span>{module.module_label}</span>
+            </button>
+          ) : <span>{module.module_label}</span>}
+        </h3>
+        <p className={open ? "has-gaps" : undefined}>
+          {module.has_graph ? (open ? `${open} 处资料缺口` : "暂无资料缺口") : "暂无可读图谱"}
+        </p>
         <button
           type="button"
           aria-label={module.has_graph ? `查看${module.module_label}图谱` : `打开${module.module_label}图谱入口`}
@@ -151,10 +158,10 @@ function ModuleGaps({
           {module.has_graph ? "查看图谱" : "打开图谱入口"}
           <ArrowRight size={14} aria-hidden="true" />
         </button>
-      </header>
+      </div>
       {gaps.length > 0 && (
-        <ul className="graph-gap-overview-items">
-          {gaps.map((gap) => (
+        <ul id={detailsId} className="graph-gap-overview-items" hidden={!expanded} role="list">
+          {expanded && gaps.map((gap) => (
             <li key={gap.key}>
               <small>{targetKinds[gap.target_kind]} · {gap.target_label}</small>
               <h4>{gap.question}</h4>
@@ -196,7 +203,7 @@ function ModuleGaps({
           ))}
         </ul>
       )}
-    </article>
+    </li>
   );
 }
 
@@ -479,9 +486,11 @@ export default function BusinessGraphGapsPanel({
             ) : !modules.length ? (
               <p role="status">没有匹配的模块或缺口。</p>
             ) : (
-              modules.map(({ module, gaps }) => <ModuleGaps key={module.graph_key} module={module} gaps={gaps}
-                overview={overview} onNavigate={onNavigate} selected={selection.has(module.graph_key)} disabled={busy}
-                onToggle={canSelect && module.has_graph ? () => toggleModule(module.graph_key) : undefined} />)
+              <ul className="graph-gap-module-list" role="list" data-selectable={canSelect || undefined}>
+                {modules.map(({ module, gaps }) => <ModuleGaps key={module.graph_key} module={module} gaps={gaps}
+                  overview={overview} onNavigate={onNavigate} selected={selection.has(module.graph_key)} disabled={busy}
+                  onToggle={canSelect && module.has_graph ? () => toggleModule(module.graph_key) : undefined} />)}
+              </ul>
             )}
           </section>
         </>

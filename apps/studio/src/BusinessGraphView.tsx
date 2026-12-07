@@ -795,6 +795,7 @@ export default function BusinessGraphView({
   onNavigate,
   onRememberPosition,
   onGaps,
+  onDirectory,
   onImport,
   onBack,
   onHistory,
@@ -813,7 +814,8 @@ export default function BusinessGraphView({
   onNavigate: (patch: Partial<Route>, position: GraphReadPosition) => void;
   onRememberPosition: (position: GraphReadPosition) => void;
   onGaps: (position: GraphReadPosition) => void;
-  onImport: () => void;
+  onDirectory?: () => void;
+  onImport?: () => void;
   onBack: (menu?: GraphMenu) => void;
   onHistory?: (title: string, position: GraphReadPosition) => void;
   backLabel?: string;
@@ -1077,7 +1079,11 @@ export default function BusinessGraphView({
               >
                 <summary><Ellipsis size={16} aria-hidden="true" /> 更多</summary>
                 <div>
-                  {!route.graph_revision && <button type="button" onClick={() => { closeMore(); onImport(); }}>
+                  {onDirectory && <button type="button" onClick={() => { closeMore(); onDirectory(); }}>
+                    <Network size={15} aria-hidden="true" />
+                    图谱目录
+                  </button>}
+                  {!route.graph_revision && onImport && <button type="button" onClick={() => { closeMore(); onImport(); }}>
                     <Upload size={15} aria-hidden="true" />
                     导入图谱
                   </button>}

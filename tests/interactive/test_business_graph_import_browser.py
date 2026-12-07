@@ -69,7 +69,6 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
             page.get_by_role("button", name="打开交互工作台", exact=True).click()
             directory = page.get_by_role("region", name="关联图谱目录", exact=True)
             opener = directory.get_by_role("button", name="导入图谱", exact=True)
-            directory.get_by_text("更多", exact=True).click()
             opener.click()
             dialog = page.get_by_role("dialog", name="导入图谱", exact=True)
             dialog.get_by_label("选择图谱 JSON 文件").set_input_files({
@@ -137,7 +136,7 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
                 "doc": link["document_revision_id"], "section": link["section_revision_id"], "reader": "standard",
             }))
             expect(page.get_by_role("heading", name=link["section_label"], exact=True)).to_be_visible()
-            studio_primary_action(page, "关联图谱目录").click()
+            studio_primary_action(page, "打开关联图谱").click()
             show_current = directory.get_by_role("button", name="查看当前资料的关联图谱", exact=True)
             expect(show_current).to_be_visible()
             expect(directory.get_by_text("1 个模块 · 0 张图谱", exact=False)).to_be_visible()
