@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { ArrowRight, ChevronDown } from "lucide-react";
 import { graphRunActive, type GraphAutoRun } from "./graphAutomatic";
 import type { GraphGapOverview, GraphMenu } from "./businessGraph";
@@ -31,13 +31,14 @@ function updateSummary(update: GraphAutoRun["updates"][number], showResolved: bo
   ].filter(Boolean).join(" · ");
 }
 
-export function GraphGapAnalysisReceipt({ overview, run, submitting, showHistory, onResolve, onNavigate, onPreview }: {
+export function GraphGapAnalysisReceipt({ overview, run, submitting, showHistory, onResolve, onNavigate, onPreview, findingsAction }: {
   overview: GraphGapOverview;
   run?: GraphAutoRun;
   submitting: boolean;
   showHistory: boolean;
   onResolve?: (choice: string, option: string) => void;
   onPreview?: () => void;
+  findingsAction?: ReactNode;
   onNavigate: (destination: Partial<Route>, menu?: GraphMenu) => void;
 }) {
   const detailId = useId();
@@ -113,6 +114,7 @@ export function GraphGapAnalysisReceipt({ overview, run, submitting, showHistory
         {!submitting && reviews.length > 0 && <span>{reviews.length} 类需核对</span>}
       </div>
       <div className="graph-gap-analysis-actions">
+        {findingsAction}
         {previewCount > 0 && onPreview && <button type="button" onClick={onPreview}>查看图谱预览</button>}
         {singleUpdate && <button type="button" onClick={() => openGraph(singleUpdate)}>
           查看更新后的图谱 <ArrowRight size={14} aria-hidden="true" />

@@ -16,6 +16,7 @@ from .service import JOB_SCOPES, DomainError
 from .task_outcomes import task_outcome_counts
 
 ACTIVE = JobPending - {"paused"}
+GRAPH_SCAN = "graph_evolution_scan"
 
 
 def visible_tasks(service, session, actor, pid, *, project=False):
@@ -89,26 +90,32 @@ def install_project_jobs(app, service, actor, envelope):
             query = visible_tasks(service, s, a, pid, project=visibility == "project")
             if release_id and analysis_set_id:
                 raise DomainError("VKS_INVALID_SCOPE", "请选择一个任务范围", 422)
+            single = Job.kind == KIND
+            scan = and_(Job.kind == GRAPH_SCAN, Job.input_json["auto_graph"]["source"].as_string().is_not(None))
             if graph_only or release_id or analysis_set_id or build_summary:
-                query = query.where(Job.kind == KIND)
+                query = query.where(single if release_id else or_(single, scan))
             if release_id:
                 query = query.where(Job.input_json["source_release_id"].as_string() == str(release_id))
             if analysis_set_id:
-                query = query.where(Job.input_json["form"]["analysis_set_id"].as_string() == str(analysis_set_id))
+                aid = str(analysis_set_id)
+                query = query.where(or_(and_(single, Job.input_json["form"]["analysis_set_id"].as_string() == aid),
+                                        and_(scan, Job.input_json["analysis_set_id"].as_string() == aid)))
             metadata = {"can_audit_tasks": can_audit}
             if build_summary:
                 graph = Job.input_json["graph_key"].as_string()
-                scoped = query.with_only_columns(Job.id, func.row_number().over(
+                scoped = query.where(single).with_only_columns(Job.id, func.row_number().over(
                     partition_by=graph, order_by=(case((Job.state.in_(ACTIVE), 0), else_=1),
                                                  Job.created_at.desc(), Job.id.desc()),
                 ).label("position")).subquery()
+                archived = Job.result_json["preview_archived"].as_boolean().is_(True)
                 latest = s.scalars(select(Job).options(defer(Job.error_json)).join(scoped, scoped.c.id == Job.id)
-                                  .where(scoped.c.position == 1)
+                                  .where(scoped.c.position == 1, ~archived)
                                   .order_by(Job.created_at.desc(), Job.id.desc()).limit(512))
                 metadata.update({
                     "active_count": s.scalar(query.where(Job.state.in_(ACTIVE)).with_only_columns(func.count())),
                     "latest_builds": task_views(s, a, list(latest)),
                 })
+                query = query.where(~archived)
             if active:
                 query = query.where(Job.state.in_(ACTIVE))
             if state == "failed":
@@ -131,18 +138,24 @@ def task_view(job, *, full_sources=False, legacy_preview=None, proven_unsent=Fal
     # A history page should not open every AI preview's candidate artifacts.
     # That task's dedicated endpoint applies its per-item checks on demand.
     graph = job.kind == KIND
-    scan = job.kind == "graph_evolution_scan"
+    scan = job.kind == GRAPH_SCAN
     result = {
         "id": job.id, "kind": job.kind, "state": job.state, "stage": job.stage,
         "progress": None if graph or scan else job.progress, "created_at": job.created_at, "updated_at": job.updated_at,
         "started_at": job.input_json.get("_run_started_at"), "can_cancel": job.state in {"queued", "running", "retry_wait", "paused"},
-        "can_retry": job.state in {"failed", "cancelled"} and graph
+        "can_retry": job.state in {"failed", "cancelled"} and graph and not job.result_json.get("preview_archived")
         and (bool(legacy_preview) or proven_unsent or not job.input_json.get("_graph_sent")),
     }
     if scan:
         result.update({key: job.input_json.get(key) for key in ("run_id", "analysis_set_id")})
-        if job.input_json.get("auto_graph"):
+        if flags := job.input_json.get("auto_graph"):
+            data = job.result_json.get("auto_result", {})
+            previews = len(data.get("previews", ()))
             result["automatic_graph"] = True
+            result["graph_operation"] = ("preview" if flags.get("preview") or previews else
+                                         "analysis" if flags.get("analyze_only") else "update")
+            result["graph_preview_count"] = previews
+            result["graph_saved_count"] = len(data.get("updates", ()))
     if graph:
         result.update({
             "graph_key": job.input_json["graph_key"], "source_release_id": job.input_json["source_release_id"],
@@ -153,6 +166,8 @@ def task_view(job, *, full_sources=False, legacy_preview=None, proven_unsent=Fal
             "adopted_revision_id": job.result_json.get("adopted_revision_id"),
             "adopted_commit_id": job.result_json.get("adopted_commit_id"),
         })
+        if job.result_json.get("preview_archived"):
+            result["preview_archived"] = True
     if full_sources:
         if job.kind == "explanation_batch":
             from .explanation_batches import batch_state

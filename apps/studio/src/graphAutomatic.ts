@@ -63,6 +63,7 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
   const path = enabled && project && analysis ? `/api/v5/projects/${encodeURIComponent(project)}/graphs/automatic` : "";
   const scope = path && `${path}:${analysis}:${requestedRun}`;
   const [run, setRun] = useState<{ scope: string; value: GraphAutoRun }>();
+  const [startedAnalysis, setStartedAnalysis] = useState<{ scope: string; id: string }>();
   const [failure, setFailure] = useState<{ scope: string; message: string }>();
   const [sending, setSending] = useState("");
   const [saving, setSaving] = useState("");
@@ -187,9 +188,12 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
     }
   }
 
-  const analyze = (graphKeys: string[]) => submit(path, {
-    analysis_set_id: analysis, source: "reassess", graph_keys: graphKeys, analyze_only: true,
-  });
+  const analyze = async (graphKeys: string[]) => {
+    const value = await submit(path, {
+      analysis_set_id: analysis, source: "reassess", graph_keys: graphKeys, analyze_only: true,
+    });
+    if (value) setStartedAnalysis({ scope, id: value.id });
+  };
   const startPreviews = async (graphKeys: string[]) => (await submit(path, {
     analysis_set_id: analysis, source: "reassess", graph_keys: graphKeys, preview: true,
   }, false, false, "暂时无法开始生成图谱预览。"))?.id;
@@ -204,6 +208,7 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
     !!(await submit(`${path}/${current.id}/previews/save`, { preview_ids: ids }, false, true));
 
   return { run: current, error: failure?.scope === scope ? failure.message : undefined,
+    startedAnalysisId: startedAnalysis?.scope === scope ? startedAnalysis.id : undefined,
     pending: sending === scope && !!controller.current, saving: saving === scope && !!controller.current,
     analyze, startSupplement, startPreviews, resolve, savePreviews };
 }

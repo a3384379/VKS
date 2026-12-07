@@ -52,12 +52,13 @@ function gapRows(module: GraphGapModule, batch?: GraphGapFindingBatch): GapRow[]
   return [...diagnosed, ...unresolved];
 }
 
-export function GraphGapFindingsPanel({ project, projectName, overview, run, onSource }: {
+export function GraphGapFindingsPanel({ project, projectName, overview, run, onSource, onCollapse }: {
   project: string;
   projectName: string;
   overview: GraphGapOverview;
   run: GraphAutoRun;
   onSource: (route: Partial<Route>) => void;
+  onCollapse: () => void;
 }) {
   const [selection, setSelection] = useState<Set<string>>();
   const [retry, setRetry] = useState(0);
@@ -65,7 +66,9 @@ export function GraphGapFindingsPanel({ project, projectName, overview, run, onS
   const [manualPrompt, setManualPrompt] = useState("");
   const path = `/api/v5/projects/${encodeURIComponent(project)}/graphs/automatic/${encodeURIComponent(run.id)}/findings`;
   const response = useGraphResource<GraphGapFindingBatch[]>(path, retry, run.updates.length);
+  const collapse = <button type="button" onClick={onCollapse}>收起清单</button>;
   if (response.phase !== "ready") return <section className="graph-gap-findings" aria-label="补齐资料清单">
+    <header><h2>补齐资料清单</h2>{collapse}</header>
     {response.phase === "loading" ? <p role="status">正在读取补齐资料清单…</p> : <>
       <p role="alert">暂时无法读取补齐资料清单。</p>
       <button type="button" onClick={() => setRetry((value) => value + 1)}>重试</button>
@@ -125,7 +128,7 @@ export function GraphGapFindingsPanel({ project, projectName, overview, run, onS
         <h2>补齐资料清单</h2>
         {pending.length > 0 && <p>{needsMaterials} 项还缺资料 · {pending.length - needsMaterials} 项依据待核对</p>}
       </div>
-      {pending.length > 0 && <div className="graph-gap-findings-actions">
+      <div className="graph-gap-findings-actions">
         {pending.length > 1 && <button type="button" onClick={() => {
           setSelection(allSelected ? new Set() : undefined);
           setManualPrompt("");
@@ -133,10 +136,11 @@ export function GraphGapFindingsPanel({ project, projectName, overview, run, onS
         }}>
           {allSelected ? "清空待补选择" : "全选待补项"}
         </button>}
-        <button type="button" disabled={!checked.length} onClick={() => void copyPrompt()}>
+        {pending.length > 0 && <button type="button" disabled={!checked.length} onClick={() => void copyPrompt()}>
           <Clipboard size={15} aria-hidden="true" /> 复制选中补齐提示词
-        </button>
-      </div>}
+        </button>}
+        {collapse}
+      </div>
     </header>
     {pending.length > 0 && <p role="status">已选 {checked.length} 项</p>}
     {copyStatus && <p role="status">{copyStatus}</p>}

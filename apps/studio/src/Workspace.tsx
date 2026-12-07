@@ -4713,6 +4713,7 @@ export default function Workspace({
                   refreshKey={graphCatalogRevision}
                   assessmentRevision={graphAssessmentRevision}
                   automatic={graphAuto.run}
+                  startedAnalysisId={graphAuto.startedAnalysisId}
                   assessmentNotice={graphAuto.error}
                   assessing={graphAuto.pending}
                   savingPreviews={graphAuto.saving}

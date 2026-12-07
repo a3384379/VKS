@@ -43,7 +43,7 @@ from .business_graph_contracts import (
     indexed,
 )
 from .chatgpt_plan import current_selection, studio_plan
-from .models import Analysis, Project, Release, Revision, now
+from .models import Analysis, Job, Project, Release, Revision, now
 from .prototype_contracts import PrototypeEnvelope
 from .service import Actor, DomainError, canonical, sha
 from .token_budget import request_input_tokens
@@ -115,6 +115,10 @@ class GraphGenerationRequest(GraphGenerationScope):
 class GraphGenerationConfirm(GraphGenerationScope):
     preview_id: UUID
     replace_existing: bool = False
+
+
+class GraphPreviewArchive(GraphRecord):
+    archived: bool
 
 
 class GraphGenerationState(GraphRecord):
@@ -1030,6 +1034,23 @@ class GraphGenerator:
             target, stale = self._saved_preview_target(s, actor, pid, key, job, proposal)
             return self._project(s, actor, pid, target, proposal).model_copy(update={"stale": stale})
 
+    def set_preview_archive(self, actor, pid, key, preview_id, archived):
+        from .business_graphs import missing
+        from .graph_preview_jobs import load_checkpoint
+
+        with self._write_session(pid) as s:
+            s.get(Job, str(preview_id), with_for_update=True)
+            checkpoint = load_checkpoint(self, s, actor, pid, key, preview_id)
+            if checkpoint is None:
+                raise missing()
+            job, _ = checkpoint
+            if job.result_json.get("adopted_revision_id"):
+                raise DomainError("VKS_STATE_CONFLICT", "此预览已保存为图谱", 409)
+            if job.result_json.get("preview_archived", False) != archived:
+                job.result_json = dict(job.result_json, preview_archived=archived)
+                job.updated_at = now()
+            return GraphPreviewArchive(archived=archived)
+
     def confirm(self, actor, pid, key, form):
         from .business_graphs import load_graph_file, missing
         from .graph_preview_jobs import load_checkpoint
@@ -1038,6 +1059,7 @@ class GraphGenerator:
         bind_write_target(form.release_id or form.analysis_set_id)
         with self._write_session(pid) as s:
             target = self._read(s, actor, pid, key, form)
+            s.get(Job, str(form.preview_id), with_for_update=True)
             checkpoint = load_checkpoint(self, s, actor, pid, key, form.preview_id)
             job, proposal = checkpoint if checkpoint else (
                 None, load_graph_file(self._preview_path(form.preview_id), StoredGraphProposal),
@@ -1046,6 +1068,8 @@ class GraphGenerator:
                 str(proposal.created_by), str(proposal.graph.project_id), proposal.graph.graph_key, proposal.analysis_set_id,
             ) != (actor.id, pid, key, form.analysis_set_id):
                 raise missing()
+            if job and job.result_json.get("preview_archived"):
+                raise DomainError("VKS_STATE_CONFLICT", "请先恢复归档的预览", 409)
             if str(proposal.graph.release_id) != target.release.id:
                 raise DomainError("VKS_VERSION_CONFLICT", "保存版本已变化，请重新生成预览", 412)
             _, selected = self._workspace_proposal(s, pid, target.release.id, key)
@@ -1117,3 +1141,9 @@ def install_graph_generation(app, graphs, actor, envelope):
         pid: UUID, graph_key: GraphKey, preview_id: UUID, request: Request, a: ActorDep,
     ):
         return envelope(request, generator.resume_preview(a, str(pid), graph_key, preview_id))
+
+    @app.patch(endpoint + "/previews/{preview_id}", response_model=PrototypeEnvelope[GraphPreviewArchive])
+    def archive_graph_preview(
+        pid: UUID, graph_key: GraphKey, preview_id: UUID, form: GraphPreviewArchive, request: Request, a: ActorDep,
+    ):
+        return envelope(request, generator.set_preview_archive(a, str(pid), graph_key, preview_id, form.archived))

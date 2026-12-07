@@ -1821,6 +1821,7 @@ class ReadingService:
                 dto["result"] = dict(
                     preview_result(job), preview_recoverable=True,
                     preview_stale=job.error_json.get("code") == "VKS_VERSION_CONFLICT",
+                    **({"preview_archived": True} if job.result_json.get("preview_archived") else {}),
                 )
             return dto
         version_job_scope = {

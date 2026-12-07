@@ -3659,6 +3659,74 @@
             }
           }
         }
+      },
+      "patch": {
+        "summary": "Archive Graph Preview",
+        "operationId": "archive_graph_preview_api_v3_projects__pid__business_graphs__graph_key__generation_previews__preview_id__patch",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "graph_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+              "title": "Graph Key"
+            }
+          },
+          {
+            "name": "preview_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Preview Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GraphPreviewArchive"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_GraphPreviewArchive_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v3/projects/{pid}/business-graphs/{graph_key}/authoring": {
@@ -12316,6 +12384,20 @@
         ],
         "title": "GraphModule"
       },
+      "GraphPreviewArchive": {
+        "properties": {
+          "archived": {
+            "type": "boolean",
+            "title": "Archived"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "archived"
+        ],
+        "title": "GraphPreviewArchive"
+      },
       "GraphPreviewScenario": {
         "properties": {
           "key": {
@@ -16540,6 +16622,24 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[GraphJobView]"
+      },
+      "PrototypeEnvelope_GraphPreviewArchive_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/GraphPreviewArchive"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[GraphPreviewArchive]"
       },
       "PrototypeEnvelope_GraphScenarioResult_": {
         "properties": {

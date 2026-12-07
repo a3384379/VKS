@@ -182,6 +182,23 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
                 tasks.get_by_role("button", name="全部任务", exact=True).click()
                 tasks.get_by_role("button", name="查看预览", exact=True).click(timeout=15000)
                 expect(dialog).to_be_visible()
+                dialog.get_by_role("button", name="归档预览", exact=True).click()
+                expect(dialog).to_be_hidden()
+                records = url + "/#" + urlencode({
+                    "project": pid, "analysis": aid, "view": "links", "reference_tab": "graph-gaps", "graph_tab": "records",
+                })
+                page.goto(records.replace("graph_tab=records", "graph_tab=progress"))
+                progress = page.get_by_role("region", name="构建进度", exact=True)
+                expect(progress.get_by_text("当前范围没有任务记录。")).to_be_visible()
+                expect(progress.get_by_text("预览就绪", exact=True)).to_have_count(0)
+                page.goto(records)
+                history = page.get_by_role("region", name="构建记录", exact=True)
+                expect(history.get_by_text("预览已归档", exact=True)).to_be_visible()
+                history.get_by_role("button", name="查看归档预览", exact=True).click()
+                expect(dialog.get_by_text("此预览已归档", exact=True)).to_be_visible()
+                expect(dialog.get_by_role("button", name="保存图谱", exact=True)).to_have_count(0)
+                dialog.get_by_role("button", name="恢复待处理", exact=True).click()
+                expect(dialog.get_by_role("button", name="归档预览", exact=True)).to_be_visible()
                 print("graph job and preview", job_id, "graph", "fee-items", "source release", saved["id"])
             else:
                 pending = dialog.get_by_role("status").filter(has_text="完整结果生成后一次性显示")
@@ -213,7 +230,7 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             assert dialog.bounding_box()["width"] <= 390
             page.set_viewport_size({"width": 1320, "height": 860})
             expect(dialog.get_by_text("收费项目怎样生效？", exact=False)).to_be_visible()
-            assert f"release={saved['id']}" in inspector.get_by_role("link", name="收费项目", exact=False).get_attribute("href")
+            assert f"release={saved['id']}" in inspector.get_by_role("link", name="收费项目", exact=True).get_attribute("href")
             assert len(calls) == 1
             empty = page.request.get(
                 url + f"/api/v3/projects/{pid}/business-graphs/fee-items",
@@ -233,7 +250,15 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             gap_action.press("Escape")
             expect(gaps).not_to_be_visible()
             expect(gap_action).to_be_focused()
-            graph.get_by_role("button", name="返回收费项目", exact=True).click()
+            if background:
+                graph.get_by_role("button", name="返回构建记录", exact=True).click()
+                expect(history.get_by_text("已保存", exact=True)).to_be_visible()
+                page.goto(url + "/?graph_diagnostic=1#" + urlencode({
+                    "project": pid, "analysis": aid, "view": "prototype",
+                    "package": prototype["package_id"], "page_ref": menu["page_ref"],
+                }))
+            else:
+                graph.get_by_role("button", name="返回收费项目", exact=True).click()
             expect(entry).to_be_visible(timeout=30000)
             assert f"analysis={aid}" in page.url
             newer = manager.checkpoint(owner, pid, aid, "更新图谱参考资料", uid())

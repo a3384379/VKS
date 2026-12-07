@@ -250,6 +250,7 @@ export default function BusinessGraphGapsPanel({
   assessmentRevision,
   assessmentNotice,
   automatic,
+  startedAnalysisId,
   assessing = false,
   savingPreviews = false,
   onSavePreviews,
@@ -268,6 +269,7 @@ export default function BusinessGraphGapsPanel({
   assessmentRevision?: number;
   assessmentNotice?: string;
   automatic?: GraphAutoRun;
+  startedAnalysisId?: string;
   assessing?: boolean;
   savingPreviews?: boolean;
   onSavePreviews?: (ids: string[]) => Promise<boolean>;
@@ -284,6 +286,8 @@ export default function BusinessGraphGapsPanel({
   const dialog = !!onClose;
   const promptDetails = useRef<HTMLDetailsElement>(null);
   const batchMenu = useRef<HTMLDetailsElement>(null);
+  const findingsButton = useRef<HTMLButtonElement>(null);
+  const findingsId = useId();
   const [query, setQuery] = useState("");
   const [moduleFilter, setModuleFilter] = useState("");
   const [selection, setSelection] = useState<Set<string>>(() => new Set());
@@ -292,6 +296,7 @@ export default function BusinessGraphGapsPanel({
   const [status, setStatus] = useState("");
   const [graphPreview, setGraphPreview] = useState<{ target: Partial<Route>; menu?: GraphMenu; title: string }>();
   const [batchRunId, setBatchRunId] = useState<string>();
+  const [findingsDisclosure, setFindingsDisclosure] = useState<{ runId: string; open: boolean }>();
   const response = useGraphResource<GraphGapOverview>(
     graphOverviewPath(project, scope),
     `${refreshKey}:${retry}`,
@@ -301,7 +306,10 @@ export default function BusinessGraphGapsPanel({
   const labels = useMemo(() => new Map(overview?.modules.map((module) => [module.graph_key, module.module_label])), [overview]);
   const batchOpen = !!onSavePreviews && !!automatic?.previews?.length && batchRunId === automatic.id;
   const busy = assessing || savingPreviews || graphRunActive(automatic);
-  const showFindings = automatic?.analyze_only && ["analysis_ready", "preview_ready", "applied", "partial"].includes(automatic.state);
+  const findingsRun = automatic?.analyze_only && ["analysis_ready", "preview_ready", "applied", "partial"].includes(automatic.state)
+    ? automatic : undefined;
+  const currentDisclosure = findingsDisclosure?.runId === findingsRun?.id ? findingsDisclosure : undefined;
+  const showFindings = !!findingsRun && (currentDisclosure?.open ?? findingsRun.id === startedAnalysisId);
   const canUpdate = !!overview?.can_analyze && "analysis_set_id" in scope;
   const canSelect = canUpdate && !dialog && !!onAssess;
   const choices = overview?.modules ?? [];
@@ -487,9 +495,19 @@ export default function BusinessGraphGapsPanel({
           {(automatic || assessing) && <GraphGapAnalysisReceipt overview={overview} run={automatic} submitting={assessing}
             showHistory={!dialog && !!onManage} onResolve={onResolve} onNavigate={previewGraph}
             onPreview={onSavePreviews && automatic?.previews?.length
-              ? () => setBatchRunId(automatic.id) : undefined} />}
-          {showFindings && automatic && <GraphGapFindingsPanel key={automatic.id}
-            project={project} projectName={projectName} overview={overview} run={automatic} onSource={onNavigate} />}
+              ? () => setBatchRunId(automatic.id) : undefined}
+            findingsAction={findingsRun && <button ref={findingsButton} type="button" aria-expanded={showFindings}
+              aria-controls={showFindings || currentDisclosure ? findingsId : undefined}
+              onClick={() => setFindingsDisclosure({ runId: findingsRun.id, open: !showFindings })}>
+              {showFindings ? "收起补齐清单" : "查看补齐清单"}
+            </button>} />}
+          {findingsRun && (showFindings || currentDisclosure) && <div id={findingsId} hidden={!showFindings}>
+            <GraphGapFindingsPanel key={findingsRun.id} project={project} projectName={projectName}
+              overview={overview} run={findingsRun} onSource={onNavigate} onCollapse={() => {
+                setFindingsDisclosure({ runId: findingsRun.id, open: false });
+                findingsButton.current?.focus();
+              }} />
+          </div>}
           <section className="graph-gap-overview-results" aria-label="模块缺口清单">
             {(showSelectAll || showResultCount) &&
               <div className="graph-gap-results-header">

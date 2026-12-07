@@ -23,10 +23,14 @@ export type Task = {
   graph_key?: string;
   run_id?: string;
   automatic_graph?: boolean;
+  graph_operation?: "analysis" | "preview" | "update";
+  graph_preview_count?: number;
+  graph_saved_count?: number;
   source_release_id?: string;
   analysis_set_id?: string;
   preview_id?: string;
   preview_stale?: boolean;
+  preview_archived?: boolean;
   diagnostics_restricted?: boolean;
   adopted_revision_id?: string;
   adopted_commit_id?: string;
@@ -57,6 +61,7 @@ const kindLabels: Record<string, string> = {
   historical_vector_index: "固定版本向量索引",
 };
 const active = new Set(["queued", "running", "cancelling", "retry_wait"]);
+const graphOperationLabels = { analysis: "缺口分析", preview: "批量图谱预览", update: "图谱更新" };
 
 export function useTaskPage(project: string, query: string, enabled: boolean, poll: boolean, refresh: number) {
   const key = `${project}/${query}`;
@@ -120,7 +125,7 @@ export function useTaskPage(project: string, query: string, enabled: boolean, po
 
 export function taskDestination(task: Task): Partial<Route> {
   if (task.automatic_graph && task.analysis_set_id) {
-    return { view: "links", reference_tab: "graph-gaps", analysis: task.analysis_set_id, release: "", graph_update: task.id };
+    return { view: "links", reference_tab: "graph-gaps", analysis: task.analysis_set_id, release: "", graph_tab: "", graph_update: task.id };
   }
   if (task.run_id && task.analysis_set_id) {
     return { view: "links", reference_tab: "graph-gaps", analysis: task.analysis_set_id, release: "", graph_tab: "records", graph_run: task.run_id };
@@ -274,15 +279,20 @@ export function TaskList({ project, rows, onOpen, onRefresh, onNavigate, graphLa
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
 
-  async function interact(task: Task, action: "cancel" | "retry") {
+  async function interact(task: Task, action: "cancel" | "retry" | "archive") {
     const controller = new AbortController();
     request.current?.abort();
     request.current = controller;
     setPending(task.id);
     setDetail(undefined);
     try {
-      await api(`/jobs/${task.id}/${action}?project_id=${project}`,
-        { ...mutation("POST", {}), signal: controller.signal });
+      if (action === "archive") {
+        await api(`/api/v3/projects/${project}/business-graphs/${task.graph_key}/generation/previews/${task.preview_id}`,
+          { ...mutation("PATCH", { archived: true }), signal: controller.signal });
+      } else {
+        await api(`/jobs/${task.id}/${action}?project_id=${project}`,
+          { ...mutation("POST", {}), signal: controller.signal });
+      }
       onRefresh();
     } catch (error) {
       if (!controller.signal.aborted) setDetail({
@@ -296,19 +306,28 @@ export function TaskList({ project, rows, onOpen, onRefresh, onNavigate, graphLa
   if (!rows.length) return <p>当前范围没有任务记录。</p>;
   return <><ul className="studio-task-list">
     {rows.map((task) => <li key={task.id}>
-      <div><strong>{task.graph_key ? graphLabels?.get(task.graph_key) || task.graph_key : kindLabels[task.kind] || task.kind}</strong>
+      <div><strong>{task.graph_key ? graphLabels?.get(task.graph_key) || task.graph_key
+        : task.graph_operation ? graphOperationLabels[task.graph_operation] : kindLabels[task.kind] || task.kind}</strong>
         <small>{task.graph_key ? "图谱构建 · " : ""}{date(task.created_at)}</small></div>
-      <div><span className="studio-task-state" data-state={task.state}>{task.adopted_revision_id ? "已保存" : task.preview_stale ? "预览已过期" : task.preview_id ? "预览就绪" : stateLabels[task.state] || task.state}</span>
+      <div><span className="studio-task-state" data-state={task.state}>{task.adopted_revision_id ? "已保存"
+        : task.preview_archived ? "预览已归档" : task.preview_stale ? "预览已过期" : task.preview_id ? "预览就绪" : stateLabels[task.state] || task.state}</span>
         {stageLabels[task.stage] && <small>{stageLabels[task.stage]}</small>}
         {task.state === "running" && task.started_at && <TaskTiming timing={{ started_at: task.started_at }} state={task.state} elapsedOnly />}
       </div>
+      {!!(task.graph_preview_count || task.graph_saved_count) && <div>
+        {!!task.graph_preview_count && <small>{task.graph_preview_count} 张预览</small>}
+        {!!task.graph_saved_count && <small>已保存 {task.graph_saved_count} 张</small>}
+      </div>}
       <OutcomeCounts counts={task.outcome_counts} kind={task.kind} compact />
       <div className="studio-task-actions">
         {task.graph_key && (task.preview_id || task.can_cancel) && <button type="button" onClick={() => onOpen(task)}>
-          {task.adopted_revision_id ? "查看图谱" : task.preview_id ? "查看预览" : "查看进度"}
+          {task.adopted_revision_id ? "查看图谱" : task.preview_archived ? "查看归档预览" : task.preview_id ? "查看预览" : "查看进度"}
         </button>}
         {task.analysis_set_id && (task.automatic_graph || task.run_id) &&
-          <button type="button" onClick={() => onOpen(task)}>{task.automatic_graph ? "查看分析结果" : "打开分析记录"}</button>}
+          <button type="button" onClick={() => onOpen(task)}>{task.graph_operation === "preview" ? "查看批量结果" :
+            task.automatic_graph ? "查看分析结果" : "打开分析记录"}</button>}
+        {task.preview_id && !task.adopted_revision_id && !task.preview_archived &&
+          <button type="button" disabled={pending === task.id} onClick={() => void interact(task, "archive")}>归档预览</button>}
         {task.can_cancel && <button type="button" disabled={pending === task.id} onClick={() => void interact(task, "cancel")}>取消</button>}
         {task.can_retry && <button type="button" disabled={pending === task.id} onClick={() => void interact(task, "retry")}>重试</button>}
         <button type="button" onClick={() => setSelected(task)}>{task.diagnostics_restricted ? "任务摘要" : task.state === "failed" ? "失败原因" : "任务详情"}</button>

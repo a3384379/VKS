@@ -69,10 +69,11 @@ export default function BusinessGraphGeneration({
   const [operation, setOperation] = useState<"append" | "replace">(appendRelease ? "append" : "replace");
   const [instruction, setInstruction] = useState("");
   const [preview, setPreview] = useState<GraphGenerationPreview>();
+  const [jobPreview, setJobPreview] = useState<{ archived: boolean; adopted: boolean }>();
   const [replacement, setReplacement] = useState(false);
-  const [busy, setBusy] = useState<"preview" | "save">();
+  const [busy, setBusy] = useState<"preview" | "save" | "archive" | "restore">();
   const [runningSince, setRunningSince] = useState("");
-  const [error, setError] = useState<{ phase: "preview" | "save"; message: string }>();
+  const [error, setError] = useState<{ phase: NonNullable<typeof busy>; message: string }>();
   const isAppend = operation === "append";
   const currentStatus = isAppend ? appendStatus : status;
   const canGenerate = currentStatus?.can_generate && (!isAppend || currentStatus.has_existing_graph);
@@ -81,12 +82,14 @@ export default function BusinessGraphGeneration({
   const needsReplacement = !!preview && !isAppend && (!!appendRelease || preview.has_existing_graph);
   const addedCount = preview?.added_scenario_keys?.length ?? 0;
   const sourceReleaseNo = preview?.release_no || (isAppend ? readReleaseNo : status?.release_no);
+  const inPlaceMutation = !!busy && busy !== "preview";
 
   function changeOperation(next: typeof operation) {
     if (operation === next || pending.current || jobId) return;
     setOperation(next);
     setJobScope(undefined);
     setPreview(undefined);
+    setJobPreview(undefined);
     setReplacement(false);
     setError(undefined);
   }
@@ -116,7 +119,7 @@ export default function BusinessGraphGeneration({
       try {
         const job = await api<{
           state: string; stage: string; timing?: { started_at?: string };
-          result?: { preview_id: string; source_release_id: string; analysis_set_id?: string; operation: "append" | "replace"; preview_stale?: boolean; preview_recoverable?: boolean };
+          result?: { preview_id: string; source_release_id: string; analysis_set_id?: string; operation: "append" | "replace"; preview_stale?: boolean; preview_recoverable?: boolean; preview_archived?: boolean; adopted_revision_id?: string };
           error?: { message: string };
         }>(`/jobs/${jobId}?project_id=${route.project}`, { signal: controller.signal });
         setJobStage(job.stage);
@@ -128,6 +131,7 @@ export default function BusinessGraphGeneration({
           setOperation(info.operation);
           setJobScope(info.analysis_set_id ? { analysis_set_id: info.analysis_set_id } : { release_id: info.source_release_id });
           setPreview(generated);
+          setJobPreview({ archived: !!info.preview_archived, adopted: !!info.adopted_revision_id });
           setJobId("");
           setError(undefined);
         } else if (!["queued", "running", "retry_wait", "cancelling"].includes(job.state)) {
@@ -160,9 +164,10 @@ export default function BusinessGraphGeneration({
     };
   }, [endpoint, jobId, route.project]);
 
-  async function run(phase: "preview" | "save") {
+  async function run(phase: NonNullable<typeof busy>) {
     if (pending.current || jobId || (phase === "preview" && (!canGenerate || (isAppend && !instruction.trim())))) return;
-    if (phase === "save" && (!preview || preview.stale || (needsReplacement && !replacement))) return;
+    if (phase === "save" && (!preview || preview.stale || jobPreview?.archived || (needsReplacement && !replacement))) return;
+    if ((phase === "archive" || phase === "restore") && (!preview || !jobPreview || jobPreview.adopted)) return;
     const controller = new AbortController();
     pending.current = controller;
     setBusy(phase);
@@ -171,6 +176,7 @@ export default function BusinessGraphGeneration({
       setRunningSince(new Date().toISOString());
       setReplacement(false);
       setPreview(undefined);
+      setJobPreview(undefined);
     }
     try {
       if (phase === "save" && preview) {
@@ -179,6 +185,15 @@ export default function BusinessGraphGeneration({
           signal: controller.signal,
         });
         if (!controller.signal.aborted) onSaved({ ...saved, scenario_key: preview.added_scenario_keys?.[0] });
+      } else if ((phase === "archive" || phase === "restore") && preview) {
+        const archived = phase === "archive";
+        await api(`${endpoint}/previews/${preview.preview_id}`, {
+          ...mutation("PATCH", { archived }), signal: controller.signal,
+        });
+        if (!controller.signal.aborted) {
+          setJobPreview({ archived, adopted: false });
+          if (archived) onClose();
+        }
       } else if (background) {
         const input = JSON.stringify({ ...(isAppend && appendRelease ? { release_id: appendRelease } : scope),
           operation, instruction: instruction.trim() });
@@ -219,7 +234,7 @@ export default function BusinessGraphGeneration({
       aria-labelledby="business-graph-generation-title"
       onCancel={(event) => {
         event.preventDefault();
-        if (busy !== "save") onClose();
+        if (!inPlaceMutation) onClose();
       }}
       onKeyDown={(event) => {
         if (event.key === "Escape") event.stopPropagation();
@@ -239,7 +254,7 @@ export default function BusinessGraphGeneration({
           <p>{isAppend ? "在当前知识版本中保留原有场景，添加新的业务流程。" : appendRelease
             ? "采用新图谱后，目标版本只会显示本次生成的场景。" : "查看预览后保存为模块图谱。"}</p>
         </div>
-        <button type="button" aria-label="关闭图谱生成" onClick={onClose} disabled={busy === "save"}>×</button>
+        <button type="button" aria-label="关闭图谱生成" onClick={onClose} disabled={inPlaceMutation}>×</button>
       </header>
       <form
         aria-busy={!!busy}
@@ -293,6 +308,7 @@ export default function BusinessGraphGeneration({
       {preview && (
         <section ref={result} tabIndex={-1} className="business-graph-generation-preview" aria-label="图谱预览">
           <h3>{preview.title}</h3>
+          {jobPreview?.archived && <p role="status">此预览已归档</p>}
           {preview.stale && <p role="status">生成依据已变化。此预览可回读，请以当前版本重新生成后采用。</p>}
           <p>{preview.release_no} · {isAppend
             ? `保留原有 ${preview.scenarios.length - addedCount} 个场景 · 新增 ${addedCount} 个场景`
@@ -313,8 +329,8 @@ export default function BusinessGraphGeneration({
         </section>
       )}
       <footer>
-        {error?.phase === "save" && <p className="business-graph-generation-error" role="alert">{error.message}</p>}
-        {needsReplacement && (
+        {error && error.phase !== "preview" && <p className="business-graph-generation-error" role="alert">{error.message}</p>}
+        {needsReplacement && !jobPreview?.archived && (
           <label>
             <input type="checkbox" checked={replacement} disabled={!!busy}
               onChange={(event) => setReplacement(event.target.checked)} />
@@ -322,8 +338,13 @@ export default function BusinessGraphGeneration({
           </label>
         )}
         <div className="business-graph-generation-actions">
-          <button type="button" onClick={onClose} disabled={busy === "save"}>关闭</button>
-          {preview && (
+          <button type="button" onClick={onClose} disabled={inPlaceMutation}>关闭</button>
+          {preview && jobPreview && !jobPreview.adopted && (
+            <button type="button" disabled={!!busy} onClick={() => void run(jobPreview.archived ? "restore" : "archive")}>
+              {jobPreview.archived ? "恢复待处理" : "归档预览"}
+            </button>
+          )}
+          {preview && !jobPreview?.archived && (
             <button type="button" className="primary" disabled={!!busy || preview.stale || (needsReplacement && !replacement)}
               onClick={() => void run("save")}>
               {busy === "save" ? "正在保存…" : isAppend ? "保存新增场景" : preview.has_existing_graph ? "替换图谱" : "保存图谱"}
