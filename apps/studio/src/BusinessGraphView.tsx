@@ -37,6 +37,7 @@ import {
   type SavedGraph,
 } from "./businessGraph";
 import {
+  graphDiagnostics,
   graphPanels,
   type GraphPanel,
   type Route,
@@ -92,6 +93,12 @@ const operationNames: Record<GraphEffect["operation"], string> = {
   create: "新建",
   update: "更新",
   derive: "衍生",
+  delete: "删除",
+};
+
+const knowledgeLabels = {
+  purpose: "业务说明", precondition: "前置条件", rule: "业务规则", input: "输入", output: "输出",
+  exception: "异常处理", permission: "权限约束", idempotency: "防重复约束",
 };
 
 type GraphSource = GraphEvidence | GraphPrototype;
@@ -508,6 +515,12 @@ function Details({
       </p>
       <h3>{impact?.label || (effect ? objects.get(effect.object_key)?.label : edge ? `${from || ""} → ${to || ""}` : step?.label)}</h3>
       {(edge?.outcome || step?.action) && <p>{edge?.outcome || step?.action}</p>}
+      {hasStepSelection && !!step?.knowledge?.length && <dl aria-label="业务知识">
+        {step.knowledge.map((item) => <div key={`${item.kind}:${item.evidence_key}`}>
+          <dt>{knowledgeLabels[item.kind]}</dt>
+          <dd>{item.text}</dd>
+        </div>)}
+      </dl>}
       {edge?.condition && (
         <dl>
           <dt>触发条件</dt>
@@ -541,6 +554,7 @@ function Details({
       {effect && (
         <dl>
           <dt>处理方式</dt><dd>{operationNames[effect.operation]}</dd>
+          {effect.field && <><dt>字段</dt><dd>{effect.field}</dd></>}
           {effect.before && <><dt>变化前</dt><dd>{effect.before}</dd></>}
           {effect.after && <><dt>变化后</dt><dd>{effect.after}</dd></>}
           {effect.condition && <><dt>触发条件</dt><dd>{effect.condition}</dd></>}
@@ -810,7 +824,8 @@ export default function BusinessGraphView({
   const query = new URLSearchParams(scope);
   if (route.graph_revision) query.set("revision_id", route.graph_revision);
   const graphPath = `${base}?${query}`;
-  const canEvolve = canEditGraph && !!route.analysis && !route.release && !route.graph_revision;
+  const diagnostic = graphDiagnostics(route);
+  const canEvolve = diagnostic && canEditGraph && !!route.analysis && !route.release && !route.graph_revision;
   const factResult = useGraphResource<EvolutionFacts | null>(
     factsGraph === graphPath && !route.graph_revision ? `${evolutionPath(route.project)}/facts/${encodeURIComponent(route.graph)}?${query}` : "",
     `${refreshKey}:${retry}`,
@@ -829,7 +844,8 @@ export default function BusinessGraphView({
   const generationScope: GraphScope = generationAnalysis
     ? { analysis_set_id: generationAnalysis }
     : scope;
-  const canCheckGeneration = !route.graph_revision && !!summary && !(route.release && summary.source_release_id);
+  const canCheckGeneration = !route.graph_revision && !!summary && (diagnostic || !summary.scenarios.length)
+    && !(route.release && summary.source_release_id);
   const generationRequest = useGraphResource<GraphGenerationAvailability>(
     canCheckGeneration ? `${generationEndpoint}?${new URLSearchParams(generationScope)}` : "",
     requestKey,
@@ -848,7 +864,8 @@ export default function BusinessGraphView({
   const appendStatus = !appendRelease ? undefined : sameGenerationRelease
     ? generation
     : appendRequest.phase === "ready" ? appendRequest.data : undefined;
-  const canGenerate = canCheckGeneration && (generation?.can_generate || appendStatus?.can_generate);
+  const canGenerate = canCheckGeneration
+    && (generation?.can_generate || appendStatus?.can_generate);
   const scenarioKey = route.scenario || summary?.default_scenario_key || "";
   const scenarioKnown = summary?.scenarios.some(
     (row) => row.key === scenarioKey,
@@ -1083,10 +1100,10 @@ export default function BusinessGraphView({
         {summary && !summary.scenarios.length && (
           <p role="status">该模块暂无可查看的图谱资料。</p>
         )}
-        {generation && !canGenerate && generation.reason && (
+        {generation && !canGenerate && generation.reason && (diagnostic || !summary?.scenarios.length) && (
           <p className="business-graph-generation-unavailable" role="status">{generation.reason}</p>
         )}
-        {!canGenerate && generationRequest.phase === "failed" && (
+        {!canGenerate && generationRequest.phase === "failed" && (diagnostic || !summary?.scenarios.length) && (
           <p className="business-graph-generation-unavailable" role="status">
             无法读取图谱生成状态
             <button type="button" onClick={() => setRetry((value) => value + 1)}>重试</button>

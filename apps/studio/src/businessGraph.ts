@@ -39,6 +39,8 @@ export type GraphSummary = {
 };
 
 export type GraphStep = EvidenceKeys & {
+  knowledge?: { kind: "purpose" | "precondition" | "rule" | "input" | "output" | "exception" | "permission" | "idempotency"; text: string; condition?: string; evidence_key: string }[];
+
   key: string;
   module_key: string;
   label: string;
@@ -58,7 +60,8 @@ export type GraphEffect = EvidenceKeys & {
   key: string;
   step_key: string;
   object_key: string;
-  operation: "read" | "create" | "update" | "derive";
+  operation: "read" | "create" | "update" | "derive" | "delete";
+  field?: string;
   timing: string;
   condition: string;
   before: string;
@@ -160,6 +163,7 @@ export type GraphGapLocation = {
 export type GraphGapStatus = "未补资料" | "待验证" | "待补资料" | "已核实";
 
 export type GraphGapItem = {
+  auto_updated?: boolean;
   key: string;
   target_key: string;
   target_kind: "graph" | "scenario" | "module" | "step" | "transition" | "data_object" | "effect" | "impact";

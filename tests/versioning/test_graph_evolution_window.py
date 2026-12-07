@@ -232,7 +232,7 @@ def test_studio_closes_and_reopens_the_same_window_without_background_model_call
         case["service"].studio_base_url = url + "/"
         context = browser.new_context(viewport={"width": 390, "height": 844})
         page = context.new_page()
-        page.goto(url + f"/#project={case['pid']}&analysis={case['aid']}&view=business-graphs")
+        page.goto(url + f"/#project={case['pid']}&analysis={case['aid']}&view=business-graphs&graph_diagnostic=1")
         page.get_by_label("密码", exact=True).fill("owner")
         page.get_by_role("button", name="打开交互工作台", exact=True).click()
         page.get_by_role("button", name="项目发现", exact=True).click()

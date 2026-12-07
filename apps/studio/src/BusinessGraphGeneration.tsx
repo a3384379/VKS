@@ -16,7 +16,7 @@ import { exactLocationUrl, type Route } from "./studioNavigation";
 const graphJobStages: Record<string, string> = {
   GRAPH_EVIDENCE: "正在检索证据", GRAPH_MODEL: "模型生成中", GRAPH_VALIDATE: "正在校验图谱及证据",
 };
-const operations = { read: "读取", create: "新建", update: "更新", derive: "衍生" };
+const operations = { read: "读取", create: "新建", update: "更新", derive: "衍生", delete: "删除" };
 const BusinessGraphCanvas = lazy(() => import("./BusinessGraphCanvas"));
 
 function EvidenceLinks({ evidence, route }: { evidence: GraphEvidence[]; route: Route }) {

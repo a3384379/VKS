@@ -10,7 +10,7 @@ from .business_graph_contracts import BusinessGraphInput, GraphEvidenceInput, Gr
 from .graph_evolution_contracts import FactElement, GraphChangeGroup
 from .service import DomainError, canonical, sha
 
-OPERATION_NAMES = {"read": "读取", "create": "创建", "update": "更新", "derive": "派生"}
+OPERATION_NAMES = {"read": "读取", "create": "创建", "update": "更新", "derive": "派生", "delete": "删除"}
 RULE_MODALITY = re.compile(r"必须|应当|不得(?!不)|不允许|禁止")
 REQUIRED_MODALITY = {"必须", "应当"}
 PUBLISHED_RULE_CONFLICT = "当前步骤对同一适用范围记录了相反规则，请先核对并处理已有规则。"
@@ -113,6 +113,9 @@ def competing_change(change):
     scope = (change.kind, getattr(change, "scenario_key", None), getattr(change, "step_key", None))
     if change.kind == "branch":
         return (*scope, normalized(change.condition)), normalized(change.label)
+    if change.kind == "effect" and change.after:
+        return (*scope, normalized(change.condition or ""), normalized(change.label),
+                normalized(change.field or ""), change.operation), normalized(change.after)
     if change.kind == "rule" and (claim := rule_competition(rule_text(change))):
         return (*scope, *claim[0]), claim[1]
     return None
@@ -131,8 +134,11 @@ def contains_statement(action, statement):
 
 def select_data_object(graph, change):
     used = {effect.object_key for effect in graph.effects if effect.step_key == change.step_key}
-    matches = [row for row in graph.data_objects if row.key in used and normalized(row.label) == normalized(change.label)]
-    return matches[0].key if len(matches) == 1 else "data-" + sha(canonical([
+    matches = [row.key for row in graph.data_objects if normalized(row.label) == normalized(change.label)]
+    if len(matches) == 1:
+        return matches[0]
+    local = [key for key in matches if key in used]
+    return local[0] if len(local) == 1 else "data-" + sha(canonical([
         change.step_key, normalized(change.label),
     ]))
 
@@ -145,8 +151,12 @@ def describe_change(graph, change, step, section, document):
     if change.kind == "rule":
         rule = rule_text(change)
         after = before if contains_statement(before, rule) else f"{before}\n{rule}"
-        if published_rule_conflicts(before, rule):
+        structured = [item.text for item in step.knowledge if normalized(item.condition or "") == normalized(change.condition or "")]
+        if published_rule_conflicts("\n".join([before, *structured]), rule):
             blocked = PUBLISHED_RULE_CONFLICT
+        elif change.knowledge_kind:
+            previous = [item.model_dump(mode="json") for item in step.knowledge]
+            after = change.source.quote
         elif len(after) > 2000:
             blocked = "补充后的动作超过图谱长度上限，请缩短选中的原文。"
             after = rule[:2000]
@@ -162,6 +172,12 @@ def describe_change(graph, change, step, section, document):
         after = f"{OPERATION_NAMES[change.operation]}「{change.label}」"
         if change.condition:
             after += f" · {change.condition}"
+        if any(effect.operation == change.operation and effect.field == change.field
+               and effect.condition == (change.condition or "原文未明确触发条件")
+               and any(value and not getattr(effect, field).startswith("原文未") and value != getattr(effect, field)
+                       for field, value in (("timing", change.timing), ("before", change.before), ("after", change.after)))
+               for effect in existing):
+            blocked = "现有图谱对同一数据字段记录了不同变化，请核对适用依据。"
     elif change.kind == "branch":
         scenario = next(row for row in graph.scenarios if row.key == change.scenario_key)
         branches = [row for row in graph.transitions if row.key in scenario.transition_keys
@@ -350,9 +366,17 @@ def project(graph, groups, *, seed=None):
         add_once(step["evidence_keys"], source)
         if change.kind == "rule":
             rule = rule_text(change)
-            if published_rule_conflicts(step["action"], rule):
+            knowledge = step.get("knowledge", [])
+            relevant = [item["text"] for item in knowledge
+                        if normalized(item["condition"] or "") == normalized(change.condition or "")]
+            if published_rule_conflicts("\n".join([step["action"], *relevant]), rule):
                 raise DomainError("VKS_STATE_CONFLICT", PUBLISHED_RULE_CONFLICT, 409)
-            if not contains_statement(step["action"], rule):
+            if change.knowledge_kind:
+                add_once(step.setdefault("knowledge", []), {
+                    "kind": change.knowledge_kind, "text": change.source.quote,
+                    "condition": change.condition, "evidence_key": source,
+                })
+            elif not contains_statement(step["action"], rule):
                 step["action"] += "\n" + rule
         elif change.kind == "effect":
             key = select_data_object(graph, change)
@@ -360,15 +384,22 @@ def project(graph, groups, *, seed=None):
                 objects[key] = {"key": key, "label": change.label, "correlation_keys": [], "evidence_keys": []}
                 data["data_objects"].append(objects[key])
             add_once(objects[key]["evidence_keys"], source)
-            effect_key = "effect-" + sha(canonical([change.step_key, key, change.operation, change.condition]))
+            identity = [change.step_key, key, change.operation, change.condition]
+            if change.field:
+                identity.append(change.field)
+            effect_key = "effect-" + sha(canonical(identity))
             if effect_key not in effects:
                 effects[effect_key] = {
                     "key": effect_key, "step_key": change.step_key, "object_key": key,
                     "operation": change.operation, "condition": change.condition or "原文未明确触发条件",
-                    "timing": "原文未明确时点", "before": "原文未说明此前状态",
-                    "after": "原文未说明具体状态值", "evidence_keys": [],
+                    "timing": change.timing or "原文未明确时点", "before": change.before or "原文未说明此前状态",
+                    "after": change.after or "原文未说明具体状态值", "field": change.field, "evidence_keys": [],
                 }
                 data["effects"].append(effects[effect_key])
+            for field in ("timing", "before", "after"):
+                value = getattr(change, field)
+                if value and effects[effect_key][field].startswith("原文未"):
+                    effects[effect_key][field] = value
             add_once(effects[effect_key]["evidence_keys"], source)
         elif change.kind == "branch":
             scene = scenes[change.scenario_key]
@@ -421,7 +452,7 @@ def fact_targets(graph, groups):
         elif change.kind == "impact":
             members = [("impact", impact_key(change), "target_scenario_key")]
         else:
-            members = [("step", change.step_key, "action" if change.kind == "rule" else "evidence_keys")]
+            members = [("step", change.step_key, "knowledge" if change.knowledge_kind else "action" if change.kind == "rule" else "evidence_keys")]
         if change.kind == "effect":
             effects = [row for row in graph.effects if row.step_key == change.step_key and source in row.evidence_keys
                        and row.operation == change.operation and row.condition == (change.condition or "原文未明确触发条件")]

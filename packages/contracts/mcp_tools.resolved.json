@@ -15216,6 +15216,18 @@
                             "title": "Status",
                             "type": "string"
                           },
+                          "auto_updated": {
+                            "anyOf": [
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Auto Updated"
+                          },
                           "target_kind": {
                             "enum": [
                               "graph",
@@ -15953,6 +15965,62 @@
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
+                            },
+                            "knowledge": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "kind": {
+                                    "enum": [
+                                      "purpose",
+                                      "precondition",
+                                      "rule",
+                                      "input",
+                                      "output",
+                                      "exception",
+                                      "permission",
+                                      "idempotency"
+                                    ],
+                                    "title": "Kind",
+                                    "type": "string"
+                                  },
+                                  "text": {
+                                    "maxLength": 2000,
+                                    "minLength": 1,
+                                    "title": "Text",
+                                    "type": "string"
+                                  },
+                                  "condition": {
+                                    "anyOf": [
+                                      {
+                                        "maxLength": 2000,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Condition"
+                                  },
+                                  "evidence_key": {
+                                    "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                    "title": "Evidence Key",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "text",
+                                  "evidence_key"
+                                ],
+                                "title": "GraphKnowledgeEntry",
+                                "type": "object"
+                              },
+                              "maxItems": 24,
+                              "title": "Knowledge",
+                              "type": "array"
                             }
                           },
                           "required": [
@@ -16109,7 +16177,8 @@
                                 "read",
                                 "create",
                                 "update",
-                                "derive"
+                                "derive",
+                                "delete"
                               ],
                               "title": "Operation",
                               "type": "string"
@@ -16137,6 +16206,20 @@
                               "minLength": 1,
                               "title": "After",
                               "type": "string"
+                            },
+                            "field": {
+                              "anyOf": [
+                                {
+                                  "maxLength": 200,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null,
+                              "title": "Field"
                             },
                             "evidence_keys": {
                               "items": {
@@ -16754,6 +16837,62 @@
                       "minItems": 1,
                       "title": "Evidence Keys",
                       "type": "array"
+                    },
+                    "knowledge": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "kind": {
+                            "enum": [
+                              "purpose",
+                              "precondition",
+                              "rule",
+                              "input",
+                              "output",
+                              "exception",
+                              "permission",
+                              "idempotency"
+                            ],
+                            "title": "Kind",
+                            "type": "string"
+                          },
+                          "text": {
+                            "maxLength": 2000,
+                            "minLength": 1,
+                            "title": "Text",
+                            "type": "string"
+                          },
+                          "condition": {
+                            "anyOf": [
+                              {
+                                "maxLength": 2000,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Condition"
+                          },
+                          "evidence_key": {
+                            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                            "title": "Evidence Key",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "text",
+                          "evidence_key"
+                        ],
+                        "title": "GraphKnowledgeEntry",
+                        "type": "object"
+                      },
+                      "maxItems": 24,
+                      "title": "Knowledge",
+                      "type": "array"
                     }
                   },
                   "required": [
@@ -16910,7 +17049,8 @@
                         "read",
                         "create",
                         "update",
-                        "derive"
+                        "derive",
+                        "delete"
                       ],
                       "title": "Operation",
                       "type": "string"
@@ -16938,6 +17078,20 @@
                       "minLength": 1,
                       "title": "After",
                       "type": "string"
+                    },
+                    "field": {
+                      "anyOf": [
+                        {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Field"
                     },
                     "evidence_keys": {
                       "items": {
@@ -17607,6 +17761,62 @@
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
+                            },
+                            "knowledge": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "kind": {
+                                    "enum": [
+                                      "purpose",
+                                      "precondition",
+                                      "rule",
+                                      "input",
+                                      "output",
+                                      "exception",
+                                      "permission",
+                                      "idempotency"
+                                    ],
+                                    "title": "Kind",
+                                    "type": "string"
+                                  },
+                                  "text": {
+                                    "maxLength": 2000,
+                                    "minLength": 1,
+                                    "title": "Text",
+                                    "type": "string"
+                                  },
+                                  "condition": {
+                                    "anyOf": [
+                                      {
+                                        "maxLength": 2000,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Condition"
+                                  },
+                                  "evidence_key": {
+                                    "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                    "title": "Evidence Key",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "text",
+                                  "evidence_key"
+                                ],
+                                "title": "GraphKnowledgeEntry",
+                                "type": "object"
+                              },
+                              "maxItems": 24,
+                              "title": "Knowledge",
+                              "type": "array"
                             }
                           },
                           "required": [
@@ -17763,7 +17973,8 @@
                                 "read",
                                 "create",
                                 "update",
-                                "derive"
+                                "derive",
+                                "delete"
                               ],
                               "title": "Operation",
                               "type": "string"
@@ -17791,6 +18002,20 @@
                               "minLength": 1,
                               "title": "After",
                               "type": "string"
+                            },
+                            "field": {
+                              "anyOf": [
+                                {
+                                  "maxLength": 200,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null,
+                              "title": "Field"
                             },
                             "evidence_keys": {
                               "items": {

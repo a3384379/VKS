@@ -217,6 +217,7 @@ def gap_overview(
                     plans.append(OverviewMenu(legacy.graph_key, legacy.menu, page, releases, implicit=True))
 
         references = defaultdict(dict)
+        resolved = []
         for plan in plans:
             for rid in plan.releases:
                 automatic, manual = files(rid, plan.key)
@@ -321,6 +322,9 @@ def gap_overview(
                 continue
             projection = linked[1] if linked else None
             gaps = project_gaps(projection, partial(visible_impact, saved.id)) if projection else []
+            if managed and projection:
+                proofs = pinned[plan.key].get("auto_resolved_gaps", {})
+                resolved.extend(gap for gap in gaps if proofs.get(gap.key) in projection.evidence)
             if managed and release_id:
                 for gap in gaps:
                     gap.status = pinned[plan.key].get("gap_statuses", {}).get(gap.key, gap.status)
@@ -349,6 +353,9 @@ def gap_overview(
 
             GraphSupplements(graphs).apply_statuses(s, actor, pid, targets)
             project_assessment_states(graphs.previews.service, s, actor, pid, targets)
+        for gap in resolved:
+            gap.status = "已核实"
+            gap.auto_updated = True
         closed = sum(gap.status == "已核实" for row in modules for gap in row.gaps)
         can_analyze = bool(aid and graphs.links.service._can(s, actor, pid, "knowledge:edit"))
         can_replay = can_analyze and all(graphs.links.service._can(s, actor, pid, scope)

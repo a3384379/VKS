@@ -192,7 +192,7 @@ def test_graph_directory_adopts_and_keeps_working_scope(pilot, tmp_path, monkeyp
         browser = pw.chromium.launch(executable_path=chromium_path(pw), headless=True)
         try:
             page = browser.new_page(viewport={"width": 390, "height": 844})
-            page.goto(url + f"/#project={pid}&analysis={aid}&view=business-graphs")
+            page.goto(url + f"/#project={pid}&analysis={aid}&view=business-graphs&graph_diagnostic=1")
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台", exact=True).click()
             region = page.get_by_role("region", name="关联图谱目录", exact=True)

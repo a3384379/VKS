@@ -76,6 +76,7 @@ export default function BusinessGraphDirectory({
   response,
   onRetry,
   requestedGraph,
+  diagnostic = false,
   discoveryRun,
   onCloseDiscovery,
   onGaps,
@@ -99,6 +100,7 @@ export default function BusinessGraphDirectory({
   response: GraphResult<GraphGapOverview>;
   onRetry: () => void;
   requestedGraph?: Pick<Route, "graph" | "scenario" | "panel">;
+  diagnostic?: boolean;
   discoveryRun?: string;
   onCloseDiscovery?: () => void;
   onOpenDefault?: (destination: Partial<Route>) => void;
@@ -243,20 +245,23 @@ export default function BusinessGraphDirectory({
             {ready && <p>{projectName} · {scopeLabel}</p>}
           </div>
           <div className="graph-directory-heading-actions">
-            {canAnalyze && "analysis_set_id" in scope && (
+            {diagnostic && canAnalyze && "analysis_set_id" in scope && (
               <>
                 <button type="button" onClick={() => setShowEvidence(true)}>项目证据</button>
                 <button type="button" onClick={() => setShowDiscovery(true)}>项目发现</button>
               </>
             )}
-            {overview?.can_replay && <button type="button" onClick={() => setShowReplay(true)}>重放离线修订</button>}
-            <button type="button" onClick={() => setShowIssues(true)}>业务问题</button>
-            <button type="button" disabled={!ready} onClick={() => onGaps(capturePosition())}>
+            {diagnostic && overview?.can_replay && <button type="button" onClick={() => setShowReplay(true)}>重放离线修订</button>}
+            {diagnostic && <button type="button" onClick={() => setShowIssues(true)}>业务问题</button>}
+            <button type="button" className="primary" disabled={!ready} onClick={() => onGaps(capturePosition())}>
               <ListChecks size={16} aria-hidden="true" /> 图谱资料缺口
             </button>
-            <button type="button" className="primary" disabled={!ready} onClick={onImport}>
-              <Upload size={16} aria-hidden="true" /> 导入图谱
-            </button>
+            <details className="graph-directory-more">
+              <summary>更多</summary>
+              <button type="button" disabled={!ready} onClick={onImport}>
+                <Upload size={16} aria-hidden="true" /> 导入图谱
+              </button>
+            </details>
           </div>
         </header>
         <nav className="graph-directory-tabs" aria-label="关联图谱页面">
@@ -272,7 +277,7 @@ export default function BusinessGraphDirectory({
             const module = overview.modules.find((item) => item.graph_key === key);
             if (module) onOpen(graphDestination(overview, module), module.menu, capturePosition());
           }} />}
-        {!tab && canAdopt && overview && "analysis_set_id" in scope && !overview.versioned && (
+        {diagnostic && !tab && canAdopt && overview && "analysis_set_id" in scope && !overview.versioned && (
           <section className="graph-directory-note" aria-label="接入版本管理">
             <p>启用版本化后可应用图谱建议。</p>
             {adoption ? <>

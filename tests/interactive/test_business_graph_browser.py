@@ -175,7 +175,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
 
     def location(url, target, *, saved=False):
         scope = {"release": release_id} if saved else {"analysis": aid}
-        return url + "/#" + urlencode({
+        return url + "/?graph_diagnostic=1#" + urlencode({
             "project": pid, **scope, "view": "prototype",
             "package": target.package["package_key"], "page_ref": target.page["page_ref"],
         })
@@ -404,7 +404,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             gap_dialog.get_by_role("combobox", name="筛选模块状态", exact=True).select_option("gaps")
             expect(gap_dialog.get_by_text("当前显示 1 个模块 · 1 处缺口", exact=True)).to_be_visible()
             expect(gap_dialog.get_by_role("heading", name="另一菜单", exact=True)).to_have_count(0)
-            gap_dialog.get_by_text("查看补齐提示词", exact=True).click()
+            gap_dialog.get_by_text("导出", exact=True).click()
             assert "另一菜单" in gap_dialog.get_by_role("textbox", name="全部补齐提示词", exact=True).input_value()
             gap_dialog.get_by_role("button", name=f"查看扫码收款 · {long_step}", exact=True).click()
             expect(gap_dialog).to_have_count(0)

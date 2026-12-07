@@ -195,7 +195,7 @@ def test_studio_exports_and_replays_through_file_controls(evolution, tmp_path, m
         download.value.save_as(file)
 
         page = browser.new_page(viewport={"width": 390, "height": 844})
-        page.goto(target_url + scope + "&view=business-graphs")
+        page.goto(target_url + scope + "&view=business-graphs&graph_diagnostic=1")
         login_browser(page)
         page.get_by_role("button", name="重放离线修订", exact=True).click()
         dialog = page.get_by_role("dialog", name="重放图谱离线修订", exact=True)

@@ -41,6 +41,33 @@ test("blocks cross-origin writes and remote bootstrap", async () => {
   assert.equal(bootstrap.status, 404);
 });
 
+test("proxies graph automatic evolution with authenticated Site identity", async (context) => {
+  const env = { VKS_MAC_GATEWAY: "https://gateway.example", VKS_SITES_GATEWAY_TOKEN: "fixture-token" };
+  const endpoint = "/api/v5/projects/project-fixture/graphs/automatic";
+  const forwarded = [];
+  context.mock.method(globalThis, "fetch", async (url, { method, headers }) => {
+    forwarded.push([url.pathname + url.search, method, headers.get("x-csrf-token"), headers.get("idempotency-key")]);
+    return Response.json({ data: { state: "queued" } });
+  });
+  const browser = { ...user, Origin: site, "X-CSRF-Token": "csrf", "Idempotency-Key": "request-key" };
+  const request = (method, route, headers = browser) => worker.fetch(new Request(site + route, {
+    method, headers, ...(method === "POST" ? { body: "{}" } : {}),
+  }), env);
+  const routes = [["POST", endpoint], ["GET", endpoint + "?analysis_set_id=draft"],
+    ["GET", endpoint + "/run"], ["POST", endpoint + "/run/resolve"]];
+  for (const [method, route] of routes) {
+    const response = await request(method, route);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(forwarded.at(-1), [route, method, "csrf", "request-key"]);
+  }
+  assert.equal((await request("GET", endpoint, {})).status, 401);
+  assert.equal((await request("POST", endpoint, { ...browser, Origin: "https://outside.example" })).status, 403);
+  assert.equal((await request("POST", endpoint + "/run")).status, 404);
+  assert.equal((await request("GET", endpoint + "/run/resolve")).status, 404);
+  assert.equal(forwarded.length, routes.length);
+});
+
 test("proxies only the registered v4 routes with Site identity and same-origin writes", async (context) => {
   const env = { VKS_MAC_GATEWAY: "https://gateway.example", VKS_SITES_GATEWAY_TOKEN: "fixture-token" };
   const project = "/api/v4/projects/project-fixture";

@@ -1,5 +1,6 @@
 """Attach already saved Markdown to exact graph gaps as supplemental material."""
 
+import os
 import re
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
@@ -1115,6 +1116,16 @@ class GraphSupplements:
                         write_private_file(path, raw)
                     except OSError as error:
                         raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "补充资料关联暂时无法保存", 503) from error
+            if accepted and os.getenv("VKS_GRAPH_EVOLUTION_RUNS", "1") != "0":
+                from .graph_auto_evolution import queue
+                from .versioning.commits import working_analysis
+
+                if active := working_analysis(s, pid):
+                    queue(self.service, s, actor, pid, active.id, source="supplement",
+                          source_release_id=source_release.id, key=sha(canonical([
+                              "graph-supplement", source_release.id,
+                              sorted((dto.graph_key, dto.gap_key, str(dto.section_revision_id)) for _, dto in accepted),
+                          ])))
             return GraphSupplementResult(
                 source_release_id=source_release.id,
                 source_release_no=source_release.release_no,

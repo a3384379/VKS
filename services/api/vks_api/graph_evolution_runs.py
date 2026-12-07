@@ -210,7 +210,8 @@ class GraphScanService:
             job.stage = "WAITING_WINDOW"
         return job
 
-    def enqueue(self, s, actor, pid, form, sources, *, automatic=None, window=None, selection=None, source_commit_id=None):
+    def enqueue(self, s, actor, pid, form, sources, *, automatic=None, window=None, selection=None, source_commit_id=None,
+                job=None, evolve=False):
         payload = form.model_dump(mode="json")
         config = model_config(s, pid, selection) if form.engine == "model" else None
         auth = sorted(scope for scope in actor.scopes if self.service._can(s, actor, pid, scope))
@@ -219,6 +220,8 @@ class GraphScanService:
         key_fields = [cache_scope, payload["graph_keys"], payload["document_revision_ids"]]
         if automatic:
             key_fields.extend(["automatic", payload["analysis_set_id"]])
+        if evolve:
+            key_fields.append("evolve")
         key_scope = sha(canonical(key_fields))
         previous = s.scalar(select(GraphEvolutionRun).where(
             GraphEvolutionRun.project_id == pid, GraphEvolutionRun.actor_id == actor.id,
@@ -228,12 +231,13 @@ class GraphScanService:
         dependencies = automatic["dependencies"] if automatic else {}
         manifest = [(doc.id, entity.id, chapter.id, chapter_digest(chapter, dependencies.get(entity.id)))
                     for doc, entity, chapter in sources]
-        run_id = uid()
+        run_id = job.id if evolve else uid()
         source_commit_id = source_commit_id or (automatic or {}).get("commit_id")
         basis, keys = freeze_graph_basis(
             self.evolution, s, actor, pid, form.analysis_set_id, run_id, payload["graph_keys"],
         )
-        job = self.new_job(s, actor, pid, run_id, form.analysis_set_id, window=bool(window))
+        if job is None:
+            job = self.new_job(s, actor, pid, run_id, form.analysis_set_id, window=bool(window))
         scope = {"form": payload, "key_scope": key_scope, "cache_scope": cache_scope, "config_hash": config_hash,
                  "scopes": auth, "graph_keys": keys, "graph_basis": basis, "source_commit_id": source_commit_id,
                  "previous_release": previous.scope["form"]["target_release_id"] if previous else None,
@@ -245,6 +249,8 @@ class GraphScanService:
             scope["window"] = window
         if source_commit_id:
             fingerprint.append(source_commit_id)
+        if evolve:
+            scope["evolve"] = True
         row = GraphEvolutionRun(
             id=run_id, project_id=pid, actor_id=actor.id, job_id=job.id,
             scope_hash=sha(canonical(fingerprint)), scope=scope,
@@ -536,7 +542,19 @@ class ScanWorker:
                 return None
             document, chapter = source
             config = self._model_config(s, actor, run)
-            if sha(canonical(config)) != run.scope["config_hash"] or not eligible(s, document, chapter, config):
+            unchanged = sha(canonical(config)) == run.scope["config_hash"]
+            permitted = unchanged and eligible(s, document, chapter, config)
+            if unchanged and not permitted and run.scope.get("evolve"):
+                key = extraction_key(run.scope["cache_scope"], entry.body_sha256, "rules", chapter.name)
+                cached = s.get(GraphEvolutionExtraction, (self.pid, key))
+                if cached is None:
+                    claims, complete = rule_claims(chapter.content, chapter.name)
+                    self._save_claims(s, entry, key, claims, len(chapter.content), complete)
+                else:
+                    entry.fact_keys = cached.fact_keys
+                    entry.state = "reused" if cached.complete else "limited"
+                return None
+            if not permitted:
                 entry.state = "limited"
                 entry.error_code = "VKS_MODEL_POLICY_CHANGED_OR_RESTRICTED"
                 return None
@@ -768,6 +786,10 @@ class ScanWorker:
 
 def run_graph_analysis(service, jid, attempt, pid, payload):
     scan = GraphScanService(GraphEvolution(BusinessGraphService(service)))
+    if payload.get("auto_graph"):
+        from .graph_auto_evolution import run_auto_job
+
+        return run_auto_job(scan, jid, attempt, pid, payload)
     return ScanWorker(scan, pid, payload["run_id"], jid, attempt).prepare()
 
 

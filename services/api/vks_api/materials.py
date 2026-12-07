@@ -602,6 +602,7 @@ class MaterialService:
 
     def _versions(self, s, actor, pid, trash):
         from .portable_embed_scope import normal_release
+        from .versioning.models import GRAPH_SOURCE_RELEASE_PREFIX
 
         versions, removed = [], []
         complete = self.service._can(s, actor, pid, "source:read") and self.service._can(s, actor, pid, "trace:read")
@@ -621,6 +622,7 @@ class MaterialService:
             .where(
                 Release.project_id == pid,
                 or_(normal_release(), Release.storage_format == "state_root") if complete else normal_release(),
+                ~Release.release_no.startswith(GRAPH_SOURCE_RELEASE_PREFIX),
             )
             .order_by(Release.created_at.desc())
         )
@@ -783,8 +785,10 @@ class MaterialService:
                 ):
                     raise DomainError("VKS_STATE_CONFLICT", "请先停用该资料包，再删除；停用前会保存完整版本。", 409)
             else:
+                from .versioning.models import GRAPH_SOURCE_RELEASE_PREFIX
+
                 release = s.get(Release, form.target_id)
-                if not release or release.project_id != pid:
+                if not release or release.project_id != pid or release.release_no.startswith(GRAPH_SOURCE_RELEASE_PREFIX):
                     raise missing()
                 if release.storage_format == "state_root":
                     from .versioning.service import VersionService

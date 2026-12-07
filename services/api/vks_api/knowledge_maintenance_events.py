@@ -43,4 +43,7 @@ def record_document_change(
     from .graph_evolution_schedule import record_event
 
     record_event(s, analysis.project_id, kind)
+    from .graph_auto_evolution import queue_document_change
+
+    queue_document_change(service, s, actor, analysis, revision_ids)
     return event.id

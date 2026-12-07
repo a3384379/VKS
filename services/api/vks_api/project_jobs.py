@@ -141,6 +141,8 @@ def task_view(job, *, full_sources=False, legacy_preview=None, proven_unsent=Fal
     }
     if scan:
         result.update({key: job.input_json.get(key) for key in ("run_id", "analysis_set_id")})
+        if job.input_json.get("auto_graph"):
+            result["automatic_graph"] = True
     if graph:
         result.update({
             "graph_key": job.input_json["graph_key"], "source_release_id": job.input_json["source_release_id"],

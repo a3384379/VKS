@@ -81,17 +81,20 @@ class GraphDiscoveries:
         self.runs = runs
         self.evolution = runs.evolution
 
-    def targets(self, s, actor, pid, run, graph_key=None):
+    def targets(self, s, actor, pid, run, graph_key=None, *, live=False):
         keys = run.scope["graph_keys"]
         if graph_key:
             if graph_key not in keys:
                 raise missing()
             keys = [graph_key]
-        selection = frozen_selection(self.evolution, s, actor, pid, run)
+        selection = None if live else frozen_selection(self.evolution, s, actor, pid, run)
         targets = []
         for key in keys:
             try:
-                graph, _, revision = load_graph_basis(self.evolution, s, actor, pid, run, key, selection)
+                if live:
+                    graph, _, revision = self.evolution._base(s, actor, pid, run.scope["form"]["analysis_set_id"], key)
+                else:
+                    graph, _, revision = load_graph_basis(self.evolution, s, actor, pid, run, key, selection)
                 version = self.evolution._version(graph, revision)
             except DomainError as error:
                 if error.status not in (403, 404, 409):

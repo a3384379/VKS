@@ -103,6 +103,7 @@ const operationNames: Record<GraphEffect["operation"], string> = {
   create: "新增",
   update: "更新",
   derive: "派生",
+  delete: "删除",
 };
 const transitionNames: Record<GraphTransition["kind"], string> = {
   next: "继续",

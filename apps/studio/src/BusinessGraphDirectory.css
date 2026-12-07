@@ -327,3 +327,16 @@
   .graph-build-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .graph-build-metrics > div, .graph-build-panel { padding: 10px; }
 }
+
+.graph-directory-more {
+  position: relative;
+  align-self: center;
+}
+
+.graph-directory-more[open] > button {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  white-space: nowrap;
+  z-index: 1;
+}

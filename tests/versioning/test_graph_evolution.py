@@ -497,7 +497,7 @@ def test_studio_compares_conflicting_sources_on_narrow_screen(evolution, tmp_pat
         playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
     ):
         page = browser.new_page(viewport={"width": 390, "height": 844})
-        page.goto(url + f"/#project={case['pid']}&analysis={case['aid']}&view=business-graphs")
+        page.goto(url + f"/#project={case['pid']}&analysis={case['aid']}&view=business-graphs&graph_diagnostic=1")
         page.get_by_label("密码", exact=True).fill("owner")
         page.get_by_role("button", name="打开交互工作台", exact=True).click()
         page.get_by_role("button", name="项目发现", exact=True).click()
@@ -645,7 +645,7 @@ def test_studio_reviews_new_evidence_and_returns_to_the_same_node(evolution, tmp
         browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
         try:
             page = browser.new_page(viewport={"width": 390, "height": 844})
-            page.goto(url + f"/#project={case['pid']}&analysis={case['aid']}&view=business-graph"
+            page.goto(url + f"/#project={case['pid']}&analysis={case['aid']}&view=business-graph&graph_diagnostic=1"
                       "&graph=example&scenario=normal&step=secret_step")
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台", exact=True).click()

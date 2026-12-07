@@ -14,7 +14,7 @@ const kinds = {
   branch: "补充条件分支",
 };
 const groupKinds = { ...kinds, scenario: "新增业务场景", impact: "跨模块关联", evidence_repair: "处理失效依据", revert: "恢复修订" };
-const operations = { read: "读取", create: "创建", update: "更新", derive: "派生" };
+const operations = { read: "读取", create: "创建", update: "更新", derive: "派生", delete: "删除" };
 const sourceStates = { new: "新增章节", changed: "章节有变化", unchanged: "既有章节" };
 const reviewStates = { moved: "可重新定位", changed: "原句或上下文已变", ambiguous: "原句多处重复", removed: "资料已移出" };
 const restoreFields: Record<string, string> = {

@@ -53,12 +53,26 @@ class GraphModule(GraphRecord):
     prototype_refs: list[GraphPrototypeRef] = Field(default_factory=list, max_length=8)
 
 
+class GraphKnowledgeEntry(GraphRecord):
+    kind: Literal["purpose", "precondition", "rule", "input", "output", "exception", "permission", "idempotency"]
+    text: GraphText
+    condition: GraphText | None = None
+    evidence_key: GraphKey
+
+
 class GraphStep(GraphRecord):
     key: GraphKey
     module_key: GraphKey
     label: GraphLabel
     action: GraphText
     evidence_keys: RequiredEvidence
+    knowledge: list[GraphKnowledgeEntry] = Field(default_factory=list, max_length=24, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def knowledge_evidence(self):
+        if any(entry.evidence_key not in self.evidence_keys for entry in self.knowledge):
+            raise ValueError("Step knowledge must reference its own evidence")
+        return self
 
 
 class GraphTransition(GraphRecord):
@@ -91,11 +105,12 @@ class GraphEffect(GraphRecord):
     key: GraphKey
     step_key: GraphKey
     object_key: GraphKey
-    operation: Literal["read", "create", "update", "derive"]
+    operation: Literal["read", "create", "update", "derive", "delete"]
     timing: GraphText
     condition: GraphText
     before: GraphText
     after: GraphText
+    field: GraphLabel | None = Field(default=None, exclude_if=lambda value: value is None)
     evidence_keys: RequiredEvidence
 
 
@@ -223,6 +238,7 @@ class GraphAssessmentState(GraphRecord):
 
 
 class GraphGapOverviewItem(GraphGapState):
+    auto_updated: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     target_kind: Literal["graph", "scenario", "module", "step", "transition", "data_object", "effect", "impact"]
     target_label: GraphText
     locations: list[GraphGapLocation]
