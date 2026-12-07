@@ -658,6 +658,8 @@ def run_auto_job(scan, jid, attempt, pid, payload):
     preview_only = bool(payload["auto_graph"].get("preview"))
     analyze_only = bool(payload["auto_graph"].get("analyze_only"))
     inspection = preview_only or analyze_only
+    keys = payload["auto_graph"]["graph_keys"]
+    inspection_targets = set(keys) if inspection else set()
     with evolution.authoring.generator._write_session(pid) as s:
         job = s.get(Job, jid, with_for_update=True)
         if job.attempt != attempt or job.state != "running" or job.cancel_requested:
@@ -674,9 +676,8 @@ def run_auto_job(scan, jid, attempt, pid, payload):
         if run is None:
             s.info["vks_read_batch"] = True
             changed = set(payload["auto_graph"].get("revision_ids", ()))
-            keys = payload["auto_graph"]["graph_keys"]
             scoped_choices = None
-            if keys and payload["auto_graph"]["source"] == "reassess":
+            if keys and payload["auto_graph"]["source"] == "reassess" and not inspection:
                 commit, sources, scoped_choices = _scoped_snapshot(scan, s, actor, pid, analysis, set(keys))
                 if not sources:
                     return {"auto_result": {"updates": [], "review": [{
@@ -685,8 +686,10 @@ def run_auto_job(scan, jid, attempt, pid, payload):
             else:
                 commit, choices, _ = _snapshot(scan, s, pid, actor, analysis)
                 sources = evolution._sources(s, actor, pid, choices, document_revision_ids=changed or None)
+            # Compare against the workspace's readable graphs so unlinked material
+            # can be matched without attributing another module's evidence to the selection.
             run = scan.enqueue(s, actor, pid, GraphRunInput(analysis_set_id=aid, engine="rules",
-                graph_keys=keys), list(sources), job=job, evolve=True, source_commit_id=commit.id)
+                graph_keys=[] if inspection else keys), list(sources), job=job, evolve=True, source_commit_id=commit.id)
             if scoped_choices is not None:
                 run.scope = {**run.scope, "source_choices": scoped_choices}
 
@@ -765,6 +768,8 @@ def run_auto_job(scan, jid, attempt, pid, payload):
                 positions = {pos for word in words for pos in by_term.get(word, ())}
                 positions.update(pos for key in explicit for pos in by_key.get(key, ()))
                 target = _rank((index[pos] for pos in positions), assertion, context, words=words, explicit=explicit)
+                if target and inspection_targets and target.graph_key not in inspection_targets:
+                    continue
                 if target is None or HIGH_RISK.search(assertion.quote):
                     if index and words & _terms(document.name + chapter.name) and len(review) < MAX_REVIEW:
                         review.append(AutoReview(graph_key=target.graph_key if target else None,

@@ -109,7 +109,7 @@ export function GraphGapFindingsPanel({ project, projectName, overview, run, onS
       }
       picked.set(module.graph_key, entry);
     }
-    const prompt = buildBusinessGraphGapPrompt(overview, projectName, picked);
+    const prompt = buildBusinessGraphGapPrompt(overview, projectName, project, picked);
     try {
       await navigator.clipboard.writeText(prompt);
       setCopyStatus(`已复制 ${checked.length} 项补齐提示词`);

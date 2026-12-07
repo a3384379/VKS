@@ -1069,6 +1069,7 @@ def test_daily_supplement_upload_starts_analysis_and_closes_the_gap(auto, tmp_pa
             expect(missing.get_by_text("已复制 1 项补齐提示词", exact=True)).to_be_visible()
             prompt = page.evaluate("window.copiedPrompt")
             checklist = json.loads(prompt.split("```json\n")[1].split("\n```", 1)[0])
+            assert checklist["project_id"] == pid
             assert [row["graph_key"] for row in checklist["modules"]] == ["example"]
             assert len(checklist["modules"][0]["gaps"]) == 1
             expect(missing.get_by_role("button", name="生成图谱预览")).to_have_count(0)

@@ -319,9 +319,9 @@ export default function BusinessGraphGapsPanel({
   const shownGaps = modules.reduce((total, row) => total + row.gaps.length, 0);
   const prompt = useMemo(
     () => overview && (overview.gap_count || overview.available_count < overview.module_count)
-      ? buildBusinessGraphGapPrompt(overview, projectName)
+      ? buildBusinessGraphGapPrompt(overview, projectName, project)
       : "",
-    [overview, projectName],
+    [overview, projectName, project],
   );
 
   useEffect(() => {
