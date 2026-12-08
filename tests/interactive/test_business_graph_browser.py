@@ -343,6 +343,14 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             gap_panel.get_by_role("button", name=f"查看扫码收款 · {long_step}", exact=True).click()
             preview = page.get_by_role("dialog", name="测试菜单关联图谱 · 图谱预览", exact=True)
             expect(preview.locator(".business-graph-canvas-pane")).to_be_visible()
+            views = preview.get_by_role("group", name="图谱预览视图")
+            views.get_by_role("button", name="数据变化", exact=True).click()
+            expect(preview.get_by_role("region", name="数据变化表")).to_contain_text("收款待确认 · 分支")
+            views.get_by_role("button", name="影响范围", exact=True).click()
+            expect(preview.get_by_role("checkbox", name="显示全部影响连线")).to_be_visible()
+            expect(preview.locator('[data-node-id="effect:read-order"]')).to_be_visible()
+            views.get_by_role("button", name="业务流程", exact=True).click()
+            expect(preview.get_by_role("region", name="业务流程节点画布")).to_be_visible()
             assert "view=links" in page.url
             preview.get_by_role("button", name="打开完整图谱", exact=True).click()
             expect(page.get_by_role("button", name="返回资料缺口", exact=True)).to_be_visible()
@@ -422,6 +430,10 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             direction.fill("核对退款条件")
             dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
             expect(dialog.get_by_role("region", name="图谱预览", exact=True)).to_contain_text("缺少已核验的退款规则")
+            generated_views = dialog.get_by_role("group", name="图谱预览视图")
+            generated_views.get_by_role("button", name="数据变化", exact=True).click()
+            expect(dialog.get_by_text("当前范围暂无可读取的数据变化。", exact=True)).to_be_visible()
+            generated_views.get_by_role("button", name="业务流程", exact=True).click()
             expect(dialog.get_by_role("button", name="替换图谱", exact=True)).to_be_disabled()
             page.set_viewport_size({"width": 390, "height": 720})
             assert dialog.evaluate("""dialog => {
@@ -647,7 +659,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
                 "transform => document.querySelector('.react-flow__viewport')?.style.transform === transform",
                 arg=flow_transform,
             )
-            details.get_by_text("更多节点详情", exact=True).click()
+            details.get_by_text("读取资料（1）", exact=True).click()
             details.get_by_role("button", name="读取 原订单", exact=True).click()
             expect(impact_tab).to_have_attribute("aria-current", "page")
             expect(effect_node).to_have_attribute("aria-pressed", "true")
@@ -693,7 +705,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             branch_summary.click()
             page.get_by_role("button", name="查看目标步骤 收款待确认", exact=True).click()
             expect(details.get_by_role("heading", name="收款待确认", exact=True)).to_be_visible()
-            page.get_by_role("button", name="数据变化", exact=True).click()
+            page.get_by_role("button", name="查看全部数据变化", exact=True).click()
             expect(page.get_by_role("region", name="数据变化表")).to_contain_text("收款待确认 · 分支")
             page.get_by_role("button", name="业务流程", exact=True).click()
             node.click()

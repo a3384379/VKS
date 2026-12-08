@@ -72,3 +72,35 @@
 .business-graph-generation-flow a {
   color: var(--graph-accent);
 }
+
+.graph-scenario-preview-views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block: 0 12px;
+}
+
+.graph-scenario-preview-views button[aria-pressed="true"] {
+  background: var(--graph-selected, #e6f3eb);
+  border-color: var(--graph-accent, #176752);
+  color: var(--graph-accent, #176752);
+}
+
+.business-graph-generation-flow .business-graph-table-wrap {
+  margin-top: 10px;
+}
+
+.business-graph-generation-selection dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 8px 0 0;
+}
+
+.business-graph-generation-selection dt {
+  color: var(--graph-muted);
+}
+
+.business-graph-generation-selection dd {
+  margin: 0;
+}

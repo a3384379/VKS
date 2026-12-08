@@ -32,7 +32,7 @@ from .graph_evolution_models import (
     GraphEvolutionProposal,
     GraphEvolutionRun,
 )
-from .graph_evolution_projection import evidence_for, group_id
+from .graph_evolution_projection import EFFECT_VALUES, effect_value, evidence_for, group_id, matching_effects
 from .graph_evolution_runs import JOB_KIND, ScanWorker, work_rows
 from .graph_evolution_scan_contracts import MAX_GRAPH_SCAN_KEYS, GraphAssertion, GraphRunInput
 from .graph_evolution_schedule import _snapshot
@@ -58,6 +58,9 @@ HIGH_RISK = re.compile(r"(?:金额|比例|权限|审批人|审核人|主路径|�
 AUTOMATIC_FOLLOWUP = re.compile(r"^(?:由系统|系统)?(?P<label>自动(?:重试|回查|查询|复核)[^，,。！？；;]{0,39})")
 STEP_KEYS = re.compile(r"[a-z][a-z0-9_-]{2,95}", re.ASCII)
 ORDERED_LIST_PREFIX = re.compile(r"^[0-9]{1,9}[.)][ \t]+")
+EFFECT_ACTOR = re.compile(r"^(?:(?:则|随后)\s*)?(?:(?:由)?系统\s*)?")
+EFFECT_CONTEXT = ("的", "核对", "查看", "查询", "确认", "判断", "检查", "读取", "获取", "例如", "比如", "假设", "如果", "是否")
+EFFECT_REVIEW = "资料未明确说明该步骤如何改变此数据，请核对操作、结果和适用条件。"
 
 
 class AutomaticPreview(GraphEvolutionPreviewInput):
@@ -308,16 +311,55 @@ def _branch_condition(text):
     return ORDERED_LIST_PREFIX.sub("", text.strip(), count=1)
 
 
+def _effect_clause(quote):
+    text = _branch_condition(quote.removeprefix("- ").removeprefix("* "))
+    matched = CONDITION.match(text)
+    body = matched["body"].strip() if matched else text
+    body = EFFECT_ACTOR.sub("", body, count=1)
+    if prefix := TIME.match(body):
+        body = body[prefix.end():].lstrip(" ，,：:")
+    return matched, body
+
+
+def _effect_needs_review(change, step):
+    quote = change.source.quote
+    label = step.label.replace("审核", "审批")
+    mentions_step = (
+        step.key in STEP_KEYS.findall(quote)
+        or len(label) >= 3 and label in quote.replace("审核", "审批")
+    )
+    matched, clause = _effect_clause(quote)
+    explicit = EFFECT.match(clause)
+    direct = SIMPLE_EFFECT.match(clause) if not explicit else None
+    if (not mentions_step or change.label.startswith(EFFECT_CONTEXT) or re.search(r"[？?]", quote)
+            or change.condition and (not matched or change.condition != matched["condition"])):
+        return True
+    if explicit:
+        return (explicit["entity"], explicit["field"], explicit["before"], explicit["after"]) != (
+            change.label, change.field, change.before, change.after,
+        )
+    return not (direct and direct["entity"] == change.label
+                and change.operation in ("create", "delete")
+                and re.match(r"^[。；;]*$", clause[direct.end():].strip()))
+
+
+def _require_current_effects(graph, groups):
+    steps = {step.key: step for step in graph.steps}
+    for group in groups:
+        change = group.change
+        if change.kind == "effect":
+            step = steps.get(change.step_key)
+            if not step or _effect_needs_review(change, step):
+                raise DomainError("VKS_STATE_CONFLICT", "数据变化需要重新分析，" + EFFECT_REVIEW, 409)
+
+
 def _structured(assertion, target, source, index):
     quote = source.quote
     common = {"source": source, "step_key": target.step_key, "scenario_key": target.scenario_key}
-    matched = CONDITION.match(quote.removeprefix("- ").removeprefix("* "))
+    matched, effect_text = _effect_clause(quote)
     condition = assertion.condition or (matched["condition"] if matched else None)
     body = matched["body"] if matched else quote
     timing = assertion.applicable_time or (match[0] if (match := TIME.search(quote)) else None)
-    effect_text = body.strip()
-    if prefix := TIME.match(effect_text):
-        effect_text = effect_text[prefix.end():].lstrip(" ，,：:")
     effect = EFFECT.search(effect_text)
     simple = SIMPLE_EFFECT.search(effect_text) if not effect else None
     if effect or simple:
@@ -326,7 +368,8 @@ def _structured(assertion, target, source, index):
                                label=effect["entity"], field=effect["field"], before=effect["before"], after=effect["after"], **common)
         action = simple[1]
         operation = {"新增": "create", "创建": "create", "生成": "create", "删除": "delete", "移除": "delete"}.get(action, "update")
-        return GraphChange(kind="effect", condition=condition, timing=timing, operation=operation, label=simple["entity"], **common)
+        return GraphChange(kind="effect", condition=condition, timing=timing, operation=operation,
+                           label=simple["entity"], after=simple[0] if operation in ("create", "delete") else None, **common)
     if handoff := HANDOFF.search(quote):
         downstream = quote[handoff.end():]
         matches = {(other.graph_key, other.scenario_key, other.graph_title) for other, _, _, _ in index
@@ -374,12 +417,13 @@ def _same_change(base, change):
         return any(row.target_graph_key == change.impact.target_graph_key
                    and row.target_scenario_key == change.impact.target_scenario_key
                    and any(graph_sources[key] == change.source.quote for key in row.evidence_keys) for row in base.impacts)
-    objects = {row.key: row.label for row in base.data_objects}
-    return any(row.step_key == step.key and row.operation == change.operation and objects[row.object_key] == change.label
-               and all(not getattr(change, name) or getattr(row, name) == getattr(change, name)
-                       for name in ("field", "timing", "before", "after"))
-               and any(graph_sources[key] == change.source.quote for key in row.evidence_keys)
-               for row in base.effects)
+    refs = {ref.key for ref in base.evidence
+            if (ref.document_revision_id, ref.section_revision_id, ref.claim)
+            == (change.source.document_revision_id, change.source.section_revision_id, change.source.quote)}
+    return any(refs.intersection(row.evidence_keys)
+               and all(not (value := effect_value(getattr(change, name), name))
+                       or value == effect_value(getattr(row, name), name) for name in EFFECT_VALUES)
+               for row in matching_effects(base, change))
 
 
 def _pin_source(s, actor, pid, commit):
@@ -477,7 +521,7 @@ def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, fact
         if (change.scenario_key, change.step_key) not in members:
             questions.append(AutoReview(graph_key=graph_key, kind="unmatched", message="当前图谱中的原步骤已变化。"))
             continue
-        if not chosen and change.source.quote in adopted:
+        if not chosen and change.kind != "effect" and change.source.quote in adopted:
             continue
         if change.kind == "rule" and change.source.quote in steps[change.step_key].action.splitlines():
             fact = facts.get(group_id(change))
@@ -493,6 +537,10 @@ def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, fact
     preview, origin, _ = evolution._preview(s, actor, pid, AutomaticPreview(
         graph_key=graph_key, analysis_set_id=aid, target_release_id=release.id, changes=list(unique.values()),
     ), facts=facts, expected_graph_version=version, max_changes=None)
+    for group in preview.groups:
+        change = group.change
+        if change.kind == "effect" and _effect_needs_review(change, steps[change.step_key]):
+            group.blocked_reason = EFFECT_REVIEW
     safe = [group for group in preview.groups if not (group.already_present or group.blocked_reason or group.conflict_with)]
     decisions = {group.id: group for group in preview.groups}
     seen = set()
@@ -1118,6 +1166,7 @@ def install_auto_evolution(app, graph_service, actor, envelope):
                     generation = s.get(ProjectHead, pid).workspace_generation
                     preview = draft.model_copy(update={"id": uuid4(), "workspace_generation": generation})
                     groups = [group for group in draft.groups if group.id in ids]
+                    _require_current_effects(base, groups)
                     saved_preview = _store_batch_preview(evolution, s, authorized, pid, identity, preview, origin, base,
                                                         groups, targeted)
                     previews.append(saved_preview.model_dump(mode="json"))
@@ -1180,6 +1229,7 @@ def install_auto_evolution(app, graph_service, actor, envelope):
                     selection = _selection(draft, batch["group_ids"])
                     base, _, _ = evolution._base(s, authorized, pid, aid, draft.graph_key)
                     groups = [group for group in draft.groups if group.id in selection.group_ids]
+                    _require_current_effects(base, groups)
                     resolved = {}
 
                     def reconcile(old, _new, picked):

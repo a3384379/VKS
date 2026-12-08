@@ -498,16 +498,16 @@ export default function BusinessGraphGapsPanel({
             </div>}
             {status && <p role="status">{status}</p>}
             {assessmentNotice && <p className="graph-gap-overview-note" role="alert">{assessmentNotice}</p>}
+            {(automatic || assessing) && <GraphGapAnalysisReceipt overview={overview} run={automatic} submitting={assessing}
+              onResolve={onResolve} onNavigate={previewGraph}
+              onPreview={onSavePreviews && automatic?.previews?.length
+                ? () => setBatchRunId(automatic.id) : undefined}
+              findingsAction={findingsRun && <button ref={findingsButton} type="button" aria-expanded={showFindings}
+                aria-controls={showFindings || currentDisclosure ? findingsId : undefined}
+                onClick={() => setFindingsDisclosure({ runId: findingsRun.id, open: !showFindings })}>
+                {showFindings ? "收起补齐清单" : "查看补齐清单"}
+              </button>} />}
           </section>
-          {(automatic || assessing) && <GraphGapAnalysisReceipt overview={overview} run={automatic} submitting={assessing}
-            showHistory={!dialog && !!onManage} onResolve={onResolve} onNavigate={previewGraph}
-            onPreview={onSavePreviews && automatic?.previews?.length
-              ? () => setBatchRunId(automatic.id) : undefined}
-            findingsAction={findingsRun && <button ref={findingsButton} type="button" aria-expanded={showFindings}
-              aria-controls={showFindings || currentDisclosure ? findingsId : undefined}
-              onClick={() => setFindingsDisclosure({ runId: findingsRun.id, open: !showFindings })}>
-              {showFindings ? "收起补齐清单" : "查看补齐清单"}
-            </button>} />}
           {findingsRun && (showFindings || currentDisclosure) && <div id={findingsId} hidden={!showFindings}>
             <GraphGapFindingsPanel key={findingsRun.id} project={project} projectName={projectName}
               overview={overview} run={findingsRun} onSource={onNavigate} onCollapse={() => {

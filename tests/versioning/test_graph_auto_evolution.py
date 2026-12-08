@@ -42,9 +42,15 @@ def auto(pilot, request):
         "missing_evidence": "审批退款超时时进入渠道回查原单", "evidence_keys": ["public"],
     }] if variant == "gap" else []
     menus = [{"graph_key": "example", "menu": raw["menu"], "source_release_id": raw["release_id"]}]
-    if variant == "handoff":
+    if variant in ("handoff", "existing-effect"):
         raw["data_objects"][0]["label"] = "退款记录"
         target = deepcopy(raw)
+        if variant == "existing-effect":
+            raw["effects"].append({
+                "key": "existing-refund-state", "step_key": "secret_step", "object_key": "amount",
+                "operation": "update", "field": "状态", "condition": "审批退款通过后", "timing": "当日",
+                "before": "待审批", "after": "已批准", "evidence_keys": ["public"],
+            })
         target.update(graph_key="finance", title="财务对账", menu={**pilot["page"], "kind": "menu"})
         target["scenarios"] = [target["scenarios"][0]]
         target["steps"] = [row for row in target["steps"] if row["key"] in target["scenarios"][0]["step_keys"]]
@@ -715,7 +721,7 @@ def test_resuming_an_old_automatic_model_scan_requires_a_new_local_task(auto):
     assert "重新发起本地分析" in status["review"][0]["message"]
 
 
-@pytest.mark.parametrize("auto", ["handoff"], indirect=True)
+@pytest.mark.parametrize("auto", ["existing-effect"], indirect=True)
 def test_cross_module_handoff_uses_the_published_graph_and_existing_entity(auto):
     pilot, _, _, base, _, _, _ = auto
     web, service = pilot["web"], pilot["service"]
@@ -728,7 +734,35 @@ def test_cross_module_handoff_uses_the_published_graph_and_existing_entity(auto)
     current = scene(auto)
     assert any((row["target_graph_key"], row["target_scenario_key"]) == ("finance", "normal") for row in current["impacts"])
     assert [row["key"] for row in current["data_objects"] if row["label"] == "退款记录"] == ["amount"]
-    assert any(row["object_key"] == "amount" and row["after"] == "已批准" for row in current["effects"])
+    [effect] = [row for row in current["effects"] if row["after"] == "已批准"]
+    assert effect["key"] == "existing-refund-state" and effect["object_key"] == "amount"
+    assert "public" in effect["evidence_keys"] and len(effect["evidence_keys"]) == 2
+
+
+def test_indirect_data_change_is_reviewable_and_cannot_be_published(auto):
+    pilot, pid, aid, base, csrf, versions, _ = auto
+    web, service, owner = pilot["web"], pilot["service"], pilot["owner"]
+    weak = "审批退款时必须核对每月生成的公摊账单。"
+    import_job = import_document(auto, f"# 审批退款\n\n{weak}\n")
+    initial = scene(auto)["effects"]
+    service.process_job(import_job)
+    automatically = data(web.get(base + "/automatic/" + import_job))
+    assert not automatically["updates"]
+    assert scene(auto)["effects"] == initial
+    before = versions.context(owner, pid)["commit_id"]
+    run = accepted(web.post(base + "/automatic", json={
+        "analysis_set_id": aid, "graph_keys": ["example"], "analyze_only": True,
+    }, headers={"X-CSRF-Token": csrf, "Idempotency-Key": "review-indirect-effect"}))
+    service.process_job(run["id"])
+    path = base + "/automatic/" + run["id"]
+    [result] = data(web.get(path + "/findings"))
+    [finding] = [row for row in result["findings"] if row["evidence"]["quote"] == weak]
+    assert "核对操作、结果和适用条件" in finding["review_reason"]
+    refused = web.post(path + "/previews", json={
+        "selections": [{"graph_key": "example", "finding_ids": [finding["id"]]}],
+    }, headers={"X-CSRF-Token": csrf, "Idempotency-Key": "refuse-indirect-effect"})
+    assert refused.status_code == 422
+    assert versions.context(owner, pid)["commit_id"] == before
 
 
 @pytest.mark.parametrize("reclassified", [False, True])
@@ -789,7 +823,8 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
         '| <a id="field-original"></a>跨日 | 审批退款时必须核对原始回执 |\n'
         "| 跨班 | 审批退款时必须核对班次记录 |\n"
     )
-    initial = import_document(auto, "# 审批退款\n\n审批退款时必须核对原实收单。\n" + table + extra, "example.md")
+    write = "审批退款通过后当日将退款记录状态由待审批更新为已批准。"
+    initial = import_document(auto, "# 审批退款\n\n审批退款时必须核对原实收单。\n" + write + "\n" + table + extra, "example.md")
     # Cancel the automatic document job to exercise the explicit gap action on the same input.
     service.cancel_job(pilot["owner"], initial, pid=pid)
     overview = data(web.get(pilot["prefix"] + "/gaps/overview", params={"analysis_set_id": aid}))
@@ -937,6 +972,17 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             preview = page.get_by_role("dialog", name="图谱预览", exact=True)
             expect(preview.get_by_label("生成后的图谱")).to_be_visible(timeout=15000)
             expect(preview.locator(".business-graph-canvas-pane")).to_be_visible()
+            views = preview.get_by_role("group", name="图谱预览视图")
+            views.get_by_role("button", name="数据变化", exact=True).click()
+            changes = preview.get_by_role("region", name="数据变化表")
+            expect(changes).to_contain_text("变化后 · 已批准")
+            changes.get_by_role("row").filter(has_text="已批准").get_by_role(
+                "button", name="退款记录", exact=True,
+            ).click()
+            expect(preview.get_by_role("region", name="预览选中项")).to_contain_text("审批退款通过后")
+            views.get_by_role("button", name="影响范围", exact=True).click()
+            expect(preview.get_by_role("checkbox", name="显示全部影响连线")).to_be_visible()
+            views.get_by_role("button", name="业务流程", exact=True).click()
             preview.get_by_role("button", name="查看变更摘要", exact=True).click()
             expect(preview.get_by_role("region", name="本次图谱变更")).to_be_focused()
             if captures:
@@ -965,13 +1011,19 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             preview.get_by_role("button", name="关闭图谱预览", exact=True).click()
             expect(panel.get_by_text("图谱已更新", exact=True)).to_be_visible()
             receipt = panel.get_by_role("region", name="图谱更新结果")
-            analysis_details = receipt.get_by_role("button", name="分析详情", exact=True)
-            expect(analysis_details).to_have_attribute("aria-expanded", "false")
+            task_details = receipt.get_by_role("button", name="任务详情", exact=True)
             expect(receipt.get_by_role("progressbar")).to_have_count(0)
+            expect(receipt.get_by_role("button", name="查看图谱预览", exact=True)).to_have_count(0)
             expect(receipt.get_by_role("button", name="查看更新后的图谱")).to_be_visible()
-            analysis_details.click()
-            expect(receipt.get_by_role("progressbar", name="资料章节处理进度")).to_be_visible()
-            receipt.get_by_role("button", name="收起详情", exact=True).click()
+            receipt_height = receipt.bounding_box()["height"]
+            task_details.click()
+            details = page.get_by_role("dialog", name="图谱任务详情")
+            expect(details.get_by_text("已处理", exact=False)).to_be_visible()
+            expect(details.get_by_role("progressbar")).to_have_count(0)
+            expect(details.get_by_text("预计剩余", exact=False)).to_have_count(0)
+            assert receipt.bounding_box()["height"] == receipt_height
+            details.get_by_role("button", name="关闭任务详情", exact=True).click()
+            expect(task_details).to_be_focused()
             if captures:
                 page.screenshot(path=Path(captures) / "graph-gap-desktop.png")
             page.set_viewport_size({"width": 390, "height": 844})
@@ -994,6 +1046,20 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             assert "view=links" in page.url and "graph_revision=" not in page.url
             graph_preview.get_by_role("button", name="打开完整图谱").click()
             expect(page).to_have_url(re.compile(r"graph_revision=[0-9a-f-]{36}"))
+            page.get_by_role("button", name="查看全部数据变化", exact=True).click()
+            changes = page.get_by_role("region", name="数据变化表")
+            effect = changes.get_by_role("row").filter(has_text="已批准")
+            with page.expect_response(lambda response: "/api/v5/" in response.url and "/excerpt?" in response.url) as source:
+                effect.get_by_role("button", name="审批退款", exact=True).click()
+            assert source.value.ok
+            source_detail = source.value.json()["data"]
+            document = page.get_by_role("dialog", name="关联文档预览", exact=True)
+            expect(document.get_by_text(write, exact=False)).to_be_visible()
+            assert source_detail["section_revision_id"] and write in source_detail["markdown"]
+            expect(document.get_by_text("请使用支持 5.0 状态根的读取入口")).to_have_count(0)
+            document.press("Escape")
+            expect(document).to_have_count(0)
+            page.get_by_role("button", name="返回业务流程", exact=True).click()
             expect(page.get_by_label("业务知识")).not_to_be_visible()
             page.get_by_text("更多节点详情", exact=True).click()
             knowledge = page.get_by_label("业务知识")
@@ -1338,6 +1404,9 @@ def test_daily_supplement_upload_starts_analysis_and_closes_the_gap(auto, tmp_pa
             expect(batch.get_by_text("1 张预览", exact=True)).to_be_visible()
             expect(batch.get_by_text("已保存 1 张", exact=True)).to_be_visible()
             batch.get_by_role("button", name="查看批量结果", exact=True).click()
-            expect(panel.get_by_role("button", name="查看图谱预览", exact=True)).to_be_visible()
+            panel.get_by_role("button", name="任务详情", exact=True).click()
+            expect(page.get_by_role("dialog", name="图谱任务详情").get_by_role(
+                "button", name="查看图谱预览", exact=True,
+            )).to_be_visible()
         finally:
             browser.close()

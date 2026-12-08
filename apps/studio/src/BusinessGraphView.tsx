@@ -17,6 +17,7 @@ import {
   Workflow,
 } from "lucide-react";
 import BusinessGraphGeneration from "./BusinessGraphGeneration";
+import { DataOverview, documentedWrite, effectText, operationNames } from "./GraphDataChanges";
 import { GraphExcerpt, hasGraphMarkdown, isGraphTable } from "./GraphExcerpt";
 import {
   graphEndpoint,
@@ -41,7 +42,6 @@ import {
 } from "./businessGraph";
 import {
   graphDiagnostics,
-  graphPanels,
   type GraphPanel,
   type Route,
 } from "./studioNavigation";
@@ -91,14 +91,6 @@ const forwardTransitions = new Set<GraphTransition["kind"]>([
   "conditional",
   "async",
 ]);
-const operationNames: Record<GraphEffect["operation"], string> = {
-  read: "读取",
-  create: "新建",
-  update: "更新",
-  derive: "衍生",
-  delete: "删除",
-};
-
 const knowledgeLabels = {
   purpose: "业务说明", precondition: "前置条件", rule: "业务规则", input: "输入", output: "输出",
   exception: "异常处理", permission: "权限约束", idempotency: "防重复约束",
@@ -330,95 +322,6 @@ function Flow({
   );
 }
 
-function DataTable({
-  effects,
-  scene,
-  onSource,
-}: {
-  effects: GraphEffect[];
-  scene: GraphScenario;
-  onSource: (source: GraphEvidence) => void;
-}) {
-  if (!effects.length)
-    return (
-      <p className="business-graph-muted">当前范围暂无可读取的数据变化。</p>
-    );
-  const objects = new Map(
-    scene.data_objects.map((object) => [object.key, object]),
-  );
-  const evidence = new Map(scene.evidence.map((row) => [row.key, row]));
-  const steps = new Map(scene.steps.map((step) => [step.key, step.label]));
-  const mainSteps = new Set(scene.main_path);
-  return (
-    <div
-      className="business-graph-table-wrap"
-      tabIndex={0}
-      role="region"
-      aria-label="数据变化表"
-    >
-      <table className="business-graph-table">
-        <thead>
-          <tr>
-            <th scope="col">对象</th>
-            <th scope="col">操作</th>
-            <th scope="col">变化前</th>
-            <th scope="col">变化后</th>
-            <th scope="col">发生时点</th>
-            <th scope="col">核对依据</th>
-          </tr>
-        </thead>
-        <tbody>
-          {effects.map((effect) => {
-            const object = objects.get(effect.object_key);
-            return (
-              <tr key={effect.key}>
-                <th scope="row">
-                  {object?.label}
-                  <small>
-                    {steps.get(effect.step_key)}
-                    {!mainSteps.has(effect.step_key) && " · 分支"}
-                  </small>
-                  {!!object?.correlation_keys.length && (
-                    <small>关联标识 {object.correlation_keys.join("、")}</small>
-                  )}
-                </th>
-                <td>{operationNames[effect.operation]}</td>
-                <td>{effect.before || "—"}</td>
-                <td>{effect.after || "—"}</td>
-                <td>
-                  {effect.timing}
-                  {effect.condition && <small>{effect.condition}</small>}
-                </td>
-                <td>
-                  {effect.evidence_keys.map((key) => {
-                    const source = evidence.get(key);
-                    return (
-                      source && (
-                        <button
-                          type="button"
-                          className="business-graph-link"
-                          key={key}
-                          aria-haspopup="dialog"
-                          onClick={(event) => {
-                            event.currentTarget.focus({ preventScroll: true });
-                            onSource(source);
-                          }}
-                        >
-                          {source.label}
-                        </button>
-                      )
-                    );
-                  })}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
 function Impact({
   scene,
   stepKey,
@@ -517,6 +420,8 @@ function Details({
   const hasStepSelection = !!step && !(edge || effect || impact);
   const knowledge = hasStepSelection && step.knowledge ? visibleKnowledge(step.knowledge, sources) : [];
   const effects = hasStepSelection ? scene.effects.filter((row) => row.step_key === step?.key) : [];
+  const writes = effects.filter(documentedWrite);
+  const reads = effects.filter((row) => row.operation === "read");
   const impacts = (scene.impacts ?? []).filter((row) => effect
     ? row.source_effect_keys.includes(effect.key)
     : hasStepSelection && row.source_step_key === step?.key);
@@ -553,21 +458,6 @@ function Details({
           ))}
         </section>
       )}
-      {effects.length > 0 && (
-        <section className="business-graph-detail-group">
-          <h4>数据变化</h4>
-          <ul>
-            {effects.map((effect) => (
-              <li key={effect.key}>
-                <button className="business-graph-link" type="button" onClick={() => onSelectEffect(effect.key)}>
-                  {operationNames[effect.operation]} {objects.get(effect.object_key)?.label}
-                </button>
-                {effect.timing && <small>{effect.timing}</small>}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
       {impacts.length > 0 && (
         <section className="business-graph-detail-group" aria-label="下游影响">
           <h4>下游影响</h4>
@@ -589,6 +479,23 @@ function Details({
       <h3>{impact?.label || (effect ? objects.get(effect.object_key)?.label : edge ? `${from || ""} → ${to || ""}` : step?.label)}</h3>
       {hasStepSelection ? <p className="business-graph-node-text">{introduction}</p>
         : edge?.outcome && <div className="business-graph-node-text"><GraphExcerpt text={edge.outcome} /></div>}
+      {writes.length > 0 && <section className="business-graph-detail-group" aria-label="本步写入">
+        <h4>本步写入</h4>
+        <ul>{writes.map((row) => <li key={row.key}>
+          <button className="business-graph-link" type="button" onClick={() => onSelectEffect(row.key)}>
+            {operationNames[row.operation]} {objects.get(row.object_key)?.label}
+          </button>
+          {effectText(row.timing) && <small>{row.timing}</small>}
+        </li>)}</ul>
+      </section>}
+      {reads.length > 0 && <details className="business-graph-detail-group">
+        <summary>读取资料（{reads.length}）</summary>
+        <ul>{reads.map((row) => <li key={row.key}>
+          <button className="business-graph-link" type="button" onClick={() => onSelectEffect(row.key)}>
+            {operationNames[row.operation]} {objects.get(row.object_key)?.label}
+          </button>
+        </li>)}</ul>
+      </details>}
       {prototypes.length > 0 && (
         <section className="business-graph-detail-group" aria-label="关联原型">
           <h4>关联原型</h4>
@@ -649,13 +556,14 @@ function Details({
         <dl>
           <dt>处理方式</dt><dd>{operationNames[effect.operation]}</dd>
           {effect.field && <><dt>字段</dt><dd>{effect.field}</dd></>}
-          {effect.before && <><dt>变化前</dt><dd>{effect.before}</dd></>}
-          {effect.after && <><dt>变化后</dt><dd>{effect.after}</dd></>}
-          {effect.condition && <><dt>触发条件</dt><dd>{effect.condition}</dd></>}
-          {effect.timing && <><dt>发生时点</dt><dd>{effect.timing}</dd></>}
+          {effectText(effect.before) && <><dt>变化前</dt><dd>{effect.before}</dd></>}
+          {effectText(effect.after) && <><dt>变化后</dt><dd>{effect.after}</dd></>}
+          {effectText(effect.condition) && <><dt>触发条件</dt><dd>{effect.condition}</dd></>}
+          {effectText(effect.timing) && <><dt>发生时点</dt><dd>{effect.timing}</dd></>}
+          {!effectText(effect.before) && !effectText(effect.after) && <><dt>结果</dt><dd>具体结果待补</dd></>}
         </dl>
       )}
-      {hasStepSelection ? (hasMoreIntro || knowledge.length > 0 || branches.length > 0 || effects.length > 0 || impacts.length > 0) &&
+      {hasStepSelection ? (hasMoreIntro || knowledge.length > 0 || branches.length > 0 || impacts.length > 0) &&
         <details className="business-graph-detail-group">
           <summary>更多节点详情</summary>
           {hasMoreIntro && <div className="business-graph-node-text"><GraphExcerpt text={step.action} /></div>}
@@ -968,7 +876,7 @@ export default function BusinessGraphView({
   }
   const selectStep = (step: string) => select({ step });
   const selectEdge = (edge: string) => select({ edge });
-  const selectEffect = (effect: string) => select({ effect, panel: "impact" });
+  const selectEffect = (effect: string) => select({ effect, panel: panel === "data" ? "data" : "impact" });
   const selectImpact = (impact: string) => select({ impact, panel: "impact" });
   const selectedViewport = viewports.current.get(viewportKey) ?? (
     savedPosition && (!savedPosition.sceneKey || scenarioKey === savedPosition.sceneKey) &&
@@ -1169,7 +1077,7 @@ export default function BusinessGraphView({
               ))}
             </div>
             <nav className="business-graph-tabs" aria-label="图谱视图">
-              {graphPanels.map((key) => (
+              {(["flow", "impact"] as const).map((key) => (
                 <button
                   type="button"
                   key={key}
@@ -1193,6 +1101,11 @@ export default function BusinessGraphView({
                 {panel === "flow" ? listMode ? "主路径" : "流程画布" : panelNames[panel]}
               </h2>
               <div className="business-graph-canvas-actions">
+                {scene && (scene.effects.length > 0 || panel === "data") && (
+                  <button type="button" onClick={() => switchPanel(panel === "data" ? "flow" : "data")}>
+                    {panel === "data" ? "返回业务流程" : "查看全部数据变化"}
+                  </button>
+                )}
                 {panel !== "data" && !compact && (
                   <button type="button" onClick={() => {
                     const next = listMode ? "canvas" : "list";
@@ -1257,11 +1170,7 @@ export default function BusinessGraphView({
                   </>
                 )}
                 {panel === "data" && (
-                  <DataTable
-                    effects={scene.effects}
-                    scene={scene}
-                    onSource={preview}
-                  />
+                  <DataOverview scene={scene} onSource={preview} onSelect={selectEffect} />
                 )}
               </>
             )}

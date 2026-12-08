@@ -5990,11 +5990,35 @@ export default function Workspace({
             <GraphDocumentPreview
               key={`${generation}:${catalog?.selection_version}:${activeGraphPreview.source.document_revision_id}:${activeGraphPreview.source.section_revision_id}`}
               source={activeGraphPreview.source}
-              load={async (revision) => {
-                const sourceRelease = activeGraphPreview.destination.release;
-                const document = sourceRelease && sourceRelease !== route.release
-                  ? await api<Document>(`${prefix}/documents/${encodeURIComponent(revision)}?release_id=${encodeURIComponent(sourceRelease)}&native=false`)
-                  : await documentCache.refresh(revision);
+              load={async (revision, signal) => {
+                const sourceRelease = activeGraphPreview.destination.release || route.release;
+                if (sourceRelease) {
+                  const source = activeGraphPreview.source as GraphEvidence;
+                  const base = `/api/v5/projects/${encodeURIComponent(route.project)}/documents`;
+                  const query = new URLSearchParams({ release_id: sourceRelease });
+                  const entries = await api<{ stable_id: string; revision_id: string; title: string }[]>(`${base}?${query}`, { signal });
+                  const entry = entries.find((item) => item.revision_id === revision);
+                  if (!entry) throw new Error("所引用的文档修订在该保存版中不可读。");
+                  query.set("section_revision_id", source.section_revision_id);
+                  query.set("max_chars", "30000");
+                  const excerpt = await api<{
+                    document_id: string; document_revision_id: string; section_revision_id: string;
+                    markdown: string; next_offset: number | null;
+                  }>(`${base}/${encodeURIComponent(entry.stable_id)}/excerpt?${query}`, { signal });
+                  if (excerpt.document_id !== entry.stable_id || excerpt.document_revision_id !== revision ||
+                      excerpt.section_revision_id !== source.section_revision_id) {
+                    throw new Error("保存版返回的原文章节与图谱引用不一致。");
+                  }
+                  return {
+                    id: entry.stable_id, revision_id: revision, name: entry.title, content: excerpt.markdown,
+                    sections: [{
+                      id: excerpt.section_revision_id, revision_id: excerpt.section_revision_id, name: source.label,
+                      content: excerpt.markdown, start_line: 1, render_start_line: 1,
+                    }],
+                    truncated: excerpt.next_offset != null,
+                  };
+                }
+                const document = await documentCache.refresh(revision);
                 return {
                   ...document,
                   content: document.content ?? document.sections.map((section) => section.content).join("\n\n"),
