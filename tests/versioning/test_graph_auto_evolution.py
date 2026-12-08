@@ -831,12 +831,18 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             expect(graph.get_by_role("button", name="返回图谱目录", exact=True)).to_have_count(0)
             expect(graph.get_by_role("button", name="图谱历史", exact=True)).to_be_visible()
             overview_routes = []
+            recent_requests = []
             overview_pattern = re.compile(r"/business-graphs/gaps/overview[?].*construction=true")
+            recent_pattern = re.compile(r"/tasks[?].*build_summary=true")
+
+            def track_recent_request(request):
+                if recent_pattern.search(request.url):
+                    recent_requests.append(request)
+
             page.route(overview_pattern, lambda route: overview_routes.append(route))
-            with page.expect_response(lambda response: "/tasks?" in response.url
-                                      and "build_summary=true" in response.url) as recent:
+            page.on("request", track_recent_request)
+            with page.expect_request(lambda request: bool(overview_pattern.search(request.url))):
                 page.goto(url + f"/#project={pid}&analysis={aid}&view=business-graphs&graph_tab=progress")
-            assert recent.value.ok
             management = page.get_by_role("region", name="图谱管理", exact=True)
             tabs = management.get_by_role("navigation", name="图谱管理分类")
             progress = management.get_by_role("region", name="构建进度")
@@ -848,7 +854,11 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             expect(progress.get_by_role("heading", name="近期图谱任务")).to_be_visible()
             expect(progress.get_by_text("正在读取图谱范围…", exact=True)).to_be_visible()
             assert len(overview_routes) == 1
-            overview_routes.pop().continue_()
+            assert not recent_requests
+            with page.expect_response(lambda response: bool(recent_pattern.search(response.url))) as recent:
+                overview_routes.pop().continue_()
+            assert recent.value.ok
+            page.remove_listener("request", track_recent_request)
             page.unroute(overview_pattern)
             build_menu = progress.get_by_role("list", name="构建业务分组")
             build_menu.get_by_role("listitem").filter(has_text=labels["example"]).get_by_role("button", name="查看图谱", exact=True).click()
