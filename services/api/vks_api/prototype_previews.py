@@ -220,8 +220,7 @@ class PrototypePreviews:
         )
 
     def _html_pages(self, s, actor, pid, choices, package_id=None, *, package_key=None):
-        from .bulk_association import inventory
-
+        indexes = s.info.setdefault("vks_prototype_page_indexes", {}) if s.info.get("vks_read_only") else {}
         packages = sorted(
             self.links._packages(s, actor, pid, choices, kind="prototype", package_id=package_id),
             key=lambda row: row["id"],
@@ -231,34 +230,43 @@ class PrototypePreviews:
                 continue
             if not self._package_visible(s, actor, pid, package):
                 continue
-            root = s.get(Revision, package["revision_id"]) if package.get("revision_id") else None
-            try:
-                targets = inventory(self.service, s, package, root)["targets"]
-            except DomainError:
-                # A malformed old package is not a registered page.
+            identity = (
+                package["id"], package.get("package_key"), package.get("revision_id"), package["sha256"], package["format"],
+            )
+            if identity not in indexes:
+                indexes[identity] = self._registered_pages(s, package)
+            for page in indexes[identity]:
+                yield PreviewTarget(package, dict(page, frame_path=list(page["frame_path"])), None)
+
+    def _registered_pages(self, s, package):
+        from .bulk_association import inventory
+
+        root = s.get(Revision, package["revision_id"]) if package.get("revision_id") else None
+        try:
+            targets = inventory(self.service, s, package, root)["targets"]
+        except DomainError:
+            # A malformed old package is not a registered page.
+            return ()
+        reported = {}
+        duplicates = set()
+        for target in targets:
+            if target["selector"] != "body":
                 continue
-            reported = {}
-            duplicates = set()
-            for target in targets:
-                if target["selector"] != "body":
-                    continue
-                route, frames = target["route"], target["frame_path"]
-                if not _registered_route(package, route, frames):
-                    continue
-                key = (route, tuple(frames))
-                if key in reported:
-                    duplicates.add(key)
-                reported[key] = {
-                    "page_ref": _page_ref(package, "html", route, frames),
-                    "label": target["label"],
-                    "route": route,
-                    "frame_path": frames,
-                    "format": package["format"],
-                    "package_artifact_id": package["id"],
-                }
-            for key, page in reported.items():
-                if key not in duplicates:
-                    yield PreviewTarget(package, page, None)
+            route, frames = target["route"], target["frame_path"]
+            if not _registered_route(package, route, frames):
+                continue
+            key = (route, tuple(frames))
+            if key in reported:
+                duplicates.add(key)
+            reported[key] = {
+                "page_ref": _page_ref(package, "html", route, frames),
+                "label": target["label"],
+                "route": route,
+                "frame_path": frames,
+                "format": package["format"],
+                "package_artifact_id": package["id"],
+            }
+        return tuple(page for key, page in reported.items() if key not in duplicates)
 
     def _raster_pages(self, s, actor, pid, choices, package_id=None):
         from .reading import artifact_policy, prototype_surface

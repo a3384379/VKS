@@ -540,7 +540,16 @@ def test_gap_closes_only_after_formal_branch_and_evidence_are_readable(auto, mon
         assert collection != "entities", "Graph overview must not read unrelated historical revisions"
         yield from original_records(tree, project, root, collection)
 
+    previews = test_business_graphs.PrototypePreviews
+    index_builds = []
+    registered = previews._registered_pages
+
+    def count_index(self, session, package):
+        index_builds.append(package["revision_id"])
+        return registered(self, session, package)
+
     with monkeypatch.context() as scoped:
+        scoped.setattr(previews, "_registered_pages", count_index)
         # The earlier graph read may have warmed the full historical selection.
         scoped.setattr(service, "_snapshot_facts", {})
         scoped.setattr(StateTree, "records", scoped_records)
@@ -549,6 +558,7 @@ def test_gap_closes_only_after_formal_branch_and_evidence_are_readable(auto, mon
         [module] = summary["modules"]
         assert module["dependency_status"] == "current"
         assert module["scenarios"]
+    assert len(index_builds) == 1
     assert data(web.get(overview, params={"release_id": frozen["release_id"]}))["closed_gap_count"] == 0
 
 

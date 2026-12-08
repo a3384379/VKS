@@ -179,13 +179,13 @@ class _GraphRelease(SimpleNamespace):
             self.service, self.state_tree, self.project_id, self.state_root_hash,
         ).items()}
 
-    def selections_for(self, entity_ids):
+    def selections_for(self, tree, entity_ids):
         refs = {
-            eid: ref for eid, ref in self.state_tree.find_many(
+            eid: ref for eid, ref in tree.find_many(
                 self.project_id, self.state_root_hash, "entities", entity_ids,
             ).items() if ref is not None
         }
-        records = self.state_tree.record_values(refs.values())
+        records = tree.record_values(refs.values())
         return {eid: records[ref]["id"] for eid, ref in refs.items()}
 
     @cached_property

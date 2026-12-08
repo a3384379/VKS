@@ -169,7 +169,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             _, saved = saved_baseline(rid)
             if rid != release_id and getattr(saved, "graph_read", False):
                 service = graphs.links.service
-                scoped = saved.selections_for(package_root_ids(service, s, pid))
+                scoped = saved.selections_for(tree, package_root_ids(service, s, pid))
                 if selected_roots(service, s, pid, scoped):
                     return scoped
                 # Legacy packages discover their pages from selected artifacts.
@@ -275,21 +275,62 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                     s, (str(key) for ref in refs for key in (ref.document_revision_id, ref.section_revision_id)),
                     metadata_only=True,
                 )
-                selected = saved.selections_for(row.entity_id for row in revisions if row.project_id == pid)
+                selected = saved.selections_for(tree, (row.entity_id for row in revisions if row.project_id == pid))
             else:
                 selected = saved_choices(rid)
             return graphs._evidence(s, actor, pid, selected, refs)
 
         @cache
-        def verified_evidence(rid):
+        def source_revisions():
+            return graphs.reading.revision_rows(
+                s, (str(key) for doc, section, _ in unique_references for key in (doc, section)),
+                metadata_only=True,
+            )
+
+        unique_references = {}
+        for refs in references.values():
+            unique_references.update(refs)
+
+        @cache
+        def evidence_facts():
+            # Batch immutable document membership and actor visibility. Each
+            # source snapshot must still select both exact revisions.
             normalized = {
                 identity: ref.model_copy(update={"key": f"overview-{index}"})
-                for index, (identity, ref) in enumerate(references[rid].items(), start=1)
+                for index, (identity, ref) in enumerate(unique_references.items(), start=1)
             }
-            if not normalized:
+            revisions = source_revisions()
+            candidates = graphs.links._visible_rows(
+                s, actor, pid, ((row.entity_id, row.id) for row in revisions),
+                types={"document", "section"}, metadata_only=True,
+            )
+            verified = graphs._project_evidence(s, candidates, normalized.values())
+            entities = {row.id: entity.id for entity, row in candidates}
+            return {
+                identity: (entities[str(ref.document_revision_id)], entities[str(ref.section_revision_id)], verified[ref.key])
+                for identity, ref in normalized.items() if ref.key in verified
+            }
+
+        @cache
+        def verified_evidence(rid):
+            if not references[rid]:
                 return {}
-            verified = verify_evidence(rid, normalized.values())
-            return {identity: verified[ref.key] for identity, ref in normalized.items() if ref.key in verified}
+            facts = evidence_facts()
+            matching = {identity: facts[identity] for identity in references[rid] if identity in facts}
+            if not matching:
+                return {}
+            _, saved = saved_baseline(rid)
+            if rid != release_id and getattr(saved, "graph_read", False):
+                selected = saved.selections_for(
+                    tree, (eid for doc, section, _ in matching.values() for eid in (doc, section)),
+                )
+            else:
+                selected = saved_choices(rid)
+            return {
+                identity: evidence for identity, (doc, section, evidence) in matching.items()
+                if selected.get(doc) == str(evidence.document_revision_id)
+                and selected.get(section) == str(evidence.section_revision_id)
+            }
 
         def projected_evidence(rid, refs):
             verified = verified_evidence(rid)
@@ -332,15 +373,8 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             return "changed" if changed else "current"
 
         if construction:
-            source_ids = {
-                str(key)
-                for evidence in references.values()
-                for ref in evidence.values()
-                for key in (ref.document_revision_id, ref.section_revision_id)
-            }
-            revisions = graphs.reading.revision_rows(s, source_ids, metadata_only=True)
             changed_ids = {
-                candidate for row in revisions
+                candidate for row in source_revisions()
                 if (candidate := choices.get(row.entity_id)) and candidate != row.id
             }
             graphs.reading.revision_rows(s, changed_ids, metadata_only=True)

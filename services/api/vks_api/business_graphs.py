@@ -269,13 +269,14 @@ class BusinessGraphService:
 
     def _evidence(self, s, actor, pid, choices, refs):
         ids = {str(key) for row in refs for key in (row.document_revision_id, row.section_revision_id)}
-        rows = {
-            revision.id: (entity, revision)
-            for entity, revision in self.links._rows(
-                s, actor, pid, choices, types={"document", "section"}, revision_ids=ids, metadata_only=True
-            )
-            if revision.metadata_json.get("status") != "removed"
-        }
+        rows = self.links._rows(
+            s, actor, pid, choices, types={"document", "section"}, revision_ids=ids, metadata_only=True,
+        )
+        return self._project_evidence(s, rows, refs)
+
+    def _project_evidence(self, s, candidates, refs):
+        rows = {revision.id: (entity, revision) for entity, revision in candidates
+                if revision.metadata_json.get("status") != "removed"}
         wanted = defaultdict(set)
         for ref in refs:
             did, rid = str(ref.document_revision_id), str(ref.section_revision_id)

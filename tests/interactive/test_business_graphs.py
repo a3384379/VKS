@@ -656,7 +656,7 @@ def test_gap_overview_loads_release_and_package_and_evidence_once(pilot, monkeyp
 
     visits = Counter()
     for cls, method in ((ReadingService, "baseline"), (ReadingService, "selections"),
-                        (BusinessGraphService, "_evidence"), (PrototypePreviews, "_html_pages")):
+                        (BusinessGraphService, "_project_evidence"), (PrototypePreviews, "_html_pages")):
         original = getattr(cls, method)
 
         def seen(self, *args, original=original, method=method, **kwargs):
@@ -668,7 +668,7 @@ def test_gap_overview_loads_release_and_package_and_evidence_once(pilot, monkeyp
     assert reply.is_success, reply.text
     overview = reply.json()["data"]
     assert overview["module_count"] == overview["available_count"] == len(registry)
-    assert visits == {"baseline": 1, "selections": 1, "_evidence": 1, "_html_pages": 1}
+    assert visits == {"baseline": 1, "selections": 1, "_project_evidence": 1, "_html_pages": 1}
 
 
 def test_no_cross_project_or_release_fallback_and_secure_file(pilot, monkeypatch):
