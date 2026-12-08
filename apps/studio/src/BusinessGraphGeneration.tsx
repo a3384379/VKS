@@ -29,7 +29,7 @@ function PreviewScenes({ preview, route }: { preview: GraphGenerationPreview; ro
           ))}
         </div>
       )}
-      {active && <GraphScenarioPreview key={active.key} scene={active} route={route} />}
+      {active && <GraphScenarioPreview scene={active} route={route} />}
     </>
   );
 }

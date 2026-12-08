@@ -517,6 +517,18 @@
 
 .offline-graph-content h3 { font-size: 14px; }
 
+.offline-graph-data {
+  margin-top: 10px;
+}
+
+.offline-graph-data .business-graph-muted {
+  color: var(--graph-muted);
+}
+
+.offline-graph-inspector-section > .offline-graph-inspector-links {
+  margin-top: 6px;
+}
+
 @media (max-width: 950px) {
   .offline-graph-columns { grid-template-columns: minmax(0, 1fr); }
 }

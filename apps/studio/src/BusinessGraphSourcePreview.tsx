@@ -27,21 +27,22 @@ type PreviewDocument = {
   name: string;
   content: string;
   sections: MarkdownSection[];
+  truncated?: boolean;
 };
 
 type PreviewProps = { onClose: () => void; onOpen: () => void };
 
 export function GraphDocumentPreview({ source, load, onClose, onOpen }: PreviewProps & {
   source: GraphEvidence;
-  load: (revision: string) => Promise<PreviewDocument>;
+  load: (revision: string, signal: AbortSignal) => Promise<PreviewDocument>;
 }) {
   const loader = useRef(load);
   loader.current = load;
   const [result, setResult] = useState<{ document?: PreviewDocument; error?: string }>();
   useEffect(() => {
-    let active = true;
-    void loader.current(source.document_revision_id).then((document) => {
-      if (!active) return;
+    const controller = new AbortController();
+    void loader.current(source.document_revision_id, controller.signal).then((document) => {
+      if (controller.signal.aborted) return;
       if (document.revision_id !== source.document_revision_id ||
           !document.sections.some((section) => section.revision_id === source.section_revision_id)) {
         setResult({ error: "当前保存位置中无法读取该文档章节。" });
@@ -49,9 +50,9 @@ export function GraphDocumentPreview({ source, load, onClose, onOpen }: PreviewP
       }
       setResult({ document });
     }, (error: unknown) => {
-      if (active) setResult({ error: error instanceof Error ? error.message : "无法读取文档预览。" });
+      if (!controller.signal.aborted) setResult({ error: error instanceof Error ? error.message : "无法读取文档预览。" });
     });
-    return () => { active = false; };
+    return () => controller.abort();
   }, [source.document_revision_id, source.section_revision_id]);
 
   const document = result?.document;
@@ -65,6 +66,7 @@ export function GraphDocumentPreview({ source, load, onClose, onOpen }: PreviewP
       section={source.section_revision_id}
       content={document?.content}
       sections={document?.sections}
+      notice={document?.truncated ? "这里显示引用章节的开头，可打开文档阅读余下内容。" : undefined}
       error={result?.error}
       onClose={onClose}
       onOpen={document ? onOpen : undefined}

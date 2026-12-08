@@ -213,12 +213,35 @@ def test_graph_directory_adopts_and_keeps_working_scope(pilot, tmp_path, monkeyp
             expect(adoption.get_by_text("尚无已登记的实例备份。", exact=True)).to_be_visible()
             adoption.get_by_text("查看接入范围", exact=True).click()
             expect(adoption.get_by_role("listitem").filter(has_text=raw["menu"]["label"])).to_be_visible()
-            adoption.get_by_role("button", name="接入并保存记录", exact=True).click()
-            expect(region.get_by_role("button", name="预检并接入版本管理", exact=True)).to_have_count(0)
             gaps = region.get_by_role("region", name="资料缺口", exact=True)
+            open_preview = gaps.get_by_role("button", name=f"查看{raw['menu']['label']}图谱", exact=True)
+            expect(open_preview).to_be_visible()
+            pending = []
+            overview_pattern = "**/business-graphs/gaps/overview?*"
+
+            def delay_gap_overview(route):
+                if "summary=true" in route.request.url:
+                    route.continue_()
+                else:
+                    pending.append(route)
+
+            page.route(overview_pattern, delay_gap_overview)
+            try:
+                with page.expect_request(
+                    lambda request: "/gaps/overview?" in request.url and "summary=true" not in request.url
+                ):
+                    adoption.get_by_role("button", name="接入并保存记录", exact=True).click()
+                expect(adoption).to_have_count(0)
+                expect(gaps.get_by_text("正在读取模块图谱…", exact=True)).to_be_visible()
+                expect(open_preview).to_have_count(0)
+                assert len(pending) == 1
+            finally:
+                for refresh in pending:
+                    refresh.continue_()
+                page.unroute(overview_pattern)
             expect(gaps.get_by_role("list", name="资料缺口业务分组")).not_to_contain_text(raw["release_id"])
             expect(region.get_by_role("combobox", name="图谱版本", exact=True)).to_have_count(0)
-            region.get_by_role("button", name=f"查看{raw['menu']['label']}图谱", exact=True).click()
+            open_preview.click()
             preview = page.get_by_role("dialog", name=f"{raw['title']} · 图谱预览", exact=True)
             expect(preview.locator(".business-graph-canvas-pane")).to_be_visible()
             assert "view=links" in page.url

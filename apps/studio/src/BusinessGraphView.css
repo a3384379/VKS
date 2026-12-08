@@ -787,9 +787,7 @@
 .business-graph-detail-group li + li {
   margin-top: 6px;
 }
-.business-graph-detail-group li small,
-.business-graph-table td small,
-.business-graph-table th small {
+.business-graph-detail-group li small {
   display: block;
   color: var(--graph-muted);
   font-weight: 400;
@@ -857,42 +855,6 @@
   flex: 1 1 100px;
   color: var(--graph-muted);
   font-size: 12px;
-}
-
-.business-graph-table-wrap {
-  overflow-x: auto;
-}
-.business-graph-table {
-  min-width: 540px;
-  width: 100%;
-  border-collapse: collapse;
-  table-layout: fixed;
-}
-
-.business-graph-table :is(th, td) {
-  border-bottom: 1px solid var(--graph-line);
-  padding: 8px 6px;
-  text-align: left;
-  vertical-align: top;
-  overflow-wrap: anywhere;
-  font-size: 12px;
-}
-
-.business-graph-table thead th {
-  color: var(--graph-muted);
-}
-.business-graph-table th:nth-child(2) {
-  width: 44px;
-}
-
-.business-graph-table .business-graph-link {
-  border: 0;
-  background: transparent;
-  color: var(--graph-accent);
-  text-decoration: underline;
-  padding: 2px 0 4px;
-  white-space: normal;
-  text-align: left;
 }
 
 .business-graph-gaps {
