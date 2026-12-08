@@ -305,8 +305,8 @@ export default function BusinessGraphGapsPanel({
   const [findingsDisclosure, setFindingsDisclosure] = useState<{ runId: string; open: boolean }>();
   const response = useGraphResource<GraphGapOverview>(
     graphOverviewPath(project, scope),
-    `${refreshKey}:${retry}`,
-    assessmentRevision,
+    retry,
+    `${refreshKey}:${assessmentRevision}`,
   );
   const overview = response.phase === "ready" ? response.data : undefined;
   const labels = useMemo(() => new Map(overview?.modules.map((module) => [module.graph_key, module.module_label])), [overview]);
@@ -568,7 +568,7 @@ export default function BusinessGraphGapsPanel({
                 setGraphPreview(undefined);
                 onNavigate(target, graphPreview.menu);
               }} /> : automatic && onSavePreviews && <GraphBatchPreview
-                key={automatic.previews?.map(({ id }) => id).join(":") || automatic.id} project={project}
+                key={automatic.id} project={project}
                 run={automatic} saving={savingPreviews} error={assessmentNotice} labels={labels} onSave={onSavePreviews}
                 onClose={() => setBatchRunId(undefined)} />}
           </Suspense>}

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ArrowRight, X } from "lucide-react";
+import { ArrowRight, LoaderCircle, X } from "lucide-react";
+import { api } from "../../web/src/api";
 import type { GraphAutoRun } from "./graphAutomatic";
 import { graphEndpoint, useGraphResource, type GraphScenario, type GraphSummary } from "./businessGraph";
 import { GraphScenarioPreview } from "./GraphScenarioPreview";
@@ -68,9 +69,10 @@ function GroupedChanges({ groups, scenes }: { groups: PreviewChange[]; scenes: G
   });
 }
 
-function PreviewDialog({ title, busy, onClose, children, footer }: {
+function PreviewDialog({ title, busy, batch, onClose, children, footer }: {
   title: string;
   busy?: boolean;
+  batch?: boolean;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
@@ -82,7 +84,7 @@ function PreviewDialog({ title, busy, onClose, children, footer }: {
     dialog?.showModal();
     return () => dialog?.close();
   }, []);
-  return <dialog className="graph-gap-preview-dialog" ref={ref} aria-labelledby={heading}
+  return <dialog className={`graph-gap-preview-dialog${batch ? " graph-gap-preview-dialog--batch" : ""}`} ref={ref} aria-labelledby={heading}
     onCancel={(event) => { event.preventDefault(); event.stopPropagation(); if (!busy) onClose(); }}
     onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}>
     <div className="graph-gap-preview-shell">
@@ -153,15 +155,10 @@ export function SavedGraphPreview({ project, title, target, onClose, onOpen }: {
   </PreviewDialog>;
 }
 
-function ProposedGraph({ project, path }: { project: string; path: string }) {
-  const [retry, setRetry] = useState(0);
+function ProposedGraph({ project, detail }: { project: string; detail: PreviewDetail }) {
   const [picked, setPicked] = useState("");
   const changes = useRef<HTMLElement>(null);
-  const result = useGraphResource<PreviewDetail>(path, retry);
-  if (result.phase === "loading") return <p role="status">正在读取图谱预览…</p>;
-  if (result.phase !== "ready") return <p role="alert">暂时无法读取预览。{" "}
-    <button type="button" onClick={() => setRetry((n) => n + 1)}>重试</button></p>;
-  const { title, release_id, scenes, groups, resolved_gaps } = result.data;
+  const { title, release_id, scenes, groups, resolved_gaps } = detail;
   const sceneKey = picked || groups[0]?.change.scenario_key;
   const scene = scenes.find((row) => row.key === sceneKey) ?? scenes[0];
   const stepKey = groups.find(({ change }) => change.scenario_key === scene?.key)?.change.step_key;
@@ -201,12 +198,34 @@ export function GraphBatchPreview({ project, run, labels, saving, error, onSave,
   const [active, setActive] = useState((available[0] || items[0])?.id);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const selectAll = useRef<HTMLInputElement>(null);
+  const detailPane = useRef<HTMLElement>(null);
+  const cache = useRef(new Map<string, PreviewDetail>());
+  const [loaded, setLoaded] = useState<{ path: string; detail?: PreviewDetail }>();
+  const [retry, setRetry] = useState(0);
   const ids = available.map(({ id }) => id).filter((id) => selected.has(id));
   const all = !!ids.length && ids.length === available.length;
   useEffect(() => { if (selectAll.current) selectAll.current.indeterminate = ids.length > 0 && !all; }, [ids.length, all]);
   const current = items.find(({ id }) => id === active) ?? items[0];
   const endpoint = `/api/v5/projects/${encodeURIComponent(project)}/graphs/automatic/${encodeURIComponent(run.id)}`;
-  return <PreviewDialog title="图谱预览" busy={saving} onClose={onClose} footer={<>
+  const path = current ? `${endpoint}/previews/${encodeURIComponent(current.id)}` : "";
+  const label = current && (labels.get(current.graph_key) || current.graph_key);
+  const detail = loaded?.path === path ? loaded.detail : cache.current.get(path);
+  const failed = loaded?.path === path && !loaded.detail;
+  useEffect(() => {
+    if (!path || cache.current.has(path)) return;
+    const controller = new AbortController();
+    void api<PreviewDetail>(path, { signal: controller.signal }).then((data) => {
+      if (controller.signal.aborted) return;
+      const entries = cache.current;
+      if (entries.size >= 8) entries.delete(entries.keys().next().value!);
+      entries.set(path, data);
+      setLoaded({ path, detail: data });
+    }).catch(() => {
+      if (!controller.signal.aborted) setLoaded({ path });
+    });
+    return () => controller.abort();
+  }, [path, retry]);
+  return <PreviewDialog title="图谱预览" batch busy={saving} onClose={onClose} footer={<>
     {error && <p role="alert">{error}</p>}
     <p role="status">{saved.size ? `已保存 ${saved.size} 张 · ` : ""}已选 {ids.length} 张图谱</p>
     <button type="button" disabled={saving} onClick={onClose}>关闭</button>
@@ -238,16 +257,27 @@ export function GraphBatchPreview({ project, run, labels, saving, error, onSave,
                   });
                 }} />
               <button type="button" aria-label={`查看预览：${label}`} aria-pressed={current?.id === item.id}
-                onClick={() => setActive(item.id)}>
+                onClick={() => {
+                  if (current?.id === item.id) return;
+                  detailPane.current?.scrollTo(0, 0);
+                  setActive(item.id);
+                }}>
                 <strong>{label}</strong>
-                <small>{alreadySaved ? "已保存" : item.can_save ? "预览就绪" : "需接入版本管理后重新分析"}</small>
+                {(alreadySaved || !item.can_save) && <small>{alreadySaved ? "已保存" : "需接入版本管理后重新分析"}</small>}
               </button>
             </li>;
           })}
         </ul>
       </aside>
-      <article className="graph-gap-preview-detail" aria-label="生成后的图谱">
-        {current && <ProposedGraph key={current.id} project={project} path={`${endpoint}/previews/${current.id}`} />}
+      <article ref={detailPane} className="graph-gap-preview-detail" aria-label="生成后的图谱"
+        aria-busy={!!path && !detail && !failed}>
+        {detail ? <ProposedGraph key={path} project={project} detail={detail} />
+          : <div className="graph-gap-preview-placeholder">
+            {failed ? <>
+              <p role="alert">暂时无法读取「{label}」的预览。</p>
+              <button type="button" onClick={() => { setLoaded(undefined); setRetry((n) => n + 1); }}>重试</button>
+            </> : <p role="status"><LoaderCircle size={18} aria-hidden="true" />正在读取「{label}」的图谱预览</p>}
+          </div>}
       </article>
     </div>
   </PreviewDialog>;

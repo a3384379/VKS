@@ -469,7 +469,9 @@ export default function Workspace({
   const [previewPosition, setPreviewPosition] = useState<
     { instanceId: string; packageId: string; scope: string; position: PrototypePosition | null } | null
   >(null);
-  const bindingNeedsAll = route.view === "links" || (inDocuments && route.doc_directory === "all");
+  const deferGraphCatalog = graphManagementView(route) && !graphDiagnostics(route);
+  const [editableWorkspace, setEditableWorkspace] = useState<{ key: string; editable: boolean }>();
+  const bindingNeedsAll = (route.view === "links" && !deferGraphCatalog) || (inDocuments && route.doc_directory === "all");
   const bindingTarget = bindingNeedsAll ? "" : inDocuments ? route.doc : "";
   const graphPreviewBinding = activeGraphPreview && "binding_id" in activeGraphPreview.source
     ? activeGraphPreview.source.binding_id : "";
@@ -547,7 +549,7 @@ export default function Workspace({
       ? "正在迁移当前资料的引用，可在资料管理查看进度。"
       : "";
   useEffect(() => {
-    if (!catalog || !migrationScope) return;
+    if (deferGraphCatalog || !catalog || !migrationScope) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function update() {
@@ -569,7 +571,7 @@ export default function Workspace({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [catalog?.editable, catalog?.selection_version, migrationScope, route.project, route.analysis]);
+  }, [deferGraphCatalog, catalog?.editable, catalog?.selection_version, migrationScope, route.project, route.analysis]);
   const graphDocument = catalog?.graph_documents?.find((doc) => doc.revision_id === route.doc);
   const documentRef = catalog?.documents.find((doc) => doc.revision_id === route.doc) || graphDocument;
   const presentation =
@@ -1130,9 +1132,9 @@ export default function Workspace({
     if (epoch === loadEpoch.current) return { c, b };
   }, [prefix, scope, openFixedVersion, readBindings]);
   useEffect(() => {
-    if (!catalog?.prototype_only || inPrototype && !knowledge && !editing && !picking) return;
+    if (deferGraphCatalog || !catalog?.prototype_only || inPrototype && !knowledge && !editing && !picking) return;
     void reload().catch((error) => setError(text(error)));
-  }, [catalog?.prototype_only, inPrototype, knowledge, editing, picking, reload]);
+  }, [deferGraphCatalog, catalog?.prototype_only, inPrototype, knowledge, editing, picking, reload]);
   useEffect(() => {
     if (invalid) return;
     if (savedMaterials) {
@@ -1156,7 +1158,7 @@ export default function Workspace({
       // An explicit draft can be read concurrently. Opening may adopt legacy
       // material, so only use the catalog if it matches the resulting selection.
       const entryUrl = prototypeStartupUrl(route);
-      const catalogUrl = entryUrl || (hostedStudio && route.analysis
+      const catalogUrl = entryUrl || (hostedStudio && route.analysis && !deferGraphCatalog
         ? `${prefix}/catalog?${scope}&separate_graph_material=true` : undefined);
       const prefetched = prefetchedPrototype.current;
       prefetchedPrototype.current = undefined;
@@ -1195,6 +1197,7 @@ export default function Workspace({
         }
       }
       const key = `${current.project}:${workspace.analysis_set_id}`;
+      setEditableWorkspace({ key, editable: workspace.editable });
       if (candidate && workspace.analysis_set_id === current.analysis) {
         preparedCatalog.current = {
           scope: prefix + scope,
@@ -1284,6 +1287,7 @@ export default function Workspace({
     setError("");
     setFailedScope("");
     let cancelled = false;
+    if (deferGraphCatalog) return;
     const prepared = preparedCatalog.current;
     preparedCatalog.current = null;
     void reload({ destinationGeneration: generation, prepared: prepared || undefined }).catch((e) => {
@@ -1310,18 +1314,19 @@ export default function Workspace({
     savedMaterials,
     reload,
     workspaceReady,
+    deferGraphCatalog,
     scopeRetry,
     openFixedVersion,
   ]);
   useEffect(() => {
-    if (invalid || !needsFreshCatalog || loadedScope.current !== prefix + scope ||
+    if (deferGraphCatalog || invalid || !needsFreshCatalog || loadedScope.current !== prefix + scope ||
         !loadedCatalog || authorizingGeneration.current === generation ||
         authorizedGeneration.current === generation) return;
     setFailedScope("");
     void reload({ destinationGeneration: generation }).catch(() => {
       if (isCurrent(generation)) setFailedScope(prefix + scope);
     });
-  }, [invalid, generation, needsFreshCatalog, loadedCatalog, prefix, scope, reload]);
+  }, [deferGraphCatalog, invalid, generation, needsFreshCatalog, loadedCatalog, prefix, scope, reload]);
   useEffect(() => {
     if (route.view === "documents" && originalBook && nativePackage) {
       setBookMounted(true);
@@ -3388,6 +3393,9 @@ export default function Workspace({
     graphAssessmentRevision,
   );
   const retryGraphNavigation = () => setGraphNavigationRetry((attempt) => attempt + 1);
+  const canEditGraphs = graphNavigation.phase === "ready" && graphManagementTab === "progress"
+    ? !!graphNavigation.data.can_analyze
+    : catalog?.editable ?? (editableWorkspace?.key === migrationScope && editableWorkspace.editable);
   const graphLandingOverview = inGraphLanding && graphNavigation.phase === "ready" ? graphNavigation.data : undefined;
   const graphReadingKey = `vks.studio.graph-position:${navigationScope}`;
   const lastGraph = useMemo(() => {
@@ -4220,7 +4228,7 @@ export default function Workspace({
             </details>
           )}
           <span className="subtle">
-            {catalog?.prototype_only || inBusinessGraph ? "" : catalog ? `${catalog.documents.length} 篇文档` : "正在加载…"}
+            {catalog?.prototype_only || inBusinessGraph || deferGraphCatalog ? "" : catalog ? `${catalog.documents.length} 篇文档` : "正在加载…"}
           </span>
         </div>
       </div>
@@ -4695,8 +4703,8 @@ export default function Workspace({
               diagnostic={graphDiagnostic}
               discoveryRun={route.graph_run}
               onCloseDiscovery={() => navigate({ graph_run: "" }, true)}
-              onImport={route.analysis && catalog?.editable && !route.graph_update ? () => openGraphImport() : undefined}
-              canAdopt={!!catalog?.editable}
+              onImport={route.analysis && canEditGraphs && !route.graph_update ? () => openGraphImport() : undefined}
+              canAdopt={!!canEditGraphs}
               onAdopted={() => setGraphCatalogRevision((revision) => revision + 1)}
               tab={graphManagementTab}
               onTab={(tab) => navigate({ graph_tab: tab, graph_run: "", graph_update: "" })}

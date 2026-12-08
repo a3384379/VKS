@@ -1,0 +1,167 @@
+"""SQLite indexes for immutable graph source selections and section maps."""
+
+import logging
+import sqlite3
+
+from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
+
+from .service import canonical, sha
+
+LOG = logging.getLogger(__name__)
+_STATE = "vks_graph_read_facts"
+_TOKEN = "SELECT token FROM graph_read_fact_epoch WHERE id=1"
+
+
+def install_sqlite(connection):
+    connection.exec_driver_sql("""CREATE TABLE IF NOT EXISTS graph_read_fact_epoch (
+        id INTEGER PRIMARY KEY CHECK (id=1), token TEXT NOT NULL)""")
+    connection.exec_driver_sql("INSERT OR IGNORE INTO graph_read_fact_epoch VALUES (1, lower(hex(randomblob(16))))")
+    connection.exec_driver_sql("""CREATE TABLE IF NOT EXISTS graph_read_selection (
+        project TEXT NOT NULL, root TEXT NOT NULL, entity TEXT NOT NULL, revision TEXT,
+        PRIMARY KEY (project, root, entity)
+    ) WITHOUT ROWID""")
+    connection.exec_driver_sql("""CREATE TABLE IF NOT EXISTS graph_read_section_map (
+        project TEXT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY (project, fingerprint)
+    ) WITHOUT ROWID""")
+    # A deleted/replaced revision can invalidate a formerly complete document
+    # mapping. Inserts cannot invalidate a mapping that already passed in full.
+    for table in ("entity", "entity_revision"):
+        for operation in ("UPDATE", "DELETE"):
+            connection.exec_driver_sql(f"""CREATE TRIGGER IF NOT EXISTS graph_fact_{table}_{operation.lower()}
+                AFTER {operation} ON {table} BEGIN
+                DELETE FROM graph_read_section_map WHERE project=OLD.project_id;
+                UPDATE graph_read_fact_epoch SET token=lower(hex(randomblob(16))) WHERE id=1;
+            END""")
+    # State objects are content addressed. Quarantine or physical deletion must
+    # send readers back through the object integrity checks.
+    for event, when in (
+        ("DELETE", ""),
+        ("UPDATE OF inline_data, state, storage_generation",
+         "WHEN OLD.inline_data IS NOT NEW.inline_data OR OLD.state != NEW.state OR OLD.storage_generation != NEW.storage_generation"),
+    ):
+        kind = event.split()[0].lower()
+        connection.exec_driver_sql(f"""CREATE TRIGGER IF NOT EXISTS graph_fact_object_{kind}
+            AFTER {event} ON v5_object_catalog {when} BEGIN
+            DELETE FROM graph_read_selection;
+            UPDATE graph_read_fact_epoch SET token=lower(hex(randomblob(16))) WHERE id=1;
+        END""")
+
+
+def active(s, project):
+    facts = s.info.get(_STATE)
+    return facts if facts and facts.project == project else None
+
+
+class GraphReadFacts:
+    def __init__(self, s, project):
+        self.project = project
+        self.token = s.scalar(text(_TOKEN))
+        self.selections = {}
+        self.members = set()
+        self.new_selections = {}
+        self.new_members = set()
+
+    def select(self, tree, root, entity_ids):
+        requested = list(dict.fromkeys(entity_ids))
+        cache = self.selections.setdefault(root, {})
+        missing = [key for key in requested if key not in cache]
+        if missing:
+            cache.update(tree.session.execute(text("""
+                SELECT entity, revision FROM graph_read_selection
+                WHERE project=:project AND root=:root AND entity IN (SELECT value FROM json_each(:ids))
+            """), {"project": self.project, "root": root, "ids": canonical(missing)}).tuples().all())
+            missing = [key for key in missing if key not in cache]
+        if missing:
+            refs = tree.find_many(self.project, root, "entities", missing)
+            records = tree.record_values(key for key in refs.values() if key)
+            found = {key: records[ref]["id"] if ref else None for key, ref in refs.items()}
+            cache.update(found)
+            self.new_selections.update({(root, key): value for key, value in found.items()})
+        return {key: cache[key] for key in requested if cache[key] is not None}
+
+    @staticmethod
+    def fingerprint(key):
+        return sha(canonical(key))
+
+    def validated(self, s, keys):
+        keys = {self.fingerprint(key): key for key in keys}
+        missing = keys.keys() - self.members
+        if missing:
+            self.members.update(s.scalars(text("""
+                SELECT fingerprint FROM graph_read_section_map
+                WHERE project=:project AND fingerprint IN (SELECT value FROM json_each(:ids))
+            """), {"project": self.project, "ids": canonical(sorted(missing))}))
+        return [keys[sig] for sig in keys.keys() & self.members]
+
+    def remember(self, key):
+        sig = self.fingerprint(key)
+        self.members.add(sig)
+        self.new_members.add(sig)
+
+    def persist(self, s):
+        if not (self.new_selections or self.new_members) or s.scalar(text(_TOKEN)) != self.token:
+            return
+        if self.new_selections:
+            s.execute(text("""INSERT OR IGNORE INTO graph_read_selection
+                (project, root, entity, revision) VALUES (:project, :root, :entity, :revision)"""),
+                [{"project": self.project, "root": root, "entity": entity, "revision": revision}
+                 for (root, entity), revision in self.new_selections.items()])
+        if self.new_members:
+            s.execute(text("""INSERT OR IGNORE INTO graph_read_section_map
+                (project, fingerprint) VALUES (:project, :fingerprint)"""),
+                [{"project": self.project, "fingerprint": sig} for sig in sorted(self.new_members)])
+
+    def publish(self, service):
+        if not (self.new_selections or self.new_members):
+            return
+        try:
+            with service.Session.begin() as s:
+                # An IMMEDIATE transaction serializes the freshness check with
+                # invalidation triggers from other workers.
+                s.connection().exec_driver_sql("BEGIN IMMEDIATE")
+                self.persist(s)
+        except OperationalError as error:
+            if getattr(error.orig, "sqlite_errorcode", 0) & 0xff not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                LOG.warning("Could not populate graph read facts", exc_info=True)
+
+
+def selections_for(tree, project, root, entity_ids):
+    if facts := active(tree.session, project):
+        return facts.select(tree, root, entity_ids)
+    refs = tree.find_many(project, root, "entities", entity_ids)
+    records = tree.record_values(key for key in refs.values() if key)
+    return {entity: records[key]["id"] for entity, key in refs.items() if key}
+
+
+def prime_inputs(service, s, release, proposals):
+    """Index exact evidence from a graph save in its existing transaction."""
+    root = getattr(release, "state_root_hash", None) or getattr(release, "root_hash", None)
+    if s.bind.dialect.name != "sqlite" or not root:
+        return
+    from .documents import DocumentService
+    from .models import Entity
+    from .reading import ReadingService
+    from .versioning.state_tree import StateTree
+
+    project = release.project_id
+    facts = GraphReadFacts(s, project)
+    refs = {revision for proposal in proposals
+            for ref in (*proposal.graph.evidence, *proposal.inputs)
+            for revision in (str(ref.document_revision_id), str(ref.section_revision_id))}
+    if not refs:
+        return
+    revisions = ReadingService(service).revision_rows(s, refs, metadata_only=True)
+    rows = [row for row in revisions if row.project_id == project]
+    selected = facts.select(StateTree(service.objects, s), root, [row.entity_id for row in rows])
+    documents = [(s.get(Entity, row.entity_id), row) for row in rows if selected.get(row.entity_id) == row.id]
+    previous = s.info.get(_STATE)
+    s.info[_STATE] = facts
+    try:
+        DocumentService.prefetch_section_members(s, documents)
+        facts.persist(s)
+    finally:
+        if previous is None:
+            s.info.pop(_STATE, None)
+        else:
+            s.info[_STATE] = previous

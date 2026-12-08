@@ -89,6 +89,49 @@ def scene(auto):
     return data(pilot["web"].get(pilot["prefix"] + "/example/scenarios/normal", params={"analysis_set_id": aid}))
 
 
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_graph_progress_reuses_facts_after_reopening_and_rechecks_invalidated_maps(auto, monkeypatch):
+    from sqlalchemy import text
+
+    from vks_api.graph_read_facts import GraphReadFacts
+
+    pilot, pid, aid, _, _, _, _ = auto
+    web, service = pilot["web"], pilot["service"]
+    job_id = import_document(auto, "# 审批退款\n\n审批退款超时后，进入渠道回查原单。\n")
+    service.process_job(job_id)
+    path = (f"/api/v3/projects/{pid}/business-graphs/gaps/overview"
+            f"?analysis_set_id={aid}&summary=true&construction=true")
+    assert data(web.get(path))["available_count"] == 1
+
+    def read_facts(table):
+        with service.Session() as s:
+            return s.scalar(text(f"SELECT count(*) FROM {table} WHERE project=:pid"), {"pid": pid})
+
+    assert read_facts("graph_read_selection")
+    assert read_facts("graph_read_section_map")
+    expected = data(web.get(path))
+    observed = []
+    original = GraphReadFacts.persist
+
+    def observe(facts, s):
+        observed.append((len(facts.new_selections), len(facts.new_members)))
+        return original(facts, s)
+
+    monkeypatch.setattr(GraphReadFacts, "persist", observe)
+    service.engine.dispose()
+    assert data(web.get(path)) == expected
+    assert not observed
+
+    with service.Session.begin() as s:
+        # An administrative update invalidates complete-map proofs even if the
+        # changed chapter was not cited by the current graph.
+        s.execute(text("UPDATE entity_revision SET name=name WHERE project_id=:pid"), {"pid": pid})
+    assert not read_facts("graph_read_section_map")
+    assert data(web.get(path)) == expected
+    assert observed and observed[-1][1] > 0
+    assert read_facts("graph_read_section_map")
+
+
 def test_document_import_updates_formal_graph_without_manual_mapping(auto):
     pilot, pid, aid, base, csrf, versions, frozen = auto
     web, service, owner = pilot["web"], pilot["service"], pilot["owner"]
@@ -979,9 +1022,40 @@ def test_selecting_two_modules_opens_one_batch_preview_without_analyzing_first(a
             expect(finance).not_to_be_checked()
             expect(save).to_be_disabled()
             assert versions.context(owner, pid)["commit_id"] == baseline
+            detail = preview.get_by_role("article", name="生成后的图谱")
+            expect(detail.get_by_role("heading", name="本次变更")).to_be_visible(timeout=15000)
+            position = preview.bounding_box()
+            original = preview.get_by_role("button", pressed=True, name=re.compile("查看预览"))
+            original_label = original.get_attribute("aria-label")
+            other = preview.get_by_role("button", pressed=False, name=re.compile("查看预览"))
+            other_label = other.get_attribute("aria-label")
+            pending = []
+            preview_pattern = "**/graphs/automatic/*/previews/*"
+            page.route(preview_pattern, lambda route: pending.append(route))
+            other.click()
+            expect(detail.get_by_role("status")).to_contain_text(other_label.split("：")[1])
+            assert preview.bounding_box() == position
+            assert len(pending) == 1
+            pending.pop().continue_()
+            expect(detail.get_by_role("heading", name="本次变更")).to_be_visible(timeout=15000)
+            preview.get_by_role("button", name=original_label, exact=True).click()
+            expect(detail.get_by_role("heading", name="本次变更")).to_be_visible(timeout=1500)
+            assert not pending and preview.bounding_box() == position
+            page.unroute(preview_pattern)
+
+            overview_pattern = "**/business-graphs/gaps/overview?*"
+            page.route(overview_pattern, lambda route: pending.append(route))
+            dialog_element = preview.element_handle()
             example.check()
             save.click()
             expect(preview.get_by_text("已保存 1 张 · 已选 0 张图谱", exact=True)).to_be_visible(timeout=15000)
+            # Saving updates the receipt while the refreshed gap list is still in flight.
+            assert dialog_element.evaluate("(el) => el.isConnected && el.open")
+            assert preview.bounding_box() == position
+            expect(detail.get_by_role("heading", name="本次变更")).to_be_visible()
+            for route in pending:
+                route.continue_()
+            page.unroute(overview_pattern)
             expect(example).to_be_disabled()
             expect(finance).to_be_enabled()
             assert versions.context(owner, pid)["commit_id"] != baseline

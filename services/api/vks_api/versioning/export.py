@@ -180,13 +180,9 @@ class _GraphRelease(SimpleNamespace):
         ).items()}
 
     def selections_for(self, tree, entity_ids):
-        refs = {
-            eid: ref for eid, ref in tree.find_many(
-                self.project_id, self.state_root_hash, "entities", entity_ids,
-            ).items() if ref is not None
-        }
-        records = tree.record_values(refs.values())
-        return {eid: records[ref]["id"] for eid, ref in refs.items()}
+        from ..graph_read_facts import selections_for
+
+        return selections_for(tree, self.project_id, self.state_root_hash, entity_ids)
 
     @cached_property
     def binding_edges(self):

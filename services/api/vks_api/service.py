@@ -255,6 +255,9 @@ class Service:
                 from .input_versions import install_sqlite
 
                 install_sqlite(connection)
+                from .graph_read_facts import install_sqlite as install_graph_read_facts
+
+                install_graph_read_facts(connection)
                 if "metadata_json" not in {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(relation)")}:
                     connection.exec_driver_sql(
                         "ALTER TABLE relation ADD COLUMN metadata_json JSON NOT NULL DEFAULT '{}'"

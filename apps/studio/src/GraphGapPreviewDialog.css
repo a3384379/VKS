@@ -62,13 +62,11 @@
 .graph-gap-batch-layout {
   display: grid;
   grid-template-columns: minmax(210px, 24%) minmax(0, 1fr);
-  align-items: start;
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
 }
 
 .graph-gap-batch-layout > aside {
-  position: sticky;
-  top: 0;
-  max-height: 66dvh;
   overflow: auto;
   padding: 12px;
   background: #f4f8f5;
@@ -198,12 +196,55 @@
 @media (max-width: 680px) {
   .graph-gap-batch-layout {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, auto) minmax(0, 1fr);
   }
 
   .graph-gap-batch-layout > aside {
     position: static;
-    max-height: 26dvh;
+    max-height: 25dvh;
     border-inline-end: 0;
     border-bottom: 1px solid var(--graph-line);
   }
+}
+
+.graph-gap-preview-dialog--batch .graph-gap-preview-shell {
+  height: min(800px, calc(100dvh - 30px));
+}
+
+.graph-gap-preview-dialog--batch .graph-gap-preview-body {
+  flex: 1;
+  overflow: hidden;
+}
+
+.graph-gap-batch-layout > aside,
+.graph-gap-batch-layout > .graph-gap-preview-detail {
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.graph-gap-preview-placeholder {
+  display: grid;
+  height: 100%;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  color: var(--graph-muted);
+  text-align: center;
+}
+
+.graph-gap-preview-placeholder p {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .graph-gap-preview-placeholder [role="status"] svg {
+    animation: graph-gap-preview-spin 900ms linear infinite;
+  }
+}
+
+@keyframes graph-gap-preview-spin {
+  to { transform: rotate(1turn); }
 }

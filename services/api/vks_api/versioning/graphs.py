@@ -7,6 +7,7 @@ from pathlib import Path
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from sqlalchemy import select
+from sqlalchemy.orm import defer
 
 from ..business_graph_generation import (
     LegacyGeneratedGraphArchive,
@@ -215,7 +216,7 @@ def graph_origin(graphs, s, actor, pid, rid):
 def graph_revision(service, s, pid, record, *, catalog_row=None):
     from ..business_graph_generation import read_graph_object
 
-    origin = s.get(Release, record["release_id"])
+    origin = s.get(Release, record["release_id"], options=(defer(Release.manifest_json),))
     if origin is None or origin.project_id != pid or record["project_id"] != pid:
         raise DomainError("VKS_OBJECT_CORRUPT", "图谱来源与固定版本范围不一致", 409)
     return read_graph_object(

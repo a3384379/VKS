@@ -318,7 +318,7 @@ export function graphDestination(
 export function useGraphResource<T>(
   path: string,
   retry: string | number = 0,
-  backgroundRevision = 0,
+  backgroundRevision: number | string = 0,
 ): GraphResult<T> {
   const [request, setRequest] = useState<{
     path: string;

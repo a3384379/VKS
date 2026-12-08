@@ -930,6 +930,9 @@ class GraphGenerator:
                 selections.append(selection)
                 record(session, pid, "graph", proposal.preview_id, stable_id=key, scope_id=release.id,
                        role="created" if managed else "legacy_graph_saved", digest=content_hash)
+            from .graph_read_facts import prime_inputs
+
+            prime_inputs(self.service, session, release, proposals)
             return update_graph_workspace(self.service, session, pid, str(proposals[0].created_by), selections)
         index_path = active_graph_revisions_path(directory, release.id)
         current_index = load_active_graph_revisions(directory, release.id)

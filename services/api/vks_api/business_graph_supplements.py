@@ -15,6 +15,7 @@ from fastapi import Depends, Request
 from markdown_it import MarkdownIt
 from pydantic import Field, model_validator
 from sqlalchemy import select
+from sqlalchemy.orm import defer
 
 from packages.private_files import write_private_file
 
@@ -575,7 +576,7 @@ class GraphSupplements:
         return release, choices
 
     def _source_revision_choices(self, s, actor, pid, release_id, refs):
-        release = s.get(Release, release_id)
+        release = s.get(Release, release_id, options=(defer(Release.manifest_json),))
         if not release or release.project_id != pid or release.storage_format != "state_root":
             return self._source_choices(s, actor, pid, release_id)
         from .versioning.service import VersionService
@@ -587,11 +588,11 @@ class GraphSupplements:
         revision_ids = {
             str(revision) for ref in refs for revision in (ref.document_revision_id, ref.section_revision_id)
         }
-        revisions = self.graphs.reading.revision_rows(s, revision_ids)
+        revisions = self.graphs.reading.revision_rows(s, revision_ids, metadata_only=True)
         tree = StateTree(self.service.objects, s)
-        selected = tree.find_many(pid, release.root_hash, "entities", [row.entity_id for row in revisions])
-        records = tree.record_values(key for key in selected.values() if key)
-        return release, {entity: records[key]["id"] for entity, key in selected.items() if key}
+        from .graph_read_facts import selections_for
+
+        return release, selections_for(tree, pid, release.root_hash, [row.entity_id for row in revisions])
 
     def _visible_sources(self, s, actor, pid, references):
         by_release = defaultdict(list)

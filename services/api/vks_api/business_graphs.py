@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import Depends, Query, Request
+from fastapi import BackgroundTasks, Depends, Query, Request
 from pydantic import Field, TypeAdapter, ValidationError
 from sqlalchemy import select
 
@@ -881,11 +881,23 @@ def install_business_graphs(app, service, actor, envelope):
 
     @app.get(prefix + "/gaps/overview", response_model=PrototypeEnvelope[GraphGapOverview], response_model_exclude_none=True)
     def business_graph_gap_overview(
-        pid: UUID, request: Request, a: ActorDep, release_id: UUID | None = None, analysis_set_id: UUID | None = None,
+        pid: UUID, request: Request, a: ActorDep, background_tasks: BackgroundTasks,
+        release_id: UUID | None = None, analysis_set_id: UUID | None = None,
         construction: bool = False, summary: bool = False,
     ):
         rid, aid = require_scope(release_id, analysis_set_id)
-        return envelope(request, gap_overview(graphs, a, str(pid), rid, aid, construction=construction, summary=summary))
+        service = graphs.links.service
+        with graphs.reading.db() as s:
+            facts = None
+            if construction and summary and s.bind.dialect.name == "sqlite":
+                from .graph_read_facts import GraphReadFacts
+
+                facts = GraphReadFacts(s, str(pid))
+                s.info["vks_graph_read_facts"] = facts
+            result = gap_overview(graphs, a, str(pid), rid, aid, construction=construction, summary=summary, session=s)
+        if facts and (facts.new_selections or facts.new_members):
+            background_tasks.add_task(facts.publish, service)
+        return envelope(request, result)
 
     @app.get(prefix + "/entry", response_model=PrototypeEnvelope[GraphEntryResult], response_model_exclude_none=True)
     def business_graph_entry(
