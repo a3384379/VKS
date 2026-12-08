@@ -70,16 +70,11 @@ def selected_targets(service, s, pid, choices, package_id, target, target_type, 
         return (normal if normalize else raw).get(key, set()) & selected
 
 
-def selected_roots(service, s, pid, choices):
-    """Resolve current logical roots, reusing only their immutable revision facts."""
-    # At most the installed logical packages need examining. Thousands of
-    # unrelated selected chapter IDs do not belong in this roots query.
+def package_root_ids(service, s, pid):
     from .input_versions import cached_projection
-    from .materials import ROOT
     from .models import Entity
-    from .reading import ReadingService
 
-    entities = cached_projection(
+    return cached_projection(
         service,
         s,
         ("interactive-root-identities", pid),
@@ -91,7 +86,14 @@ def selected_roots(service, s, pid, choices):
             )
         ),
     )
-    wanted = tuple((eid, choices[eid]) for eid in entities if eid in choices)
+
+
+def selected_roots(service, s, pid, choices):
+    """Resolve current logical roots, reusing only their immutable revision facts."""
+    from .materials import ROOT
+    from .reading import ReadingService
+
+    wanted = tuple((eid, choices[eid]) for eid in package_root_ids(service, s, pid) if eid in choices)
     # Commit preparation and the binding writer ask for the same roots in a
     # single transaction. Keep that exact selection even when one project has
     # more roots than fit in the process-wide revision LRU.

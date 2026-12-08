@@ -505,7 +505,7 @@ def test_legacy_graph_is_adopted_by_an_ordinary_document_event(auto):
 
 
 @pytest.mark.parametrize("auto", ["gap"], indirect=True)
-def test_gap_closes_only_after_formal_branch_and_evidence_are_readable(auto):
+def test_gap_closes_only_after_formal_branch_and_evidence_are_readable(auto, monkeypatch):
     pilot, _, aid, base, _, _, frozen = auto
     web, service = pilot["web"], pilot["service"]
     overview = pilot["prefix"] + "/gaps/overview"
@@ -531,6 +531,24 @@ def test_gap_closes_only_after_formal_branch_and_evidence_are_readable(auto):
     latest = data(web.get(overview, params=query))
     assert latest["gap_count"] == 0 and latest["closed_gap_count"] == 1
     assert latest["modules"][0]["gaps"][0]["auto_updated"]
+
+    from vks_api.versioning.state_tree import StateTree
+
+    original_records = StateTree.records
+
+    def scoped_records(tree, project, root, collection):
+        assert collection != "entities", "Graph overview must not read unrelated historical revisions"
+        yield from original_records(tree, project, root, collection)
+
+    with monkeypatch.context() as scoped:
+        # The earlier graph read may have warmed the full historical selection.
+        scoped.setattr(service, "_snapshot_facts", {})
+        scoped.setattr(StateTree, "records", scoped_records)
+        summary = data(web.get(overview, params={**query, "summary": True, "construction": True}))
+        assert summary["closed_gap_count"] == 1 and summary["gap_count"] == 0
+        [module] = summary["modules"]
+        assert module["dependency_status"] == "current"
+        assert module["scenarios"]
     assert data(web.get(overview, params={"release_id": frozen["release_id"]}))["closed_gap_count"] == 0
 
 

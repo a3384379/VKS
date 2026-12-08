@@ -25,6 +25,7 @@ from .business_graphs import (
     load_saved_graph,
     missing,
 )
+from .interactive_targets import package_root_ids, selected_roots
 from .materials import StudioWorkspace
 from .models import Release, Revision
 from .object_store import ObjectCatalog
@@ -152,16 +153,31 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             return choices if aid else graphs._active_choices(s, actor, pid)
 
         @cache
-        def saved_scope(rid):
+        def saved_baseline(rid):
             if rid == release_id:
-                return release, choices
-            selected, saved = graphs.reading.baseline(s, actor, pid, release_id=rid, graph=True)
-            saved_choices, _ = graphs.reading.selections(s, selected, saved)
-            return saved, saved_choices
+                return analysis, release
+            return graphs.reading.baseline(s, actor, pid, release_id=rid, graph=True)
+
+        @cache
+        def saved_choices(rid):
+            if rid == release_id:
+                return choices
+            return graphs.reading.selections(s, *saved_baseline(rid))[0]
+
+        @cache
+        def page_choices(rid):
+            _, saved = saved_baseline(rid)
+            if rid != release_id and getattr(saved, "graph_read", False):
+                service = graphs.links.service
+                scoped = saved.selections_for(package_root_ids(service, s, pid))
+                if selected_roots(service, s, pid, scoped):
+                    return scoped
+                # Legacy packages discover their pages from selected artifacts.
+            return saved_choices(rid)
 
         @cache
         def pages(rid, package_key):
-            selected = saved_scope(rid)[1] if rid else current_choices()
+            selected = page_choices(rid) if rid else current_choices()
             return {
                 row.page["page_ref"]: row for row in graphs.previews._html_pages(
                     s, actor, pid, selected, package_key=package_key,
@@ -177,7 +193,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                                    catalog_row=archived_graphs.get(record["payload_hash"]))
                     if record and record["release_id"] == rid else None, None,
                 )
-            saved, _ = saved_scope(rid)
+            _, saved = saved_baseline(rid)
             return (
                 load_generated_graph(graphs.directory, pid, saved, key, session=s, objects=graphs.links.service.objects),
                 load_saved_graph(graphs.directory, pid, saved, key),
@@ -187,7 +203,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         def impact_file(rid, key):
             if managed:
                 return None
-            saved, _ = saved_scope(rid)
+            _, saved = saved_baseline(rid)
             return load_impact_sidecar(graphs.directory, pid, saved, key)
 
         def known_graph(row):
@@ -251,6 +267,19 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 if sidecar and any(sidecar.source_graph_sha256 == graph_source_sha256(graph) for graph in candidates):
                     references[rid].update((evidence_identity(ref), ref) for ref in sidecar.evidence)
 
+        def verify_evidence(rid, refs):
+            refs = tuple(refs)
+            _, saved = saved_baseline(rid)
+            if rid != release_id and getattr(saved, "graph_read", False):
+                revisions = graphs.reading.revision_rows(
+                    s, (str(key) for ref in refs for key in (ref.document_revision_id, ref.section_revision_id)),
+                    metadata_only=True,
+                )
+                selected = saved.selections_for(row.entity_id for row in revisions if row.project_id == pid)
+            else:
+                selected = saved_choices(rid)
+            return graphs._evidence(s, actor, pid, selected, refs)
+
         @cache
         def verified_evidence(rid):
             normalized = {
@@ -259,7 +288,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             }
             if not normalized:
                 return {}
-            verified = graphs._evidence(s, actor, pid, saved_scope(rid)[1], normalized.values())
+            verified = verify_evidence(rid, normalized.values())
             return {identity: verified[ref.key] for identity, ref in normalized.items() if ref.key in verified}
 
         def projected_evidence(rid, refs):
@@ -272,7 +301,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             # the current registry. Vet only its unbatched evidence on demand.
             missing_refs = [ref for ref in refs if evidence_identity(ref) not in references[rid]]
             if missing_refs:
-                known.update(graphs._evidence(s, actor, pid, saved_scope(rid)[1], missing_refs))
+                known.update(verify_evidence(rid, missing_refs))
             return known
 
         @cache
@@ -357,7 +386,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                     partial(impact_file, rid, plan.key),
                 )
                 if linked:
-                    saved = saved_scope(rid)[0]
+                    _, saved = saved_baseline(rid)
                     break
             if not linked and plan.implicit:
                 continue
