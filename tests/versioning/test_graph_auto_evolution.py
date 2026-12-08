@@ -928,7 +928,7 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             graph.get_by_role("button", name="返回构建进度", exact=True).click()
             expect(progress).to_be_visible()
             tabs.get_by_role("button", name="构建记录").click()
-            expect(management.get_by_role("region", name="构建记录")).to_be_visible()
+            expect(management.get_by_role("region", name="构建记录", exact=True)).to_be_visible()
             page.goto(url + f"/#project={pid}&analysis={aid}&view=business-graphs&graph_tab=records")
             expect(tabs.get_by_role("button", name="构建记录")).to_have_attribute("aria-current", "page")
             expect(page).to_have_url(re.compile("reference_tab=graph-gaps&graph_tab=records"))

@@ -427,6 +427,7 @@ export default function Workspace({
   const [graphGapsAt, setGraphGapsAt] = useState<number>();
   const [graphImport, setGraphImport] = useState<{ at: number; mode: "graphs" | "materials"; returnToGaps: boolean }>();
   const [graphCatalogRevision, setGraphCatalogRevision] = useState(0);
+  const [graphAdoptionRevision, setGraphAdoptionRevision] = useState(0);
   const [graphNavigationRetry, setGraphNavigationRetry] = useState(0);
   const [graphAssessmentRevision, setGraphAssessmentRevision] = useState(0);
   const [graphAssessmentRetry, setGraphAssessmentRetry] = useState(0);
@@ -4705,7 +4706,10 @@ export default function Workspace({
               onCloseDiscovery={() => navigate({ graph_run: "" }, true)}
               onImport={route.analysis && canEditGraphs && !route.graph_update ? () => openGraphImport() : undefined}
               canAdopt={!!canEditGraphs}
-              onAdopted={() => setGraphCatalogRevision((revision) => revision + 1)}
+              onAdopted={() => {
+                setGraphCatalogRevision((revision) => revision + 1);
+                setGraphAdoptionRevision((revision) => revision + 1);
+              }}
               tab={graphManagementTab}
               onTab={(tab) => navigate({ graph_tab: tab, graph_run: "", graph_update: "" })}
               onNavigate={(target) => jump(target)}
@@ -4714,7 +4718,7 @@ export default function Workspace({
             >
               {inGraphGaps && (
                 <BusinessGraphGapsPanel
-                  key={route.graph_update}
+                  key={`${route.graph_update}:${graphAdoptionRevision}`}
                   project={route.project}
                   projectName={projects.find((project) => project.id === route.project)?.name || "当前项目"}
                   scope={graphGapsScope}
