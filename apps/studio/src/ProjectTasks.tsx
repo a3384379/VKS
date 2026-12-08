@@ -63,7 +63,9 @@ const kindLabels: Record<string, string> = {
 const active = new Set(["queued", "running", "cancelling", "retry_wait"]);
 const graphOperationLabels = { analysis: "缺口分析", preview: "批量图谱预览", update: "图谱更新" };
 
-export function useTaskPage(project: string, query: string, enabled: boolean, poll: boolean, refresh: number) {
+export function useTaskPage(
+  project: string, query: string, enabled: boolean, poll: boolean, refresh: number, buildProgress = false,
+) {
   const key = `${project}/${query}`;
   const [snapshot, setSnapshot] = useState<{
     key: string; rows: Task[]; next: string; error?: string; latest?: Task[];
@@ -74,6 +76,9 @@ export function useTaskPage(project: string, query: string, enabled: boolean, po
     let abort: AbortController | undefined;
     let timer: ReturnType<typeof setTimeout>;
     let stopped = false;
+    let buildCheckedAt = -Infinity;
+    let buildVisibility: string | undefined;
+    let recentBuildState: string | undefined;
 
     async function load() {
       if (stopped || document.hidden || abort) return;
@@ -81,19 +86,40 @@ export function useTaskPage(project: string, query: string, enabled: boolean, po
       const signal = abort.signal;
       let delay = 15000;
       try {
-        const result = await apiPage<Task[]>(`/api/v5/projects/${project}/tasks?${query}`, { signal });
+        const light = buildProgress && buildVisibility && performance.now() - buildCheckedAt < 15000;
+        const result = await apiPage<Task[]>(
+          `/api/v5/projects/${project}/tasks?${query}${light ? "&include_latest_builds=false" : ""}`, { signal },
+        );
         if (!signal.aborted) {
           const latest = Array.isArray(result.meta.latest_builds) ? result.meta.latest_builds as Task[] : undefined;
           const activeCount = typeof result.meta.active_count === "number" ? result.meta.active_count : undefined;
           const graphLabels = result.meta.graph_labels as Record<string, string> | undefined;
-          setSnapshot({ key, rows: result.data, latest, activeCount, next: result.meta.next_cursor || "",
-            canAudit: result.meta.can_audit_tasks === true,
-            graphLabels: graphLabels && new Map(Object.entries(graphLabels)) });
           if (activeCount || result.data.some((row) => active.has(row.state))) delay = 2500;
+          const visibility = typeof result.meta.build_visibility === "string" ? result.meta.build_visibility : undefined;
+          const retainBuilds = !!light && visibility === buildVisibility;
+          if (buildProgress) {
+            const state = JSON.stringify([activeCount, result.data.filter((row) => row.graph_key).map((row) => [
+              row.id, row.state, row.preview_id, row.preview_stale, row.adopted_revision_id,
+            ])]);
+            if (light && (!retainBuilds || state !== recentBuildState)) {
+              buildCheckedAt = -Infinity;
+              delay = 0;
+            } else if (latest) {
+              buildCheckedAt = performance.now();
+            }
+            buildVisibility = visibility;
+            recentBuildState = state;
+          }
+          setSnapshot((previous) => ({
+            key, rows: result.data, latest: retainBuilds && previous?.key === key ? previous.latest : latest,
+            activeCount, next: result.meta.next_cursor || "", canAudit: result.meta.can_audit_tasks === true,
+            graphLabels: graphLabels && new Map(Object.entries(graphLabels)),
+          }));
         }
       } catch (error) {
         if (!signal.aborted) {
           const accessChanged = error instanceof ApiError && [401, 403, 404].includes(error.status);
+          if (accessChanged) buildVisibility = undefined;
           setSnapshot((previous) => ({
             key, rows: !accessChanged && previous?.key === key ? previous.rows : [],
             next: !accessChanged && previous?.key === key ? previous.next : "",
@@ -114,8 +140,11 @@ export function useTaskPage(project: string, query: string, enabled: boolean, po
     function visibility() {
       clearTimeout(timer);
       if (document.hidden) abort?.abort();
-      else if (abort) timer = setTimeout(load, 100);
-      else void load();
+      else {
+        buildCheckedAt = -Infinity;
+        if (abort) timer = setTimeout(load, 100);
+        else void load();
+      }
     }
     void load();
     document.addEventListener("visibilitychange", visibility);
@@ -125,7 +154,7 @@ export function useTaskPage(project: string, query: string, enabled: boolean, po
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [project, key, query, enabled, poll, refresh]);
+  }, [project, key, query, enabled, poll, refresh, buildProgress]);
   return snapshot?.key === key ? snapshot : undefined;
 }
 
@@ -520,7 +549,7 @@ export function GraphBuildProgress({ project, scope, response, onRetry, onOpen, 
   }
   const query = new URLSearchParams({ ...scope, graph_only: "true", limit: "4", build_summary: "true" }).toString();
   const overview = response.phase === "ready" ? response.data : undefined;
-  const snapshot = useTaskPage(project, query, response.phase !== "loading", true, refresh);
+  const snapshot = useTaskPage(project, query, response.phase !== "loading", true, refresh, true);
   const latest = new Map(snapshot?.latest?.map((row) => [row.graph_key, row]));
   const modules = overview?.modules ?? emptyGraphModules;
   const graphLabels = new Map(modules.map((row) => [row.graph_key, row.module_label]));

@@ -385,8 +385,10 @@ def merge_guided_candidates(focused, contextual, *, limit=24, per_document=12, p
 class ChapterIndex:
     """Bounded in-memory BM25 index; only already-authorized revisions enter it."""
 
-    def __init__(self, chapters, *, check=None):
-        self.rows = chapters
+    def __init__(self, chapters, *, check=None, retain_content=True):
+        self.rows = chapters if retain_content else [
+            {"revision_id": row["revision_id"], "name": row["name"]} for row in chapters
+        ]
         # Compact (row, term frequency) postings avoid retaining a Counter and
         # repeated token strings for every chapter. Only matching rows are scored.
         self.postings = defaultdict(lambda: array("I"))
@@ -455,6 +457,7 @@ class InteractiveAssistant:
         self.links = InteractiveKnowledgeService(service)
         self.ai = AiService(service)
         self.indexes = OrderedDict()
+        self.keyword_indexes = OrderedDict()
         self.cache = OrderedDict()
         self.lock = threading.RLock()
         self.index_builds = weakref.WeakValueDictionary()

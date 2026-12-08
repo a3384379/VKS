@@ -201,6 +201,26 @@ def test_graph_views_follow_server_menu_groups(materials, tmp_path, monkeypatch)
             assert len(overview_requests) == overview_reads_before_filter
 
             overview_requests.clear()
+            build_reads = []
+
+            def serve_tasks(route):
+                params = parse_qs(urlsplit(route.request.url).query)
+                if params.get("build_summary") != ["true"]:
+                    route.continue_()
+                    return
+                light = params.get("include_latest_builds") == ["false"]
+                build_reads.append(light)
+                running = len(build_reads) == 1
+                task = {
+                    "id": "build", "kind": "graph_generation_preview", "graph_key": "rules",
+                    "state": "running" if running else "succeeded",
+                }
+                route.fulfill(json={"data": [task], "meta": {
+                    "active_count": int(running), "build_visibility": "test-scope",
+                    **({} if light else {"latest_builds": [task]}),
+                }})
+
+            page.route("**/tasks?*", serve_tasks)
             page.get_by_role("navigation", name="图谱管理分类").get_by_role("button", name="构建进度", exact=True).click()
             build = page.get_by_role("region", name="构建进度", exact=True)
             build_tree = build.get_by_role("list", name="构建业务分组")
@@ -215,6 +235,8 @@ def test_graph_views_follow_server_menu_groups(materials, tmp_path, monkeypatch)
             expect(build_fee_modules.get_by_text("引用资料一致")).to_have_count(2)
             assert overview_requests == [{"analysis_set_id": [aid], "summary": ["true"], "construction": ["true"]}]
             expect(build.get_by_role("heading", name="近期图谱任务")).to_be_visible()
+            expect(build_fee_modules.get_by_text("已完成", exact=True)).to_be_visible()
+            assert build_reads[:3] == [False, True, False]
             build_search = build.get_by_role("searchbox", name="查找构建菜单")
             build_search.fill("摘要结果")
             build_reports = build_tree.get_by_role("button", name="业务报表", exact=True)

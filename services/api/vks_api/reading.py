@@ -1656,6 +1656,12 @@ class ReadingService:
             return "exact"
         if query in content.casefold():
             return "fulltext"
+        if any(query in value.casefold() for value in ReadingService._search_metadata(metadata, locator, canonical)):
+            return "fulltext"
+        return None
+
+    @staticmethod
+    def _search_metadata(metadata, locator, canonical):
         private_sidecars = {
             "reference_sidecar", "reference_sidecar_sha256", "document_embeds", "document_embeds_sha256",
             "knowledge_properties",
@@ -1673,9 +1679,7 @@ class ReadingService:
                     ],
                 },
             }
-        if query in canonical(searchable).casefold() or query in canonical(locator).casefold():
-            return "fulltext"
-        return None
+        return canonical(searchable), canonical(locator)
 
     def search(self, actor, pid, payload, *, metadata=None, control=None):
         from .documents import DocumentService

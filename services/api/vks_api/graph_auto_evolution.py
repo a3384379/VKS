@@ -438,21 +438,38 @@ def _pin_source(s, actor, pid, commit):
     return release
 
 
-def _reconcile(base, groups, targeted):
-    result = {}
+def _matching_gaps(base, groups, targeted):
+    matches = {group.id: [] for group in groups}
+    if not matches or not base.gaps:
+        return matches
+    gap_targets = {gap.target_key for gap in base.gaps}
+    candidates = defaultdict(list)
     for group in groups:
         change = group.change
         if change.kind not in ("rule", "branch", "effect", "impact", "evidence"):
             continue
-        for gap in base.gaps:
+        targets = gap_targets.intersection((change.step_key, change.scenario_key, base.graph_key))
+        if targets:
+            threshold = 4 if change.kind in ("rule", "evidence") else 3
+            candidate = (group.id, str(change.source.section_revision_id), _terms(change.source.quote), threshold)
+            for target in targets:
+                candidates[target].append(candidate)
+    for gap in base.gaps:
+        if scoped := candidates.get(gap.target_key):
             key = graph_gap_key(base.graph_key, gap)
-            if gap.target_key not in (change.step_key, change.scenario_key, base.graph_key):
-                continue
-            linked = (key, str(change.source.section_revision_id)) in targeted
             specific = _terms(gap.question + " " + gap.missing_evidence)
-            overlap = len(specific & _terms(change.source.quote))
-            if overlap >= (2 if linked else 4 if change.kind in ("rule", "evidence") else 3):
-                result[key] = evidence_for(group).key
+            for group_id, section_id, words, threshold in scoped:
+                if len(specific & words) >= (2 if (key, section_id) in targeted else threshold):
+                    matches[group_id].append(key)
+    return matches
+
+
+def _reconcile(base, groups, targeted):
+    matching = _matching_gaps(base, groups, targeted)
+    result = {}
+    for group in groups:
+        if keys := matching[group.id]:
+            result.update(dict.fromkeys(keys, evidence_for(group).key))
     return result
 
 
@@ -567,8 +584,9 @@ def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, fact
         safe = [picked]
         resolution = [{"group_id": chosen, "reason": "使用者确认当前适用范围以这份资料为准。"}]
     if analyze_only:
-        gap_keys = {group.id: sorted(_reconcile(base, [group], targeted)) for group in preview.groups
-                    if not group.already_present}
+        pending = [group for group in preview.groups if not group.already_present]
+        matching = _matching_gaps(base, pending, targeted)
+        gap_keys = {group_id: sorted(set(keys)) for group_id, keys in matching.items()}
         findings = [group for group in preview.groups if group.id in gap_keys and (
             group.change.kind != "evidence" or gap_keys[group.id] or _finding_block(group, decisions)
         )]

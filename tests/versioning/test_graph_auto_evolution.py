@@ -95,6 +95,59 @@ def scene(auto):
     return data(pilot["web"].get(pilot["prefix"] + "/example/scenarios/normal", params={"analysis_set_id": aid}))
 
 
+def test_gap_matching_scopes_thresholds_and_reuses_prepared_text(monkeypatch):
+    from types import SimpleNamespace
+    from uuid import UUID
+
+    from vks_api.business_graph_contracts import GraphGapInput
+    from vks_api.graph_evolution_contracts import Passage
+
+    def group(name, kind, quote, section):
+        source = Passage(document_revision_id=UUID(int=10), section_revision_id=UUID(int=section),
+                         start=0, end=len(quote), quote=quote)
+        change = SimpleNamespace(kind=kind, step_key="check", scenario_key="refunds", source=source)
+        return SimpleNamespace(id=name, change=change, content_sha256="a" * 64)
+
+    graph = SimpleNamespace(graph_key="billing", gaps=[
+        GraphGapInput(target_key=target, question=question, missing_evidence="xx", evidence_keys=["source"])
+        for target, question in (("check", "aa bb cc dd"), ("refunds", "aa bb"), ("billing", "aa bb cc"),
+                                 ("other_step", "aa bb cc dd"))
+    ])
+    linked = group("linked", "rule", "AA bb", 1)
+    evidence = group("evidence", "evidence", "aa bb cc", 2)
+    branch = group("branch", "branch", "aa bb cc", 3)
+    rule = group("rule", "rule", "aa bb cc dd", 4)
+    skipped = SimpleNamespace(id="scenario", change=SimpleNamespace(kind="scenario"))
+    groups = [linked, evidence, branch, rule, skipped]
+    key = graph_auto_evolution.graph_gap_key
+    step, scene, module, _ = (key(graph.graph_key, gap) for gap in graph.gaps)
+    targeted = {(scene, str(linked.change.source.section_revision_id))}
+    digests, texts = [], []
+    terms = graph_auto_evolution._terms
+
+    def counted_key(graph_key, gap):
+        digests.append(gap.target_key)
+        return key(graph_key, gap)
+
+    def counted_terms(value):
+        texts.append(value)
+        return terms(value)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(graph_auto_evolution, "graph_gap_key", counted_key)
+        patch.setattr(graph_auto_evolution, "_terms", counted_terms)
+        assert graph_auto_evolution._matching_gaps(graph, groups, targeted) == {
+            "linked": [scene], "evidence": [], "branch": [step, module], "rule": [step], "scenario": [],
+        }
+    assert digests == ["check", "refunds", "billing"]
+    assert len(texts) == 4 + len(digests)
+    assert graph_auto_evolution._reconcile(graph, groups, targeted) == {
+        scene: graph_auto_evolution.evidence_for(linked).key,
+        module: graph_auto_evolution.evidence_for(branch).key,
+        step: graph_auto_evolution.evidence_for(rule).key,
+    }
+
+
 @pytest.mark.parametrize("auto", ["gap"], indirect=True)
 def test_graph_progress_reuses_facts_after_reopening_and_rechecks_invalidated_maps(auto, monkeypatch):
     from sqlalchemy import text
@@ -766,6 +819,48 @@ def test_equivalent_data_writes_attach_evidence_to_one_effect(auto, operation, p
     assert {row["claim"] for row in current["evidence"] if row["key"] in saved["evidence_keys"]} == {first, second, third}
 
 
+def test_build_activity_refresh_skips_module_history_and_preserves_scope(auto):
+    from sqlalchemy import event
+    from vks_api.graph_preview_jobs import KIND
+
+    pilot, pid, aid, _, _, _, frozen = auto
+    web, service, owner = pilot["web"], pilot["service"], pilot["owner"]
+    with service.db() as db:
+        job = service._new_job(db, owner, pid, KIND, {
+            "graph_key": "example", "source_release_id": frozen["release_id"], "form": {"analysis_set_id": aid},
+        }, dispatch=False)
+        job.state = "running"
+        job_id = job.id
+    path = f"/api/v5/projects/{pid}/tasks"
+    scope = {"analysis_set_id": aid, "build_summary": True, "graph_only": True, "limit": 4}
+    statements = []
+
+    def observe(_conn, _cursor, statement, _params, _context, _many):
+        statements.append(statement.casefold())
+
+    event.listen(service.engine, "before_cursor_execute", observe)
+    try:
+        full = web.get(path, params=scope).json()
+        assert full["meta"]["latest_builds"][0]["id"] == job_id
+        assert any("row_number()" in statement for statement in statements)
+        statements.clear()
+        fast = web.get(path, params={**scope, "include_latest_builds": False}).json()
+        assert "latest_builds" not in fast["meta"] and not any("row_number()" in statement for statement in statements)
+        assert fast["data"] == full["data"]
+        assert fast["meta"]["active_count"] == full["meta"]["active_count"] == 1
+        assert fast["meta"]["build_visibility"] == full["meta"]["build_visibility"]
+    finally:
+        event.remove(service.engine, "before_cursor_execute", observe)
+    with service.db() as db:
+        job = db.get(Job, job_id)
+        job.state = "succeeded"
+        job.result_json = {"preview_archived": True}
+    full = web.get(path, params=scope).json()
+    fast = web.get(path, params={**scope, "include_latest_builds": False}).json()
+    assert full["data"] == fast["data"] == [] and full["meta"]["latest_builds"] == []
+    assert fast["meta"]["active_count"] == full["meta"]["active_count"] == 0
+
+
 def test_indirect_data_change_is_reviewable_and_cannot_be_published(auto):
     pilot, pid, aid, base, csrf, versions, _ = auto
     web, service, owner = pilot["web"], pilot["service"], pilot["owner"]
@@ -980,6 +1075,19 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             run_id = queued.value.json()["data"]["id"]
             polls = []
             page.on("request", lambda request: polls.append(request.url) if request.method == "GET" and request.url.endswith(run_id) else None)
+            page.wait_for_event("response", predicate=lambda response: response.url.endswith(run_id))
+            page.evaluate("""() => {
+                Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+                document.dispatchEvent(new Event('visibilitychange'));
+            }""")
+            before_hidden = len(polls)
+            page.wait_for_timeout(3200)
+            assert len(polls) == before_hidden
+            with page.expect_request(lambda request: request.url.endswith(run_id)):
+                page.evaluate("""() => {
+                    delete document.hidden;
+                    document.dispatchEvent(new Event('visibilitychange'));
+                }""")
             with ThreadPoolExecutor(max_workers=1) as executor:
                 completion = executor.submit(service.process_job, run_id)
                 try:

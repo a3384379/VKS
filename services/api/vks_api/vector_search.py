@@ -34,8 +34,10 @@ class ExactVectorSearch:
             return snapshots[snapshot_key]
         with self.lock, store.db() as db:
             db.execute("BEGIN")
-            epoch = db.execute("SELECT value FROM chunk_epoch WHERE id=1").fetchone()[0]
-            key = (pid, space, scope, dimensions, chunk_scope, shared, epoch)
+            epoch = db.execute(
+                "SELECT value FROM chunk_scope_epoch WHERE project=? AND space=?", (pid, space),
+            ).fetchone()
+            key = (pid, space, scope, dimensions, chunk_scope, shared, epoch[0] if epoch else 0)
             cached = self.cache.get(key)
             if cached is not None:
                 self.cache.move_to_end(key)

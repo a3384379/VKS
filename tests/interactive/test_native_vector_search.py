@@ -87,3 +87,25 @@ def test_memory_bound_does_not_change_results(tmp_path):
     for missing in ("empty-a", "empty-b"):
         assert search.nearest(store, "p", "s", [missing], decode(blob)) == []
     assert not search.cache
+
+
+def test_other_projects_and_spaces_keep_the_cached_matrix(tmp_path):
+    store, search = VectorStore(tmp_path), ExactVectorSearch()
+    first = normalize([1.0] + [0.0] * 63, 64)
+    changed = normalize([0.0, 1.0] + [0.0] * 62, 64)
+    scope = {"expected": {"shared": ("r", 0, "shared")}, "content_hashes": {"shared": "digest"}}
+    with store.db() as db:
+        store.save_content_vectors(db, "p", "s", {"digest": first})
+    snapshot = search.snapshot(store, "p", "s", ["r"], 64, **scope)
+    other = VectorStore(tmp_path)
+    with other.db() as db:
+        other.save_content_vectors(db, "other-project", "s", {"digest": changed})
+        other.save_content_vectors(db, "p", "other-space", {"digest": changed})
+    assert search.snapshot(store, "p", "s", ["r"], 64, **scope) is snapshot
+    with other.db() as db:
+        other.save_content_vectors(db, "p", "s", {"digest": changed})
+    updated = search.snapshot(store, "p", "s", ["r"], 64, **scope)
+    assert updated is not snapshot and updated[0][0][4] == changed
+    with other.db() as db:
+        db.execute("DELETE FROM content_embeddings WHERE project='p' AND space='s'")
+    assert not search.snapshot(store, "p", "s", ["r"], 64, **scope)[0]

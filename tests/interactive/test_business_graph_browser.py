@@ -394,13 +394,28 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             assert parse_qs(urlsplit(page.url).fragment)["release"] == [release_id]
             more.click()
             gap_button.click()
-            expect(gap_dialog.get_by_role("textbox", name="全部补齐提示词", exact=True)).to_have_count(0)
+            prompt_box = gap_dialog.locator('textarea[aria-label="全部补齐提示词"]')
+            expect(prompt_box).to_have_count(0)
             gap_dialog.get_by_role("searchbox", name="搜索图谱资料缺口", exact=True).fill("退款")
             gap_dialog.get_by_role("combobox", name="筛选模块状态", exact=True).select_option("gaps")
             expect(gap_dialog.get_by_text("当前显示 1 个模块 · 1 处缺口", exact=True)).to_be_visible()
             expect(gap_dialog.get_by_role("heading", name="另一菜单", exact=True)).to_have_count(0)
             gap_dialog.get_by_text("导出", exact=True).click()
-            assert "另一菜单" in gap_dialog.get_by_role("textbox", name="全部补齐提示词", exact=True).input_value()
+            prompt = prompt_box.input_value()
+            assert "另一菜单" in prompt
+            page.evaluate("""Object.defineProperty(navigator, 'clipboard', { configurable: true,
+                value: {writeText: async text => { window.copiedGapPrompt = text; }} })""")
+            gap_dialog.get_by_role("button", name="复制全部补齐提示词").click()
+            expect(gap_dialog.get_by_text("已复制全部补齐提示词", exact=True)).to_be_visible()
+            assert page.evaluate("window.copiedGapPrompt") == prompt
+            with page.expect_download() as prompt_download:
+                gap_dialog.get_by_role("button", name="下载 Markdown").click()
+            assert prompt_download.value.path().read_text(encoding="utf-8") == prompt
+            prompt_box.press("Escape")
+            expect(prompt_box).to_have_count(0)
+            gap_dialog.get_by_text("导出", exact=True).click()
+            expect(prompt_box).to_have_value(prompt)
+            prompt_box.press("Escape")
             gap_dialog.get_by_role("button", name="试点菜单", exact=True).click()
             gap_dialog.get_by_role("button", name=f"查看扫码收款 · {long_step}", exact=True).click()
             expect(preview.locator(".business-graph-canvas-pane")).to_be_visible()
