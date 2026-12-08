@@ -577,6 +577,16 @@ class GraphSupplements:
 
     def _source_revision_choices(self, s, actor, pid, release_id, refs):
         release = s.get(Release, release_id, options=(defer(Release.manifest_json),))
+        facts = s.info.get("vks_graph_read_facts")
+        if release and release.project_id == pid and release.storage_format == "legacy_manifest" and facts:
+            reading = self.graphs.reading
+            analysis, release = reading.baseline(s, actor, pid, release_id=release_id)
+            revision_ids = {str(key) for ref in refs for key in (ref.document_revision_id, ref.section_revision_id)}
+            revisions = reading.revision_rows(s, revision_ids, metadata_only=True)
+            return release, facts.manifest_selections(
+                s, release, (row.entity_id for row in revisions if row.project_id == pid),
+                lambda: reading.selections(s, analysis, release)[0],
+            )
         if not release or release.project_id != pid or release.storage_format != "state_root":
             return self._source_choices(s, actor, pid, release_id)
         from .versioning.service import VersionService

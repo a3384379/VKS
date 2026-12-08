@@ -164,12 +164,20 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 return choices
             return graphs.reading.selections(s, *saved_baseline(rid))[0]
 
+        def snapshot_choices(rid, saved, entity_ids):
+            if rid != release_id and getattr(saved, "graph_read", False):
+                return saved.selections_for(tree, entity_ids)
+            facts = s.info.get("vks_graph_read_facts")
+            if facts and saved and saved.storage_format == "legacy_manifest":
+                return facts.manifest_selections(s, saved, entity_ids, lambda: saved_choices(rid))
+            return saved_choices(rid)
+
         @cache
         def page_choices(rid):
             _, saved = saved_baseline(rid)
-            if rid != release_id and getattr(saved, "graph_read", False):
+            if rid != release_id and (getattr(saved, "graph_read", False) or s.info.get("vks_graph_read_facts")):
                 service = graphs.links.service
-                scoped = saved.selections_for(tree, package_root_ids(service, s, pid))
+                scoped = snapshot_choices(rid, saved, package_root_ids(service, s, pid))
                 if selected_roots(service, s, pid, scoped):
                     return scoped
                 # Legacy packages discover their pages from selected artifacts.
@@ -178,11 +186,16 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         @cache
         def pages(rid, package_key):
             selected = page_choices(rid) if rid else current_choices()
-            return {
-                row.page["page_ref"]: row for row in graphs.previews._html_pages(
-                    s, actor, pid, selected, package_key=package_key,
-                )
-            }
+            rows = list(graphs.previews._html_pages(s, actor, pid, selected, package_key=package_key))
+            if not rows and rid and rid != release_id and s.info.get("vks_graph_read_facts"):
+                _, saved = saved_baseline(rid)
+                if saved and not getattr(saved, "graph_read", False):
+                    # Older packages may only be discoverable through their
+                    # selected artifacts without a registered package root.
+                    rows = list(graphs.previews._html_pages(
+                        s, actor, pid, saved_choices(rid), package_key=package_key,
+                    ))
+            return {row.page["page_ref"]: row for row in rows}
 
         @cache
         def files(rid, key):
@@ -320,12 +333,9 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             if not matching:
                 return {}
             _, saved = saved_baseline(rid)
-            if rid != release_id and getattr(saved, "graph_read", False):
-                selected = saved.selections_for(
-                    tree, (eid for doc, section, _ in matching.values() for eid in (doc, section)),
-                )
-            else:
-                selected = saved_choices(rid)
+            selected = snapshot_choices(
+                rid, saved, (eid for doc, section, _ in matching.values() for eid in (doc, section)),
+            )
             return {
                 identity: evidence for identity, (doc, section, evidence) in matching.items()
                 if selected.get(doc) == str(evidence.document_revision_id)

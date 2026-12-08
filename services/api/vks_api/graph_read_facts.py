@@ -47,6 +47,12 @@ def install_sqlite(connection):
             UPDATE graph_read_fact_epoch SET token=lower(hex(randomblob(16))) WHERE id=1;
         END""")
 
+    connection.exec_driver_sql("""CREATE TRIGGER IF NOT EXISTS graph_fact_manifest_update
+        AFTER UPDATE OF manifest_json, manifest_sha256, storage_format ON knowledge_release BEGIN
+        DELETE FROM graph_read_selection WHERE project=OLD.project_id AND root LIKE 'manifest:%';
+        UPDATE graph_read_fact_epoch SET token=lower(hex(randomblob(16))) WHERE id=1;
+    END""")
+
 
 def active(s, project):
     facts = s.info.get(_STATE)
@@ -62,23 +68,34 @@ class GraphReadFacts:
         self.new_selections = {}
         self.new_members = set()
 
-    def select(self, tree, root, entity_ids):
+    def _select(self, s, root, entity_ids, resolve):
         requested = list(dict.fromkeys(entity_ids))
         cache = self.selections.setdefault(root, {})
         missing = [key for key in requested if key not in cache]
         if missing:
-            cache.update(tree.session.execute(text("""
+            cache.update(s.execute(text("""
                 SELECT entity, revision FROM graph_read_selection
                 WHERE project=:project AND root=:root AND entity IN (SELECT value FROM json_each(:ids))
             """), {"project": self.project, "root": root, "ids": canonical(missing)}).tuples().all())
             missing = [key for key in missing if key not in cache]
         if missing:
-            refs = tree.find_many(self.project, root, "entities", missing)
-            records = tree.record_values(key for key in refs.values() if key)
-            found = {key: records[ref]["id"] if ref else None for key, ref in refs.items()}
+            selected = resolve(missing)
+            found = {key: selected.get(key) for key in missing}
             cache.update(found)
             self.new_selections.update({(root, key): value for key, value in found.items()})
         return {key: cache[key] for key in requested if cache[key] is not None}
+
+    def select(self, tree, root, entity_ids):
+        def resolve(missing):
+            refs = tree.find_many(self.project, root, "entities", missing)
+            records = tree.record_values(key for key in refs.values() if key)
+            return {key: records[ref]["id"] for key, ref in refs.items() if ref}
+
+        return self._select(tree.session, root, entity_ids, resolve)
+
+    def manifest_selections(self, s, release, entity_ids, fallback):
+        key = f"manifest:{release.id}:{release.manifest_sha256}"
+        return self._select(s, key, entity_ids, lambda _: fallback())
 
     @staticmethod
     def fingerprint(key):

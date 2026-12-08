@@ -519,9 +519,9 @@ export function GraphBuildProgress({ project, scope, response, onRetry, onOpen, 
     window.history.replaceState({ ...window.history.state, vksGraphBuildPosition: { key: storageKey, search: next } }, "");
   }
   const query = new URLSearchParams({ ...scope, graph_only: "true", limit: "4", build_summary: "true" }).toString();
-  const snapshot = useTaskPage(project, query, true, true, refresh);
-  const latest = new Map(snapshot?.latest?.map((row) => [row.graph_key, row]));
   const overview = response.phase === "ready" ? response.data : undefined;
+  const snapshot = useTaskPage(project, query, response.phase !== "loading", true, refresh);
+  const latest = new Map(snapshot?.latest?.map((row) => [row.graph_key, row]));
   const modules = overview?.modules ?? emptyGraphModules;
   const graphLabels = new Map(modules.map((row) => [row.graph_key, row.module_label]));
   const menuRows = useMemo(() => matchGraphModules(modules, search), [modules, search]);

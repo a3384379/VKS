@@ -5,6 +5,7 @@ import logging
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import zip_longest
 from pathlib import Path
 from typing import Annotated, Literal
@@ -287,12 +288,21 @@ def generated_graph_exists(directory, release_id, graph_key, index):
     return bool(index and graph_key in index.revisions) or generated_graph_path(directory, release_id, graph_key).is_file()
 
 
+@lru_cache(maxsize=128)
+def parse_progress_archive(raw):
+    return GRAPH_ARCHIVE.validate_json(raw)
+
+
 def read_graph_object(objects, session, release, graph_key, revision_id, payload_hash, *, catalog_row=None):
     from .business_graphs import MAX_GRAPH_ARCHIVE_BYTES
 
     raw = objects.read(payload_hash, session=session, row=catalog_row, limit=MAX_GRAPH_ARCHIVE_BYTES)
     try:
-        record = GRAPH_ARCHIVE.validate_json(raw)
+        record = (
+            parse_progress_archive(raw)
+            if session.info.get("vks_graph_read_facts") and len(raw) <= 128 * 1024
+            else GRAPH_ARCHIVE.validate_json(raw)
+        )
     except ValidationError as exc:
         raise DomainError("VKS_OBJECT_CORRUPT", "业务图谱对象内容无效", 409) from exc
     expected = (release.project_id, release.id, getattr(release, "root_hash", None) or release.manifest_sha256, graph_key)
