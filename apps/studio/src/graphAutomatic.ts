@@ -204,8 +204,9 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
     if (current) void submit(`${path}/${current.id}/resolve`, { choice_id: choice, option });
   };
 
-  const savePreviews = async (ids: string[]) => !!current &&
-    !!(await submit(`${path}/${current.id}/previews/save`, { preview_ids: ids }, false, true));
+  const savePreviews = (ids: string[]) => current
+    ? submit(`${path}/${current.id}/previews/save`, { preview_ids: ids }, false, true)
+    : Promise.resolve(undefined);
 
   return { run: current, error: failure?.scope === scope ? failure.message : undefined,
     startedAnalysisId: startedAnalysis?.scope === scope ? startedAnalysis.id : undefined,

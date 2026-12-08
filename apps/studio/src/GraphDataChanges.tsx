@@ -9,14 +9,22 @@ export const operationNames: Record<GraphEffect["operation"], string> = {
   delete: "删除",
 };
 
-export function effectText(value: string) {
-  return value.startsWith("原文未") ? "" : value;
+export function effectText(value?: string) {
+  return !value || value.startsWith("原文未") ? "" : value;
 }
 
 export function documentedWrite(effect: GraphEffect) {
   return effect.operation !== "read" && !!(effectText(effect.after) ||
     effect.operation === "delete" && effectText(effect.before));
 }
+
+type DataScene = Pick<GraphScenario, "data_objects" | "evidence" | "steps" | "main_path" | "effects">;
+
+type DataActions = {
+  onSource?: (source: GraphEvidence, opener: HTMLButtonElement) => void;
+  sourceHref?: (source: GraphEvidence) => string;
+  onSelect: (key: string) => void;
+};
 
 function DataTable({
   effects,
@@ -27,12 +35,9 @@ function DataTable({
   label = "数据变化表",
 }: {
   effects: GraphEffect[];
-  scene: GraphScenario;
-  onSource?: (source: GraphEvidence) => void;
-  sourceHref?: (source: GraphEvidence) => string;
-  onSelect: (key: string) => void;
+  scene: DataScene;
   label?: string;
-}) {
+} & DataActions) {
   const objects = new Map(
     scene.data_objects.map((object) => [object.key, object]),
   );
@@ -92,18 +97,18 @@ function DataTable({
                     if (sourceHref) return <a className="business-graph-link" key={key}
                       href={sourceHref(source)} target="_blank" rel="noopener noreferrer">{source.label}</a>;
                     return onSource && (
-                    <button
-                      type="button"
-                      className="business-graph-link"
-                      key={key}
-                      aria-haspopup="dialog"
-                      onClick={(event) => {
-                        event.currentTarget.focus({ preventScroll: true });
-                        onSource(source);
-                      }}
-                    >
-                      {source.label}
-                    </button>
+                      <button
+                        type="button"
+                        className="business-graph-link"
+                        key={key}
+                        aria-haspopup="dialog"
+                        onClick={(event) => {
+                          event.currentTarget.focus({ preventScroll: true });
+                          onSource(source, event.currentTarget);
+                        }}
+                      >
+                        {source.label}
+                      </button>
                     );
                   })}
                 </td>
@@ -116,7 +121,7 @@ function DataTable({
   );
 }
 
-export function DataOverview({ scene, ...actions }: Pick<Parameters<typeof DataTable>[0], "scene" | "onSource" | "sourceHref" | "onSelect">) {
+export function DataOverview({ scene, ...actions }: { scene: DataScene } & DataActions) {
   const writes = scene.effects.filter(documentedWrite);
   const reads = scene.effects.filter((effect) => effect.operation === "read");
   const pending = scene.effects.filter((effect) => effect.operation !== "read" && !documentedWrite(effect));

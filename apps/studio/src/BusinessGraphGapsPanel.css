@@ -255,8 +255,22 @@
   border-top: 1px solid #e7eee9;
 }
 
-.graph-gap-selection > p[role="status"] {
+.graph-gap-selection-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.graph-gap-selection-info > p[role="status"] {
   color: #476459;
+  font-size: 13px;
+}
+
+.graph-gap-selection-info .graph-gap-clear-selection {
+  min-height: 32px;
+  padding: 3px 7px;
   font-size: 13px;
 }
 

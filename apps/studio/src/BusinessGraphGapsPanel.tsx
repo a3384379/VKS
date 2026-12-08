@@ -277,7 +277,7 @@ export default function BusinessGraphGapsPanel({
   startedAnalysisId?: string;
   assessing?: boolean;
   savingPreviews?: boolean;
-  onSavePreviews?: (ids: string[]) => Promise<boolean>;
+  onSavePreviews?: (ids: string[]) => Promise<GraphAutoRun | undefined>;
   onGeneratePreviews?: (keys: string[]) => Promise<string | undefined>;
   onResolve?: (choice: string, option: string) => void;
   onAssess?: (keys: string[]) => void;
@@ -329,6 +329,7 @@ export default function BusinessGraphGapsPanel({
   const modules = useMemo(() => overview ? searchModules(overview.modules, mode, query, filteredModule?.bindingIds) : [],
   [overview, mode, query, filteredModule]);
   const visibleKeys = modules.map(({ module }) => module.graph_key);
+  const hiddenSelected = selected.length - visibleKeys.filter((key) => selection.has(key)).length;
   const showSelectAll = canSelect && visibleKeys.length > 0;
   const showResultCount = !!(query.trim() || filteredModule || mode !== "todo");
   const shownGaps = modules.reduce((total, row) => total + row.gaps.length, 0);
@@ -388,6 +389,20 @@ export default function BusinessGraphGapsPanel({
   async function generate() {
     const id = await onGeneratePreviews?.(allSelected ? [] : selectedGraphs.map((module) => module.graph_key));
     if (id) setBatchRunId(id);
+  }
+
+  async function saveSelection(ids: string[]) {
+    const run = await onSavePreviews?.(ids);
+    if (!run) return false;
+    const picked = new Set(ids);
+    const saved = new Set(run.updates.map(({ graph_key }) => graph_key));
+    const completed = new Set((automatic?.previews ?? [])
+      .filter(({ id, graph_key }) => picked.has(id) && saved.has(graph_key))
+      .map(({ graph_key }) => graph_key));
+    if (completed.size) {
+      setSelection((previous) => new Set([...previous].filter((key) => !completed.has(key))));
+    }
+    return true;
   }
 
   function previewGraph(target: Partial<Route>, menu?: GraphMenu) {
@@ -470,10 +485,15 @@ export default function BusinessGraphGapsPanel({
               </select>
             </div>
             {canSelect && choices.length > 0 && <div className="graph-gap-selection" role="group" aria-label="已选模块操作">
-              <p role="status">
-                {selected.length ? `已选 ${selected.length} 个模块${allSelected ? " · 全工作区" : ""}` : "请先勾选模块"}
-                {selected.length > selectedGraphs.length && ` · ${selected.length - selectedGraphs.length} 个模块暂无可读图谱`}
-              </p>
+              <div className="graph-gap-selection-info">
+                <p role="status">
+                  {selected.length ? `已选 ${selected.length} 个模块${allSelected ? " · 全工作区" : ""}` : "请先勾选模块"}
+                  {hiddenSelected > 0 && ` · ${hiddenSelected} 个在筛选范围外`}
+                  {selected.length > selectedGraphs.length && ` · ${selected.length - selectedGraphs.length} 个模块暂无可读图谱`}
+                </p>
+                {hiddenSelected > 0 && <button type="button" className="graph-gap-clear-selection"
+                  disabled={busy} onClick={() => setSelection(new Set())}>清空选择</button>}
+              </div>
               <div className="graph-gap-selection-actions">
                 <details ref={batchMenu} className="graph-gap-action-menu graph-gap-batch-menu"
                   onKeyDown={closeMenuOnEscape} onBlur={closeMenuOnBlur}>
@@ -569,7 +589,7 @@ export default function BusinessGraphGapsPanel({
                 onNavigate(target, graphPreview.menu);
               }} /> : automatic && onSavePreviews && <GraphBatchPreview
                 key={automatic.id} project={project}
-                run={automatic} saving={savingPreviews} error={assessmentNotice} labels={labels} onSave={onSavePreviews}
+                run={automatic} saving={savingPreviews} error={assessmentNotice} labels={labels} onSave={saveSelection}
                 onClose={() => setBatchRunId(undefined)} />}
           </Suspense>}
         </>
