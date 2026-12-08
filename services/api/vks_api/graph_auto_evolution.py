@@ -421,8 +421,8 @@ def _same_change(base, change):
             if (ref.document_revision_id, ref.section_revision_id, ref.claim)
             == (change.source.document_revision_id, change.source.section_revision_id, change.source.quote)}
     return any(refs.intersection(row.evidence_keys)
-               and all(not (value := effect_value(getattr(change, name), name))
-                       or value == effect_value(getattr(row, name), name) for name in EFFECT_VALUES)
+               and all(not (value := effect_value(getattr(change, name), name, change))
+                       or value == effect_value(getattr(row, name), name, change) for name in EFFECT_VALUES)
                for row in matching_effects(base, change))
 
 

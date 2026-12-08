@@ -739,6 +739,33 @@ def test_cross_module_handoff_uses_the_published_graph_and_existing_entity(auto)
     assert "public" in effect["evidence_keys"] and len(effect["evidence_keys"]) == 2
 
 
+@pytest.mark.parametrize(("operation", "phrases"), [
+    ("create", ("创建退款记录", "生成退款记录", "新增一条退款记录")),
+    ("delete", ("删除退款记录", "移除退款记录", "删除一条退款记录")),
+])
+def test_equivalent_data_writes_attach_evidence_to_one_effect(auto, operation, phrases):
+    pilot, _, _, base, _, _, _ = auto
+    web, service = pilot["web"], pilot["service"]
+    first, second, third = [f"审批退款核对通过后{phrase}。" for phrase in phrases]
+    job = import_document(auto, f"# 退款说明\n\n{first}\n\n{second}\n")
+    service.process_job(job)
+    status = data(web.get(base + "/automatic/" + job))
+    assert status["state"] == "applied", status
+
+    current = scene(auto)
+    [effect] = [row for row in current["effects"] if row["operation"] == operation]
+    assert {row["claim"] for row in current["evidence"] if row["key"] in effect["evidence_keys"]} == {first, second}
+
+    another = import_document(auto, f"# 退款操作\n\n{third}\n", "refund-operation.md")
+    service.process_job(another)
+    status = data(web.get(base + "/automatic/" + another))
+    assert status["state"] == "applied", status
+    current = scene(auto)
+    [saved] = [row for row in current["effects"] if row["operation"] == operation]
+    assert saved["key"] == effect["key"]
+    assert {row["claim"] for row in current["evidence"] if row["key"] in saved["evidence_keys"]} == {first, second, third}
+
+
 def test_indirect_data_change_is_reviewable_and_cannot_be_published(auto):
     pilot, pid, aid, base, csrf, versions, _ = auto
     web, service, owner = pilot["web"], pilot["service"], pilot["owner"]

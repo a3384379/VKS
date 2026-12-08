@@ -118,10 +118,19 @@ EFFECT_DEFAULTS = {
     "after": "原文未说明具体状态值",
 }
 EFFECT_CONFLICT = "现有图谱对同一数据字段记录了不同变化，请核对适用依据。"
+EFFECT_ACTION_PREFIXES = {
+    "create": re.compile(r"(?:新增|创建|生成)(?:了|一条|一笔|新的)?"),
+    "delete": re.compile(r"(?:删除|移除)(?:了|一条|一笔|新的)?"),
+}
 
 
-def effect_value(value, field):
+def effect_value(value, field, change=None):
     key = normalized(value or "")
+    if field == "after" and change and (prefix := EFFECT_ACTION_PREFIXES.get(change.operation)):
+        label = normalized(change.label)
+        # A verb plus the object records the operation itself, with the original wording kept as evidence.
+        if key.endswith(label) and prefix.fullmatch(key.removesuffix(label)):
+            return OPERATION_NAMES[change.operation] + label
     return "" if key == EFFECT_DEFAULTS.get(field) else key
 
 
@@ -129,10 +138,10 @@ def effect_identity(step, object_key, operation, field, condition):
     return step, object_key, operation, normalized(field or ""), effect_value(condition, "condition")
 
 
-def effect_disagrees(left, right):
+def effect_disagrees(left, change):
     for field in EFFECT_VALUES:
-        current = effect_value(left(field), field)
-        requested = effect_value(right(field), field)
+        current = effect_value(left(field), field, change)
+        requested = effect_value(getattr(change, field), field, change)
         if current and requested and current != requested:
             return True
     return False
@@ -149,9 +158,9 @@ def competing_change(change):
     scope = (change.kind, getattr(change, "scenario_key", None), getattr(change, "step_key", None))
     if change.kind == "branch":
         return (*scope, normalized(change.condition)), normalized(change.label)
-    if change.kind == "effect" and change.after:
+    if change.kind == "effect" and (after := effect_value(change.after, "after", change)):
         return ("effect", *effect_identity(change.step_key, normalized(change.label), change.operation,
-                                           change.field, change.condition)), normalized(change.after)
+                                           change.field, change.condition)), after
     if change.kind == "rule" and (claim := rule_competition(rule_text(change))):
         return (*scope, *claim[0]), claim[1]
     return None
@@ -207,7 +216,7 @@ def describe_change(graph, change, step, section, document):
         after = f"{OPERATION_NAMES[change.operation]}「{change.label}」"
         if change.condition:
             after += f" · {change.condition}"
-        if any(effect_disagrees(lambda field: getattr(effect, field), lambda field: getattr(change, field)) for effect in existing):
+        if any(effect_disagrees(lambda field: getattr(effect, field), change) for effect in existing):
             blocked = EFFECT_CONFLICT
     elif change.kind == "branch":
         scenario = next(row for row in graph.scenarios if row.key == change.scenario_key)
@@ -262,7 +271,7 @@ def link_groups(groups):
                                       change.field, change.condition)].append(group)
     for matches in by_effect.values():
         for first, second in combinations(matches, 2):
-            if effect_disagrees(lambda field: getattr(first.change, field), lambda field: getattr(second.change, field)):
+            if effect_disagrees(lambda field: getattr(first.change, field), second.change):
                 first.conflict_with.append(second.id)
                 second.conflict_with.append(first.id)
 
@@ -432,7 +441,7 @@ def project(graph, groups, *, seed=None):
             add_once(objects[key]["evidence_keys"], source)
             identity = effect_identity(change.step_key, key, change.operation, change.field, change.condition)
             existing = effects.get(identity, [])
-            if any(effect_disagrees(row.get, lambda field: getattr(change, field)) for row in existing):
+            if any(effect_disagrees(row.get, change) for row in existing):
                 raise DomainError("VKS_STATE_CONFLICT", EFFECT_CONFLICT, 409)
             if existing:
                 effect = next((row for row in existing if source in row["evidence_keys"]), None)
