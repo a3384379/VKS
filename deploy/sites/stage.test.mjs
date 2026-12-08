@@ -65,6 +65,9 @@ test("migrates the legacy staged build and keeps one previous generation", async
     const authorized = new Request(legacyPath, { headers: { "oai-authenticated-user-id": "owner" } });
     assert.equal((await builtWorker.fetch(authorized, assets)).headers.get("cache-control"), "private, max-age=31536000, immutable");
 
+    await cp(join(built, "index.html"), join(client, "index.html"));
+    await assert.rejects(run(process.execPath, ["build.mjs"], { cwd: site }), /Studio Site 缺少托管入口标记/);
+
     await rm(join(built, "assets", first));
     await compile("workspace-c1234567.js");
     const next = await stage();
