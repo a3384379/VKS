@@ -259,7 +259,8 @@
 }
 @media (max-width: 600px) {
   .reference-management-nav {
-    gap: 6px;
+    gap: 3px;
+    flex-wrap: wrap;
   }
   .reference-filters .reference-field {
     max-width: 100%;

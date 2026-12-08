@@ -594,6 +594,16 @@ def test_gap_overview_projects_menu_graph_and_evidence_before_counts(pilot):
         raw["evidence"][0]["document_revision_id"], raw["evidence"][0]["section_revision_id"],
     )
     assert "secret" not in json.dumps(limited)
+    for actor, overview in [("full", full), ("limited", limited)]:
+        compact = project_get(pilot, "gaps/overview", actor=actor,
+                              params={**pilot["scope"], "summary": True}).json()["data"]
+        assert compact["gap_count"] == overview["gap_count"]
+        assert compact["closed_gap_count"] == overview["closed_gap_count"]
+        assert compact["module_count"] == overview["module_count"]
+        assert [row["open_gap_count"] for row in compact["modules"]] == [
+            sum(gap["status"] != "已核实" for gap in row["gaps"]) for row in overview["modules"]
+        ]
+        assert all(not row["gaps"] for row in compact["modules"])
 
     web = pilot["web"]
     assert web.post("/api/v1/auth/session", json={"bootstrap_token": pilot["service"].bootstrap_token}).is_success
@@ -646,7 +656,7 @@ def test_gap_overview_loads_release_and_package_and_evidence_once(pilot, monkeyp
 
     visits = Counter()
     for cls, method in ((ReadingService, "baseline"), (ReadingService, "selections"),
-                        (BusinessGraphService, "_evidence"), (PrototypePreviews, "_html_pages")):
+                        (BusinessGraphService, "_project_evidence"), (PrototypePreviews, "_html_pages")):
         original = getattr(cls, method)
 
         def seen(self, *args, original=original, method=method, **kwargs):
@@ -658,7 +668,7 @@ def test_gap_overview_loads_release_and_package_and_evidence_once(pilot, monkeyp
     assert reply.is_success, reply.text
     overview = reply.json()["data"]
     assert overview["module_count"] == overview["available_count"] == len(registry)
-    assert visits == {"baseline": 1, "selections": 1, "_evidence": 1, "_html_pages": 1}
+    assert visits == {"baseline": 1, "selections": 1, "_project_evidence": 1, "_html_pages": 1}
 
 
 def test_no_cross_project_or_release_fallback_and_secure_file(pilot, monkeypatch):

@@ -5057,3 +5057,13 @@
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
 }
+.graph-workspace-empty {
+  margin: 16px auto;
+  width: min(calc(100% - 32px), 1480px);
+  padding: clamp(14px, 3vw, 28px);
+  overflow-wrap: anywhere;
+}
+
+.graph-workspace-empty button {
+  margin-inline-end: 8px;
+}

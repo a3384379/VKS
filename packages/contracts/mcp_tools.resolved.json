@@ -15458,6 +15458,19 @@
                       "title": "Gaps",
                       "type": "array"
                     },
+                    "open_gap_count": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Open Gap Count"
+                    },
                     "menu_group": {
                       "anyOf": [
                         {
@@ -15706,7 +15719,6 @@
                           "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                           "type": "string"
                         },
-                        "maxItems": 12,
                         "minItems": 1,
                         "title": "Evidence Keys",
                         "type": "array"
@@ -15905,7 +15917,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -15961,7 +15972,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -16018,7 +16028,6 @@
                                 "title": "GraphKnowledgeEntry",
                                 "type": "object"
                               },
-                              "maxItems": 24,
                               "title": "Knowledge",
                               "type": "array"
                             }
@@ -16085,7 +16094,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -16137,7 +16145,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "title": "Evidence Keys",
                               "type": "array"
                             }
@@ -16226,7 +16233,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -16291,7 +16297,6 @@
                           "title": "GraphEvidenceInput",
                           "type": "object"
                         },
-                        "maxItems": 120,
                         "minItems": 1,
                         "title": "Evidence",
                         "type": "array"
@@ -16322,7 +16327,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -16430,7 +16434,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -16578,7 +16581,6 @@
                   "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                   "type": "string"
                 },
-                "maxItems": 12,
                 "minItems": 1,
                 "title": "Evidence Keys",
                 "type": "array"
@@ -16777,7 +16779,6 @@
                         "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                         "type": "string"
                       },
-                      "maxItems": 12,
                       "minItems": 1,
                       "title": "Evidence Keys",
                       "type": "array"
@@ -16833,7 +16834,6 @@
                         "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                         "type": "string"
                       },
-                      "maxItems": 12,
                       "minItems": 1,
                       "title": "Evidence Keys",
                       "type": "array"
@@ -16890,7 +16890,6 @@
                         "title": "GraphKnowledgeEntry",
                         "type": "object"
                       },
-                      "maxItems": 24,
                       "title": "Knowledge",
                       "type": "array"
                     }
@@ -16957,7 +16956,6 @@
                         "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                         "type": "string"
                       },
-                      "maxItems": 12,
                       "minItems": 1,
                       "title": "Evidence Keys",
                       "type": "array"
@@ -17009,7 +17007,6 @@
                         "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                         "type": "string"
                       },
-                      "maxItems": 12,
                       "title": "Evidence Keys",
                       "type": "array"
                     }
@@ -17098,7 +17095,6 @@
                         "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                         "type": "string"
                       },
-                      "maxItems": 12,
                       "minItems": 1,
                       "title": "Evidence Keys",
                       "type": "array"
@@ -17163,7 +17159,6 @@
                   "title": "GraphEvidenceInput",
                   "type": "object"
                 },
-                "maxItems": 120,
                 "minItems": 1,
                 "title": "Evidence",
                 "type": "array"
@@ -17194,7 +17189,6 @@
                         "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                         "type": "string"
                       },
-                      "maxItems": 12,
                       "minItems": 1,
                       "title": "Evidence Keys",
                       "type": "array"
@@ -17302,7 +17296,6 @@
                         "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                         "type": "string"
                       },
-                      "maxItems": 12,
                       "minItems": 1,
                       "title": "Evidence Keys",
                       "type": "array"
@@ -17502,7 +17495,6 @@
                           "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                           "type": "string"
                         },
-                        "maxItems": 12,
                         "minItems": 1,
                         "title": "Evidence Keys",
                         "type": "array"
@@ -17701,7 +17693,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -17757,7 +17748,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -17814,7 +17804,6 @@
                                 "title": "GraphKnowledgeEntry",
                                 "type": "object"
                               },
-                              "maxItems": 24,
                               "title": "Knowledge",
                               "type": "array"
                             }
@@ -17881,7 +17870,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -17933,7 +17921,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "title": "Evidence Keys",
                               "type": "array"
                             }
@@ -18022,7 +18009,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -18087,7 +18073,6 @@
                           "title": "GraphEvidenceInput",
                           "type": "object"
                         },
-                        "maxItems": 120,
                         "minItems": 1,
                         "title": "Evidence",
                         "type": "array"
@@ -18118,7 +18103,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -18226,7 +18210,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"

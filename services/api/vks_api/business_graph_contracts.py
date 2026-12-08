@@ -10,7 +10,7 @@ GraphKey = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,95}$")]
 GraphDigest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 GraphLabel = Annotated[str, Field(min_length=1, max_length=200)]
 GraphText = Annotated[str, Field(min_length=1, max_length=2000)]
-RequiredEvidence = Annotated[list[GraphKey], Field(min_length=1, max_length=12)]
+RequiredEvidence = Annotated[list[GraphKey], Field(min_length=1)]
 ModuleKind = Literal["menu", "service", "external"]
 TransitionKind = Literal["next", "conditional", "async", "check", "retry"]
 GraphSupplementStatus = Literal["待验证", "待补资料", "已核实"]
@@ -66,7 +66,7 @@ class GraphStep(GraphRecord):
     label: GraphLabel
     action: GraphText
     evidence_keys: RequiredEvidence
-    knowledge: list[GraphKnowledgeEntry] = Field(default_factory=list, max_length=24, exclude_if=lambda value: not value)
+    knowledge: list[GraphKnowledgeEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def knowledge_evidence(self):
@@ -92,7 +92,7 @@ class GraphDataObject(GraphRecord):
 
 
 class GraphDataObjectInput(GraphDataObject):
-    evidence_keys: list[GraphKey] = Field(default_factory=list, max_length=12)
+    evidence_keys: list[GraphKey] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def correlate_with_evidence(self):
@@ -263,6 +263,7 @@ class GraphGapOverviewModule(GraphRecord):
     source_release_no: GraphLabel | None = None
     scenarios: list[GraphScenarioSummary]
     gaps: list[GraphGapOverviewItem]
+    open_gap_count: int | None = Field(default=None, ge=0)
     menu_group: GraphMenuGroup | None = None
     menu_order: int | None = Field(default=None, ge=0)
     dependency_status: Literal["current", "changed", "unknown"] | None = None
@@ -349,7 +350,7 @@ class BusinessGraphInput(GraphRecord):
     transitions: list[GraphTransition] = Field(max_length=240)
     data_objects: list[GraphDataObjectInput] = Field(max_length=100)
     effects: list[GraphEffect] = Field(max_length=240)
-    evidence: list[GraphEvidenceInput] = Field(min_length=1, max_length=120)
+    evidence: list[GraphEvidenceInput] = Field(min_length=1)
     gaps: list[GraphGapInput] = Field(max_length=120)
     impacts: list[GraphImpact] = Field(default_factory=list, max_length=24)
 

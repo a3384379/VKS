@@ -133,7 +133,7 @@ class GraphEvidenceRepairChange(GraphRecord):
     action: Literal["replace", "withdraw"]
     reason: ShortText
     source: Passage | None = None
-    independent_evidence_keys: list[GraphKey] = Field(default_factory=list, max_length=12)
+    independent_evidence_keys: list[GraphKey] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def valid_repair(self):

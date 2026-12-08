@@ -279,7 +279,10 @@ class DocumentService:
         rejects only the affected item, without failing its healthy neighbours.
         No chapter bodies or permission decisions enter this snapshot cache.
         """
-        if s.bind.dialect.name != "sqlite" or not (s.info.get("vks_read_only") or s.info.get("vks_completion_batch")):
+        facts = s.info.get("vks_graph_read_facts")
+        if s.bind.dialect.name != "sqlite" or not (
+            facts or s.info.get("vks_read_only") or s.info.get("vks_completion_batch")
+        ):
             return
         from sqlalchemy import and_, func, true
 
@@ -302,6 +305,10 @@ class DocumentService:
                     "artifact": revision.artifact_id,
                     "ids": ids,
                 }
+        if facts:
+            for key in facts.validated(s, (key for key in pending if key[1] == facts.project)):
+                cache.add(key)
+                pending.pop(key)
         for batch in chunks(pending, 200):
             values = (
                 func.json_each(canonical([pending[key] for key in batch]))
@@ -334,6 +341,8 @@ class DocumentService:
                 mapping_key = batch[int(index)]
                 if count == distinct == len(pending[mapping_key]["ids"]):
                     cache.add(mapping_key)
+                    if facts and mapping_key[1] == facts.project:
+                        facts.remember(mapping_key)
 
     @classmethod
     def section_members(cls, s, document, revision, wanted):

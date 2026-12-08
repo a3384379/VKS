@@ -315,6 +315,7 @@ export default function BusinessGraphImport({
           revision_ids: [preview.revision_id],
           auto_migrate: false,
           prepared: !preview.unchanged,
+          ...(supplementOnly && { defer_graph_update: true }),
         }, preview.selection_version),
       });
     });
@@ -418,7 +419,7 @@ export default function BusinessGraphImport({
         </div>}
         <p className="business-graph-import-note">{format === "graphs"
           ? "将已有图谱导入它对应的保存版本。预览会校验菜单、依据章节和图谱之间的关联。"
-          : "选择 Markdown 补充资料。启用后会自动开始分析，结果显示在图谱资料缺口面板。"
+          : "选择 Markdown 补充资料。启用后会自动分析，可在「关联管理 → 图谱管理 → 资料缺口」查看结果。"
         }</p>
         {loading && <p role="status">正在读取可用的保存版本…</p>}
         {contextError && <p role="alert" className="error">{contextError}</p>}

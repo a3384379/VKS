@@ -304,7 +304,7 @@ def test_project_discovery_and_issue_entry_in_browser(notification, tmp_path, mo
         browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
         try:
             page = browser.new_page(viewport={"width": 390, "height": 844})
-            page.goto(url + f"/#project={case['pid']}&analysis={case['aid']}&view=business-graphs&graph_diagnostic=1")
+            page.goto(url + f"/#project={case['pid']}&analysis={case['aid']}&view=links&reference_tab=graph-gaps&graph_diagnostic=1")
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台", exact=True).click()
             page.get_by_role("button", name="项目发现", exact=True).click()
@@ -356,8 +356,8 @@ def test_project_discovery_and_issue_entry_in_browser(notification, tmp_path, mo
             review.get_by_role("button", name="查看图谱", exact=True).click()
             expect(page.get_by_role("button", name="触发失败通知", exact=False).first).to_be_visible()
             assert "scenario=scenario-" in page.url
-            page.get_by_role("button", name="返回图谱目录", exact=True).click()
-            expect(page.get_by_role("region", name="关联图谱目录")).to_be_visible()
+            page.get_by_role("button", name="返回资料缺口", exact=True).click()
+            expect(page.get_by_role("region", name="图谱管理")).to_be_visible()
             page.get_by_role("button", name=re.compile(r"^项目任务(?:，|$)")).click()
             tasks = page.get_by_role("dialog", name="项目任务", exact=True)
             tasks.get_by_role("button", name="全部任务", exact=True).click()

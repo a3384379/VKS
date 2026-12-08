@@ -1,19 +1,19 @@
 """Analyze saved project material and apply selected changes to a working graph."""
 
+import json
 import os
-from collections import defaultdict
+from collections import Counter, defaultdict
 from types import SimpleNamespace
 from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import Depends, Header, Query, Request
-from pydantic import ValidationError
 from sqlalchemy import select, tuple_
 
 from .business_graph_authoring import GraphAuthoring
 from .business_graph_contracts import GraphDigest, GraphEvidenceInput, GraphKey
-from .business_graph_generation import GenerationTarget
-from .business_graphs import BusinessGraphService
+from .business_graph_generation import GenerationTarget, encode_graph_archive
+from .business_graphs import MAX_GRAPH_ARCHIVE_BYTES, BusinessGraphService
 from .graph_evolution_contracts import (
     EvidenceReviewPage,
     EvidenceTransfer,
@@ -65,7 +65,68 @@ from .versioning.graphs import graph_origin, graph_revision
 from .versioning.models import ProjectHead
 from .versioning.service import _active_release, _listed_release
 
-MAX_EVOLUTION_SNAPSHOT_BYTES = 1024 * 1024
+MAX_EVOLUTION_SNAPSHOT_BYTES = MAX_GRAPH_ARCHIVE_BYTES
+MAX_EXPANDED_EVOLUTION_BYTES = 4 * MAX_EVOLUTION_SNAPSHOT_BYTES
+_SHARED_GROUP_FIELDS = ("step_label", "document_label", "section_label", "before", "after")
+_COMPACT_SNAPSHOT = "vks.graph-evolution.compact.v1"
+
+
+def _group_text_slots(data):
+    for group in data["groups"] + data["alternative_groups"]:
+        for field in _SHARED_GROUP_FIELDS:
+            yield group, field
+        change = group["change"]
+        if not isinstance(change, dict):
+            raise ValueError("Invalid graph history change")
+        source = change.get("source")
+        if source is not None:
+            yield source, "quote"
+
+
+def _encode_snapshot(snapshot):
+    raw = snapshot.model_dump_json().encode()
+    if len(raw) <= 1024 * 1024:
+        return raw
+    if len(raw) <= MAX_EXPANDED_EVOLUTION_BYTES:
+        data = json.loads(raw)
+        counts = Counter(row[field] for row, field in _group_text_slots(data))
+        shared = {value: index for index, value in enumerate(
+            value for value, count in counts.items() if count > 1 and len(value) >= 8
+        )}
+        if shared:
+            # Repeated descriptions are for display. Keep each original value
+            # once without merging the evidence or losing the history of a node.
+            for row, field in _group_text_slots(data):
+                if row[field] in shared:
+                    row[field] = shared[row[field]]
+            compact = canonical({"format": _COMPACT_SNAPSHOT, "text": list(shared), "snapshot": data}).encode()
+            if len(compact) < len(raw):
+                raw = compact
+        if len(raw) <= MAX_EVOLUTION_SNAPSHOT_BYTES:
+            return raw
+    raise DomainError("VKS_LIMIT_EXCEEDED", "这张图谱的差异记录超出保存容量，请缩小资料范围后重新分析。", 413)
+
+
+def _decode_snapshot(raw):
+    data = json.loads(raw)
+    if not isinstance(data, dict) or data.get("format") != _COMPACT_SNAPSHOT:
+        return GraphEvolutionSnapshot.model_validate(data)
+    text = data["text"]
+    if not isinstance(text, list) or not all(isinstance(value, str) for value in text):
+        raise ValueError("Invalid shared graph history text")
+    data = data["snapshot"]
+    sizes = [len(canonical(value).encode()) for value in text]
+    remaining = MAX_EXPANDED_EVOLUTION_BYTES - len(canonical(data).encode())
+    for row, field in _group_text_slots(data):
+        reference = row[field]
+        if type(reference) is int:
+            if not 0 <= reference < len(text):
+                raise ValueError("Invalid shared graph history text")
+            remaining -= sizes[reference] - len(str(reference))
+            if remaining < 0:
+                raise ValueError("Expanded graph history exceeds the size limit")
+            row[field] = text[reference]
+    return GraphEvolutionSnapshot.model_validate(data)
 
 
 def missing():
@@ -297,8 +358,8 @@ class GraphEvolution:
             return None
         raw = self.service.objects.read(content, session=s, limit=MAX_EVOLUTION_SNAPSHOT_BYTES)
         try:
-            return GraphEvolutionSnapshot.model_validate_json(raw)
-        except ValidationError:
+            return _decode_snapshot(raw)
+        except (ValueError, TypeError, KeyError, RecursionError):
             raise DomainError("VKS_OBJECT_CORRUPT", "图谱增量变更记录无效", 409) from None
 
     def _tracked(self, s, pid, selection, graph_key, base):
@@ -439,10 +500,13 @@ class GraphEvolution:
         )
         return preview, (current or history[0]).origin, current.graph if current else None
 
-    def _store_preview(self, s, actor, pid, preview, origin, base):
+    def _store_preview(self, s, actor, pid, preview, origin, base, *, batch=None):
+        draft = preview.model_dump(mode="json")
+        if batch is not None:
+            draft = {"batch": batch, "preview": draft}
         s.add(GraphEvolutionProposal(
             id=str(preview.id), project_id=pid, actor_id=actor.id, graph_key=preview.graph_key,
-            draft=preview.model_dump(mode="json"), base_release_id=origin.release.id,
+            draft=draft, base_release_id=origin.release.id,
             base_evidence=[ref.model_dump(mode="json") for ref in base.evidence] if base else [],
         ))
         return {"id": str(preview.id)}
@@ -490,7 +554,7 @@ class GraphEvolution:
         changes = [*form.changes, *self._known_alternatives(
             s, actor, pid, form.graph_key, form.target_release_id, form.changes, target.choices,
         )]
-        if len(changes) > max_changes:
+        if max_changes is not None and len(changes) > max_changes:
             raise DomainError("VKS_LIMIT_EXCEEDED", f"同一范围的候选与已登记冲突超过 {max_changes} 组，请缩小核对范围", 413)
         ids = {str(value) for change in changes for passage in claim_passages(change)
                for value in (passage.document_revision_id, passage.section_revision_id)}
@@ -503,7 +567,7 @@ class GraphEvolution:
             alignments = inspect_citations(self, s, actor, pid, base, origin, target)
             rules, _ = self._tracked(s, pid, selected, form.graph_key, base)
         groups = []
-        for change in changes:
+        for position, change in enumerate(changes):
             if change.kind == "evidence_repair":
                 item = alignments.get(change.evidence_key)
                 if not item or not item.review:
@@ -532,7 +596,12 @@ class GraphEvolution:
                 group.fact = facts.get(group.id)
             elif fact is not None and change == form.changes[0]:
                 group.fact = fact
-            if not group.blocked_reason:
+            # Automatic structured rules were already compared with the current
+            # step. Conflict checks above and final combined projection still apply.
+            prechecked_rule = (
+                max_changes is None and position < len(form.changes) and change.kind == "rule" and change.knowledge_kind
+            )
+            if not group.blocked_reason and not prechecked_rule:
                 try:
                     seed = seed_graph(pid, form.graph_key, target) if base is None else None
                     group.already_present = project(base, [group], seed=seed) == base
@@ -589,14 +658,17 @@ class GraphEvolution:
             result = self.service.idem(s, actor, pid, "graph.evolution.preview", key, payload, create)
             return self._load(s, actor, pid, result["id"])[1]
 
-    def _load(self, s, actor, pid, identity):
+    def _load(self, s, actor, pid, identity, *, batch_run=None):
         from .graph_evolution_schedule import review_allowed
 
         self.service.require(s, actor, pid, "knowledge:edit")
         row = s.get(GraphEvolutionProposal, str(identity))
         if not row or row.project_id != pid or row.actor_id != actor.id:
             raise missing()
-        draft = GraphEvolutionPreview.model_validate(row.draft)
+        batch = row.draft.get("batch")
+        if (batch.get("run_id") if batch else None) != batch_run:
+            raise missing()
+        draft = GraphEvolutionPreview.model_validate(row.draft["preview"] if batch else row.draft)
         self._analysis(s, actor, pid, draft.analysis_set_id)
         original = self._release(s, actor, pid, row.base_release_id)[2]
         choices = self._release(s, actor, pid, draft.target_release_id)[2]
@@ -705,7 +777,7 @@ class GraphEvolution:
 
         with self.authoring.generator._write_session(pid) as s:
             row = s.get(GraphEvolutionProposal, identity)
-            if not row or (row.project_id, row.actor_id) != (pid, actor.id):
+            if not row or (row.project_id, row.actor_id) != (pid, actor.id) or row.draft.get("batch"):
                 raise missing()
             old = GraphEvolutionPreview.model_validate(row.draft)
             self._analysis(s, actor, pid, old.analysis_set_id)
@@ -757,6 +829,7 @@ class GraphEvolution:
             query = select(GraphEvolutionProposal.id).where(
                 GraphEvolutionProposal.project_id == pid, GraphEvolutionProposal.actor_id == actor.id,
                 GraphEvolutionProposal.graph_key == graph_key,
+                GraphEvolutionProposal.draft["batch"]["run_id"].as_string().is_(None),
             ).order_by(GraphEvolutionProposal.created_at.desc(), GraphEvolutionProposal.id.desc())
             if fact_digest is not None:
                 query = query.where(GraphEvolutionProposal.draft["groups"][0]["fact"]["digest"].as_string() == fact_digest)
@@ -793,15 +866,16 @@ class GraphEvolution:
                 return self.service.idem(s, actor, pid, "graph.evolution.sync.apply", context.write_key, payload, apply_once)
             return apply_once()
 
-    def _apply(self, s, actor, pid, row, preview, form, *, reconcile=None):
+    def _apply(self, s, actor, pid, row, preview, form, *, reconcile=None, preview_only=False,
+               expected_projection=None):
         from .graph_evolution_schedule import require_review
 
         if run := self._origin_run(s, pid, preview.origin_run_id):
             require_review(s, run)
-        if os.getenv("VKS_GRAPH_EVOLUTION_APPLY", "1") == "0":
+        if not preview_only and os.getenv("VKS_GRAPH_EVOLUTION_APPLY", "1") == "0":
             raise DomainError("VKS_STATE_CONFLICT", "关联图谱变更应用已暂停", 409)
         selection = self.graphs._selected_graphs(s, actor, pid, None, str(preview.analysis_set_id))
-        if not preview.can_apply or not selection:
+        if not preview_only and (not preview.can_apply or not selection):
             raise DomainError("VKS_STATE_CONFLICT", "请先在图谱目录接入版本化图谱", 409)
         head = s.get(ProjectHead, pid)
         if not head or head.workspace_generation != form.workspace_generation or (
@@ -822,7 +896,9 @@ class GraphEvolution:
 
         group_ids = set(form.group_ids)
         groups = [group for group in preview.groups if group.id in group_ids]
-        if len(group_ids) != len(form.group_ids) or len(groups) != len(group_ids) or group_ids.intersection(row.applied):
+        if len(group_ids) != len(form.group_ids) or len(groups) != len(group_ids) or (
+            row is not None and group_ids.intersection(row.applied)
+        ):
             raise DomainError("VKS_INVALID_INPUT", "选择的变更组无效或已经应用", 422)
         known_ids = {group.id for group in preview.groups}
         current_alternatives = self._known_alternatives(
@@ -830,7 +906,7 @@ class GraphEvolution:
         )
         if any(group_id(change) not in known_ids for change in current_alternatives):
             raise DomainError("VKS_VERSION_CONFLICT", "发现新的冲突依据，请按当前图谱重新比较", 412)
-        available_dependencies = group_ids | set(row.applied) | {
+        available_dependencies = group_ids | set(row.applied if row is not None else ()) | {
             group.id for group in preview.groups if group.already_present
         }
         decisions = {decision.group_id: decision for decision in form.conflict_resolutions}
@@ -868,6 +944,8 @@ class GraphEvolution:
         seed = seed_graph(pid, preview.graph_key, target) if base is None else None
         projected = project(anchored, ordinary, seed=seed)
         self.authoring._validate_links(s, actor, pid, target, projected, selection=selection)
+        if expected_projection is not None and projected != expected_projection:
+            raise stale()
         locations = affected_fields(projected)
         inherited = [row for row in prior_targets if (
             location := locations.get((row.element_kind, row.element_key))
@@ -879,6 +957,11 @@ class GraphEvolution:
             conflict_resolutions=list(decisions.values()), alternative_groups=alternatives, fact_targets=targets,
             evidence_transfers=transfers, published_rules=rules_after(projected, ordinary, rules),
         )
+        if preview_only:
+            _encode_snapshot(snapshot)
+            if projected != base:
+                encode_graph_archive(self.authoring._proposal(actor, target, projected))
+            return base, projected
         resolved = reconcile(base, projected, ordinary) if reconcile and projected != base else None
         return self._finish_apply(s, actor, pid, row, preview, revision, target, projected, snapshot,
                                   changed=projected != base, resolved_gaps=resolved)
@@ -951,10 +1034,7 @@ class GraphEvolution:
                     fact_id=linked.fact.id, fact_digest=linked.fact.digest, element_kind=linked.element_kind,
                     element_key=linked.element_key, field_path=linked.field_path,
                 ))
-            raw = snapshot.model_dump_json().encode("utf-8")
-            if len(raw) > MAX_EVOLUTION_SNAPSHOT_BYTES:
-                raise DomainError("VKS_LIMIT_EXCEEDED", "图谱差异记录超过上限，请分批处理", 413)
-            evolution_hash = self.service.objects.put(s, raw).hash
+            evolution_hash = self.service.objects.put(s, _encode_snapshot(snapshot)).hash
             commit = self.authoring.generator._publish(
                 pid, target, [proposal], session=s, actor=actor, evolution_hash=evolution_hash,
                 history_refs=history_refs, resolved_gaps=resolved_gaps,

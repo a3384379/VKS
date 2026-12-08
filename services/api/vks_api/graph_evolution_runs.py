@@ -499,8 +499,9 @@ class ScanWorker:
     def service(self):
         return self.scan.service
 
-    def active(self, s):
-        job = s.scalar(select(Job).where(Job.id == self.jid).with_for_update().execution_options(populate_existing=True))
+    def active(self, s, *, lock=True):
+        statement = select(Job).where(Job.id == self.jid).execution_options(populate_existing=True)
+        job = s.scalar(statement.with_for_update() if lock else statement)
         run = s.get(GraphEvolutionRun, self.identity, populate_existing=True)
         if (
             job is None or run is None or run.job_id != job.id or job.attempt != self.attempt
@@ -612,10 +613,10 @@ class ScanWorker:
                 payload = claim.model_dump(mode="json")
                 by_digest[sha(canonical(payload))] = (claim, payload)
             if by_digest:
-                existing = set(s.scalars(select(GraphEvolutionFactRevision.digest).where(
+                existing = {digest for batch in chunks(by_digest) for digest in s.scalars(select(GraphEvolutionFactRevision.digest).where(
                     GraphEvolutionFactRevision.project_id == self.pid,
-                    GraphEvolutionFactRevision.digest.in_(by_digest),
-                )))
+                    GraphEvolutionFactRevision.digest.in_(batch),
+                ))}
                 s.add_all(GraphEvolutionFactRevision(
                     project_id=self.pid, digest=digest, fact_id=fact_identity(claim), statement=payload,
                 ) for digest, (claim, payload) in by_digest.items() if digest not in existing)
@@ -640,6 +641,8 @@ class ScanWorker:
             choices = self.scan.choices(s, actor, self.pid, run)
             dependencies = (run.scope.get("automatic") or {}).get("dependencies", {})
             extract = partial(rule_claims, graph_actions_only=True) if run.scope.get("graph_actions_only") else rule_claims
+            if run.scope.get("graph_actions_only") and run.scope["config_hash"] == "graph-actions-v1":
+                extract = partial(extract, legacy_graph_actions=True)
             sources = {(doc.id, entity.id, chapter.id): chapter for doc, entity, chapter in
                        self.scan.evolution._sources(s, actor, self.pid, choices, revisions)}
             for entry in entries:

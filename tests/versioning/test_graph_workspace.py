@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 
+from vks_api import business_graph_generation
 from vks_api.reading import ReadingService
 from vks_api.service import DomainError
 from vks_api.versioning.backup import Restic
@@ -72,7 +73,17 @@ def test_graph_adoption_keeps_old_roots_and_restores_one_revision(pilot, monkeyp
     assert data(web.post(base + "/graphs/adoption", json=request, headers=headers)) == adopted
     assert not data(web.get(base + "/graphs", params={"release_id": before["release_id"]}))["items"]
     prefix = pilot["prefix"]
-    [draft_module] = data(web.get(prefix + "/gaps/overview", params={"analysis_set_id": aid}))["modules"]
+    archives = []
+    read_archive = business_graph_generation.read_graph_object
+
+    def observe_archive(objects, session, release, graph_key, revision_id, payload_hash, *, catalog_row=None):
+        archives.append((graph_key, catalog_row is not None and catalog_row.hash == payload_hash))
+        return read_archive(objects, session, release, graph_key, revision_id, payload_hash, catalog_row=catalog_row)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(business_graph_generation, "read_graph_object", observe_archive)
+        [draft_module] = data(web.get(prefix + "/gaps/overview", params={"analysis_set_id": aid}))["modules"]
+    assert archives == [("example", True)]
     assert "release_id" not in draft_module and "release_no" not in draft_module
     assert draft_module["source_release_id"] == source
 
@@ -192,10 +203,10 @@ def test_graph_directory_adopts_and_keeps_working_scope(pilot, tmp_path, monkeyp
         browser = pw.chromium.launch(executable_path=chromium_path(pw), headless=True)
         try:
             page = browser.new_page(viewport={"width": 390, "height": 844})
-            page.goto(url + f"/#project={pid}&analysis={aid}&view=business-graphs&graph_diagnostic=1")
+            page.goto(url + f"/#project={pid}&analysis={aid}&view=links&reference_tab=graph-gaps&graph_diagnostic=1")
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台", exact=True).click()
-            region = page.get_by_role("region", name="关联图谱目录", exact=True)
+            region = page.get_by_role("region", name="图谱管理", exact=True)
             adoption = region.get_by_role("region", name="接入版本管理", exact=True)
             adoption.get_by_role("button", name="预检并接入版本管理", exact=True).click()
             expect(adoption.get_by_text("可接入 1 张，待核对 0 张。", exact=True)).to_be_visible()
@@ -204,9 +215,14 @@ def test_graph_directory_adopts_and_keeps_working_scope(pilot, tmp_path, monkeyp
             expect(adoption.get_by_role("listitem").filter(has_text=raw["menu"]["label"])).to_be_visible()
             adoption.get_by_role("button", name="接入并保存记录", exact=True).click()
             expect(region.get_by_role("button", name="预检并接入版本管理", exact=True)).to_have_count(0)
-            expect(region.locator(".graph-directory-results")).not_to_contain_text(raw["release_id"])
+            gaps = region.get_by_role("region", name="资料缺口", exact=True)
+            expect(gaps.get_by_role("list", name="资料缺口业务分组")).not_to_contain_text(raw["release_id"])
             expect(region.get_by_role("combobox", name="图谱版本", exact=True)).to_have_count(0)
             region.get_by_role("button", name=f"查看{raw['menu']['label']}图谱", exact=True).click()
+            preview = page.get_by_role("dialog", name=f"{raw['title']} · 图谱预览", exact=True)
+            expect(preview.locator(".business-graph-canvas-pane")).to_be_visible()
+            assert "view=links" in page.url
+            preview.get_by_role("button", name="打开完整图谱", exact=True).click()
             expect(page.get_by_role("heading", name=raw["title"], exact=True)).to_be_visible()
             assert f"analysis={aid}" in page.url and "release=" not in page.url
             expect(page.locator(".business-graph-title")).to_contain_text("当前工作区")

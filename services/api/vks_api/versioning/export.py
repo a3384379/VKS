@@ -179,6 +179,11 @@ class _GraphRelease(SimpleNamespace):
             self.service, self.state_tree, self.project_id, self.state_root_hash,
         ).items()}
 
+    def selections_for(self, tree, entity_ids):
+        from ..graph_read_facts import selections_for
+
+        return selections_for(tree, self.project_id, self.state_root_hash, entity_ids)
+
     @cached_property
     def binding_edges(self):
         return self._snapshot_fact("bindings", lambda: tuple(

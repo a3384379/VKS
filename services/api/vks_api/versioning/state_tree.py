@@ -347,17 +347,25 @@ class StateTree:
     def records(self, project_id, root, collection):
         """Read scoped records with bounded catalogue queries and exact object verification."""
         for batch in batched(self.items(project_id, root, collection), 32):
-            keys = [key for _, key in batch if key not in self._cache]
+            values = self.record_values(key for _, key in batch)
+            for identity, key in batch:
+                yield identity, values[key]
+
+    def record_values(self, keys):
+        values = {}
+        for batch in batched(dict.fromkeys(keys), 32):
+            missing = [key for key in batch if key not in self._cache]
             try:
-                payloads = self.store.read_many(self.session, keys, limit=16 * 1024 * 1024)
+                payloads = self.store.read_many(self.session, missing, limit=16 * 1024 * 1024)
             except ObjectLimitExceeded:
                 # Individual records can exceed the prefetch budget.
                 payloads = {}
-            for identity, key in batch:
+            for key in batch:
                 if key in payloads:
-                    yield identity, self._record_value(self._cache_bytes(key, payloads[key]))
+                    values[key] = self._record_value(self._cache_bytes(key, payloads[key]))
                 else:
-                    yield identity, self.record(key)
+                    values[key] = self.record(key)
+        return values
 
     def find(self, project_id, root, collection, stable_id):
         schema, collections = self._root(project_id, root)

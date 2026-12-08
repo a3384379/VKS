@@ -259,6 +259,13 @@ class InteractiveKnowledgeService:
             for batch in chunks([eid for eid, _ in candidates]):
                 kinds.update(s.execute(select(Entity.id, Entity.type).where(Entity.id.in_(batch))).all())
             candidates = [(eid, rid) for eid, rid in candidates if kinds.get(eid) in wanted]
+        result = self._visible_rows(s, actor, pid, candidates, metadata_only=metadata_only)
+        if key is not None:
+            cache[key] = tuple(result)
+        return result
+
+    def _visible_rows(self, s, actor, pid, candidates, *, metadata_only=False, types=None):
+        allowed_types = types if types is not None else {"page", "action", "document", "section", "business_point"}
         candidates = list(candidates)
         # Batch and retain immutable identities for this transaction. A fully
         # authorized reader need not recompute the same source/trace policy for
@@ -277,7 +284,7 @@ class InteractiveKnowledgeService:
             if (
                 not row
                 or not entity
-                or entity.type not in {"page", "action", "document", "section", "business_point"}
+                or entity.type not in allowed_types
                 or row.entity_id != eid
                 or row.project_id != pid
                 or entity.project_id != pid
@@ -288,8 +295,6 @@ class InteractiveKnowledgeService:
                 continue
             if complete or self.service._visible_revision(s, actor, pid, row):
                 result.append((entity, row))
-        if key is not None:
-            cache[key] = tuple(result)
         return result
 
     def _packages(self, s, actor, pid, choices, *, kind=None, package_id=None):

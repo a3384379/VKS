@@ -33,10 +33,11 @@ import {
   type Rect,
   type Viewport,
 } from "@xyflow/react";
-import type {
-  GraphEffect,
-  GraphScenario,
-  GraphTransition,
+import {
+  graphTransitionCondition,
+  type GraphEffect,
+  type GraphScenario,
+  type GraphTransition,
 } from "./businessGraph";
 import {
   canvasColumnGap,
@@ -585,7 +586,7 @@ function buildCanvas(scene: GraphScenario, showImpacts: boolean, activate: (hand
       mainPosition !== undefined &&
       main.get(edge.to_step) === mainPosition + 1;
     const isFeedback = feedbackTransition(edge);
-    const context = edge.condition.trim();
+    const context = graphTransitionCondition(edge.condition);
     const quiet = edge.kind === "next";
     const label = edge.kind === "conditional" && context ? context : transitionNames[edge.kind];
     const feedbackLane = backwardFeedback.has(edge.key) ? feedbackCount++ : undefined;
@@ -651,6 +652,28 @@ function miniMapNodeColor(node: CanvasNode) {
   return node.data.kind === "main" ? "#9dc6b0" : node.data.kind === "branch" ? "#dcbf8c" : "#abc5dc";
 }
 
+function focusedImpactEdges(edges: CanvasEdge[], selected: string) {
+  const related = new Set([selected]);
+  const transition = selected.startsWith("edge:") ? edges.find(({ id }) => id === selected) : undefined;
+  if (transition) {
+    related.add(transition.source);
+    related.add(transition.target);
+  }
+  const viewingImpact = selected.startsWith("impact:");
+  for (const { source, target, data } of edges) {
+    if (viewingImpact && target === selected) related.add(source);
+    if (!viewingImpact && data?.kind === "data" && related.has(source)) related.add(target);
+  }
+  return edges.filter(({ source, target, data }) => {
+    switch (data?.kind) {
+      case "data": return related.has(target);
+      case "impact":
+      case "pending": return viewingImpact ? target === selected : related.has(source);
+      default: return true;
+    }
+  });
+}
+
 export default function BusinessGraphCanvas({
   scene,
   stepKey,
@@ -669,6 +692,7 @@ export default function BusinessGraphCanvas({
 }: Props) {
   const flowId = useId().replace(/[^a-z0-9_-]/gi, "");
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
+  const [showAllConnections, setShowAllConnections] = useState(false);
   const [minimumZoom, setMinimumZoom] = useState(unfittedMinimumZoom);
   const pane = useRef<HTMLDivElement>(null);
   const flow = useRef<ReactFlowInstance<CanvasNode, CanvasEdge> | null>(null);
@@ -695,11 +719,13 @@ export default function BusinessGraphCanvas({
     : impactKey ? `impact:${impactKey}` : `step:${stepKey}`;
   const nodes = useMemo(() => model.nodes.map(node =>
     node.id === selectedId ? { ...node, selected: true } : node), [model, selectedId]);
-  const edges = useMemo(() => model.edges.map(edge =>
-    edge.data?.selectedBy === selectedId ? {
+  const edges = useMemo(() => {
+    const visible = showImpacts && !showAllConnections ? focusedImpactEdges(model.edges, selectedId) : model.edges;
+    return visible.map((edge) => edge.data?.selectedBy === selectedId ? {
       ...edge, selected: true,
       markerEnd: typeof edge.markerEnd === "object" ? { ...edge.markerEnd, color: "#176752" } : edge.markerEnd,
-    } : edge), [model, selectedId]);
+    } : edge);
+  }, [model, selectedId, showImpacts, showAllConnections]);
   const rememberMove = useCallback((_: unknown, position: Viewport) => handlers.current.onViewportChange?.(position), []);
   const endMove = useCallback((_: unknown, position: Viewport) => {
     handlers.current.onViewportChange?.(position);
@@ -788,6 +814,10 @@ export default function BusinessGraphCanvas({
               <i data-kind="pending" />
               待核实影响
             </span>
+            <label className="business-graph-canvas-connections">
+              <input type="checkbox" checked={showAllConnections}
+                onChange={(event) => setShowAllConnections(event.target.checked)} />显示全部影响连线
+            </label>
           </>
         )}
       </div>

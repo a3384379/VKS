@@ -6,7 +6,7 @@ from contextlib import nullcontext
 from urllib.parse import urlencode
 
 from sqlalchemy import and_, case, func, literal, or_, select, union_all
-from sqlalchemy.orm import aliased, load_only
+from sqlalchemy.orm import aliased, defer, load_only
 
 from ..documents import DocumentService
 from ..materials import ROOT, MaterialService, MaterialTrash, StudioWorkspace, TrashMaterial
@@ -175,7 +175,7 @@ class VersionService:
         return commit
 
     def _named(self, s, pid, release_id):
-        release = s.get(Release, release_id)
+        release = s.get(Release, release_id, options=(defer(Release.manifest_json),))
         if (
             release is None or release.project_id != pid or release.release_no.startswith("embed-dependency-")
             or s.get(MaterialTrash, (pid, "purged_version", release_id)) is not None

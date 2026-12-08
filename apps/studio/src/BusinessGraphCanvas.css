@@ -22,6 +22,14 @@
   gap: 6px;
 }
 
+.business-graph-canvas-connections {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: auto;
+  cursor: pointer;
+}
+
 .business-graph-canvas-key i {
   width: 16px;
   border-top: 2px solid var(--canvas-main);

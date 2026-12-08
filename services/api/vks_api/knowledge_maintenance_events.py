@@ -16,6 +16,7 @@ def record_document_change(
     origin=None,
     revision_ids,
     kind="documents_changed",
+    defer_graph_update=False,
 ):
     revision_ids = sorted(set(revision_ids))
     if not revision_ids:
@@ -45,5 +46,6 @@ def record_document_change(
     record_event(s, analysis.project_id, kind)
     from .graph_auto_evolution import queue_document_change
 
-    queue_document_change(service, s, actor, analysis, revision_ids)
+    if not defer_graph_update:
+        queue_document_change(service, s, actor, analysis, revision_ids)
     return event.id

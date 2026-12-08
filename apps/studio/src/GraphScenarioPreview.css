@@ -1,0 +1,74 @@
+.business-graph-generation-flow {
+  margin-top: 12px;
+  min-width: 0;
+}
+
+.business-graph-generation-flow > h4 {
+  font-size: 16px;
+}
+
+.business-graph-generation-flow > p {
+  margin-top: 4px;
+  color: var(--graph-muted);
+  overflow-wrap: anywhere;
+}
+
+.business-graph-generation-flow .business-graph-canvas-pane {
+  height: clamp(260px, 46dvh, 510px);
+}
+
+.business-graph-generation-selection {
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid var(--graph-line);
+  border-radius: 7px;
+  background: #f8faf9;
+  overflow-wrap: anywhere;
+}
+
+.business-graph-generation-selection h5,
+.business-graph-generation-selection h6 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.business-graph-generation-selection h6 {
+  margin-top: 10px;
+}
+
+.business-graph-generation-scenario {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--graph-line);
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+}
+
+.business-graph-generation-scenario summary {
+  cursor: pointer;
+  color: var(--graph-accent);
+  font-weight: 650;
+}
+
+.business-graph-generation-scenario > h5 {
+  margin-top: 10px;
+}
+
+.business-graph-generation-flow :is(ul, ol) {
+  margin: 4px 0 0;
+  padding-inline-start: 24px;
+}
+
+.business-graph-generation-flow li + li {
+  margin-top: 6px;
+}
+
+.business-graph-generation-flow li small,
+.business-graph-generation-selection > small {
+  display: block;
+  color: var(--graph-muted);
+}
+
+.business-graph-generation-flow a {
+  color: var(--graph-accent);
+}

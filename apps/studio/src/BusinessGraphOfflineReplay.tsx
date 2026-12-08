@@ -99,8 +99,9 @@ export default function BusinessGraphOfflineReplay({ project, onClose, onApplied
     setPacket(undefined);
     setError("");
     if (!file) return;
-    if (file.size > 8 * 1024 * 1024) {
-      setError("离线修订文件超过 8 MiB。");
+    // The packet wraps two 4 MiB archives in JSON strings with escaping and metadata.
+    if (file.size > 17 * 1024 * 1024) {
+      setError("离线修订文件超过 17 MiB。");
       return;
     }
     try {

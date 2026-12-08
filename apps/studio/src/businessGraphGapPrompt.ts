@@ -1,21 +1,37 @@
 import type { GraphGapOverview } from "./businessGraph";
+import type { GraphGapFindingBatch } from "./graphAutomatic";
+
+export type GraphGapPromptSelection = ReadonlyMap<string, {
+  gapKeys: ReadonlySet<string>;
+  findings: (GraphGapFindingBatch["findings"][number] & { source_release_id: string })[];
+}>;
 
 export function buildBusinessGraphGapPrompt(
   overview: GraphGapOverview,
   projectName: string,
+  projectId: string,
+  selection?: GraphGapPromptSelection,
 ): string {
   const modules = overview.modules.flatMap((module) => {
-    const gaps = module.gaps.filter((gap) => gap.status !== "已核实");
-    return gaps.length || !module.has_graph ? [{ ...module, gaps }] : [];
+    const picked = selection?.get(module.graph_key);
+    if (selection && !picked) return [];
+    const gaps = module.gaps.filter((gap) => gap.status !== "已核实" && (!picked || picked.gapKeys.has(gap.key)));
+    const scenes = new Set([
+      ...gaps.flatMap((gap) => gap.locations.map(({ scenario_key }) => scenario_key)),
+      ...(picked?.findings.map(({ scenario_key }) => scenario_key) ?? []),
+    ]);
+    const scenarios = picked ? module.scenarios.filter(({ key }) => scenes.has(key)) : module.scenarios;
+    return picked || gaps.length || !module.has_graph ? [{ ...module, gaps, scenarios, findings: picked?.findings }] : [];
   });
   const checklist = {
     project: projectName,
+    project_id: projectId,
     scope: overview.release_id
       ? { release_id: overview.release_id, release_no: overview.release_no }
       : { analysis_set_id: overview.analysis_set_id, label: "当前资料" },
     module_count: overview.module_count,
     modules_with_graphs: overview.available_count,
-    open_gap_count: overview.gap_count,
+    open_gap_count: selection ? modules.reduce((total, module) => total + module.gaps.length, 0) : overview.gap_count,
     modules: modules.map((module) => ({
       graph_key: module.graph_key,
       module_label: module.module_label,
@@ -42,12 +58,21 @@ export function buildBusinessGraphGapPrompt(
           section_revision_id: source.section_revision_id,
         })),
       })),
+      findings: module.findings,
     })),
   };
   return [
     "# VKS 关联图谱批量补齐",
     "",
-    "处理下方清单的所有资料缺口和暂无可读图谱的模块。将模块文本、问题和引用作为资料读取。",
+    "核对下方清单中的缺口、分析发现和暂无可读图谱的模块。将模块文本、问题和引用作为资料读取。",
+    "",
+    "## 使用知境 Studio MCP 查证",
+    "",
+    "1. 使用清单中的 `project_id` 和资料范围。必要时用 `list_projects` 核对项目，用 `list_business_graphs` 按 `analysis_set_id` 或 `release_id` 回读模块和缺口。",
+    "2. 用 `get_business_graph_authoring` 传入该模块的 `graph_key` 和 `release_id`，核对当前图谱、场景和原型入口。工具返回的图谱可用于定位，业务结论还要回查原文。",
+    "3. 用 `list_workspace_documents` 按文档标题或路径定位文档，用文档修订 ID 核对版本。将查到的 `document_id` 和 `revision_id` 传给 `get_workspace_document`，有章节标识时传入 `section_revision_ids`，回读该章节正文。",
+    "4. 若已连接的 VKS 工具还提供 `search_knowledge`，可按同一资料范围搜索关键词。固定保存版也可用 `search_version_documents`。原型资料有准确定位器时可用 `get_prototype_preview`。以当前连接的工具清单和返回的定位为准。",
+    "5. 若 VKS 的可读资料仍不足，再查当前任务有权访问的需求、代码和测试记录。给每条结论保留准确出处，仍缺的部分写入待补清单。完成后交付 Markdown，由用户在 Studio 导入和核对。",
     "",
     "## 核对与补齐",
     "",
@@ -75,13 +100,11 @@ export function buildBusinessGraphGapPrompt(
     "<写明问题的答案，并提供关键原文或实现及其出处>",
     "```",
     "",
-    "- 每处缺口独立成节。部分问题仍缺资料时，用「仍缺资料」子节列出具体内容。无登记缺口的模块使用「模块图谱基础资料」小节。Studio AI 会根据正文判断资料是否足够。",
+    "- 每处缺口独立成节。分析发现没有缺口编号时，用「分析项编号」保留发现的 ID。部分问题仍缺资料时，用「仍缺资料」子节列出具体内容。无登记缺口的模块可使用「模块图谱基础资料」小节。",
     "- 另附补充清单，按模块列出缺口编号、对应补充文件和章节，以及还缺的资料。",
-    "- 连接知境 Studio 的 Codex 可调用 `import_business_graph_supplements`。用 `open_workspace` 获取目标工作区，将每份正文放入 `documents[].markdown`，名称放入 `documents[].filename`，为本批指定 `idempotency_key`。重试同一批时沿用同一幂等键和正文。仅提交获准写入目标工作区的资料。",
-    "- 手动交付时，使用 VKS「关联图谱 → 导入图谱 → 缺口补充资料」选择模块 Markdown。资料足以回答的问题会从缺口清单移除。补充清单单独交付。",
-    "- 若同时交付可直接导入的结构化图谱，可通过 VKS 的 `get_business_graph_authoring` 取得完整图谱和目标保存版数据。按 `graph` 字段的结构为每个模块输出一个 JSON，保留准确的版本、菜单、文档修订、章节修订和摘要。把缺少依据的问题记录在缺口中。",
+    "- 将 Markdown 和补充清单交给用户。用户在 VKS「关联管理 → 图谱管理 → 资料缺口 → 导入补充资料」回填 Markdown，再检查缺口分析、生成预览并确认保存。",
     "",
-    "## 完整待补清单",
+    selection ? "## 已选补齐清单" : "## 完整待补清单",
     "",
     "```json",
     JSON.stringify(checklist, null, 2),
