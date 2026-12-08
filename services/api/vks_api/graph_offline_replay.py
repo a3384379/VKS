@@ -451,8 +451,10 @@ class GraphReplay:
                 fact_id=link.fact.id, fact_digest=link.fact.digest, element_kind=link.element_kind,
                 element_key=link.element_key, field_path=link.field_path,
             ))
+        from .graph_progress_outline import record_published
         from .graph_read_facts import prime_inputs
 
+        record_published(s, packet.graph_sha256, archive)
         prime_inputs(self.service, s, release, [archive])
         receipt = update_graph_workspace(
             self.service, s, pid, actor.id, [selected], kind="graph.offline_replay", operation_id=row.operation_id,

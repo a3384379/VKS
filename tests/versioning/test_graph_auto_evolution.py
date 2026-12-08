@@ -132,6 +132,42 @@ def test_graph_progress_reuses_facts_after_reopening_and_rechecks_invalidated_ma
     assert read_facts("graph_read_section_map")
 
 
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_graph_progress_outline_survives_reopen_and_rechecks_evidence_permissions(auto, monkeypatch):
+    from sqlalchemy import text
+
+    from vks_api import business_graph_generation, graph_progress_outline
+
+    pilot, pid, _, _, _, _, frozen = auto
+    web, service = pilot["web"], pilot["service"]
+    path = f"/api/v3/projects/{pid}/business-graphs/gaps/overview"
+    params = {"release_id": frozen["release_id"], "summary": True, "construction": True}
+    with service.Session() as s:
+        assert s.scalar(text("SELECT count(*) FROM graph_read_outline")) == 1
+
+    full = data(web.get(path, params=params, headers=pilot["full"]))
+    assert full["available_count"] == 1
+    assert "private_scenario" in {row["key"] for row in full["modules"][0]["scenarios"]}
+
+    def archive_read(*args, **kwargs):
+        pytest.fail("a stored outline should suffice for build progress")
+
+    service.engine.dispose()
+    graph_progress_outline._decode_outline.cache_clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(business_graph_generation, "read_graph_object", archive_read)
+        assert data(web.get(path, params=params, headers=pilot["full"])) == full
+        restricted = data(web.get(path, params=params, headers=pilot["limited"]))
+        assert "private_scenario" not in {row["key"] for row in restricted["modules"][0]["scenarios"]}
+        assert restricted["gap_count"] < full["gap_count"]
+
+    with service.Session.begin() as s:
+        s.execute(text("UPDATE graph_read_outline SET body='{}'"))
+    assert data(web.get(path, params=params, headers=pilot["full"])) == full
+    with service.Session() as s:
+        assert s.scalar(text("SELECT body FROM graph_read_outline")) != "{}"
+
+
 def test_document_import_updates_formal_graph_without_manual_mapping(auto):
     pilot, pid, aid, base, csrf, versions, frozen = auto
     web, service, owner = pilot["web"], pilot["service"], pilot["owner"]

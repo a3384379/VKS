@@ -258,6 +258,12 @@ class Service:
                 from .graph_read_facts import install_sqlite as install_graph_read_facts
 
                 install_graph_read_facts(connection)
+                from .graph_progress_outline import install_sqlite as install_graph_progress_outline
+
+                install_graph_progress_outline(connection)
+                from .graph_progress_evidence import install_sqlite as install_graph_progress_evidence
+
+                install_graph_progress_evidence(connection)
                 if "metadata_json" not in {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(relation)")}:
                     connection.exec_driver_sql(
                         "ALTER TABLE relation ADD COLUMN metadata_json JSON NOT NULL DEFAULT '{}'"

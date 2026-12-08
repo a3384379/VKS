@@ -890,6 +890,7 @@ class GraphGenerator:
             graph_keys = set(established.revisions) if established else set()
             if len(graph_keys | {proposal.graph.graph_key for proposal in proposals}) > 512:
                 raise DomainError("VKS_LIMIT_EXCEEDED", "此保存版本的图谱数量超过上限", 413)
+            from .graph_progress_outline import record_published
             from .versioning.graphs import graph_selection_record, update_graph_workspace
 
             managed, _ = self._workspace_proposal(session, pid, release.id, proposals[0].graph.graph_key)
@@ -906,6 +907,7 @@ class GraphGenerator:
                         raise DomainError("VKS_VERSION_CONFLICT", "当前工作区的菜单已变化，请重新准备图谱", 412)
                 key = proposal.graph.graph_key
                 content_hash = self.service.objects.put(session, encode_graph_archive(proposal)).hash
+                record_published(session, content_hash, proposal)
                 if not managed:
                     stored = session.get(GraphSelection, (pid, release.id, key))
                     if stored is None:

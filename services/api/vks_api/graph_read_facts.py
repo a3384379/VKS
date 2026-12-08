@@ -67,6 +67,8 @@ class GraphReadFacts:
         self.members = set()
         self.new_selections = {}
         self.new_members = set()
+        self.new_outlines = {}
+        self.new_evidence = set()
 
     def _select(self, s, root, entity_ids, resolve):
         requested = list(dict.fromkeys(entity_ids))
@@ -116,8 +118,12 @@ class GraphReadFacts:
         self.members.add(sig)
         self.new_members.add(sig)
 
+    @property
+    def dirty(self):
+        return bool(self.new_selections or self.new_members or self.new_outlines or self.new_evidence)
+
     def persist(self, s):
-        if not (self.new_selections or self.new_members) or s.scalar(text(_TOKEN)) != self.token:
+        if not self.dirty or s.scalar(text(_TOKEN)) != self.token:
             return
         if self.new_selections:
             s.execute(text("""INSERT OR IGNORE INTO graph_read_selection
@@ -129,8 +135,17 @@ class GraphReadFacts:
                 (project, fingerprint) VALUES (:project, :fingerprint)"""),
                 [{"project": self.project, "fingerprint": sig} for sig in sorted(self.new_members)])
 
+        if self.new_evidence:
+            s.execute(text("""INSERT OR IGNORE INTO graph_read_evidence
+                (project, document, section) VALUES (:project, :document, :section)"""),
+                [{"project": self.project, "document": doc, "section": sec} for doc, sec in self.new_evidence])
+        if self.new_outlines:
+            from .graph_progress_outline import upsert
+
+            upsert(s, self.new_outlines.values())
+
     def publish(self, service):
-        if not (self.new_selections or self.new_members):
+        if not self.dirty:
             return
         try:
             with service.Session.begin() as s:

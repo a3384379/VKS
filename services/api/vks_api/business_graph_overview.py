@@ -25,6 +25,7 @@ from .business_graphs import (
     load_saved_graph,
     missing,
 )
+from .graph_progress_evidence import live_revisions, project_evidence
 from .interactive_targets import package_root_ids, selected_roots
 from .materials import StudioWorkspace
 from .models import Release, Revision
@@ -142,9 +143,18 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 refs = {key: ref for key, ref in tree.find_many(pid, root, "graphs", graph_keys).items() if ref}
                 values = tree.record_values(refs.values())
                 pinned = {key: values[ref] for key, ref in refs.items()}
+        payloads = {record["payload_hash"] for record in pinned.values()}
+        outlines = {}
+        index = s.info.get("vks_graph_read_facts") if summary and construction else None
+        full_source_access = index and all(graphs.links.service._can(s, actor, pid, scope)
+                                           for scope in ("source:read", "trace:read"))
+        if index:
+            from .graph_progress_outline import batch as outline_batch
+
+            outlines = outline_batch(s, payloads)
         archived_graphs = {
             row.hash: row
-            for batch in chunks({record["payload_hash"] for record in pinned.values()})
+            for batch in chunks(payloads)
             for row in s.scalars(select(ObjectCatalog).where(ObjectCatalog.hash.in_(batch)))
         }
 
@@ -203,7 +213,8 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 record = pinned.get(key)
                 return (
                     graph_revision(graphs.links.service, s, pid, record,
-                                   catalog_row=archived_graphs.get(record["payload_hash"]))
+                                   catalog_row=archived_graphs.get(record["payload_hash"]),
+                                   outline=outlines.get(record["payload_hash"]))
                     if record and record["release_id"] == rid else None, None,
                 )
             _, saved = saved_baseline(rid)
@@ -305,6 +316,14 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             unique_references.update(refs)
 
         @cache
+        def source_ids():
+            return {str(key) for doc, section, _ in unique_references for key in (doc, section)}
+
+        @cache
+        def current_sources():
+            return live_revisions(s, pid, source_ids())
+
+        @cache
         def evidence_facts():
             # Batch immutable document membership and actor visibility. Each
             # source snapshot must still select both exact revisions.
@@ -312,6 +331,8 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 identity: ref.model_copy(update={"key": f"overview-{index}"})
                 for index, (identity, ref) in enumerate(unique_references.items(), start=1)
             }
+            if full_source_access:
+                return project_evidence(graphs, s, actor, pid, normalized, current_sources(), index)
             revisions = source_revisions()
             candidates = graphs.links._visible_rows(
                 s, actor, pid, ((row.entity_id, row.id) for row in revisions),
@@ -356,7 +377,22 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             return known
 
         @cache
+        def changed_sources():
+            return live_revisions(s, pid, {
+                candidate for row in current_sources().values()
+                if (candidate := choices.get(row.entity_id)) and candidate != row.id
+            })
+
+        @cache
         def source_status(source_id):
+            if full_source_access and (original := current_sources().get(source_id)):
+                candidate_id = choices.get(original.entity_id)
+                if candidate_id == source_id:
+                    return "current"
+                if candidate_id is None:
+                    return "unknown"
+                if candidate := changed_sources().get(candidate_id):
+                    return "unknown" if candidate.status == "removed" else "changed"
             original = s.get(Revision, source_id)
             candidate_id = choices.get(original.entity_id) if original else None
             if candidate_id == source_id:
@@ -382,7 +418,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             changed = "changed" in statuses or plan.menu.page_ref != projection.graph.menu.page_ref
             return "changed" if changed else "current"
 
-        if construction:
+        if construction and not full_source_access:
             changed_ids = {
                 candidate for row in source_revisions()
                 if (candidate := choices.get(row.entity_id)) and candidate != row.id

@@ -213,16 +213,28 @@ def graph_origin(graphs, s, actor, pid, rid):
     return analysis, release, choices
 
 
-def graph_revision(service, s, pid, record, *, catalog_row=None):
+def graph_revision(service, s, pid, record, *, catalog_row=None, outline=None):
     from ..business_graph_generation import read_graph_object
 
     origin = s.get(Release, record["release_id"], options=(defer(Release.manifest_json),))
     if origin is None or origin.project_id != pid or record["project_id"] != pid:
         raise DomainError("VKS_OBJECT_CORRUPT", "图谱来源与固定版本范围不一致", 409)
-    return read_graph_object(
+    facts = s.info.get("vks_graph_read_facts")
+    if outline is not None:
+        from ..graph_progress_outline import read_outline
+
+        if summary := read_outline(service.objects, origin, record, catalog_row, outline):
+            return summary
+    archive = read_graph_object(
         service.objects, s, origin, record["graph_key"], record["revision_id"], record["payload_hash"],
         catalog_row=catalog_row,
     )
+    if facts and catalog_row is not None:
+        from ..graph_progress_outline import encode_outline
+
+        if entry := encode_outline(archive, catalog_row):
+            facts.new_outlines[catalog_row.hash] = entry
+    return archive
 
 
 def graph_read_root(s, pid, release_id, aid):
@@ -280,7 +292,8 @@ def adoption_candidates(service, s, actor, pid, aid):
             continue
         existing = s.get(GraphSelection, (pid, rid, key))
         if existing:
-            record = graph_selection_record(pid, read_existing_graph(service, s, origin, existing), existing.payload_hash)
+            proposal = read_existing_graph(service, s, origin, existing)
+            record = graph_selection_record(pid, proposal, existing.payload_hash)
             raw = None
         elif origin.storage_format == "legacy_manifest":
             proposal = legacy_graph_record(service, s, graphs.directory, origin, key)
@@ -297,7 +310,7 @@ def adoption_candidates(service, s, actor, pid, aid):
             continue
         record["menu"] = module.menu.model_dump(mode="json")
         record["gap_statuses"] = {gap.key: gap.status for gap in module.gaps if gap.status != "未补资料"}
-        selected[key] = record, raw
+        selected[key] = record, raw, proposal
     return selected, skipped
 
 
@@ -366,12 +379,15 @@ def adopt_graph_workspace(versions, actor, pid, *, fingerprint=None, key=None):
                 raise DomainError("VKS_STATE_CONFLICT", "请先核对现有图谱，再接入版本管理", 409)
             current = s.get(ProjectCommit, head.head_commit_id)
             pointers = dict.fromkeys(identity for identity, _ in tree.items(pid, current.root_hash, "graphs"))
+            from ..graph_progress_outline import record_published
+
             with tree.batch():
-                for graph, (record, raw) in records.items():
+                for graph, (record, raw, proposal) in records.items():
                     if raw is not None:
                         service.objects.put(s, raw)
                         s.add(GraphSelection(**{name: value for name, value in record.items()
                                                 if name not in {"menu", "gap_statuses", "title"}}))
+                    record_published(s, record["payload_hash"], proposal)
                     pointers[graph] = put_graph_selection(tree, record, s.get(Release, record["release_id"]))
                 marker = tree.put_record({"version": 1})
             receipt = publish(

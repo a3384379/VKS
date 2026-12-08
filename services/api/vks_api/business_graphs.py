@@ -895,7 +895,7 @@ def install_business_graphs(app, service, actor, envelope):
                 facts = GraphReadFacts(s, str(pid))
                 s.info["vks_graph_read_facts"] = facts
             result = gap_overview(graphs, a, str(pid), rid, aid, construction=construction, summary=summary, session=s)
-        if facts and (facts.new_selections or facts.new_members):
+        if facts and facts.dirty:
             background_tasks.add_task(facts.publish, service)
         return envelope(request, result)
 

@@ -216,6 +216,16 @@ class ObjectStore:
             return self.file_path(row.hash, row.codec, row.storage_generation)
         raise CorruptObject("Invalid object location")
 
+    def verify_catalogue_encoding(self, row):
+        """Verify the stored bytes when a validated derivative already binds the raw digest."""
+        if row.state != "available":
+            raise ContentUnavailable("Object is unavailable")
+        if row.location == "inline":
+            self.read(row.hash, row=row)
+        else:
+            with _open_regular(self._catalogued_path(row)) as (stream, info):
+                self._verify(stream, info, row.stored_sha256, row.stored_size, streaming_read=True)
+
     @contextmanager
     def _raw_stream(self, key, row):
         if row is None:
