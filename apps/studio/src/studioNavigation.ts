@@ -159,13 +159,13 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
     (hasTarget && !(route.analysis || route.release));
   if (!invalid && (legacyStorage || route.view === "storage")) storageRoute(route);
   if (!invalid && route.view === "business-graphs") {
-    if (route.graph_update || route.graph_run || ["progress", "records"].includes(route.graph_tab)) {
+    if (route.graph_tab === "directory") route.graph_tab = "";
+    if (route.graph_update || route.graph_run || route.graph_diagnostic === "1" ||
+        ["progress", "records"].includes(route.graph_tab)) {
       route.view = "links";
       route.reference_tab = "graph-gaps";
       route.graph_tab = route.graph_update ? "" : route.graph_run ? "records" : route.graph_tab;
       if (route.graph_update) route.graph_run = "";
-    } else if (route.graph_tab === "directory") {
-      route.graph_tab = "";
     }
   }
   return { route, invalid };
