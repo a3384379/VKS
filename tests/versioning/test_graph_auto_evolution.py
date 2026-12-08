@@ -819,6 +819,48 @@ def test_equivalent_data_writes_attach_evidence_to_one_effect(auto, operation, p
     assert {row["claim"] for row in current["evidence"] if row["key"] in saved["evidence_keys"]} == {first, second, third}
 
 
+def test_build_activity_refresh_skips_module_history_and_preserves_scope(auto):
+    from sqlalchemy import event
+    from vks_api.graph_preview_jobs import KIND
+
+    pilot, pid, aid, _, _, _, frozen = auto
+    web, service, owner = pilot["web"], pilot["service"], pilot["owner"]
+    with service.db() as db:
+        job = service._new_job(db, owner, pid, KIND, {
+            "graph_key": "example", "source_release_id": frozen["release_id"], "form": {"analysis_set_id": aid},
+        }, dispatch=False)
+        job.state = "running"
+        job_id = job.id
+    path = f"/api/v5/projects/{pid}/tasks"
+    scope = {"analysis_set_id": aid, "build_summary": True, "graph_only": True, "limit": 4}
+    statements = []
+
+    def observe(_conn, _cursor, statement, _params, _context, _many):
+        statements.append(statement.casefold())
+
+    event.listen(service.engine, "before_cursor_execute", observe)
+    try:
+        full = web.get(path, params=scope).json()
+        assert full["meta"]["latest_builds"][0]["id"] == job_id
+        assert any("row_number()" in statement for statement in statements)
+        statements.clear()
+        fast = web.get(path, params={**scope, "include_latest_builds": False}).json()
+        assert "latest_builds" not in fast["meta"] and not any("row_number()" in statement for statement in statements)
+        assert fast["data"] == full["data"]
+        assert fast["meta"]["active_count"] == full["meta"]["active_count"] == 1
+        assert fast["meta"]["build_visibility"] == full["meta"]["build_visibility"]
+    finally:
+        event.remove(service.engine, "before_cursor_execute", observe)
+    with service.db() as db:
+        job = db.get(Job, job_id)
+        job.state = "succeeded"
+        job.result_json = {"preview_archived": True}
+    full = web.get(path, params=scope).json()
+    fast = web.get(path, params={**scope, "include_latest_builds": False}).json()
+    assert full["data"] == fast["data"] == [] and full["meta"]["latest_builds"] == []
+    assert fast["meta"]["active_count"] == full["meta"]["active_count"] == 0
+
+
 def test_indirect_data_change_is_reviewable_and_cannot_be_published(auto):
     pilot, pid, aid, base, csrf, versions, _ = auto
     web, service, owner = pilot["web"], pilot["service"], pilot["owner"]

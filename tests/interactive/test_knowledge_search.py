@@ -115,6 +115,33 @@ def test_keyword_and_shared_studio_returns_real_end_of_section_and_locator(corpu
     assert len({row["locator"]["document_revision_id"] for row in matching}) == 1
 
 
+def test_keyword_candidates_preserve_results_without_reading_unrelated_bodies(corpus, monkeypatch):
+    from vks_api.reading import ReadingService
+
+    _, api, service, _, pid, _, release, token = corpus
+    original = ReadingService._search_rows
+    reads = []
+
+    def observe(self, *args, **kwargs):
+        for row in original(self, *args, **kwargs):
+            reads.append(len(row[3].encode()))
+            yield row
+
+    monkeypatch.setattr(ReadingService, "_search_rows", observe)
+    options = {"retrieval_mode": "keyword", "kinds": ["document", "section"]}
+    for query in ("海岛例外", "通用条款", "登记过程先保存", r"| $F = P \times R$ |"):
+        service._search_assistant.keyword_indexes.clear()
+        reads.clear()
+        cold = search(api, pid, release, token, query, **options).json()
+        cold_rows, cold_bytes = len(reads), sum(reads)
+        reads.clear()
+        warm = search(api, pid, release, token, query, **options).json()
+        assert (cold["data"], cold["retrieval"], cold["scope"]) == (warm["data"], warm["retrieval"], warm["scope"])
+        assert cold["data"]
+        if query == "海岛例外":
+            assert len(reads) == 1 < cold_rows and 0 < sum(reads) <= cold_bytes
+
+
 def test_keyword_excerpt_finds_the_dense_rule_after_earlier_isolated_terms(workspace):
     _, api, service, owner, pid, aid, _, _ = workspace
     original = service.workspace(owner, pid, aid)["documents"][0]

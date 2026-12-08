@@ -14,7 +14,7 @@ from .integration_models import GraphPreviewCheckpoint
 from .integration_sync import JobPending, bounded_page, cursor_scope, next_cursor
 from .models import Job
 from .reading import ReadingService
-from .service import JOB_SCOPES, DomainError
+from .service import JOB_SCOPES, DomainError, canonical, sha
 from .task_outcomes import task_outcome_counts
 
 ACTIVE = JobPending - {"paused"}
@@ -81,6 +81,7 @@ def install_project_jobs(app, service, actor, envelope):
         pid: str, request: Request, active: bool = False, graph_only: bool = False,
         release_id: UUID | None = None, analysis_set_id: UUID | None = None,
         cursor: str = Query("", max_length=110), limit: int = Query(25, ge=1, le=100), build_summary: bool = False,
+        include_latest_builds: bool = True,
         state: str | None = None, visibility: Literal["mine", "project"] = "mine", a=actor_dependency,
     ):
         with reading.db() as s:
@@ -104,20 +105,26 @@ def install_project_jobs(app, service, actor, envelope):
                 query = query.where(or_(and_(single, Job.input_json["form"]["analysis_set_id"].as_string() == aid),
                                         and_(scan, Job.input_json["analysis_set_id"].as_string() == aid)))
             metadata = {"can_audit_tasks": can_audit}
+            can_source = service._can(s, a, pid, "source:read")
+            can_trace = service._can(s, a, pid, "trace:read")
             if build_summary:
-                graph = Job.input_json["graph_key"].as_string()
-                scoped = query.where(single).with_only_columns(Job.id, func.row_number().over(
-                    partition_by=graph, order_by=(case((Job.state.in_(ACTIVE), 0), else_=1),
-                                                 Job.created_at.desc(), Job.id.desc()),
-                ).label("position")).subquery()
                 archived = Job.result_json["preview_archived"].as_boolean().is_(True)
-                latest = s.scalars(select(Job).options(defer(Job.error_json)).join(scoped, scoped.c.id == Job.id)
-                                  .where(scoped.c.position == 1, ~archived)
-                                  .order_by(Job.created_at.desc(), Job.id.desc()).limit(512))
                 metadata.update({
                     "active_count": s.scalar(query.where(Job.state.in_(ACTIVE)).with_only_columns(func.count())),
-                    "latest_builds": task_views(s, a, list(latest)),
+                    "build_visibility": sha(canonical([
+                        a.id, can_source, can_trace, service._can(s, a, pid, JOB_SCOPES[KIND]),
+                    ])),
                 })
+                if include_latest_builds:
+                    graph = Job.input_json["graph_key"].as_string()
+                    scoped = query.where(single).with_only_columns(Job.id, func.row_number().over(
+                        partition_by=graph, order_by=(case((Job.state.in_(ACTIVE), 0), else_=1),
+                                                     Job.created_at.desc(), Job.id.desc()),
+                    ).label("position")).subquery()
+                    latest = s.scalars(select(Job).options(defer(Job.error_json)).join(scoped, scoped.c.id == Job.id)
+                                      .where(scoped.c.position == 1, ~archived)
+                                      .order_by(Job.created_at.desc(), Job.id.desc()).limit(512))
+                    metadata["latest_builds"] = task_views(s, a, list(latest))
                 query = query.where(~archived)
             if active:
                 query = query.where(Job.state.in_(ACTIVE))
@@ -130,8 +137,7 @@ def install_project_jobs(app, service, actor, envelope):
             scope = cursor_scope(pid, a.id, "tasks", active, graph_only, release_id, analysis_set_id,
                                  *([state] if state else []), *([visibility] if visibility != "mine" else []))
             rows = list(s.scalars(bounded_page(query, Job, cursor, limit, scope)))
-            full_sources = all(service._can(s, a, pid, cap) for cap in ("source:read", "trace:read"))
-            page = task_views(s, a, rows[:limit], full_sources=full_sources)
+            page = task_views(s, a, rows[:limit], full_sources=can_source and can_trace)
             if graph_only and not build_summary and (release_id or analysis_set_id):
                 keys = {row["graph_key"] for row in page if row.get("graph_key")}
                 if keys:

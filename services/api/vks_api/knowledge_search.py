@@ -28,6 +28,8 @@ MAX_RESULTS = 20
 MAX_EXCERPT = 1200
 MAX_TOTAL = 6000
 MAX_DATA_BYTES = 56 * 1024
+KEYWORD_LITERAL_LIMIT = 2_000_000
+KEYWORD_FIELD_LIMIT = 64_000
 
 
 def enhanced_request(payload):
@@ -213,7 +215,7 @@ def _scope_key(reader, session, actor, pid, view):
     return baseline, choices, visible, endpoints, reader.permissions(session, actor, pid)
 
 
-def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=False):
+def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=False, literals=None):
     from .graph_material import graph_evidence, graph_evidence_fields
 
     analysis, release, choices, index, visible, endpoints = view
@@ -224,6 +226,8 @@ def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=Fal
         rid, eid, name, content, digest, semantic, schema, metadata, locator, stable, kind, path = item
         if kind in {"document", "section"} and graph_evidence_fields(metadata, locator):
             continue
+        if literals is not None:
+            literals.add(rid, (name, stable, path, content, *reader._search_metadata(metadata, locator, canonical)))
         if legacy and release and kind == "document":
             content = _visible_document_contents(s, rid, eid, endpoints)
         match = reader._search_match(query, name, stable, path, content, metadata, locator, canonical)
@@ -328,6 +332,62 @@ def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=Fal
             "document_name": document.name,
         })
     return rows, corpus
+
+
+class KeywordLiterals:
+    """Compact case-folded fields for literal candidates outside the word index."""
+
+    def __init__(self):
+        self.fields = {}
+        self.unindexed = set()
+        self.size = 0
+
+    def add(self, rid, fields):
+        if self.size < KEYWORD_LITERAL_LIMIT and sum(map(len, fields)) <= KEYWORD_FIELD_LIMIT:
+            # Field boundaries can admit extra candidates. The original fields
+            # are still checked after intersecting with the current selection.
+            value = "\0".join(fields).casefold()
+            if self.size + len(value) <= KEYWORD_LITERAL_LIMIT:
+                self.fields[rid] = value
+                self.size += len(value)
+                return
+        self.unindexed.add(rid)
+
+    def candidates(self, query):
+        return {rid for rid, value in self.fields.items() if query in value} | self.unindexed
+
+
+def _keyword_collect(reader, s, actor, pid, payload, query, terms, view, baseline, assistant, control):
+    kinds = set(payload.get("kinds") or ())
+    # Keep document-only projection, business point citations and mutable
+    # source-service filters on their existing selection path.
+    if not assistant or payload.get("service_key") or "section" not in kinds or kinds - {"section", "document"}:
+        return None
+    visible = view[4]
+    key = sha(canonical([pid, actor.id, baseline[0], sorted(visible.values()), sorted(view[5]),
+                         baseline[-1], sorted(kinds)]))
+    with assistant.lock:
+        cached = assistant.keyword_indexes.get(key)
+        if cached is not None:
+            assistant.keyword_indexes.move_to_end(key)
+    if cached is not None:
+        literals, index = cached
+        lexical = [row["revision_id"] for row in index.rank(terms, label=query, check=control.check)]
+        candidates = literals.candidates(query.casefold()) | set(lexical)
+        scoped = (*view[:4], {eid: rid for eid, rid in visible.items() if rid in candidates}, view[5])
+        rows, _ = _collect(reader, s, actor, pid, payload, query.casefold(), scoped, control)
+        if all(rid in rows for rid in lexical):
+            return rows, lexical
+    literals = KeywordLiterals()
+    rows, chapters = _collect(reader, s, actor, pid, payload, query.casefold(), view, control, literals=literals)
+    index = ChapterIndex(chapters, check=control.check, retain_content=False)
+    lexical = [row["revision_id"] for row in index.rank(terms, label=query, check=control.check)]
+    with assistant.lock:
+        assistant.keyword_indexes[key] = (literals, index)
+        assistant.keyword_indexes.move_to_end(key)
+        if len(assistant.keyword_indexes) > 4:
+            assistant.keyword_indexes.popitem(last=False)
+    return rows, lexical
 
 
 def _term_positions(content, terms):
@@ -860,13 +920,18 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
         args, selected, filter_fingerprint = _filter_scope(reader, s, actor, pid, payload)
         view = _authorized_view(reader, s, actor, pid, args)
         baseline = _scope_key(reader, s, actor, pid, view)
-        rows, chapters = _collect(
-            reader, s, actor, pid, args, query.casefold(), _apply_filter(view, selected), control, legacy=legacy,
-        )
-        corpus = sha(canonical([pid, [
-            (c["revision_id"], c["document_revision_id"], c["document_name"], c["revision_sha256"])
-            for c in chapters
-        ]]))
+        scoped = _apply_filter(view, selected)
+        keyword = _keyword_collect(
+            reader, s, actor, pid, args, query, terms, scoped, baseline, assistant, control,
+        ) if mode == "keyword" else None
+        if keyword is None:
+            rows, chapters = _collect(reader, s, actor, pid, args, query.casefold(), scoped, control, legacy=legacy)
+            corpus = sha(canonical([pid, [
+                (c["revision_id"], c["document_revision_id"], c["document_name"], c["revision_sha256"])
+                for c in chapters
+            ]]))
+        else:
+            rows, lexical = keyword
 
     def check_baseline(s, fresh):
         control.check()
@@ -891,12 +956,13 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
         with reader.db() as s:
             fresh_scope(s)
 
-    lexical = []
-    if not legacy:
-        index = assistant._index(corpus, chapters, check=control.check) if assistant else ChapterIndex(
-            chapters, check=control.check
-        )
-        lexical = [row["revision_id"] for row in index.rank(terms, label=query, check=control.check)]
+    if keyword is None:
+        lexical = []
+        if not legacy:
+            index = assistant._index(corpus, chapters, check=control.check) if assistant else ChapterIndex(
+                chapters, check=control.check
+            )
+            lexical = [row["revision_id"] for row in index.rank(terms, label=query, check=control.check)]
     exact = [(rid, "exact") for rid, row in rows.items() if row.direct == "exact"]
     exact.sort(key=lambda pair: (rows[pair[0]].entity["name"], pair[0]))
     semantic, degraded, used = {}, None, "legacy" if legacy else "keyword"

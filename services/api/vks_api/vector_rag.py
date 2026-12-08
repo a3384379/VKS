@@ -108,6 +108,32 @@ class VectorStore:
                 CREATE TRIGGER IF NOT EXISTS content_embeddings_update_epoch AFTER UPDATE ON content_embeddings BEGIN UPDATE chunk_epoch SET value=value+1 WHERE id=1; END;
                 CREATE TRIGGER IF NOT EXISTS content_embeddings_delete_epoch AFTER DELETE ON content_embeddings BEGIN UPDATE chunk_epoch SET value=value+1 WHERE id=1; END;
             """)
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS chunk_scope_epoch(
+                    project TEXT NOT NULL, space TEXT NOT NULL, value INTEGER NOT NULL,
+                    PRIMARY KEY(project, space)
+                )
+            """)
+            for table in ("chunks", "content_embeddings"):
+                for event, row in (("INSERT", "NEW"), ("DELETE", "OLD"), ("UPDATE", "NEW")):
+                    moved = """
+                        INSERT INTO chunk_scope_epoch(project, space, value)
+                        SELECT OLD.project, OLD.space, 1
+                        WHERE OLD.project IS NOT NULL AND OLD.space IS NOT NULL
+                          AND (OLD.project IS NOT NEW.project OR OLD.space IS NOT NEW.space)
+                        ON CONFLICT(project, space) DO UPDATE SET value=value+1;
+                    """ if event == "UPDATE" else ""
+                    db.execute(f"""
+                        CREATE TRIGGER IF NOT EXISTS {table}_{event.lower()}_scope_epoch
+                        AFTER {event} ON {table} BEGIN
+                            {moved}
+                            INSERT INTO chunk_scope_epoch(project, space, value)
+                            SELECT {row}.project, {row}.space, 1
+                            WHERE {row}.project IS NOT NULL AND {row}.space IS NOT NULL
+                            ON CONFLICT(project, space) DO UPDATE SET value=value+1;
+                        END
+                    """)
         os.chmod(self.path, 0o600)
 
     @contextmanager
