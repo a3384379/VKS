@@ -1418,6 +1418,10 @@ class VectorRag:
             text += "\n重新关联方向：" + instruction
             key += ":" + sha(text)
 
+        from .inference_pipeline import CURRENT_PIPELINE, READ_SESSION, WRITE_SESSION
+
+        pipeline = CURRENT_PIPELINE.get()
+
         def inputs():
             try:
                 settings, config, space = self.config(actor, pid)
@@ -1431,11 +1435,9 @@ class VectorRag:
             if not settings.enabled or not self.store.has_vectors(pid, space, scope):
                 return None
             snapshot = self.vector_search.snapshot(self.store, pid, space, scope, settings.dimensions)
-            return settings, config, space, self.store.query_vector(pid, space, key), snapshot
+            prefetched = self.store.query_vector(pid, space, key) if pipeline else None
+            return settings, config, space, prefetched, snapshot
 
-        from .inference_pipeline import CURRENT_PIPELINE, READ_SESSION, WRITE_SESSION
-
-        pipeline = CURRENT_PIPELINE.get()
         ready = (
             pipeline.read(inputs, priority=True, vector_lookup=(self, actor, pid, key))
             if pipeline and pipeline.capacity > 1 and not (READ_SESSION.get() or WRITE_SESSION.get())
@@ -1448,7 +1450,10 @@ class VectorRag:
             lock = self.query_locks.setdefault((pid, space, key), threading.Lock())
         with lock:
             learned_key = (str(self.store.path), pid, space, key)
-            if query is None and pipeline:
+            if not pipeline:
+                # A previous waiter may have just committed this query vector.
+                query = self.store.query_vector(pid, space, key)
+            elif query is None:
                 with self.lock:
                     query = pipeline.new_query_vectors.get(learned_key)
             if isinstance(query, bytes) and len(query) == settings.dimensions * 4:

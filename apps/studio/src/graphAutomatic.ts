@@ -130,8 +130,11 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
     pollingPaused.current = false;
     let timer: number;
     let consecutiveErrors = 0;
+    let loading = false;
+    let repeat = true;
     const poll = async () => {
-      let repeat = true;
+      if (document.hidden || loading || !repeat || request.signal.aborted || generation !== submission.current) return;
+      loading = true;
       try {
         const value = await api<GraphAutoRun>(`${path}/${latestRunId}`, { signal: request.signal });
         if (!request.signal.aborted && generation === submission.current) {
@@ -147,12 +150,22 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
           repeat = consecutiveErrors < 4 && !(error instanceof ApiError && error.status < 500);
         }
       }
+      loading = false;
       if (request.signal.aborted || generation !== submission.current) return;
-      if (repeat) timer = window.setTimeout(poll, 1500 * 2 ** consecutiveErrors);
-      else pollingPaused.current = consecutiveErrors > 0;
+      if (!repeat) pollingPaused.current = consecutiveErrors > 0;
+      else if (!document.hidden) timer = window.setTimeout(poll, 1500 * 2 ** consecutiveErrors);
     };
-    timer = window.setTimeout(poll, 1500);
-    return () => { window.clearTimeout(timer); request.abort(); };
+    const visibility = () => {
+      window.clearTimeout(timer);
+      if (!document.hidden) void poll();
+    };
+    if (!document.hidden) timer = window.setTimeout(poll, 1500);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", visibility);
+      request.abort();
+    };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scope, latestRunId, current?.state, pollRetry]);
 

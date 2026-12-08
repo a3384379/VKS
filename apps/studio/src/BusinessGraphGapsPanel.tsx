@@ -51,6 +51,53 @@ function closeMenuOnBlur(event: FocusEvent<HTMLDetailsElement>) {
   if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
 }
 
+function GapPromptExport({ overview, project, projectName, onStatus }: {
+  overview: GraphGapOverview;
+  project: string;
+  projectName: string;
+  onStatus: (message: string) => void;
+}) {
+  const promptDetails = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(false);
+  const prompt = useMemo(() => open ? buildBusinessGraphGapPrompt(overview, projectName, project) : "",
+    [open, overview, projectName, project]);
+
+  async function copyPrompt() {
+    if (!prompt) return;
+    try {
+      await navigator.clipboard.writeText(prompt);
+      onStatus("已复制全部补齐提示词");
+    } catch {
+      if (promptDetails.current) promptDetails.current.open = true;
+      onStatus("剪贴板不可用，可以从下方手动复制。");
+    }
+  }
+
+  function downloadPrompt() {
+    if (!prompt) return;
+    const url = URL.createObjectURL(new Blob([prompt], { type: "text/markdown;charset=utf-8" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "图谱资料缺口补齐提示词.md";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  return <details ref={promptDetails} className="graph-gap-action-menu graph-gap-overview-prompt"
+    onToggle={(event) => setOpen(event.currentTarget.open)} onKeyDown={closeMenuOnEscape} onBlur={closeMenuOnBlur}>
+    <summary><Download size={15} aria-hidden="true" /> 导出 <ChevronDown size={14} aria-hidden="true" /></summary>
+    {open && <div className="graph-gap-menu-content">
+      <button type="button" onClick={() => void copyPrompt()}>
+        <Clipboard size={15} aria-hidden="true" /> 复制全部补齐提示词
+      </button>
+      <button type="button" onClick={downloadPrompt}>
+        <Download size={15} aria-hidden="true" /> 下载 Markdown
+      </button>
+      <textarea aria-label="全部补齐提示词" value={prompt} rows={5} readOnly />
+    </div>}
+  </details>;
+}
+
 function assessmentText(item: NonNullable<GraphGapItem["assessment_state"]>) {
   const outcome = {
     answerable: ["service_model", "external_agent"].includes(item.origin) ? "资料可回答（AI 判断）" : "资料可回答",
@@ -289,7 +336,6 @@ export default function BusinessGraphGapsPanel({
   const modal = useRef<HTMLDialogElement>(null);
   const heading = useId();
   const dialog = !!onClose;
-  const promptDetails = useRef<HTMLDetailsElement>(null);
   const batchMenu = useRef<HTMLDetailsElement>(null);
   const findingsButton = useRef<HTMLButtonElement>(null);
   const findingsId = useId();
@@ -333,39 +379,11 @@ export default function BusinessGraphGapsPanel({
   const showSelectAll = canSelect && visibleKeys.length > 0;
   const showResultCount = !!(query.trim() || filteredModule || mode !== "todo");
   const shownGaps = modules.reduce((total, row) => total + row.gaps.length, 0);
-  const prompt = useMemo(
-    () => overview && (overview.gap_count || overview.available_count < overview.module_count)
-      ? buildBusinessGraphGapPrompt(overview, projectName, project)
-      : "",
-    [overview, projectName, project],
-  );
-
   useEffect(() => {
     const node = modal.current;
     node?.showModal();
     return () => node?.close();
   }, [dialog]);
-
-  async function copyPrompt() {
-    if (!prompt) return;
-    try {
-      await navigator.clipboard.writeText(prompt);
-      setStatus("已复制全部补齐提示词");
-    } catch {
-      if (promptDetails.current) promptDetails.current.open = true;
-      setStatus("剪贴板不可用，可以从下方手动复制。");
-    }
-  }
-
-  function downloadPrompt() {
-    if (!prompt) return;
-    const url = URL.createObjectURL(new Blob([prompt], { type: "text/markdown;charset=utf-8" }));
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "图谱资料缺口补齐提示词.md";
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
 
   function toggleSelection(keys: string[]) {
     setSelection((previous) => {
@@ -452,19 +470,9 @@ export default function BusinessGraphGapsPanel({
                 {onManage && (canUpdate || !dialog) && <button type="button" onClick={onManage}>
                   {dialog ? "在关联管理分析缺口" : "查看当前分析"}
                 </button>}
-                {prompt && <details ref={promptDetails} className="graph-gap-action-menu graph-gap-overview-prompt"
-                  onKeyDown={closeMenuOnEscape} onBlur={closeMenuOnBlur}>
-                  <summary><Download size={15} aria-hidden="true" /> 导出 <ChevronDown size={14} aria-hidden="true" /></summary>
-                  <div className="graph-gap-menu-content">
-                    <button type="button" onClick={() => void copyPrompt()}>
-                      <Clipboard size={15} aria-hidden="true" /> 复制全部补齐提示词
-                    </button>
-                    <button type="button" onClick={downloadPrompt}>
-                      <Download size={15} aria-hidden="true" /> 下载 Markdown
-                    </button>
-                    <textarea aria-label="全部补齐提示词" value={prompt} rows={5} readOnly />
-                  </div>
-                </details>}
+                {(overview.gap_count > 0 || overview.available_count < overview.module_count) && (
+                  <GapPromptExport overview={overview} project={project} projectName={projectName} onStatus={setStatus} />
+                )}
               </div>
             </div>
             <div className="graph-gap-overview-filters">
