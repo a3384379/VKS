@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ArrowRight, ListChecks, RefreshCw } from "lucide-react";
 import { ApiError, api, apiPage, date, mutation } from "../../web/src/api";
-import { matchGraphModules, type GraphGapOverview, type GraphScope } from "./businessGraph";
+import { matchGraphModules, type GraphGapOverview, type GraphResult, type GraphScope } from "./businessGraph";
 import { GraphModuleGroups } from "./GraphModuleGroups";
 import type { Route } from "./studioNavigation";
 import { TaskTiming } from "./TaskTiming";
@@ -65,7 +65,10 @@ const graphOperationLabels = { analysis: "缺口分析", preview: "批量图谱�
 
 export function useTaskPage(project: string, query: string, enabled: boolean, poll: boolean, refresh: number) {
   const key = `${project}/${query}`;
-  const [snapshot, setSnapshot] = useState<{ key: string; rows: Task[]; next: string; error?: string; latest?: Task[]; activeCount?: number; canAudit?: boolean }>();
+  const [snapshot, setSnapshot] = useState<{
+    key: string; rows: Task[]; next: string; error?: string; latest?: Task[];
+    activeCount?: number; canAudit?: boolean; graphLabels?: ReadonlyMap<string, string>;
+  }>();
   useEffect(() => {
     if (!project || !enabled) return;
     let abort: AbortController | undefined;
@@ -82,8 +85,10 @@ export function useTaskPage(project: string, query: string, enabled: boolean, po
         if (!signal.aborted) {
           const latest = Array.isArray(result.meta.latest_builds) ? result.meta.latest_builds as Task[] : undefined;
           const activeCount = typeof result.meta.active_count === "number" ? result.meta.active_count : undefined;
+          const graphLabels = result.meta.graph_labels as Record<string, string> | undefined;
           setSnapshot({ key, rows: result.data, latest, activeCount, next: result.meta.next_cursor || "",
-            canAudit: result.meta.can_audit_tasks === true });
+            canAudit: result.meta.can_audit_tasks === true,
+            graphLabels: graphLabels && new Map(Object.entries(graphLabels)) });
           if (activeCount || result.data.some((row) => active.has(row.state))) delay = 2500;
         }
       } catch (error) {
@@ -95,6 +100,7 @@ export function useTaskPage(project: string, query: string, enabled: boolean, po
             latest: !accessChanged && previous?.key === key ? previous.latest : undefined,
             activeCount: !accessChanged && previous?.key === key ? previous.activeCount : undefined,
             canAudit: !accessChanged && previous?.key === key ? previous.canAudit : undefined,
+            graphLabels: !accessChanged && previous?.key === key ? previous.graphLabels : undefined,
             error: error instanceof ApiError && error.status === 404 ? "当前服务未提供项目任务入口。"
               : error instanceof Error ? error.message : "任务连接中断",
           }));
@@ -265,13 +271,14 @@ export function TaskDetails({ project, id, navigate, onClose, subject, auditSumm
   </dialog>;
 }
 
-export function TaskList({ project, rows, onOpen, onRefresh, onNavigate, graphLabels }: {
+export function TaskList({ project, rows, onOpen, onRefresh, onNavigate, graphLabels, table = false }: {
   project: string;
   rows: Task[];
   onOpen: (task: Task) => void;
   onRefresh: () => void;
   onNavigate: (target: Partial<Route>) => void;
   graphLabels?: ReadonlyMap<string, string>;
+  table?: boolean;
 }) {
   const [detail, setDetail] = useState<{ id: string; message: string }>();
   const [pending, setPending] = useState("");
@@ -303,23 +310,23 @@ export function TaskList({ project, rows, onOpen, onRefresh, onNavigate, graphLa
     }
   }
 
-  if (!rows.length) return <p>当前范围没有任务记录。</p>;
-  return <><ul className="studio-task-list">
-    {rows.map((task) => <li key={task.id}>
-      <div><strong>{task.graph_key ? graphLabels?.get(task.graph_key) || task.graph_key
-        : task.graph_operation ? graphOperationLabels[task.graph_operation] : kindLabels[task.kind] || task.kind}</strong>
-        <small>{task.graph_key ? "图谱构建 · " : ""}{date(task.created_at)}</small></div>
-      <div><span className="studio-task-state" data-state={task.state}>{task.adopted_revision_id ? "已保存"
-        : task.preview_archived ? "预览已归档" : task.preview_stale ? "预览已过期" : task.preview_id ? "预览就绪" : stateLabels[task.state] || task.state}</span>
-        {stageLabels[task.stage] && <small>{stageLabels[task.stage]}</small>}
-        {task.state === "running" && task.started_at && <TaskTiming timing={{ started_at: task.started_at }} state={task.state} elapsedOnly />}
-      </div>
-      {!!(task.graph_preview_count || task.graph_saved_count) && <div>
-        {!!task.graph_preview_count && <small>{task.graph_preview_count} 张预览</small>}
-        {!!task.graph_saved_count && <small>已保存 {task.graph_saved_count} 张</small>}
-      </div>}
-      <OutcomeCounts counts={task.outcome_counts} kind={task.kind} compact />
-      <div className="studio-task-actions">
+  const entries = rows.map((task) => {
+    const title = task.graph_key ? graphLabels?.get(task.graph_key) || task.graph_key
+      : task.graph_operation ? graphOperationLabels[task.graph_operation] : kindLabels[task.kind] || task.kind;
+    const status = task.adopted_revision_id ? "已保存" : task.preview_archived ? "预览已归档"
+      : task.preview_stale ? "预览已过期" : task.preview_id ? "预览就绪" : stateLabels[task.state] || task.state;
+    const stage = (active.has(task.state) || task.state === "paused") && stageLabels[task.stage];
+    const state = <>
+      <span className="studio-task-state" data-state={task.state}>{status}</span>
+      {stage && stage !== status && <small>{stage}</small>}
+      {task.state === "running" && task.started_at && <TaskTiming timing={{ started_at: task.started_at }} state={task.state} elapsedOnly />}
+    </>;
+    const result = !!(task.graph_preview_count || task.graph_saved_count) && <div className="graph-build-record-result">
+      {!!task.graph_preview_count && <small>{task.graph_preview_count} 张预览</small>}
+      {!!task.graph_saved_count && <small>已保存 {task.graph_saved_count} 张</small>}
+    </div>;
+    const message = detail?.id === task.id && <p role="status">{detail.message}</p>;
+    const actions = <div className="studio-task-actions">
         {task.graph_key && (task.preview_id || task.can_cancel) && <button type="button" onClick={() => onOpen(task)}>
           {task.adopted_revision_id ? "查看图谱" : task.preview_archived ? "查看归档预览" : task.preview_id ? "查看预览" : "查看进度"}
         </button>}
@@ -331,10 +338,33 @@ export function TaskList({ project, rows, onOpen, onRefresh, onNavigate, graphLa
         {task.can_cancel && <button type="button" disabled={pending === task.id} onClick={() => void interact(task, "cancel")}>取消</button>}
         {task.can_retry && <button type="button" disabled={pending === task.id} onClick={() => void interact(task, "retry")}>重试</button>}
         <button type="button" onClick={() => setSelected(task)}>{task.diagnostics_restricted ? "任务摘要" : task.state === "failed" ? "失败原因" : "任务详情"}</button>
-      </div>
-      {detail?.id === task.id && <p role="status">{detail.message}</p>}
-    </li>)}
-  </ul>
+    </div>;
+    return table ? <tr key={task.id}>
+      <th scope="row">{title}{task.graph_key && <small>单张图谱</small>}</th>
+      <td>{state}</td>
+      <td>{result || <span className="graph-build-record-empty" aria-label="暂无摘要">—</span>}</td>
+      <td><time dateTime={task.created_at}>{date(task.created_at)}</time></td>
+      <td>{actions}{message}</td>
+    </tr> : <li key={task.id}>
+      <div><strong>{title}</strong><small>{task.graph_key ? "图谱构建 · " : ""}{date(task.created_at)}</small></div>
+      <div>{state}</div>
+      {result}
+      <OutcomeCounts counts={task.outcome_counts} kind={task.kind} compact />
+      {actions}
+      {message}
+    </li>;
+  });
+  return <>
+  {!rows.length ? <p className={table ? "graph-build-record-message" : undefined}>当前范围没有任务记录。</p>
+    : table ? <div className="graph-build-record-scroll" tabIndex={0} role="region" aria-label="构建记录列表">
+      <table className="graph-build-record-table" aria-label="构建记录列表">
+        <thead><tr>
+          <th scope="col">任务</th><th scope="col">状态</th><th scope="col">结果</th>
+          <th scope="col">创建时间</th><th scope="col">操作</th>
+        </tr></thead>
+        <tbody>{entries}</tbody>
+      </table>
+    </div> : <ul className="studio-task-list">{entries}</ul>}
   {selected && <TaskDetails project={project} id={selected.id}
     auditSummary={selected.diagnostics_restricted}
     subject={selected.graph_key ? graphLabels?.get(selected.graph_key) || selected.graph_key : undefined}
@@ -408,63 +438,105 @@ export function ProjectTasks({ project, onOpen, onNavigate, openRequest }: {
   </>;
 }
 
-export function GraphBuildProgress({ project, scope, overview, mode, onOpen, onNavigate, onGraph }: {
-  project: string; scope: GraphScope; overview: GraphGapOverview;
-  mode: "progress" | "records";
+export function GraphBuildRecords({ project, scope, onOpen, onNavigate }: {
+  project: string; scope: GraphScope;
+  onOpen: (task: Task) => void; onNavigate: (target: Partial<Route>) => void;
+}) {
+  const statusId = useId();
+  const scopeId = "release_id" in scope ? scope.release_id : scope.analysis_set_id;
+  const storageKey = `${project}:${scopeId}:records`;
+  const [position, setPosition] = useState<{ cursors: string[]; state: string }>(() => {
+    const saved = window.history.state?.vksGraphBuildPosition;
+    if (saved?.key === storageKey && ["", "active", "succeeded", "failed"].includes(saved.state)) {
+      const cursors = Array.isArray(saved.cursors) ? saved.cursors.filter((value: unknown) => typeof value === "string") : [];
+      return { cursors: cursors[0] === "" ? cursors : [""], state: saved.state };
+    }
+    return { cursors: [""], state: "" };
+  });
+  const [refresh, setRefresh] = useState(0);
+  const { cursors, state } = position;
+  const cursor = cursors[cursors.length - 1];
+  const query = new URLSearchParams({
+    ...scope, graph_only: "true", limit: "25",
+    ...(cursor && { cursor }), ...(state === "active" && { active: "true" }),
+    ...((state === "failed" || state === "succeeded") && { state }),
+  }).toString();
+  const snapshot = useTaskPage(project, query, !!scopeId, false, refresh);
+  const refreshTasks = () => setRefresh((n) => n + 1);
+
+  function move(next: typeof position) {
+    setPosition(next);
+    window.history.replaceState({ ...window.history.state, vksGraphBuildPosition: { key: storageKey, ...next } }, "");
+  }
+
+  return <section className="graph-build-records" aria-label="构建记录" aria-busy={!snapshot && !!scopeId}>
+    <div className="graph-build-record-toolbar">
+      <div className="graph-build-record-filter">
+        <label htmlFor={statusId}>任务状态</label>
+        <select id={statusId} value={state} onChange={(event) => move({ state: event.target.value, cursors: [""] })}>
+          <option value="">全部状态</option><option value="active">执行中</option>
+          <option value="succeeded">已完成</option><option value="failed">失败</option>
+        </select>
+      </div>
+      <button type="button" onClick={refreshTasks} disabled={!scopeId || !snapshot}>
+        <RefreshCw size={15} aria-hidden="true" /> 刷新
+      </button>
+    </div>
+    {snapshot?.error && <p className="graph-build-record-message" role="alert">{snapshot.error}</p>}
+    {!snapshot && <p className="graph-build-record-message" role="status">
+      {scopeId ? "正在读取构建记录…" : "当前范围没有任务记录。"}
+    </p>}
+    {snapshot && (snapshot.rows.length > 0 || !snapshot.error) && <TaskList table
+      {...{ project, onOpen, onNavigate }} graphLabels={snapshot.graphLabels} rows={snapshot.rows} onRefresh={refreshTasks} />}
+    {(snapshot?.rows.length || cursor) && <div className="graph-build-record-pagination">
+      <p role="status">第 {cursors.length} 页{snapshot ? ` · 本页 ${snapshot.rows.length} 条` : ""}</p>
+      <div>
+        <button type="button" disabled={!cursor || !snapshot}
+          onClick={() => move({ state, cursors: cursors.slice(0, -1) })}>上一页</button>
+        <button type="button" disabled={!snapshot?.next}
+          onClick={() => { if (snapshot?.next) move({ state, cursors: [...cursors, snapshot.next] }); }}>下一页</button>
+      </div>
+    </div>}
+  </section>;
+}
+
+const emptyGraphModules: GraphGapOverview["modules"] = [];
+
+export function GraphBuildProgress({ project, scope, response, onRetry, onOpen, onNavigate, onGraph }: {
+  project: string; scope: GraphScope; response: GraphResult<GraphGapOverview>; onRetry: () => void;
   onOpen: (task: Task) => void; onNavigate: (target: Partial<Route>) => void;
   onGraph: (key: string) => void;
 }) {
   const scopeId = "release_id" in scope ? scope.release_id : scope.analysis_set_id;
-  const storageKey = `${project}:${scopeId}:${mode}`;
-  const [filters, setFilters] = useState(() => {
+  const storageKey = `${project}:${scopeId}:progress`;
+  const [search, setSearch] = useState(() => {
     const saved = window.history.state?.vksGraphBuildPosition;
-    return saved?.key === storageKey
-      ? { cursor: String(saved.cursor || ""), state: String(saved.state || ""), search: String(saved.search || "") }
-      : { cursor: "", state: "", search: "" };
+    return saved?.key === storageKey ? String(saved.search || "") : "";
   });
-  const { cursor, state, search } = filters;
   const [refresh, setRefresh] = useState(0);
-  function updateFilters(patch: Partial<typeof filters>) {
-    const next = { ...filters, ...patch };
-    setFilters(next);
-    window.history.replaceState({ ...window.history.state, vksGraphBuildPosition: { key: storageKey, ...next } }, "");
+  function updateSearch(next: string) {
+    setSearch(next);
+    window.history.replaceState({ ...window.history.state, vksGraphBuildPosition: { key: storageKey, search: next } }, "");
   }
-  const query = new URLSearchParams({
-    ...scope, graph_only: "true", ...(mode === "progress" && { limit: "4", build_summary: "true" }),
-    ...(cursor && { cursor }), ...(state === "active" && { active: "true" }),
-    ...((state === "failed" || state === "succeeded") && { state }),
-  }).toString();
-  const snapshot = useTaskPage(project, query, true, !cursor, refresh);
+  const query = new URLSearchParams({ ...scope, graph_only: "true", limit: "4", build_summary: "true" }).toString();
+  const snapshot = useTaskPage(project, query, true, true, refresh);
   const latest = new Map(snapshot?.latest?.map((row) => [row.graph_key, row]));
-  const graphLabels = new Map(overview.modules.map((row) => [row.graph_key, row.module_label]));
-  const menuRows = useMemo(() => mode === "progress" ? matchGraphModules(overview.modules, search) : [],
-    [mode, overview.modules, search]);
-  const { module_count: targets, available_count: readable, gap_count: gaps } = overview;
+  const overview = response.phase === "ready" ? response.data : undefined;
+  const modules = overview?.modules ?? emptyGraphModules;
+  const graphLabels = new Map(modules.map((row) => [row.graph_key, row.module_label]));
+  const menuRows = useMemo(() => matchGraphModules(modules, search), [modules, search]);
+  const targets = overview?.module_count ?? 0;
+  const readable = overview?.available_count ?? 0;
   const refreshTasks = () => setRefresh((n) => n + 1);
-
-  if (mode === "records") return <section className="graph-build" aria-label="构建记录">
-    <div className="graph-build-section-head">
-      <h2>构建记录</h2>
-      <label>任务状态 <select value={state} onChange={(event) => updateFilters({ state: event.target.value, cursor: "" })}>
-        <option value="">全部状态</option><option value="active">执行中</option>
-        <option value="succeeded">已完成</option><option value="failed">失败</option>
-      </select></label>
-      <button type="button" onClick={refreshTasks}>刷新</button>
-    </div>
-    {snapshot?.error && <p role="alert">{snapshot.error}</p>}
-    {!snapshot && <p role="status">正在读取构建记录…</p>}
-    {snapshot && <TaskList {...{ project, onOpen, onNavigate, graphLabels }} rows={snapshot.rows} onRefresh={refreshTasks} />}
-    <div className="studio-task-actions">
-      {cursor && <button type="button" onClick={() => updateFilters({ cursor: "" })}>返回首页</button>}
-      {snapshot?.next && <button type="button" onClick={() => updateFilters({ cursor: snapshot.next })}>下一页</button>}
-    </div>
-  </section>;
 
   return <section className="graph-build" aria-label="构建进度">
     <div className="graph-build-metrics">
-      <div><span>图谱覆盖</span><strong>{readable} / {targets}</strong><small>{targets ? `${(readable / targets * 100).toFixed(1)}% 的菜单已有可读图谱` : "当前范围无目标菜单"}</small></div>
-      <div><span>暂无可读图谱</span><strong>{targets - readable}</strong></div>
-      <div><span>待补资料缺口</span><strong>{gaps}</strong></div>
+      <div>
+        <span>图谱覆盖</span><strong>{overview ? `${readable} / ${targets}` : "—"}</strong>
+        {overview && <small>{targets ? `${(readable / targets * 100).toFixed(1)}% 的菜单已有可读图谱` : "当前范围无目标菜单"}</small>}
+      </div>
+      <div><span>暂无可读图谱</span><strong>{overview ? targets - readable : "—"}</strong></div>
+      <div><span>待补资料缺口</span><strong>{overview?.gap_count ?? "—"}</strong></div>
       <div><span>构建执行中</span><strong>{snapshot?.activeCount ?? "—"}</strong></div>
     </div>
     <div className="graph-build-grid">
@@ -472,9 +544,17 @@ export function GraphBuildProgress({ project, scope, overview, mode, onOpen, onN
         <div className="graph-build-section-head">
           <h2>菜单与图谱</h2>
           <input aria-label="查找构建菜单" type="search" placeholder="搜索菜单、模块或场景"
-            value={search} onChange={(event) => updateFilters({ search: event.target.value })} />
+            value={search} onChange={(event) => updateSearch(event.target.value)} />
         </div>
-        {menuRows.length ? <GraphModuleGroups rows={menuRows} label="构建业务分组" filter={search.trim()}
+        {response.phase === "loading" && <p role="status">正在读取图谱范围…</p>}
+        {response.phase === "unavailable" && <p role="status">当前范围无法读取图谱。</p>}
+        {response.phase === "failed" && (
+          <div className="graph-management-note" role="alert">
+            图谱范围暂时无法读取
+            <button type="button" onClick={onRetry}>重试</button>
+          </div>
+        )}
+        {overview && (menuRows.length ? <GraphModuleGroups rows={menuRows} label="构建业务分组" filter={search.trim()}
           positionKey={`build:${storageKey}`}
           renderSummary={(rows) => `${rows.filter(({ module }) => module.has_graph).length} / ${rows.length} 张可读`}
           renderRow={({ module }) => {
@@ -509,7 +589,7 @@ export function GraphBuildProgress({ project, scope, overview, mode, onOpen, onN
               </div>
             </li>;
           }}
-        /> : <p>{targets ? "没有匹配的菜单。" : "当前范围没有目标菜单。"}</p>}
+        /> : <p>{targets ? "没有匹配的菜单。" : "当前范围没有目标菜单。"}</p>)}
       </section>
       <section className="graph-build-panel">
         <h2>近期图谱任务</h2>

@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 
 from fastapi import Depends, Header, Request
 from pydantic import Field, TypeAdapter, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, or_, select
 
 from .business_graph_contracts import BusinessGraphInput, GraphDigest, GraphKey, GraphRecord, GraphScenarioResult
 from .business_graphs import BusinessGraphProjection, BusinessGraphService, graph_gap_key, missing
@@ -1028,6 +1028,49 @@ def install_auto_evolution(app, graph_service, actor, envelope):
             ).order_by(Job.created_at.desc(), Job.id.desc()).limit(1))
             return envelope(request, _status(service, s, a, str(pid), row) if row else None)
 
+    def saved_findings(s, actor, pid, identity, module_key=None):
+        _, authorized, data = _finding_batch(service, s, actor, pid, identity)
+        saved = {item["graph_key"] for item in data.get("updates", ())}
+        findings = []
+        for graph_key, proposal_id in data.get("findings", {}).items():
+            if module_key is not None and graph_key != module_key:
+                continue
+            row, draft = evolution._load(s, authorized, pid, proposal_id, batch_run=identity)
+            by_id = {group.id: group for group in draft.groups}
+            choices = row.draft["batch"]["findings"]
+            applied = set(data.get("saved_findings", {}).get(graph_key, ()))
+            remaining = [group for group in draft.groups if group.id in choices and group.id not in applied
+                         and (module_key is None or choices[group.id])]
+            if not remaining:
+                continue
+            graph_updated = graph_key in saved
+            findings.append(AutoGapFindings(graph_key=graph_key, release_id=draft.target_release_id,
+                can_generate=draft.can_apply and not graph_updated, findings=[AutoGapFinding(
+                    id=group.id, kind=group.change.kind, scenario_key=group.change.scenario_key,
+                    step_label=group.step_label, summary=group.after, evidence=group.change.source,
+                    document_label=group.document_label, section_label=group.section_label,
+                    gap_keys=choices[group.id], review_reason=("图谱已更新，请重新分析剩余缺口。" if graph_updated
+                                                              else _finding_block(group, by_id)),
+                    depends_on=[key for key in group.depends_on if not by_id[key].already_present and key not in applied],
+                ) for group in remaining]))
+        return findings
+
+    @app.get(prefix + "/findings", response_model=PrototypeEnvelope[list[AutoGapFindings]])
+    def latest_module_findings(pid: UUID, analysis_set_id: UUID, graph_key: GraphKey, request: Request, a: principal):
+        pid = str(pid)
+        with graph_service.reading.db() as s:
+            service.require(s, a, pid, "knowledge:edit")
+            flags = Job.input_json["auto_graph"]
+            modules = cast(flags["graph_keys"], String)
+            identity = s.scalar(select(Job.id).where(
+                Job.project_id == pid, Job.created_by == a.id, Job.kind == JOB_KIND, Job.state == "succeeded",
+                Job.input_json["analysis_set_id"].as_string() == str(analysis_set_id),
+                flags["analyze_only"].as_boolean().is_(True),
+                or_(modules == "[]", modules.contains(f'"{graph_key}"', autoescape=True)),
+            ).order_by(Job.created_at.desc(), Job.id.desc()).limit(1))
+            findings = saved_findings(s, a, pid, identity, graph_key) if identity else []
+            return envelope(request, findings)
+
     @app.get(prefix + "/{identity}", response_model=PrototypeEnvelope[AutoStatus])
     def read_auto_graph(pid: UUID, identity: UUID, request: Request, a: principal):
         with graph_service.reading.db() as s:
@@ -1041,28 +1084,7 @@ def install_auto_evolution(app, graph_service, actor, envelope):
     def read_gap_findings(pid: UUID, identity: UUID, request: Request, a: principal):
         pid, identity = str(pid), str(identity)
         with graph_service.reading.db() as s:
-            _, authorized, data = _finding_batch(service, s, a, pid, identity)
-            saved = {item["graph_key"] for item in data.get("updates", ())}
-            findings = []
-            for graph_key, proposal_id in data.get("findings", {}).items():
-                row, draft = evolution._load(s, authorized, pid, proposal_id, batch_run=identity)
-                by_id = {group.id: group for group in draft.groups}
-                choices = row.draft["batch"]["findings"]
-                applied = set(data.get("saved_findings", {}).get(graph_key, ()))
-                remaining = [group for group in draft.groups if group.id in choices and group.id not in applied]
-                if not remaining:
-                    continue
-                graph_updated = graph_key in saved
-                findings.append(AutoGapFindings(graph_key=graph_key, release_id=draft.target_release_id,
-                    can_generate=draft.can_apply and not graph_updated, findings=[AutoGapFinding(
-                        id=group.id, kind=group.change.kind, scenario_key=group.change.scenario_key,
-                        step_label=group.step_label, summary=group.after, evidence=group.change.source,
-                        document_label=group.document_label, section_label=group.section_label,
-                        gap_keys=choices[group.id], review_reason=("图谱已更新，请重新分析剩余缺口。" if graph_updated
-                                                                  else _finding_block(group, by_id)),
-                        depends_on=[key for key in group.depends_on if not by_id[key].already_present and key not in applied],
-                    ) for group in remaining]))
-            return envelope(request, findings)
+            return envelope(request, saved_findings(s, a, pid, identity))
 
     @app.post(prefix + "/{identity}/previews", response_model=PrototypeEnvelope[AutoStatus])
     def generate_gap_previews(pid: UUID, identity: UUID, form: AutoGeneratePreviews, request: Request, a: principal,

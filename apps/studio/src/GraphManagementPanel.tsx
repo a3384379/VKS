@@ -2,7 +2,7 @@ import BusinessGraphOfflineReplay from "./BusinessGraphOfflineReplay";
 import BusinessGraphDiscovery from "./BusinessGraphDiscovery";
 import BusinessGraphIssues from "./BusinessGraphIssues";
 import BusinessGraphEvolution from "./BusinessGraphEvolution";
-import { GraphBuildProgress, type Task } from "./ProjectTasks";
+import { GraphBuildProgress, GraphBuildRecords, type Task } from "./ProjectTasks";
 import { api, mutation } from "../../web/src/api";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Upload } from "lucide-react";
@@ -165,12 +165,14 @@ export default function GraphManagementPanel({
           <button type="button" key={value} aria-current={tab === value ? "page" : undefined}
             onClick={() => { if (tab !== value) onTab(value); }}>{label}</button>)}
       </nav>
-      {tab && overview && <GraphBuildProgress key={`${key}:${tab}`} project={project} scope={scope} overview={overview}
-        mode={tab} onOpen={onTask}
+      {tab === "records" && <GraphBuildRecords key={`${key}:records`} project={project} scope={scope}
+        onOpen={onTask} onNavigate={onNavigate} />}
+      {tab === "progress" && <GraphBuildProgress key={`${key}:progress`} project={project} scope={scope} response={response} onRetry={onRetry}
+        onOpen={onTask}
         onNavigate={onNavigate}
         onGraph={(key) => {
-          const module = overview.modules.find((item) => item.graph_key === key);
-          if (module) onOpen(graphDestination(overview, module));
+          const module = overview?.modules.find((item) => item.graph_key === key);
+          if (overview && module) onOpen(graphDestination(overview, module));
         }} />}
       {diagnostic && !tab && canAdopt && overview && "analysis_set_id" in scope && !overview.versioned && (
         <section className="graph-management-note" aria-label="接入版本管理">
@@ -203,14 +205,6 @@ export default function GraphManagementPanel({
           {adoptionBusy && <p role="status">正在核对图谱与工作区…</p>}
           {adoptionError && <p role="alert">{adoptionError}</p>}
         </section>
-      )}
-      {tab && response.phase === "loading" && <p role="status">正在读取图谱范围…</p>}
-      {tab && response.phase === "unavailable" && <p role="status">当前范围无法读取图谱。</p>}
-      {tab && response.phase === "failed" && (
-        <div className="graph-management-note" role="alert">
-          图谱范围暂时无法读取
-          <button type="button" onClick={onRetry}>重试</button>
-        </div>
       )}
       {children}
     </section>

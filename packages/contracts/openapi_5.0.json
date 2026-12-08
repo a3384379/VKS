@@ -114,6 +114,66 @@
         }
       }
     },
+    "/api/v5/projects/{pid}/graphs/automatic/findings": {
+      "get": {
+        "summary": "Latest Module Findings",
+        "operationId": "latest_module_findings_api_v5_projects__pid__graphs_automatic_findings_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Analysis Set Id"
+            }
+          },
+          {
+            "name": "graph_key",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+              "title": "Graph Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_list_AutoGapFindings__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v5/projects/{pid}/graphs/automatic/{identity}": {
       "get": {
         "summary": "Read Auto Graph",

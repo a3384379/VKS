@@ -114,6 +114,89 @@
 .graph-build-module-actions { justify-content: end; }
 .graph-build-module-actions > button { padding: 5px 8px; font-size: 13px; }
 
+.graph-build-records {
+  min-width: 0;
+  border: 1px solid #dce7df;
+  border-radius: 9px;
+  background: #fff;
+}
+
+.graph-build-record-toolbar,
+.graph-build-record-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 14px;
+}
+
+.graph-build-record-filter,
+.graph-build-record-pagination > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.graph-build-record-toolbar :is(button, select),
+.graph-build-record-pagination button {
+  min-height: 34px;
+  padding: 5px 10px;
+  font-size: 13px;
+}
+
+.graph-build-record-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.graph-build-record-scroll { overflow-x: auto; }
+.graph-build-record-table { width: 100%; min-width: 700px; border-collapse: collapse; }
+
+.graph-build-record-table :is(th, td) {
+  padding: 9px 14px;
+  border-top: 1px solid #e1ebe4;
+  text-align: start;
+  vertical-align: middle;
+  font-size: 13px;
+}
+
+.graph-build-record-table thead {
+  background: #f1f6f3;
+  color: #446052;
+}
+
+.graph-build-record-table th:nth-child(1) { width: 26%; }
+.graph-build-record-table th:nth-child(2) { width: 15%; }
+.graph-build-record-table th:nth-child(3) { width: 18%; }
+.graph-build-record-table th:nth-child(4) { width: 15%; }
+.graph-build-record-table :is(time, small) { color: #486455; }
+.graph-build-record-table time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.graph-build-record-table small { display: block; font-weight: 400; margin-block-start: 2px; }
+.graph-build-record-table tbody tr:is(:hover, :focus-within) { background: #f7faf8; }
+
+.graph-build-record-result {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+}
+
+.graph-build-record-table .graph-build-record-result small { margin: 0; white-space: nowrap; font-size: inherit; }
+.graph-build-record-table .studio-task-actions { justify-content: start; gap: 2px 8px; }
+.graph-build-record-table .studio-task-actions > button {
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  font-size: inherit;
+  color: #165945;
+}
+.graph-build-record-table .studio-task-actions > button:hover { text-decoration: underline; }
+.graph-build-record-empty { color: #64796d; }
+.graph-build-record-message { margin: 0; padding: 18px 14px; border-top: 1px solid #e1ebe4; }
+.graph-build-record-pagination { border-top: 1px solid #e1ebe4; }
+.graph-build-record-pagination p { margin: 0; color: #486455; font-size: 13px; }
+
 @media (max-width: 1100px) {
   .graph-build-module-row { grid-template-columns: minmax(0, 1fr) auto; }
   .graph-build-module-status { grid-column: 1 / -1; grid-row: 2; }

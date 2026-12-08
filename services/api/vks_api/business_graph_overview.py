@@ -119,7 +119,7 @@ def project_gaps(projection, resolve_impact=None, *, summary=False):
 
 
 def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_status=True, construction=False,
-                 summary=False, session=None):
+                 summary=False, session=None, graph_keys=None):
     with nullcontext(session) if session is not None else graphs.reading.db() as s:
         analysis, release = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=release_id, graph=True)
         if aid:
@@ -133,7 +133,14 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         tree = StateTree(graphs.links.service.objects, s)
         root = graph_read_root(s, pid, release_id, aid)
         managed = graph_workspace(tree, pid, root)
-        pinned = dict(tree.records(pid, root, "graphs")) if managed else {}
+        pinned = {}
+        if managed:
+            if graph_keys is None:
+                pinned = dict(tree.records(pid, root, "graphs"))
+            else:
+                refs = {key: ref for key, ref in tree.find_many(pid, root, "graphs", graph_keys).items() if ref}
+                values = tree.record_values(refs.values())
+                pinned = {key: values[ref] for key, ref in refs.items()}
         archived_graphs = {
             row.hash: row
             for batch in chunks({record["payload_hash"] for record in pinned.values()})
@@ -208,7 +215,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 plans.append(OverviewMenu(key, menu, page, [rid]))
         registry = graphs._registry(pid) if not managed or aid else ()
         for row in registry:
-            if row.graph_key in pinned:
+            if row.graph_key in pinned or graph_keys is not None and row.graph_key not in graph_keys:
                 continue
             package_key = str(row.menu.package_key)
             selected_pages = pages(release_id, package_key)
@@ -224,7 +231,8 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 plans.append(OverviewMenu(row.graph_key, menu, selected_pages[menu.page_ref], candidates))
         if release and not managed:
             legacy = load_saved_graph(graphs.directory, pid, release)
-            if legacy and all(row.key != legacy.graph_key for row in plans):
+            if (legacy and (graph_keys is None or legacy.graph_key in graph_keys)
+                    and all(row.key != legacy.graph_key for row in plans)):
                 page = pages(release_id, str(legacy.menu.package_key)).get(legacy.menu.page_ref)
                 if page:
                     plans.append(OverviewMenu(legacy.graph_key, legacy.menu, page, releases, implicit=True))
@@ -267,26 +275,31 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 known.update(graphs._evidence(s, actor, pid, saved_scope(rid)[1], missing_refs))
             return known
 
-        def dependency_status(rid, plan, projection):
+        @cache
+        def source_status(source_id):
+            original = s.get(Revision, source_id)
+            candidate_id = choices.get(original.entity_id) if original else None
+            if candidate_id == source_id:
+                return "current"
+            candidate = s.get(Revision, candidate_id) if candidate_id else None
+            if (candidate and candidate.metadata_json.get("status") != "removed"
+                    and graphs.links.service._visible_revision(s, actor, pid, candidate, aid)):
+                return "changed"
+            return "unknown"
+
+        def dependency_status(plan, projection):
             if not construction or projection is None:
                 return None
             refs = projection.graph.evidence
-            if not refs or len(projected_evidence(rid, refs)) != len(refs):
+            if not refs or len(projection.evidence) != len(refs):
                 return "unknown"
-            changed = plan.menu.page_ref != projection.graph.menu.page_ref
-            source_ids = {str(ref.document_revision_id) for ref in refs} | {str(ref.section_revision_id) for ref in refs}
-            for source_id in source_ids:
-                original = s.get(Revision, source_id)
-                candidate_id = choices.get(original.entity_id) if original else None
-                if not candidate_id:
-                    return "unknown"
-                if candidate_id != source_id:
-                    candidate = s.get(Revision, candidate_id)
-                    if not candidate or candidate.metadata_json.get("status") == "removed" or not (
-                        graphs.links.service._visible_revision(s, actor, pid, candidate, aid)
-                    ):
-                        return "unknown"
-                    changed = True
+            statuses = {
+                source_status(str(identifier)) for ref in refs
+                for identifier in (ref.document_revision_id, ref.section_revision_id)
+            }
+            if "unknown" in statuses:
+                return "unknown"
+            changed = "changed" in statuses or plan.menu.page_ref != projection.graph.menu.page_ref
             return "changed" if changed else "current"
 
         if construction:
@@ -296,12 +309,12 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 for ref in evidence.values()
                 for key in (ref.document_revision_id, ref.section_revision_id)
             }
-            revisions = graphs.reading.revision_rows(s, source_ids)
+            revisions = graphs.reading.revision_rows(s, source_ids, metadata_only=True)
             changed_ids = {
                 candidate for row in revisions
                 if (candidate := choices.get(row.entity_id)) and candidate != row.id
             }
-            graphs.reading.revision_rows(s, changed_ids)
+            graphs.reading.revision_rows(s, changed_ids, metadata_only=True)
 
         def resolve_page(rid, plan, menu):
             page = pages(rid, str(menu.package_key)).get(menu.page_ref)
@@ -375,7 +388,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                     for scene in projection.scenarios()
                 ] if projection else [],
                 gaps=[] if summary else gaps,
-                dependency_status=dependency_status(saved.id, plan, projection) if saved else None,
+                dependency_status=dependency_status(plan, projection) if saved else None,
                 **menu_position(plan.page),
             ))
         if targets:

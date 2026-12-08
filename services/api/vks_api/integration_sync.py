@@ -8,7 +8,7 @@ from uuid import UUID
 
 from fastapi import Depends, Header, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, tuple_
 
 from .integration_catalog import PREFIX
 from .integration_identity import observe_binding
@@ -532,10 +532,8 @@ def bounded_page(query, model, cursor, limit, scope, *, ascending=False):
         created, slash, row_id = marker.partition("/")
         if fingerprint != scope or not separator or not slash or len(created) > 40 or len(row_id) != 36:
             raise DomainError("VKS_INVALID_INPUT", "分页游标与当前范围不一致", 422)
-        if ascending:
-            query = query.where(or_(model.created_at > created, and_(model.created_at == created, model.id > row_id)))
-        else:
-            query = query.where(or_(model.created_at < created, and_(model.created_at == created, model.id < row_id)))
+        position, boundary = tuple_(model.created_at, model.id), tuple_(created, row_id)
+        query = query.where(position > boundary if ascending else position < boundary)
     ordering = (model.created_at, model.id) if ascending else (model.created_at.desc(), model.id.desc())
     return query.order_by(*ordering).limit(None if limit is None else limit + 1)
 

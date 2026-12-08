@@ -263,6 +263,10 @@ def test_findings_require_explicit_selection_and_save_only_reviewed_changes(auto
     found = {row["evidence"]["quote"]: row for row in batch["findings"]}
     assert {branch, rule} <= found.keys()
     assert found[branch]["gap_keys"] and not found[branch]["review_reason"]
+    saved_findings = base + "/automatic/findings"
+    [last] = data(web.get(saved_findings, params={"analysis_set_id": aid, "graph_key": "example"}))
+    assert [item["id"] for item in last["findings"]] == [found[branch]["id"]]
+    assert data(web.get(saved_findings, params={"analysis_set_id": aid, "graph_key": "different"})) == []
     assert versions.context(owner, pid)["commit_id"] == original
 
     def select(idempotency, group):
@@ -719,7 +723,13 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             assert "#project=" in page.url and "view=business-graph&" in page.url
             expect(graph.get_by_role("button", name="返回图谱目录", exact=True)).to_have_count(0)
             expect(graph.get_by_role("button", name="图谱历史", exact=True)).to_be_visible()
-            page.goto(url + f"/#project={pid}&analysis={aid}&view=business-graphs&graph_tab=progress")
+            overview_routes = []
+            overview_pattern = re.compile(r"/business-graphs/gaps/overview[?].*construction=true")
+            page.route(overview_pattern, lambda route: overview_routes.append(route))
+            with page.expect_response(lambda response: "/tasks?" in response.url
+                                      and "build_summary=true" in response.url) as recent:
+                page.goto(url + f"/#project={pid}&analysis={aid}&view=business-graphs&graph_tab=progress")
+            assert recent.value.ok
             management = page.get_by_role("region", name="图谱管理", exact=True)
             tabs = management.get_by_role("navigation", name="图谱管理分类")
             progress = management.get_by_role("region", name="构建进度")
@@ -728,6 +738,11 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             for name in ("项目证据", "项目发现", "重放离线修订", "业务问题"):
                 expect(management.get_by_role("button", name=name, exact=True)).to_have_count(0)
             expect(management.get_by_role("button", name="导入图谱", exact=True)).to_be_visible()
+            expect(progress.get_by_role("heading", name="近期图谱任务")).to_be_visible()
+            expect(progress.get_by_text("正在读取图谱范围…", exact=True)).to_be_visible()
+            assert len(overview_routes) == 1
+            overview_routes.pop().continue_()
+            page.unroute(overview_pattern)
             build_menu = progress.get_by_role("list", name="构建业务分组")
             build_menu.get_by_role("listitem").filter(has_text=labels["example"]).get_by_role("button", name="查看图谱", exact=True).click()
             expect(graph.get_by_role("region", name="业务流程节点画布")).to_be_visible()
@@ -852,7 +867,7 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             page.get_by_role("button", name=re.compile(r"^项目任务(?:，|$)")).click()
             tasks = page.get_by_role("dialog", name="项目任务", exact=True)
             tasks.get_by_role("button", name="已完成", exact=True).click()
-            tasks.get_by_role("button", name="查看分析结果", exact=True).click()
+            tasks.get_by_role("button", name="查看批量结果", exact=True).click()
             expect(page).to_have_url(re.compile(f"graph_update={run_id}"))
             expect(panel.get_by_text("图谱已更新", exact=True)).to_be_visible()
             assert "view=links" in page.url
@@ -1112,6 +1127,23 @@ def test_daily_supplement_upload_starts_analysis_and_closes_the_gap(auto, tmp_pa
             findings = panel.get_by_role("region", name="补齐资料清单")
             expect(results.get_by_text("1 处资料缺口", exact=True)).to_be_visible()
             expect(findings.get_by_text("本次没有发现需要外部补齐的资料。", exact=True)).to_be_visible()
+            lookups = []
+            page.on("request", lambda request: lookups.append((request.method, request.url)))
+            with page.expect_response(lambda response: "/graphs/automatic/findings?" in response.url) as loaded:
+                panel.get_by_role("button", name="1 处资料缺口", exact=True).click()
+            assert loaded.value.ok
+            gap_preview = page.get_by_role("dialog", name=f"{label} · 资料缺口预览", exact=True)
+            expect(gap_preview.get_by_role("checkbox", name="审批退款超时后如何回查原单？")).to_be_checked()
+            gap_preview.get_by_text("查看上次分析依据", exact=True).click()
+            expect(gap_preview.get_by_text("审批退款超时时进入渠道回查原单。", exact=True)).to_be_visible()
+            page.evaluate("Object.defineProperty(navigator, 'clipboard', {value: {writeText: async (text) => { window.copiedPrompt = text; }}})")
+            gap_preview.get_by_role("button", name="复制选中补齐提示词").click()
+            expect(gap_preview.get_by_text("已复制 1 项补齐提示词", exact=True)).to_be_visible()
+            copied = json.loads(page.evaluate("window.copiedPrompt").split("```json\n")[1].split("\n```", 1)[0])
+            assert len(copied["modules"]) == 1 and len(copied["modules"][0]["gaps"]) == 1
+            assert copied["modules"][0]["findings"][0]["evidence"]["quote"] == "审批退款超时时进入渠道回查原单。"
+            assert all(method == "GET" for method, route in lookups if "/graphs/automatic" in route)
+            gap_preview.get_by_role("button", name="关闭", exact=True).click()
             choose.check()
             with page.expect_response(lambda response: response.url.endswith("/graphs/automatic")
                                       and response.request.method == "POST") as generated:
@@ -1129,10 +1161,32 @@ def test_daily_supplement_upload_starts_analysis_and_closes_the_gap(auto, tmp_pa
             result.get_by_role("button", name="查看更新后的图谱").click()
             page.get_by_role("dialog", name=re.compile("图谱预览")).get_by_role("button", name="打开完整图谱").click()
             assert any(row["outcome"] == "渠道回查原单" for row in scene(auto)["transitions"])
+            with service.db() as s:
+                s.add_all(Job(project_id=pid, created_by=pilot["owner"].id, kind="graph_evolution_scan",
+                              state="succeeded", stage="COMPLETE", created_at="2000-01-01T00:00:00Z",
+                              input_json={"analysis_set_id": aid, "auto_graph": {"source": "documents", "graph_keys": []}})
+                          for _ in range(26))
+            lookups.clear()
             page.goto(url + f"/#project={pid}&analysis={aid}&view=links&reference_tab=graph-gaps&graph_tab=records")
             history = page.get_by_role("region", name="构建记录", exact=True)
             expect(history.get_by_text("缺口分析", exact=True).first).to_be_visible()
-            batch = history.get_by_role("listitem").filter(has_text="批量图谱预览")
+            table = history.get_by_role("table", name="构建记录列表")
+            batch = table.get_by_role("row").filter(has_text="批量图谱预览")
+            expect(batch.get_by_text("已完成", exact=True)).to_have_count(1)
+            expect(table.locator("tbody tr")).to_have_count(25)
+            assert all("gaps/overview" not in route for _, route in lookups)
+            status_filter = history.get_by_role("combobox", name="任务状态")
+            refresh = history.get_by_role("button", name="刷新", exact=True)
+            a, b = status_filter.bounding_box(), refresh.bounding_box()
+            assert abs(a["y"] + a["height"] / 2 - b["y"] - b["height"] / 2) <= 1
+            history.get_by_role("button", name="下一页", exact=True).click()
+            expect(history.get_by_text("第 2 页", exact=False)).to_be_visible()
+            expect(table.get_by_text("图谱更新", exact=True).first).to_be_visible()
+            expect(batch).to_have_count(0)
+            history.get_by_role("button", name="上一页", exact=True).click()
+            status_filter.select_option("failed")
+            expect(history.get_by_text("当前范围没有任务记录。", exact=True)).to_be_visible()
+            status_filter.select_option("")
             expect(batch.get_by_text("1 张预览", exact=True)).to_be_visible()
             expect(batch.get_by_text("已保存 1 张", exact=True)).to_be_visible()
             batch.get_by_role("button", name="查看批量结果", exact=True).click()

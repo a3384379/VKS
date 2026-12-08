@@ -19,6 +19,7 @@ import type { BindingModuleNode } from "./bindingModuleTree";
 import { GraphGapAnalysisReceipt } from "./GraphGapAnalysisReceipt";
 import { GraphGapFindingsPanel } from "./GraphGapFindingsPanel";
 import { GraphModuleGroups } from "./GraphModuleGroups";
+import { ReferenceDialog } from "./ReferencePreview";
 import "./BusinessGraphGapsPanel.css";
 
 const SavedGraphPreview = lazy(() => import("./GraphGapPreviewDialog").then((module) => ({ default: module.SavedGraphPreview })));
@@ -137,6 +138,7 @@ function ModuleGaps({
   selected,
   disabled,
   onToggle,
+  onOpenGaps,
   onNavigate,
 }: {
   module: GraphGapModule;
@@ -145,6 +147,7 @@ function ModuleGaps({
   selected?: boolean;
   disabled?: boolean;
   onToggle?: () => void;
+  onOpenGaps: () => void;
   onNavigate: (destination: Partial<Route>, menu?: GraphMenu) => void;
 }) {
   const detailsId = useId();
@@ -165,9 +168,11 @@ function ModuleGaps({
             </button>
           ) : <span>{module.module_label}</span>}
         </h3>
-        <p className={open ? "has-gaps" : undefined}>
-          {module.has_graph ? (open ? `${open} 处资料缺口` : "暂无资料缺口") : "暂无可读图谱"}
-        </p>
+        {module.has_graph && open > 0 ? (
+          <button type="button" className="graph-gap-count" aria-haspopup="dialog" onClick={onOpenGaps}>
+            {open} 处资料缺口
+          </button>
+        ) : <p>{module.has_graph ? "暂无资料缺口" : "暂无可读图谱"}</p>}
         <button
           type="button"
           aria-label={module.has_graph ? `查看${module.module_label}图谱` : `打开${module.module_label}图谱入口`}
@@ -295,6 +300,7 @@ export default function BusinessGraphGapsPanel({
   const [retry, setRetry] = useState(0);
   const [status, setStatus] = useState("");
   const [graphPreview, setGraphPreview] = useState<{ target: Partial<Route>; menu?: GraphMenu; title: string }>();
+  const [gapPreview, setGapPreview] = useState<string>();
   const [batchRunId, setBatchRunId] = useState<string>();
   const [findingsDisclosure, setFindingsDisclosure] = useState<{ runId: string; open: boolean }>();
   const response = useGraphResource<GraphGapOverview>(
@@ -313,6 +319,7 @@ export default function BusinessGraphGapsPanel({
   const canUpdate = !!overview?.can_analyze && "analysis_set_id" in scope;
   const canSelect = canUpdate && !dialog && !!onAssess;
   const choices = overview?.modules ?? [];
+  const gapPreviewModule = choices.find((module) => module.graph_key === gapPreview);
   const selected = choices.filter((module) => selection.has(module.graph_key)).map((module) => module.graph_key);
   const selectedGraphs = choices.filter((module) => module.has_graph && selection.has(module.graph_key));
   const allSelected = choices.length > 1 && selected.length === choices.length;
@@ -539,10 +546,22 @@ export default function BusinessGraphGapsPanel({
                   selection={selection} disabled={busy} onToggle={toggleSelection} /> : undefined}
                 renderRow={({ module, gaps }) => <ModuleGaps key={module.graph_key} module={module} gaps={gaps}
                   overview={overview} onNavigate={previewGraph} selected={selection.has(module.graph_key)} disabled={busy}
+                  onOpenGaps={() => setGapPreview(module.graph_key)}
                   onToggle={canSelect ? () => toggleSelection([module.graph_key]) : undefined} />}
               />
             )}
           </section>
+          {gapPreviewModule && <ReferenceDialog title={`${gapPreviewModule.module_label} · 资料缺口预览`}
+            className="graph-gap-saved-preview" onClose={() => setGapPreview(undefined)}>
+            <GraphGapFindingsPanel key={gapPreviewModule.graph_key} project={project} projectName={projectName}
+              overview={overview} moduleKey={gapPreviewModule.graph_key} onSource={(target) => {
+                setGapPreview(undefined);
+                onNavigate(target);
+              }} onLocate={(location) => {
+                setGapPreview(undefined);
+                previewGraph(graphPosition(overview, gapPreviewModule, location), gapPreviewModule.menu);
+              }} />
+          </ReferenceDialog>}
           {(graphPreview || batchOpen) && <Suspense fallback={<p role="status">正在载入图谱预览…</p>}>
             {graphPreview ? <SavedGraphPreview project={project} target={graphPreview.target} title={graphPreview.title}
               onClose={() => setGraphPreview(undefined)} onOpen={(target) => {

@@ -3378,7 +3378,7 @@ export default function Workspace({
   }, [browsesGraphs, inGraphGaps, navigationScope]);
   const graphDiagnostic = graphDiagnostics(route) && !route.graph_update;
   const diagnosticGraphImport = graphDiagnostic && (!inGraphGaps || graphImport?.mode === "graphs");
-  const readsGraphSummary = browsesGraphs || inGraphManagement && (!!graphManagementTab || graphDiagnostic || !!route.graph_run);
+  const readsGraphSummary = browsesGraphs || inGraphManagement && (graphManagementTab === "progress" || graphDiagnostic || !!route.graph_run);
   const graphSummaryPath = navigationPath && inGraphManagement && graphManagementTab === "progress"
     ? `${navigationPath}&construction=true` : navigationPath;
   // Reuse the authorized module summary when returning from management to the canvas.

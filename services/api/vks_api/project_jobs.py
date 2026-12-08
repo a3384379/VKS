@@ -7,6 +7,8 @@ from fastapi import Depends, Query, Request
 from sqlalchemy import String, and_, case, cast, func, or_, select
 from sqlalchemy.orm import defer
 
+from .business_graph_overview import gap_overview
+from .business_graphs import BusinessGraphService
 from .graph_preview_jobs import KIND
 from .integration_models import GraphPreviewCheckpoint
 from .integration_sync import JobPending, bounded_page, cursor_scope, next_cursor
@@ -72,6 +74,7 @@ def task_views(s, actor, rows, *, full_sources=False):
 def install_project_jobs(app, service, actor, envelope):
     actor_dependency = Depends(actor)
     reading = ReadingService(service)
+    graphs = BusinessGraphService(service)
 
     @app.get("/api/v5/projects/{pid}/tasks")
     def tasks(
@@ -128,8 +131,23 @@ def install_project_jobs(app, service, actor, envelope):
                                  *([state] if state else []), *([visibility] if visibility != "mine" else []))
             rows = list(s.scalars(bounded_page(query, Job, cursor, limit, scope)))
             full_sources = all(service._can(s, a, pid, cap) for cap in ("source:read", "trace:read"))
+            page = task_views(s, a, rows[:limit], full_sources=full_sources)
+            if graph_only and not build_summary and (release_id or analysis_set_id):
+                keys = {row["graph_key"] for row in page if row.get("graph_key")}
+                if keys:
+                    try:
+                        overview = gap_overview(
+                            graphs, a, pid, str(release_id) if release_id else None,
+                            str(analysis_set_id) if analysis_set_id else None, summary=True,
+                            include_supplement_status=False, session=s, graph_keys=keys,
+                        )
+                    except DomainError as error:
+                        if error.status not in (403, 404):
+                            raise
+                    else:
+                        metadata["graph_labels"] = {row.graph_key: row.module_label for row in overview.modules}
             return envelope(
-                request, task_views(s, a, rows[:limit], full_sources=full_sources),
+                request, page,
                 next_cursor=next_cursor(rows, limit, scope), **metadata,
             )
 

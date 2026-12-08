@@ -272,7 +272,7 @@ class BusinessGraphService:
         rows = {
             revision.id: (entity, revision)
             for entity, revision in self.links._rows(
-                s, actor, pid, choices, types={"document", "section"}, revision_ids=ids
+                s, actor, pid, choices, types={"document", "section"}, revision_ids=ids, metadata_only=True
             )
             if revision.metadata_json.get("status") != "removed"
         }
