@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "vks",
-  "version": "5.2.1-rc.2",
+  "version": "5.2.1-rc.3",
   "description": "Read a local VKS library, trace saved business flows, and cite the exact source revisions.",
   "repository": "https://github.com/a3384379/VKS",
   "extensions": {

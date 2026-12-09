@@ -14,6 +14,7 @@ import zlib
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 from hashlib import sha256
 from heapq import nsmallest
 from pathlib import Path
@@ -30,6 +31,7 @@ from .sidebar import IMAGE_MAX_BYTES, RASTER_TYPES
 CTIME_TRACKS_CHANGES = os.name != "nt"
 MAX_FILE_BYTES = 128 * 1024 * 1024
 MAX_DATA_BYTES = 256 * 1024 * 1024
+READ_CHUNK_BYTES = 1024 * 1024
 PAYLOAD = re.compile(
     rb'<script\s+id="vks-payload"\s+type="application/octet-stream"\s+'
     rb'data-encoding="gzip-base64"\s*>\s*([A-Za-z0-9+/=]+)\s*</script>'
@@ -177,7 +179,7 @@ class Library:
             }
             for sid in references:
                 self.section_bindings[sid].append(bid)
-        self.vectors = LibraryVectors.read(payload.get("rag"), self.sections)
+        self.vectors = LibraryVectors.read(payload.get("rag"), self.sections, checkpoint=checkpoint)
         plan = payload.get("chatgpt_plan")
         eligible = plan.get("section_ids") if isinstance(plan, dict) else None
         self.plan_sections = frozenset(
@@ -188,10 +190,10 @@ class Library:
         if isinstance(local, dict) and (local.get("profile"), local.get("model"), local.get("dimensions")) == (
             PROFILE, MODEL, DIMENSIONS
         ):
-            self.local_vectors = LibraryVectors.read(local, self.sections)
+            self.local_vectors = LibraryVectors.read(local, self.sections, checkpoint=checkpoint)
         from .library_references import ReferenceIndex
 
-        self.references = ReferenceIndex(self, payload, exact_documents=exact_documents)
+        self.references = ReferenceIndex(self, payload, exact_documents=exact_documents, checkpoint=checkpoint)
         from .library_workbench import LibraryWorkbench
 
         self.workbench = LibraryWorkbench(self, payload)
@@ -199,6 +201,7 @@ class Library:
         self._graph_lock = threading.Lock()
         self._lexical = None
         self._lexical_lock = threading.Lock()
+        self._cached_quote_start = lru_cache(maxsize=512)(self._quote_start)
         cache = (
             LibraryTermCache(cache_root, digest, payload["schema_version"])
             if cache_root is not None and len(self.sections) >= MIN_SECTIONS else None
@@ -346,7 +349,14 @@ class Library:
 
     def search_result(self, sid, query, match):
         content = self.sections[sid].content
-        query_terms = set(terms(normalized(query)))
+        query_terms = frozenset(terms(normalized(query)))
+        find_start = self._cached_quote_start if len(query) <= 256 and len(query_terms) <= 32 else self._quote_start
+        start = find_start(sid, query_terms)
+        return {**self.reference(sid), "excerpt": content[start:start + 480].rstrip(), "quote_start": start,
+                "binding_count": len(self.section_bindings.get(sid, ())), "match": match}
+
+    def _quote_start(self, sid, query_terms):
+        content = self.sections[sid].content
         best_score = (-1, False)
         perfect = (len(query_terms), True)
         start = offset = 0
@@ -364,8 +374,7 @@ class Library:
             if best_score == perfect:
                 break
             offset += len(raw)
-        return {**self.reference(sid), "excerpt": content[start:start + 480].rstrip(), "quote_start": start,
-                "binding_count": len(self.section_bindings.get(sid, ())), "match": match}
+        return start
 
     def read(self, section_id, offset, max_chars):
         content = self.section(section_id).content
@@ -431,7 +440,7 @@ def library_errors():
         raise LibraryError("请选择有效的 VKS 只读成品库 HTML。") from None
 
 
-def read_source(path):
+def read_source(path, *, checkpoint=None):
     path = path.expanduser().resolve(strict=True)
     if path.suffix.lower() not in {".html", ".htm"} or not path.is_file():
         raise ValueError("path")
@@ -439,7 +448,19 @@ def read_source(path):
         before = os.fstat(stream.fileno())
         if not stat.S_ISREG(before.st_mode) or before.st_size > MAX_FILE_BYTES:
             raise ValueError("size")
-        raw = stream.read(before.st_size + 1)
+        if checkpoint is None:
+            raw = stream.read(before.st_size + 1)
+        else:
+            checkpoint()
+            raw = bytearray(before.st_size)
+            view = memoryview(raw)
+            for offset in range(0, len(view), READ_CHUNK_BYTES):
+                checkpoint()
+                chunk = view[offset : offset + READ_CHUNK_BYTES]
+                if stream.readinto(chunk) != len(chunk):
+                    raise ValueError("changed")
+            if stream.read(1):
+                raise ValueError("changed")
         signature = file_signature(os.fstat(stream.fileno()))
     if signature != file_signature(before) or len(raw) != before.st_size:
         raise ValueError("changed")
@@ -453,26 +474,31 @@ def read_envelope(path):
         return path, raw, span, payload, signature
 
 
-def decode_envelope(raw):
+def decode_envelope(raw, *, checkpoint=lambda: None):
     matches = PAYLOAD.finditer(raw)
     first = next(matches, None)
     if first is None or next(matches, None) is not None:
         raise ValueError("envelope")
-    with gzip.GzipFile(fileobj=io.BytesIO(base64.b64decode(first[1], validate=True))) as data:
+    checkpoint()
+    archive = base64.b64decode(first[1], validate=True)
+    checkpoint()
+    with gzip.GzipFile(fileobj=io.BytesIO(archive)) as data:
         decoded = data.read(MAX_DATA_BYTES + 1)
     if len(decoded) > MAX_DATA_BYTES:
         raise ValueError("size")
+    checkpoint()
     return first.span(1), json.loads(decoded)
 
 
-def read_library(path, *, previous=None, cache_root=None):
+def read_library(path, *, previous=None, cache_root=None, checkpoint=lambda: None):
     with library_errors():
-        path, raw, signature = read_source(path)
+        path, raw, signature = read_source(path, checkpoint=checkpoint)
         digest = sha256(raw).hexdigest()
+        checkpoint()
         if previous is not None and previous.path == path and previous.ref == digest:
             return previous, signature
-        _, payload = decode_envelope(raw)
-        return Library(path, digest, payload, cache_root=cache_root), signature
+        _, payload = decode_envelope(raw, checkpoint=checkpoint)
+        return Library(path, digest, payload, cache_root=cache_root, checkpoint=checkpoint), signature
 
 
 @dataclass(frozen=True)
@@ -490,7 +516,7 @@ def must_hash(signature):
 
 def verify_digest(path, expected_signature, checkpoint):
     digest = sha256()
-    buffer = memoryview(bytearray(1024 * 1024))
+    buffer = memoryview(bytearray(READ_CHUNK_BYTES))
     with path.open("rb") as stream:
         if file_signature(os.fstat(stream.fileno())) != expected_signature:
             return None
@@ -522,9 +548,10 @@ class LibraryStore:
         self.build_lock = threading.Lock()
         self.cached = None
 
-    def select(self, path):
-        library, signature = read_library(Path(path), cache_root=self.cache_root)
+    def select(self, path, *, checkpoint=lambda: None):
+        library, signature = read_library(Path(path), cache_root=self.cache_root, checkpoint=checkpoint)
         with self.lock:
+            checkpoint()
             save_private_json(self.preference_path, {
                 "path": str(library.path), "selection_generation": uuid4().hex,
             })
@@ -558,23 +585,29 @@ class LibraryStore:
             else:
                 # I/O and hashing are independent of parsing. Only the parser
                 # holds the build lock, so selection can progress concurrently.
-                path, raw, signature = read_source(path)
+                path, raw, signature = read_source(path, checkpoint=checkpoint)
                 digest = sha256(raw).hexdigest()
-                with self.build_lock:
+                # A cancelled concurrent reader must not wait for another reader's parser.
+                while not self.build_lock.acquire(timeout=0.05):
+                    checkpoint()
+                try:
                     checkpoint()
                     with self.lock:
                         cached = self.cached
                     if cached is not None and cached[0].path == path and cached[0].ref == digest:
                         library = cached[0]
                     else:
-                        _, payload = decode_envelope(raw)
+                        _, payload = decode_envelope(raw, checkpoint=checkpoint)
                         library = Library(path, digest, payload, cache_root=self.cache_root, checkpoint=checkpoint)
                     with self.lock:
+                        checkpoint()
                         if self.selection() != selection:
                             raise changed_library()
                         if file_signature(path.stat()) != signature:
                             raise changed_library()
                         self.cached = (library, signature)
+                finally:
+                    self.build_lock.release()
         request = LibraryRead(library, selection, signature)
         self.checkpoint(request)
         if expected_ref is not None and library.ref != expected_ref:

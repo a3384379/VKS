@@ -124,9 +124,9 @@ def test_library_same_stat_rewrite_checks_bytes_without_reindexing(tmp_path, mon
     decoded = []
     decode = library.decode_envelope
 
-    def count_decode(raw):
+    def count_decode(raw, **options):
         decoded.append(len(raw))
-        return decode(raw)
+        return decode(raw, **options)
 
     monkeypatch.setattr(library, "decode_envelope", count_decode)
     first = store.select(path)
@@ -157,6 +157,33 @@ def test_library_precise_unchanged_stat_skips_content_reads(tmp_path, monkeypatc
     selected = store.select(path)
     monkeypatch.setattr(library, "read_source", lambda *_: pytest.fail("unchanged high-precision signature"))
     assert store.current(selected.ref) is selected
+
+
+def test_cancelled_cold_selection_preserves_previous_library_and_can_retry(tmp_path):
+    from asyncio import CancelledError
+
+    previous_path, new_path = tmp_path / "previous.html", tmp_path / "new.html"
+    write_library(previous_path, "v19")
+    write_library(new_path, "v20")
+    with new_path.open("ab") as stream:
+        stream.write(b" " * (2 * library.READ_CHUNK_BYTES))
+    store = library.LibraryStore(tmp_path / "current.library.json")
+    previous = store.select(previous_path)
+    selection = store.selection()
+    checkpoints = 0
+
+    def cancel_second_chunk():
+        nonlocal checkpoints
+        checkpoints += 1
+        if checkpoints == 3:
+            raise CancelledError
+
+    with pytest.raises(CancelledError):
+        store.select(new_path, checkpoint=cancel_second_chunk)
+    assert store.selection() == selection
+    assert store.current() is previous
+    current = store.select(new_path)
+    assert current.version == "v20" and store.selection() != selection
 
 
 def test_library_rejects_out_of_budget_and_missing_targets(tmp_path, monkeypatch):

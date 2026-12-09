@@ -77,7 +77,7 @@ OPEN_FIELDS = {
     "graph_ref": {"type": "string", "minLength": 1, "maxLength": 160},
     "scenario_key": ID_PROPERTY, "evidence_key": ID_PROPERTY,
 }
-CONNECTOR_VERSION = "5.2.1-rc.2"
+CONNECTOR_VERSION = "5.2.1-rc.3"
 LIBRARY_HOSTS = ("generic", "codex", "trae", "qoder")
 
 
@@ -468,7 +468,9 @@ def create_library_server(store, version, embedding=None, plan=None, *, host="le
                 raise LibraryError("工具参数不符合当前读取操作的契约。", "VKS_INVALID_INPUT")
             if name == SIDEBAR_TOOL:
                 try:
-                    picked = await anyio.to_thread.run_sync(store.begin)
+                    picked = await anyio.to_thread.run_sync(
+                        lambda: store.begin(checkpoint=anyio.from_thread.check_cancelled),
+                    )
                     context = await anyio.to_thread.run_sync(
                         lambda: selected_context(picked.library, host, qoder_ui=app_ui),
                     )
@@ -489,7 +491,9 @@ def create_library_server(store, version, embedding=None, plan=None, *, host="le
                 path = await choose_library_file()
                 if path is None:
                     return ok({"cancelled": True})
-                library = await anyio.to_thread.run_sync(store.select, path)
+                library = await anyio.to_thread.run_sync(
+                    lambda: store.select(path, checkpoint=anyio.from_thread.check_cancelled),
+                )
                 return ok(selected_context(library, host, qoder_ui=app_ui))
             request = await anyio.to_thread.run_sync(
                 lambda: store.begin(arguments.get("library_ref"), checkpoint=anyio.from_thread.check_cancelled),

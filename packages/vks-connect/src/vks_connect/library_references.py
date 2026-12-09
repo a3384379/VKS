@@ -73,7 +73,7 @@ def _matches(pattern, value):
 
 
 class ReferenceIndex:
-    def __init__(self, library, payload, *, exact_documents):
+    def __init__(self, library, payload, *, exact_documents, checkpoint=lambda: None):
         self.library = library
         self.scope = {
             "library_ref": library.ref,
@@ -98,13 +98,13 @@ class ReferenceIndex:
                 type(extension["source_parser_version"]) is not int or extension["source_parser_version"] != 3
             ):
                 raise LibraryError("此成品库的引用语法版本不受支持，请更新连接器。", UNSUPPORTED)
-            self._load(extension)
+            self._load(extension, checkpoint=checkpoint)
         except LibraryError as error:
             self.state, self.reason, self.error = "error", str(error), error.code
         except (ValueError, TypeError, KeyError, OverflowError):
             self.state, self.reason, self.error = "error", "成品库文档引用索引损坏，请重新导出。", INVALID
 
-    def _load(self, extension):
+    def _load(self, extension, *, checkpoint):
         _shape(extension, "version scope generation index_state generated_at resolver_version references warnings",
                optional=("source_parser_version",))
         expected_scope = {
@@ -142,8 +142,10 @@ class ReferenceIndex:
         outgoing, incoming = defaultdict(list), defaultdict(list)
         strict_source = "source_parser_version" in extension
         previous_candidates = set()
-        for row in rows:
-            self._validate(row, digests, missing_positions, source_links, previous_candidates, strict_source)
+        for index, row in enumerate(rows):
+            if index % 128 == 0:
+                checkpoint()
+            self._validate(row, digests, missing_positions, source_links, previous_candidates, strict_source, checkpoint)
             source, target = row["source"], row["target"]
             occurrence = (source["document_revision_id"], row["occurrence_key"])
             if row["id"] in identities or occurrence in occurrences:
@@ -159,6 +161,7 @@ class ReferenceIndex:
                     incoming[("section", target["section_revision_id"])].append(row)
 
         for did in previous_candidates:
+            checkpoint()
             document = self.library.documents[did]
             if strict_source or not source_links[did].matches_previous_document(
                 document.markdown, document.path, outgoing[("document", did)]
@@ -199,7 +202,7 @@ class ReferenceIndex:
         ):
             raise ValueError("section membership")
 
-    def _validate(self, row, digests, missing_positions, source_links, previous_candidates, strict_source):
+    def _validate(self, row, digests, missing_positions, source_links, previous_candidates, strict_source, checkpoint):
         _shape(row, "id kind origin source target target_kind raw_href source_range resolution_status "
                     "content_status excluded basis_target_content_sha256 occurrence_key declaration_sha256 role",
                optional=("href", "presentation"))
@@ -237,6 +240,7 @@ class ReferenceIndex:
             ):
                 raise ValueError("source range")
             if did not in source_links:
+                checkpoint()
                 document = self.library.documents[did]
                 source_links[did] = SourceOccurrences(document.markdown, document.path)
             if not source_links[did].take(row, position, strict_raw=strict_source):

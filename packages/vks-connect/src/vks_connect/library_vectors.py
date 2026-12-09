@@ -19,7 +19,7 @@ class LibraryVectors:
     chunks: list
 
     @classmethod
-    def read(cls, rag, sections):
+    def read(cls, rag, sections, *, checkpoint=lambda: None):
         if not isinstance(rag, dict) or rag.get("encoding") != "float32-le-base64":
             return None
         model, dimensions, chunks = (rag.get(key) for key in ("model", "dimensions", "chunks"))
@@ -34,7 +34,9 @@ class LibraryVectors:
         ):
             return None
         parsed = []
-        for chunk in chunks:
+        for index, chunk in enumerate(chunks):
+            if index % 128 == 0:
+                checkpoint()
             if not isinstance(chunk, dict):
                 continue
             section_id, vector = chunk.get("section_id"), chunk.get("vector")
