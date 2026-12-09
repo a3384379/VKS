@@ -1,9 +1,11 @@
 import { lazy, Suspense, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   graphNodeIntroduction, graphTransitionCondition, primaryGraphDocuments,
   type GraphEvidence, type GraphScenario, type GraphStep,
 } from "./businessGraph";
 import { DataOverview, documentedWrite, effectText, operationNames } from "./GraphDataChanges";
+import { useGraphDetailsSlot } from "./GraphFullscreenDetails";
 import { exactLocationUrl, type GraphPanel, type Route } from "./studioNavigation";
 import "./GraphScenarioPreview.css";
 
@@ -118,6 +120,7 @@ export function GraphScenarioPreview({ panel: controlled, onPanelChange, ...prop
 type Selection = { kind: "step" | "edge" | "effect" | "impact"; key: string };
 
 function ScenarioContent({ scene, route, stepKey, edgeKey, effectKey, impactKey, panel }: PreviewProps & { panel: GraphPanel }) {
+  const detailSlot = useGraphDetailsSlot();
   const [flow, setFlow] = useState<Selection>(() => edgeKey ? { kind: "edge", key: edgeKey } :
     { kind: "step", key: stepKey || scene.start_step });
   const [influence, setInfluence] = useState<Selection>();
@@ -161,10 +164,12 @@ function ScenarioContent({ scene, route, stepKey, edgeKey, effectKey, impactKey,
           onSelectEdge={(key) => selectCanvas({ kind: "edge", key })}
           onSelectEffect={(key) => selectCanvas({ kind: "effect", key })}
           onSelectImpact={(key) => selectCanvas({ kind: "impact", key })}
+          detailsContent={detailSlot.content}
         />
       </Suspense>}
     {panel === "impact" && !scene.impacts?.length && <p>当前场景暂无已记录的下游影响。</p>}
-    {(step || edge || effect || impact) && (
+    <div ref={detailSlot.attach} />
+    {(step || edge || effect || impact) && createPortal(
       <section className="business-graph-generation-selection" aria-label="预览选中项">
         <h5>{impact?.label || (effect ? objects.get(effect.object_key) :
           edge ? `${idToLabel(edge.from_step)} → ${idToLabel(edge.to_step)}` : step?.label)}</h5>
@@ -204,7 +209,7 @@ function ScenarioContent({ scene, route, stepKey, edgeKey, effectKey, impactKey,
               target="_blank" rel="noopener noreferrer">{source.label}</a>
           </li>)}</ul>
         </>}
-      </section>
+      </section>, detailSlot.content,
     )}
     {panel === "flow" && <ScenarioText scene={scene} route={route} />}
   </>;

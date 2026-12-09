@@ -49,6 +49,7 @@ import {
   parallelTransitionLanes,
 } from "./businessGraphCanvasLayout";
 import { keepModalFocus } from "./dialogFocus";
+import { GraphFullscreenDetails } from "./GraphFullscreenDetails";
 import "@xyflow/react/dist/style.css";
 import "./BusinessGraphCanvas.css";
 
@@ -432,6 +433,7 @@ type Props = {
   restoreViewport?: Viewport;
   onViewportChange?: (viewport: Viewport) => void;
   onViewportChangeEnd?: () => void;
+  detailsContent?: HTMLElement;
 };
 
 function transitionHandles(
@@ -692,13 +694,16 @@ export default function BusinessGraphCanvas({
   restoreViewport,
   onViewportChange,
   onViewportChangeEnd,
+  detailsContent,
 }: Props) {
   const flowId = useId().replace(/[^a-z0-9_-]/gi, "");
   const fullscreenTitle = useId();
+  const fullscreenDetails = useId();
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const [showAllConnections, setShowAllConnections] = useState(false);
   const [minimumZoom, setMinimumZoom] = useState(unfittedMinimumZoom);
   const [inlineHeight, setInlineHeight] = useState(0);
+  const [detailsHidden, setDetailsHidden] = useState(false);
   const fullscreen = inlineHeight > 0;
   const [canvasContent] = useState(() => document.createElement("div"));
   const inlineHost = useRef<HTMLDivElement>(null);
@@ -720,6 +725,16 @@ export default function BusinessGraphCanvas({
   useLayoutEffect(() => {
     handlers.current = { onSelectStep, onSelectEdge, onSelectImpact, onSelectEffect, onViewportChange, onViewportChangeEnd };
   });
+  useLayoutEffect(() => {
+    const dialog = surface.current;
+    if (!fullscreen || !dialog) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") event.stopPropagation();
+      keepModalFocus(event, dialog);
+    };
+    dialog.addEventListener("keydown", onKey);
+    return () => dialog.removeEventListener("keydown", onKey);
+  }, [fullscreen]);
   const activate = useCallback((handler: SelectionHandler, key: string) => handlers.current[handler]?.(key), []);
   const model = useMemo(() => buildCanvas(scene, showImpacts, activate), [scene, showImpacts, activate]);
   const { bands, bounds, path } = model;
@@ -759,6 +774,7 @@ export default function BusinessGraphCanvas({
     const height = inlineHost.current?.offsetHeight;
     if (!dialog || !instance || !height || !fullscreenHost.current || fullscreen) return;
     inlineViewport.current = instance.getViewport();
+    setDetailsHidden(false);
     setInlineHeight(height);
     // Move the stable portal host so React Flow keeps one instance across both layouts.
     fullscreenHost.current.append(canvasContent);
@@ -843,11 +859,6 @@ export default function BusinessGraphCanvas({
       aria-label="业务流程节点画布"
       role="region"
       data-expanded={showImpacts}
-      onKeyDown={(event) => {
-        if (!fullscreen || !surface.current) return;
-        if (event.key === "Escape") event.stopPropagation();
-        keepModalFocus(event, surface.current);
-      }}
     >
       <div ref={attachInlineHost} style={fullscreen ? { minHeight: inlineHeight } : undefined} />
       <dialog
@@ -862,11 +873,19 @@ export default function BusinessGraphCanvas({
       >
         <header className="business-graph-fullscreen-header">
           <h2 id={fullscreenTitle}>{scene.label} · 图谱全屏</h2>
-          <button type="button" ref={closeFullscreenButton} onClick={closeFullscreen}>
-            <X size={16} aria-hidden="true" />退出全屏
-          </button>
+          <div className="business-graph-fullscreen-actions">
+            {fullscreen && detailsContent && <button type="button" aria-expanded={!detailsHidden}
+              aria-controls={fullscreenDetails} onClick={() => setDetailsHidden((current) => !current)}>
+              节点详情
+            </button>}
+            <button type="button" ref={closeFullscreenButton} onClick={closeFullscreen}>
+              <X size={16} aria-hidden="true" />退出全屏
+            </button>
+          </div>
         </header>
         <div className="business-graph-fullscreen-body" ref={fullscreenHost} />
+        {fullscreen && detailsContent && <GraphFullscreenDetails
+          id={fullscreenDetails} content={detailsContent} hidden={detailsHidden} />}
       </dialog>
       {createPortal(<>
         <div className="business-graph-canvas-key" aria-label="连线图例">
