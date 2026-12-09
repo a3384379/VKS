@@ -32,7 +32,7 @@ from .graph_evolution_models import (
     GraphEvolutionProposal,
     GraphEvolutionRun,
 )
-from .graph_evolution_projection import EFFECT_VALUES, effect_value, evidence_for, group_id, matching_effects
+from .graph_evolution_projection import EFFECT_VALUES, EffectIndex, effect_value, evidence_for, group_id
 from .graph_evolution_runs import JOB_KIND, ScanWorker, work_rows
 from .graph_evolution_scan_contracts import MAX_GRAPH_SCAN_KEYS, GraphAssertion, GraphRunInput
 from .graph_evolution_schedule import _snapshot
@@ -102,12 +102,34 @@ class AutoGraphPreview(GraphRecord):
     can_save: bool
 
 
-class AutoGraphPreviewDetail(GraphRecord):
+class AutoGraphPreviewScenes(GraphRecord):
     title: str
     release_id: UUID
-    groups: list[GraphChangeGroup]
     scenes: list[GraphScenarioResult]
     resolved_gaps: list[str]
+
+
+class AutoGraphPreviewDetail(AutoGraphPreviewScenes):
+    groups: list[GraphChangeGroup]
+
+
+class PreviewChangeTarget(GraphRecord):
+    kind: str
+    scenario_key: GraphKey | None = Field(default=None, exclude_if=lambda value: value is None)
+    step_key: GraphKey | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class PreviewChangeSummary(GraphRecord):
+    step_label: str
+    document_label: str
+    section_label: str
+    change: PreviewChangeTarget
+    before: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    after: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class AutoGraphPreviewSummary(AutoGraphPreviewScenes):
+    groups: list[PreviewChangeSummary]
 
 
 class AutoSavePreviews(GraphRecord):
@@ -399,11 +421,10 @@ def _structured(assertion, target, source, index):
     return GraphChange(kind="rule", knowledge_kind=kind, condition=condition, **common)
 
 
-def _same_change(base, change):
+def _same_change(base, change, effects):
     step = next(row for row in base.steps if row.key == change.step_key)
-    graph_sources = {ref.key: ref.claim for ref in base.evidence}
     if change.kind == "evidence":
-        return any(graph_sources[key] == change.source.quote for key in step.evidence_keys)
+        return any(effects.sources[key].claim == change.source.quote for key in step.evidence_keys)
     if change.kind == "rule":
         return any(entry.kind == change.knowledge_kind and entry.text == change.source.quote
                    and entry.condition == change.condition for entry in step.knowledge) or change.source.quote in step.action.splitlines()
@@ -411,19 +432,17 @@ def _same_change(base, change):
         scene = next(row for row in base.scenarios if row.key == change.scenario_key)
         return any(row.key in scene.transition_keys and row.from_step == step.key
                    and (_branch_condition(row.condition), row.outcome) == (change.condition, change.label)
-                   and any(graph_sources[key] == change.source.quote for key in row.evidence_keys)
+                   and any(effects.sources[key].claim == change.source.quote for key in row.evidence_keys)
                    for row in base.transitions)
     if change.kind == "impact":
         return any(row.target_graph_key == change.impact.target_graph_key
                    and row.target_scenario_key == change.impact.target_scenario_key
-                   and any(graph_sources[key] == change.source.quote for key in row.evidence_keys) for row in base.impacts)
-    refs = {ref.key for ref in base.evidence
-            if (ref.document_revision_id, ref.section_revision_id, ref.claim)
-            == (change.source.document_revision_id, change.source.section_revision_id, change.source.quote)}
-    return any(refs.intersection(row.evidence_keys)
+                   and any(effects.sources[key].claim == change.source.quote for key in row.evidence_keys) for row in base.impacts)
+    refs = effects.by_passage.get((change.source.document_revision_id, change.source.section_revision_id, change.source.quote))
+    return bool(refs) and any(refs.intersection(row.evidence_keys)
                and all(not (value := effect_value(getattr(change, name), name, change))
                        or value == effect_value(getattr(row, name), name, change) for name in EFFECT_VALUES)
-               for row in matching_effects(base, change))
+               for row in effects.matching(change))
 
 
 def _pin_source(s, actor, pid, commit):
@@ -514,6 +533,7 @@ def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, fact
     steps = {step.key: step for step in base.steps}
     members = {(scene.key, step) for scene in base.scenarios for step in scene.step_keys}
     adopted = {ref.claim for ref in base.evidence if ref.key.startswith("evolution-")}
+    effects = EffectIndex(base)
     facts = dict(facts or {})
     current_matches = None
     for change in changes:
@@ -545,7 +565,7 @@ def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, fact
             change = GraphChange(kind="evidence", source=change.source, scenario_key=change.scenario_key, step_key=change.step_key)
             if fact:
                 facts[group_id(change)] = fact
-        if not _same_change(base, change):
+        if not _same_change(base, change, effects):
             unique.setdefault(group_id(change), change)
     if not unique:
         return None, questions
@@ -618,9 +638,10 @@ def _read_applied(evolution, s, actor, pid, aid, base, safe, receipt, resolved):
     # rolls back graph, evidence, status, and receipt together.
     s.flush()
     formal, _, current = evolution._base(s, actor, pid, aid, base.graph_key)
+    effects = EffectIndex(formal)
     expected = {evidence_for(group).key for group in safe}
     if (str(current) != receipt["revision_id"] or not expected <= {ref.key for ref in formal.evidence}
-            or not all(_same_change(formal, group.change) for group in safe)):
+            or not all(_same_change(formal, group.change, effects) for group in safe)):
         raise DomainError("VKS_INTEGRITY_ERROR", "图谱写入后回读校验失败", 409)
     first = safe[0].change
     previous_steps = {row.key: row for row in base.steps}
@@ -1195,8 +1216,10 @@ def install_auto_evolution(app, graph_service, actor, envelope):
                          {"job": identity, "selections": {graph: sorted(ids) for graph, ids in selections.items()}}, generate)
             return envelope(request, _status(service, s, a, pid, job))
 
-    @app.get(prefix + "/{identity}/previews/{preview_id}", response_model=PrototypeEnvelope[AutoGraphPreviewDetail])
-    def read_graph_preview(pid: UUID, identity: UUID, preview_id: UUID, request: Request, a: principal):
+    @app.get(prefix + "/{identity}/previews/{preview_id}",
+             response_model=PrototypeEnvelope[AutoGraphPreviewDetail | AutoGraphPreviewSummary])
+    def read_graph_preview(pid: UUID, identity: UUID, preview_id: UUID, request: Request, a: principal,
+                           summary: bool = False):
         pid, identity = str(pid), str(identity)
         with graph_service.reading.db() as s:
             _, authorized, data = _batch_previews(service, s, a, pid, identity)
@@ -1213,9 +1236,22 @@ def install_auto_evolution(app, graph_service, actor, envelope):
             resolve, _ = graph_service.reference_resolvers(s, authorized, pid, analysis, release, choices)
             scenes = [projection.scenario(scene, resolve) for scene in projection.scenarios()]
             saved_groups = set(batch["group_ids"])
-            return envelope(request, AutoGraphPreviewDetail(title=graph.title, release_id=draft.target_release_id, scenes=scenes,
-                groups=[group for group in draft.groups if group.id in saved_groups],
-                resolved_gaps=sorted(batch["resolved_gaps"])))
+            groups = [group for group in draft.groups if group.id in saved_groups]
+            detail = {"title": graph.title, "release_id": draft.target_release_id, "scenes": scenes,
+                      "resolved_gaps": sorted(batch["resolved_gaps"])}
+            if not summary:
+                return envelope(request, AutoGraphPreviewDetail(**detail, groups=groups))
+            compact = []
+            for group in groups:
+                change = group.change
+                structure = change.kind not in ("rule", "evidence")
+                compact.append(PreviewChangeSummary(
+                    step_label=group.step_label, document_label=group.document_label, section_label=group.section_label,
+                    change=PreviewChangeTarget(kind=change.kind, scenario_key=getattr(change, "scenario_key", None),
+                                               step_key=getattr(change, "step_key", None)),
+                    before=group.before if structure else None, after=group.after if structure else None,
+                ))
+            return envelope(request, AutoGraphPreviewSummary(**detail, groups=compact))
 
     @app.post(prefix + "/{identity}/previews/save", response_model=PrototypeEnvelope[AutoStatus])
     def save_graph_previews(pid: UUID, identity: UUID, form: AutoSavePreviews, request: Request, a: principal,

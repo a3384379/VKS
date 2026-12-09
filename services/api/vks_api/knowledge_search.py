@@ -2,9 +2,10 @@
 
 import re
 import socket
+import zlib
 from collections import Counter, defaultdict, deque
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from threading import Event, Lock, Timer
 from time import monotonic
 from urllib.parse import urlencode
@@ -28,8 +29,7 @@ MAX_RESULTS = 20
 MAX_EXCERPT = 1200
 MAX_TOTAL = 6000
 MAX_DATA_BYTES = 56 * 1024
-KEYWORD_LITERAL_LIMIT = 2_000_000
-KEYWORD_FIELD_LIMIT = 64_000
+KEYWORD_LITERAL_BYTES = 16 * 1024 * 1024
 
 
 def enhanced_request(payload):
@@ -233,7 +233,7 @@ def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=Fal
         match = reader._search_match(query, name, stable, path, content, metadata, locator, canonical)
         if legacy and not match:
             continue
-        if kind != "section" and not match and not (project_documents and kind == "document"):
+        if kind != "section" and not match and not (kind == "document" and (project_documents or literals is not None)):
             continue
         rows[rid] = SearchRow(
             {
@@ -335,59 +335,67 @@ def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=Fal
 
 
 class KeywordLiterals:
-    """Compact case-folded fields for literal candidates outside the word index."""
+    """Keep the exact folded fields by revision, including long external bodies."""
 
     def __init__(self):
         self.fields = {}
         self.unindexed = set()
         self.size = 0
+        self.rows = {}
 
     def add(self, rid, fields):
-        if self.size < KEYWORD_LITERAL_LIMIT and sum(map(len, fields)) <= KEYWORD_FIELD_LIMIT:
-            # Field boundaries can admit extra candidates. The original fields
-            # are still checked after intersecting with the current selection.
-            value = "\0".join(fields).casefold()
-            if self.size + len(value) <= KEYWORD_LITERAL_LIMIT:
-                self.fields[rid] = value
-                self.size += len(value)
-                return
-        self.unindexed.add(rid)
+        name, stable, path, content, *metadata = fields
+        direct = tuple(value.casefold() for value in (name, stable, path))
+        other = tuple(value.casefold() for value in metadata)
+        body = zlib.compress(content.casefold().encode("utf-8"), level=1)
+        size = len(body) + 4 * sum(map(len, (*direct, *other)))
+        if self.size + size > KEYWORD_LITERAL_BYTES:
+            self.unindexed.add(rid)
+        else:
+            self.fields[rid] = (direct, other, body)
+            self.size += size
 
-    def candidates(self, query):
-        return {rid for rid, value in self.fields.items() if query in value} | self.unindexed
+    def matches(self, query, check):
+        needle = query.encode("utf-8")
+        matches = {}
+        for rid, (direct, other, body) in self.fields.items():
+            check()
+            if any(query in value for value in direct):
+                matches[rid] = "exact"
+            elif any(query in value for value in other) or needle in zlib.decompress(body):
+                matches[rid] = "fulltext"
+        return matches
 
 
-def _keyword_collect(reader, s, actor, pid, payload, query, terms, view, baseline, assistant, control):
+def _keyword_collect(reader, s, actor, pid, payload, query, terms, view, baseline, assistant, control, *, depth):
     kinds = set(payload.get("kinds") or ())
     # Keep document-only projection, business point citations and mutable
     # source-service filters on their existing selection path.
     if not assistant or payload.get("service_key") or "section" not in kinds or kinds - {"section", "document"}:
         return None
     visible = view[4]
-    key = sha(canonical([pid, actor.id, baseline[0], sorted(visible.values()), sorted(view[5]),
-                         baseline[-1], sorted(kinds)]))
-    with assistant.lock:
-        cached = assistant.keyword_indexes.get(key)
-        if cached is not None:
-            assistant.keyword_indexes.move_to_end(key)
-    if cached is not None:
-        literals, index = cached
-        lexical = [row["revision_id"] for row in index.rank(terms, label=query, check=control.check)]
-        candidates = literals.candidates(query.casefold()) | set(lexical)
-        scoped = (*view[:4], {eid: rid for eid, rid in visible.items() if rid in candidates}, view[5])
-        rows, _ = _collect(reader, s, actor, pid, payload, query.casefold(), scoped, control)
-        if all(rid in rows for rid in lexical):
-            return rows, lexical
-    literals = KeywordLiterals()
-    rows, chapters = _collect(reader, s, actor, pid, payload, query.casefold(), view, control, literals=literals)
-    index = ChapterIndex(chapters, check=control.check, retain_content=False)
+    key = "keyword:" + sha(canonical([pid, actor.id, baseline[0], sorted(visible.values()), sorted(view[5]),
+                                      baseline[-1], sorted(kinds)]))
+    folded = query.casefold()
+
+    def build():
+        literals = KeywordLiterals()
+        rows, chapters = _collect(reader, s, actor, pid, payload, folded, view, control, literals=literals)
+        literals.rows = {rid: replace(row, content="", direct=None) for rid, row in rows.items()}
+        return literals, ChapterIndex(chapters, check=control.check, retain_content=False)
+
+    literals, index = assistant._cached_index(assistant.keyword_indexes, key, build, control.check)
     lexical = [row["revision_id"] for row in index.rank(terms, label=query, check=control.check)]
-    with assistant.lock:
-        assistant.keyword_indexes[key] = (literals, index)
-        assistant.keyword_indexes.move_to_end(key)
-        if len(assistant.keyword_indexes) > 4:
-            assistant.keyword_indexes.popitem(last=False)
-    return rows, lexical
+    matches = literals.matches(folded, control.check)
+    candidates = set(matches).union(lexical)
+    if not depth and not literals.unindexed:
+        rows = {rid: replace(literals.rows[rid], direct=matches.get(rid))
+                for rid in candidates if rid in literals.rows}
+        return rows, lexical, True
+    candidates.update(literals.unindexed)
+    scoped = (*view[:4], {eid: rid for eid, rid in visible.items() if rid in candidates}, view[5])
+    rows, _ = _collect(reader, s, actor, pid, payload, folded, scoped, control)
+    return rows, lexical, False
 
 
 def _term_positions(content, terms):
@@ -470,15 +478,17 @@ def _ranked_hits(rows, ranked, limit):
     return found, truncated
 
 
-def _budget(rows, ranked, query, terms, semantic, payload):
+def _budget(rows, ranked, query, terms, semantic, payload, load_contents=None):
     limit = payload.get("limit", 8)
     per_hit = payload.get("max_excerpt_chars", MAX_EXCERPT)
     remaining = payload.get("max_total_chars", MAX_TOTAL)
     found, truncated = _ranked_hits(rows, ranked, limit)
+    contents = load_contents(found) if load_contents is not None else None
     for rid, hit in found:
         match = hit["match_kind"]
         excerpt, partial = _excerpt(
-            rows[rid].content, query, terms, semantic.get(rid) if match in {"hybrid", "semantic"} else None,
+            contents[rid] if contents is not None else rows[rid].content,
+            query, terms, semantic.get(rid) if match in {"hybrid", "semantic"} else None,
             min(per_hit, remaining),
         )
         hit["excerpt"], hit["excerpt_truncated"] = excerpt, partial
@@ -922,7 +932,7 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
         baseline = _scope_key(reader, s, actor, pid, view)
         scoped = _apply_filter(view, selected)
         keyword = _keyword_collect(
-            reader, s, actor, pid, args, query, terms, scoped, baseline, assistant, control,
+            reader, s, actor, pid, args, query, terms, scoped, baseline, assistant, control, depth=depth,
         ) if mode == "keyword" else None
         if keyword is None:
             rows, chapters = _collect(reader, s, actor, pid, args, query.casefold(), scoped, control, legacy=legacy)
@@ -931,7 +941,7 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
                 for c in chapters
             ]]))
         else:
-            rows, lexical = keyword
+            rows, lexical, hydrate = keyword
 
     def check_baseline(s, fresh):
         control.check()
@@ -1007,7 +1017,13 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
                 reader, s, actor, pid, fresh, rows, ranked, query, terms, semantic, payload, control
             )
         else:
-            found, truncated = _budget(rows, ranked, query, terms, semantic, payload)
+            def load_contents(found):
+                scope = {rows[rid].entity["entity_id"]: rid for rid, _ in found}
+                return {rid: content for rid, _, _, content, *_ in
+                        reader._search_rows(s, pid, scope, args, None, check=control.check)}
+
+            found, truncated = _budget(rows, ranked, query, terms, semantic, payload,
+                                       load_contents if keyword is not None and hydrate else None)
         root_hits = [(rid, hit) for rid, hit in found if "target_scope" not in hit]
         reader._search_references(s, actor, pid, analysis, release, choices, index, endpoints, root_hits)
         hits = [hit for _, hit in found]

@@ -633,17 +633,18 @@ class InteractiveAssistant:
             return state
 
     def _index(self, corpus, chapters, *, check=None):
+        return self._cached_index(self.indexes, corpus, lambda: ChapterIndex(chapters, check=check), check)
+
+    def _cached_index(self, cache, key, build, check):
         with self.lock:
-            found = self.indexes.get(corpus)
+            found = cache.get(key)
             if found is not None:
-                self.indexes.move_to_end(corpus)
-        if found is not None:
-            return found
-        with self.lock:
-            build_lock = self.index_builds.get(corpus)
+                cache.move_to_end(key)
+                return found
+            build_lock = self.index_builds.get(key)
             if build_lock is None:
                 build_lock = threading.Lock()
-                self.index_builds[corpus] = build_lock
+                self.index_builds[key] = build_lock
         # Preparing an index is expensive and independent of another corpus.
         # Waiters hold a strong lock reference, then recheck the shared LRU.
         while not build_lock.acquire(timeout=0.1):
@@ -651,15 +652,15 @@ class InteractiveAssistant:
                 check()
         try:
             with self.lock:
-                found = self.indexes.get(corpus)
+                found = cache.get(key)
                 if found is not None:
-                    self.indexes.move_to_end(corpus)
+                    cache.move_to_end(key)
                     return found
-            built = ChapterIndex(chapters, check=check) if check is not None else ChapterIndex(chapters)
+            built = build()
             with self.lock:
-                self.indexes[corpus] = built
-                if len(self.indexes) > 4:
-                    self.indexes.popitem(last=False)
+                cache[key] = built
+                if len(cache) > 4:
+                    cache.popitem(last=False)
             return built
         finally:
             build_lock.release()

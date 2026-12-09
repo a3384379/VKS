@@ -2164,7 +2164,7 @@
       class: "document-breadcrumb",
       "aria-label": "当前位置",
     });
-    ui.docScroll = el("div", { class: "doc-scroll" });
+    ui.docScroll = el("div", { class: "doc-scroll", tabindex: "-1" });
     ui.docsView = el(
       "div",
       { class: "docs-view" },
@@ -2900,13 +2900,13 @@
       document.addEventListener("DOMContentLoaded", ready, { once: true });
     else ready();
   }
-  function revealNativeDocument(doc) {
-    if (!nativeView?.ready || !revealNativeSelection) return;
+  function revealNativeDocument(doc, toTop = false) {
+    if (!nativeView?.ready || (!revealNativeSelection && !toTop)) return;
     const location = doc.native;
-    const section = state.section
+    const section = !toTop && state.section
       ? location.sections.find((item) => item.revision_id === state.section)
       : null;
-    if (state.section && !section) {
+    if (!toTop && state.section && !section) {
       standardNativeDocuments.add(doc.id);
       notify("该章节无法在原件中准确定位，已切换为项目正文。");
       renderDocument();
@@ -3032,6 +3032,7 @@
           { class: "native-document-toolbar" },
           el("span", {}, "原样文档 · 内容只读"),
           el("div", { class: "spacer" }),
+          button("回到顶部", () => revealNativeDocument(documentMap.get(state.doc), true)),
           referenceActions(doc),
         ),
         frame,
@@ -3159,7 +3160,7 @@
     }
     const article = el(
       "article",
-      { class: "document" },
+      { class: "document document-reader" },
       el("div", { class: "doc-meta" }, `${data.project.name} / 知识文档`),
       el("h1", {}, doc.title),
       referenceActions(doc),
@@ -3228,25 +3229,27 @@
       line += (section.content || "").split("\n").length + 1;
       return result;
     });
-    article.append(
-      window.VksReaderMarkdown.render(
-        doc.markdown ||
-          chapters
-            .map((section) => section.content || section.title)
-            .join("\n\n"),
-        {
-          ...markdownOptions(undefined, doc.id),
-          referenceLink: (href, position) => referenceLink(doc, href, position),
-          ...(!doc.partial && frozenEmbeds?.has(doc.id) ? {
-            embedCard: frozenEmbedPlacements(doc.markdown, frozenEmbeds.get(doc.id).items, 0),
-          } : {}),
-          title: doc.title,
-          sections: mapped,
-        },
-      ),
+    const body = window.VksReaderMarkdown.render(
+      doc.markdown || chapters.map((section) => section.content || section.title).join("\n\n"),
+      {
+        ...markdownOptions(undefined, doc.id),
+        referenceLink: (href, position) => referenceLink(doc, href, position),
+        ...(!doc.partial && frozenEmbeds?.has(doc.id) ? {
+          embedCard: frozenEmbedPlacements(doc.markdown, frozenEmbeds.get(doc.id).items, 0),
+        } : {}),
+        title: doc.title,
+        sections: mapped,
+      },
     );
+    body.classList.add("markdown");
+    article.append(body);
     if (doc.partial && frozenEmbeds?.has(doc.id))
       article.append(...frozenEmbeds.get(doc.id).items.map(frozenEmbedCard));
+    article.append(button("↑", () => {
+      const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      ui.docScroll.scrollTo({ top: 0, behavior: reduceMotion ? "instant" : "smooth" });
+      ui.docScroll.focus({ preventScroll: true });
+    }, "document-reading-top", { "aria-label": "回到顶部", title: "回到顶部" }));
     replace(ui.docScroll, article, renderDocumentPagination(doc.id));
     ui.docScroll.scrollTop = 0;
     handbookView?.renderArticle();

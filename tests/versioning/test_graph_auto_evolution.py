@@ -315,6 +315,19 @@ def test_save_one_graph_with_461_changes_and_read_its_complete_history(auto):
     [preview] = receipt["previews"]
     assert preview["change_count"] == 461 and preview["can_save"]
     assert versions.context(owner, pid)["commit_id"] == original
+    preview_path = path + "/previews/" + preview["id"]
+    full = web.get(preview_path)
+    compact = web.get(preview_path, params={"summary": True})
+    full_data, compact_data = data(full), data(compact)
+    assert full_data["scenes"] == compact_data["scenes"]
+    assert full_data["resolved_gaps"] == compact_data["resolved_gaps"]
+    assert len(full_data["groups"]) == len(compact_data["groups"]) == 461
+    assert len(compact.content) < len(full.content) / 3
+    for before, after in zip(full_data["groups"], compact_data["groups"], strict=True):
+        assert after == {
+            **{key: before[key] for key in ("step_label", "document_label", "section_label")},
+            "change": {key: before["change"][key] for key in ("kind", "scenario_key", "step_key")},
+        }
     saved = data(web.post(path + "/previews/save", json={"preview_ids": [preview["id"]]},
         headers={"Idempotency-Key": "save-large-preview", "X-CSRF-Token": csrf}))
     assert saved["state"] == "applied", saved
@@ -849,6 +862,8 @@ def test_build_activity_refresh_skips_module_history_and_preserves_scope(auto):
         assert fast["data"] == full["data"]
         assert fast["meta"]["active_count"] == full["meta"]["active_count"] == 1
         assert fast["meta"]["build_visibility"] == full["meta"]["build_visibility"]
+        revision = fast["meta"]["build_revision"]
+        assert revision == full["meta"]["build_revision"]
     finally:
         event.remove(service.engine, "before_cursor_execute", observe)
     with service.db() as db:
@@ -859,6 +874,13 @@ def test_build_activity_refresh_skips_module_history_and_preserves_scope(auto):
     fast = web.get(path, params={**scope, "include_latest_builds": False}).json()
     assert full["data"] == fast["data"] == [] and full["meta"]["latest_builds"] == []
     assert fast["meta"]["active_count"] == full["meta"]["active_count"] == 0
+    assert fast["meta"]["build_revision"] != revision
+    archived_revision = fast["meta"]["build_revision"]
+    with service.db() as db:
+        db.get(Job, job_id).result_json = {"preview_archived": False}
+    restored = web.get(path, params={**scope, "include_latest_builds": False}).json()
+    assert restored["meta"]["build_revision"] != archived_revision
+    assert restored["data"][0]["id"] == job_id
 
 
 def test_indirect_data_change_is_reviewable_and_cannot_be_published(auto):

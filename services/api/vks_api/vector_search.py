@@ -5,6 +5,7 @@ import math
 import threading
 from array import array
 from collections import OrderedDict
+from weakref import WeakValueDictionary
 
 import numpy as np
 
@@ -20,6 +21,7 @@ class ExactVectorSearch:
         self.max_bytes = max_bytes
         self.lock = threading.Lock()
         self.cache = OrderedDict()
+        self.builds = WeakValueDictionary()
         self.bytes = 0
 
     def snapshot(self, store, pid, space, revisions, dimensions, *, expected=None, content_hashes=None, check=None):
@@ -32,79 +34,107 @@ class ExactVectorSearch:
         snapshot_key = ("matrix", pid, space, scope, dimensions, chunk_scope, shared)
         if snapshot_key in snapshots:
             return snapshots[snapshot_key]
-        with self.lock, store.db() as db:
-            db.execute("BEGIN")
-            epoch = db.execute(
-                "SELECT value FROM chunk_scope_epoch WHERE project=? AND space=?", (pid, space),
-            ).fetchone()
-            key = (pid, space, scope, dimensions, chunk_scope, shared, epoch[0] if epoch else 0)
-            cached = self.cache.get(key)
-            if cached is not None:
-                self.cache.move_to_end(key)
-                snapshots[snapshot_key] = cached[0]
-                return cached[0]
-            rows = db.execute(
-                "SELECT id,revision,start,content,embedding FROM chunks WHERE project=? AND space=? "
-                "AND revision IN (SELECT value FROM json_each(?))",
-                (pid, space, json.dumps(scope)),
-            ).fetchall()
-            rejected = False
-            if expected is not None:
-                verified = {}
-                for row in rows:
+        while True:
+            with store.db() as db:
+                db.execute("BEGIN")
+                epoch = db.execute(
+                    "SELECT value FROM chunk_scope_epoch WHERE project=? AND space=?", (pid, space),
+                ).fetchone()
+                key = (*snapshot_key, epoch[0] if epoch else 0)
+                with self.lock:
+                    cached = self.cache.get(key)
+                    if cached is not None:
+                        self.cache.move_to_end(key)
+                        snapshots[snapshot_key] = cached[0]
+                        return cached[0]
+                    build = self.builds.get(key)
+                    if build is None:
+                        build = threading.Lock()
+                        self.builds[key] = build
+                    building = build.acquire(blocking=False)
+                if building:
+                    try:
+                        found, size = self._read_matrix(
+                            db, store, pid, space, scope, dimensions, expected, content_hashes, check,
+                        )
+                        self._remember(key, found, size)
+                        snapshots[snapshot_key] = found
+                        return found
+                    finally:
+                        build.release()
+            # Drop the read transaction before waiting and re-read the epoch
+            # after the builder finishes, in case another process wrote to it.
+            while not build.acquire(timeout=0.1):
+                if check:
+                    check()
+            build.release()
+            if check:
+                check()
+
+    def _read_matrix(self, db, store, pid, space, scope, dimensions, expected, content_hashes, check):
+        shared = content_hashes is not None
+        rows = db.execute(
+            "SELECT id,revision,start,content,embedding FROM chunks WHERE project=? AND space=? "
+            "AND revision IN (SELECT value FROM json_each(?))",
+            (pid, space, json.dumps(scope)),
+        ).fetchall()
+        rejected = False
+        if expected is not None:
+            verified = {}
+            for row in rows:
+                if check:
+                    check()
+                cid, revision, start, content, blob = row
+                if (
+                    expected.get(cid) == (revision, start, content)
+                    and isinstance(blob, bytes)
+                    and len(blob) == dimensions * 4
+                    and 0.999 <= math.hypot(*decode(blob)) <= 1.001
+                ):
+                    verified[cid] = row
+                else:
+                    rejected = True
+            if shared:
+                missing = expected.keys() - verified.keys()
+                blobs = store.content_vectors(db, pid, space, {content_hashes[cid] for cid in missing})
+                for cid in missing:
                     if check:
                         check()
-                    cid, revision, start, content, blob = row
+                    blob = blobs.get(content_hashes[cid])
+                    if blob is None:
+                        continue
                     if (
-                        expected.get(cid) == (revision, start, content)
-                        and isinstance(blob, bytes)
-                        and len(blob) == dimensions * 4
-                        and 0.999 <= math.hypot(*decode(blob)) <= 1.001
+                        not isinstance(blob, bytes)
+                        or len(blob) != dimensions * 4
+                        or not 0.999 <= math.hypot(*decode(blob)) <= 1.001
                     ):
-                        verified[cid] = row
-                    else:
                         rejected = True
-                if shared:
-                    missing = expected.keys() - verified.keys()
-                    blobs = store.content_vectors(db, pid, space, {content_hashes[cid] for cid in missing})
-                    for cid in missing:
-                        if check:
-                            check()
-                        blob = blobs.get(content_hashes[cid])
-                        if blob is None:
-                            continue
-                        if (
-                            not isinstance(blob, bytes)
-                            or len(blob) != dimensions * 4
-                            or not 0.999 <= math.hypot(*decode(blob)) <= 1.001
-                        ):
-                            rejected = True
-                            continue
-                        verified[cid] = (cid, *expected[cid], blob)
-                rows = [verified[cid] for cid in sorted(verified)]
-            matrix = np.zeros((len(rows), dimensions), dtype=np.float64)
-            valid = np.zeros(len(rows), dtype=bool)
-            for i, row in enumerate(rows):
-                blob = row[4]
-                if isinstance(blob, bytes) and len(blob) == dimensions * 4:
-                    matrix[i] = decode(blob)
-                    valid[i] = True
-            # Nonstandard vectors must still use the old dot-product semantics;
-            # never discard a legacy vector merely because its norm is unusual.
-            normal = valid & np.isfinite(matrix).all(axis=1) & (np.linalg.norm(matrix, axis=1) <= 1.001)
-            cached = (rows, matrix, valid, normal, rejected)
-            size = matrix.nbytes + sum(len(r[4]) if isinstance(r[4], bytes) else 0 for r in rows)
-            # Empty scopes may be probed while an index is building. Keep
-            # their results in this read batch only; zero-byte global entries
-            # would never reach the LRU byte budget.
-            if 0 < size <= self.max_bytes:
+                        continue
+                    verified[cid] = (cid, *expected[cid], blob)
+            rows = [verified[cid] for cid in sorted(verified)]
+        matrix = np.zeros((len(rows), dimensions), dtype=np.float64)
+        valid = np.zeros(len(rows), dtype=bool)
+        for i, row in enumerate(rows):
+            blob = row[4]
+            if isinstance(blob, bytes) and len(blob) == dimensions * 4:
+                matrix[i] = decode(blob)
+                valid[i] = True
+        # Nonstandard vectors must still use the old dot-product semantics;
+        # never discard a legacy vector merely because its norm is unusual.
+        normal = valid & np.isfinite(matrix).all(axis=1) & (np.linalg.norm(matrix, axis=1) <= 1.001)
+        cached = (rows, matrix, valid, normal, rejected)
+        size = matrix.nbytes + sum(len(r[4]) if isinstance(r[4], bytes) else 0 for r in rows)
+        return cached, size
+
+    def _remember(self, key, snapshot, size):
+        # Empty results are only retained for the current read batch.
+        if 0 < size <= self.max_bytes:
+            with self.lock:
                 while self.cache and self.bytes + size > self.max_bytes:
                     _key, (_snapshot, previous_size) = self.cache.popitem(last=False)
                     self.bytes -= previous_size
-                self.cache[key] = (cached, size)
+                self.cache[key] = (snapshot, size)
                 self.bytes += size
-            snapshots[snapshot_key] = cached
-            return cached
 
     def nearest(self, store, pid, space, revisions, query, limit=36, *, snapshot=None):
         cached = snapshot if snapshot is not None else self.snapshot(store, pid, space, revisions, len(query))

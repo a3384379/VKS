@@ -13,11 +13,11 @@ const changeLabels: Record<string, string> = {
 
 type PreviewChange = {
   step_label: string;
-  before: string;
-  after: string;
+  before?: string;
+  after?: string;
   document_label: string;
   section_label: string;
-  change: { kind: string; scenario_key: string; step_key?: string };
+  change: { kind: string; scenario_key?: string; step_key?: string };
 };
 
 type PreviewDetail = {
@@ -53,7 +53,7 @@ function GroupedChanges({ groups, scenes }: { groups: PreviewChange[]; scenes: G
     const [first] = entries;
     return <details key={key}>
       <summary>{first.step_label}
-        {scenes.length > 1 && <small>{labels.get(first.change.scenario_key)}</small>}
+        {scenes.length > 1 && first.change.scenario_key && <small>{labels.get(first.change.scenario_key)}</small>}
         {structure.size > 0 && <small>{structure.size} 项图谱变化</small>}
         {knowledge > 0 && <small>{knowledge} 项知识与依据</small>}
       </summary>
@@ -180,7 +180,7 @@ export function GraphBatchPreview({ project, run, labels, saving, error, onSave,
   useEffect(() => { if (selectAll.current) selectAll.current.indeterminate = ids.length > 0 && !all; }, [ids.length, all]);
   const current = items.find(({ id }) => id === active) ?? items[0];
   const endpoint = `/api/v5/projects/${encodeURIComponent(project)}/graphs/automatic/${encodeURIComponent(run.id)}`;
-  const path = current ? `${endpoint}/previews/${encodeURIComponent(current.id)}` : "";
+  const path = current ? `${endpoint}/previews/${encodeURIComponent(current.id)}?summary=true` : "";
   const label = current && (labels.get(current.graph_key) || current.graph_key);
   const detail = loaded?.path === path ? loaded.detail : cache.current.get(path);
   const failed = loaded?.path === path && !loaded.detail;

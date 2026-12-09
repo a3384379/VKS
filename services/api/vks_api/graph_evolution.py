@@ -39,6 +39,7 @@ from .graph_evolution_contracts import (
 from .graph_evolution_menus import empty_graph_target, menu_choices
 from .graph_evolution_models import GraphEvolutionFactTarget, GraphEvolutionProposal, GraphEvolutionRun
 from .graph_evolution_projection import (
+    EffectIndex,
     claim_passages,
     competing_change,
     contains_statement,
@@ -562,6 +563,7 @@ class GraphEvolution:
                    for doc, _, section in self._sources(s, actor, pid, target.choices, ids)}
         steps = {step.key: step for step in base.steps} if base else {}
         scenes = {scene.key: set(scene.step_keys) for scene in base.scenarios} if base else {}
+        effects = EffectIndex(base) if base and any(change.kind == "effect" for change in changes) else None
         has_repairs = any(change.kind == "evidence_repair" for change in changes)
         if has_repairs:
             alignments = inspect_citations(self, s, actor, pid, base, origin, target)
@@ -578,6 +580,7 @@ class GraphEvolution:
             if change.kind != "scenario" and change.step_key not in scenes.get(change.scenario_key, ()):
                 raise DomainError("VKS_INVALID_INPUT", "所选步骤不在该场景内", 422)
             doc, section = self._verified_source(sources, change.source)
+            existing_effects = effects.matching(change) if change.kind == "effect" and effects else ()
             if change.kind in ("scenario", "impact"):
                 supporting = {}
                 for passage in claim_passages(change):
@@ -591,7 +594,7 @@ class GraphEvolution:
                     downstream = self._downstream_label(s, actor, pid, selected, change)
                 group = describe_structure(base, form.graph_key, change, section, doc, list(supporting.values()), downstream)
             else:
-                group = describe_change(base, change, steps[change.step_key], section, doc)
+                group = describe_change(base, change, steps[change.step_key], section, doc, existing_effects=existing_effects)
             if facts:
                 group.fact = facts.get(group.id)
             elif fact is not None and change == form.changes[0]:
@@ -603,8 +606,12 @@ class GraphEvolution:
             )
             if not group.blocked_reason and not prechecked_rule:
                 try:
-                    seed = seed_graph(pid, form.graph_key, target) if base is None else None
-                    group.already_present = project(base, [group], seed=seed) == base
+                    present = (effects.already_present(group, steps[change.step_key], existing_effects)
+                               if change.kind == "effect" and effects else None)
+                    if present is None:
+                        seed = seed_graph(pid, form.graph_key, target) if base is None else None
+                        present = project(base, [group], seed=seed) == base
+                    group.already_present = present
                 except DomainError as error:
                     if error.status != 413 and not (change.kind in ("scenario", "impact") and error.status in (409, 422)):
                         raise

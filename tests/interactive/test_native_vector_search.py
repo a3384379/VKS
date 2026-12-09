@@ -4,6 +4,7 @@ import math
 import random
 from array import array
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 from vks_api.vector_rag import VectorStore, normalize
@@ -87,6 +88,37 @@ def test_memory_bound_does_not_change_results(tmp_path):
     for missing in ("empty-a", "empty-b"):
         assert search.nearest(store, "p", "s", [missing], decode(blob)) == []
     assert not search.cache
+
+
+def test_cold_matrix_builds_coalesce_without_blocking_another_scope(tmp_path, monkeypatch):
+    store, search = VectorStore(tmp_path), ExactVectorSearch()
+    blob = normalize([1.0] + [0.0] * 63, 64)
+    with store.db() as db:
+        db.executemany("INSERT INTO chunks VALUES (?, 's', 'one', 'r', 0, 'data', ?)",
+                       [(pid, blob) for pid in ("a", "b")])
+    warm = search.snapshot(store, "b", "s", ["r"], 64)
+    entered, proceed = Event(), Event()
+    builds = []
+    original = search._read_matrix
+
+    def gated(db, store, pid, *args):
+        builds.append(pid)
+        entered.set()
+        assert proceed.wait(10)
+        return original(db, store, pid, *args)
+
+    monkeypatch.setattr(search, "_read_matrix", gated)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        first = pool.submit(search.snapshot, store, "a", "s", ["r"], 64)
+        try:
+            assert entered.wait(5)
+            same = pool.submit(search.snapshot, store, "a", "s", ["r"], 64)
+            other = pool.submit(search.snapshot, store, "b", "s", ["r"], 64)
+            assert other.result(timeout=5) is warm
+        finally:
+            proceed.set()
+        assert first.result(timeout=5) is same.result(timeout=5)
+    assert builds == ["a"]
 
 
 def test_other_projects_and_spaces_keep_the_cached_matrix(tmp_path):

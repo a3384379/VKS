@@ -379,6 +379,16 @@
               "format": "uuid",
               "title": "Preview Id"
             }
+          },
+          {
+            "name": "summary",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Summary"
+            }
           }
         ],
         "responses": {
@@ -387,7 +397,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PrototypeEnvelope_AutoGraphPreviewDetail_"
+                  "$ref": "#/components/schemas/PrototypeEnvelope_Union_AutoGraphPreviewDetail__AutoGraphPreviewSummary__"
                 }
               }
             }
@@ -7931,12 +7941,49 @@
             "format": "uuid",
             "title": "Release Id"
           },
+          "scenes": {
+            "items": {
+              "$ref": "#/components/schemas/GraphScenarioResult"
+            },
+            "type": "array",
+            "title": "Scenes"
+          },
+          "resolved_gaps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Resolved Gaps"
+          },
           "groups": {
             "items": {
               "$ref": "#/components/schemas/GraphChangeGroup"
             },
             "type": "array",
             "title": "Groups"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "release_id",
+          "scenes",
+          "resolved_gaps",
+          "groups"
+        ],
+        "title": "AutoGraphPreviewDetail"
+      },
+      "AutoGraphPreviewSummary": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "release_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Release Id"
           },
           "scenes": {
             "items": {
@@ -7951,6 +7998,13 @@
             },
             "type": "array",
             "title": "Resolved Gaps"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewChangeSummary"
+            },
+            "type": "array",
+            "title": "Groups"
           }
         },
         "additionalProperties": false,
@@ -7958,11 +8012,11 @@
         "required": [
           "title",
           "release_id",
-          "groups",
           "scenes",
-          "resolved_gaps"
+          "resolved_gaps",
+          "groups"
         ],
-        "title": "AutoGraphPreviewDetail"
+        "title": "AutoGraphPreviewSummary"
       },
       "AutoInput": {
         "properties": {
@@ -13759,23 +13813,93 @@
         ],
         "title": "PinnedLibrarySource"
       },
-      "PrototypeEnvelope_AutoGraphPreviewDetail_": {
+      "PreviewChangeSummary": {
         "properties": {
-          "data": {
-            "$ref": "#/components/schemas/AutoGraphPreviewDetail"
+          "step_label": {
+            "type": "string",
+            "title": "Step Label"
           },
-          "meta": {
-            "additionalProperties": true,
-            "type": "object",
-            "title": "Meta"
+          "document_label": {
+            "type": "string",
+            "title": "Document Label"
+          },
+          "section_label": {
+            "type": "string",
+            "title": "Section Label"
+          },
+          "change": {
+            "$ref": "#/components/schemas/PreviewChangeTarget"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before"
+          },
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
-          "data",
-          "meta"
+          "step_label",
+          "document_label",
+          "section_label",
+          "change"
         ],
-        "title": "PrototypeEnvelope[AutoGraphPreviewDetail]"
+        "title": "PreviewChangeSummary"
+      },
+      "PreviewChangeTarget": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "scenario_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scenario Key"
+          },
+          "step_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "PreviewChangeTarget"
       },
       "PrototypeEnvelope_AutoStatus_": {
         "properties": {
@@ -14370,6 +14494,32 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[SyncView]"
+      },
+      "PrototypeEnvelope_Union_AutoGraphPreviewDetail__AutoGraphPreviewSummary__": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoGraphPreviewDetail"
+              },
+              {
+                "$ref": "#/components/schemas/AutoGraphPreviewSummary"
+              }
+            ],
+            "title": "Data"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[Union[AutoGraphPreviewDetail, AutoGraphPreviewSummary]]"
       },
       "PrototypeEnvelope_Union_AutoStatus__NoneType__": {
         "properties": {

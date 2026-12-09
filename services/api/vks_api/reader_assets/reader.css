@@ -438,7 +438,7 @@ a {
   scroll-behavior: smooth;
 }
 .document {
-  max-width: 880px;
+  max-width: 1040px;
   margin: 0 auto;
   line-height: 1.85;
   font-size: 14px;
@@ -448,7 +448,7 @@ a {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
-  max-width: 880px;
+  max-width: 1040px;
   margin: 38px auto 0;
 }
 .document-page-link {
@@ -540,10 +540,12 @@ a {
   margin-bottom: 14px;
 }
 .document > h1 {
-  font-size: 30px;
-  line-height: 1.4;
-  letter-spacing: -0.02em;
-  margin: 0 0 28px;
+  font-size: clamp(25px, 2.1vw, 34px);
+  line-height: 1.5;
+  font-weight: 650;
+  color: #172d25;
+  letter-spacing: -0.5px;
+  margin: 0 0 22px;
 }
 .document section {
   scroll-margin-top: 22px;
@@ -937,9 +939,18 @@ a {
   font-size: 14px;
   margin: 14px 0 7px;
 }
-.document .rich-markdown table {
-  display: table;
-  font-size: 14px;
+.document .rich-markdown.markdown .md-table-scroll {
+  margin: 20px 0;
+  border: 0;
+}
+.document .rich-markdown.markdown .md-table-scroll table {
+  margin: 0;
+}
+.document .rich-markdown.markdown .task-list-item input {
+  margin-inline-start: 0;
+}
+.document-reading-top {
+  font-size: 22px;
 }
 .knowledge-card .citation {
   display: block;
@@ -1444,9 +1455,6 @@ a {
   }
   .document-page-next {
     grid-column: auto;
-  }
-  .document > h1 {
-    font-size: 23px;
   }
   .document h2 {
     font-size: 18px;
