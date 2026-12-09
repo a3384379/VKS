@@ -23,7 +23,10 @@ type PinnedSource = {
   created_at: string;
   warnings: string[];
 };
-type Source = PinnedSource & { current: boolean; can_include_source: boolean };
+const readingLabels = { standard: "标准阅读", handbook: "手册模板", original: "原样 HTML" } as const;
+type ReaderMode = keyof typeof readingLabels;
+type DocumentMode = "project" | ReaderMode;
+type Source = PinnedSource & { current: boolean; can_include_source: boolean; document_mode?: "auto" | ReaderMode };
 
 type Job = {
   id: string;
@@ -61,6 +64,17 @@ type Receipt = {
   download_until: string | null;
 };
 type HistoryPage = { items: Receipt[]; next_before: string | null };
+type ExportPreview = {
+  graphs: number | null;
+  historical_sections: number;
+  warnings: string[];
+  documents?: {
+    mode: ReaderMode;
+    original_documents: number;
+    fallback_documents: number;
+    fallback_titles: string[];
+  } | null;
+};
 
 const active = new Set(["queued", "running", "retry_wait", "cancelling"]);
 const stages: Record<string, string> = {
@@ -108,11 +122,12 @@ function ExportControl({
   const [error, setError] = useState("");
   const [pollError, setPollError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [documentMode, setDocumentMode] = useState("project");
+  const [documentMode, setDocumentMode] = useState<DocumentMode>("project");
   const [includeSource, setIncludeSource] = useState(false);
   const [localVectors, setLocalVectors] = useState(true);
   const [modules, setModules] = useState<ExportModule[]>(allModules);
   const [showHistory, setShowHistory] = useState(false);
+  const [preview, setPreview] = useState<{ request: string; result?: ExportPreview }>();
   const [submitted, setSubmitted] = useState<string>();
   const withDocuments = modules.includes("documents");
   const withSource = withDocuments || modules.includes("prototype");
@@ -127,8 +142,38 @@ function ExportControl({
   });
   const inProgress = !!job && active.has(job.state);
   const base = `/api/v5/projects/${encodeURIComponent(project)}/exports`;
+  const withGraphs = modules.includes("graphs");
+  const previewRequest = source && (withGraphs || withDocuments) && !pending && !inProgress && !showHistory
+    ? JSON.stringify({
+        ...(source.release_id ? { release_id: source.release_id } : { commit_id: source.commit_id }),
+        modules,
+        document_mode: withDocuments ? documentMode : "project",
+        include_source: withSource && source.can_include_source && includeSource,
+      })
+    : undefined;
+  const currentPreview = preview?.request === previewRequest ? preview : undefined;
+  const documentPreview = currentPreview?.result?.documents;
+  const savedReadingLabel = source?.document_mode && source.document_mode !== "auto"
+    ? readingLabels[source.document_mode]
+    : "自动选择";
 
   useEffect(() => () => sourceRequest.current?.abort(), []);
+
+  useEffect(() => {
+    if (!previewRequest) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const result = await api<ExportPreview>(base + "/preview", {
+          method: "POST", body: previewRequest, signal: controller.signal,
+        });
+        if (!controller.signal.aborted) setPreview({ request: previewRequest, result });
+      } catch {
+        if (!controller.signal.aborted) setPreview({ request: previewRequest });
+      }
+    }, 200);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [base, previewRequest]);
 
   useEffect(() => {
     if (!job?.id || !inProgress) return;
@@ -174,6 +219,7 @@ function ExportControl({
     const controller = new AbortController();
     sourceRequest.current = controller;
     setSource(undefined);
+    setPreview(undefined);
     setError("");
     setSourceLoading(true);
     const search = new URLSearchParams();
@@ -287,6 +333,7 @@ function ExportControl({
         // A queued close event can arrive after the user opens the dialog again.
         if (event.currentTarget.open) return;
         sourceRequest.current?.abort();
+        setSource(undefined);
         setSourceLoading(false);
         setShowHistory(false);
         trigger.current?.focus();
@@ -337,9 +384,11 @@ function ExportControl({
         </fieldset>
         {!modules.length && <p role="status">请至少选择一个模块。</p>}
         {withDocuments && <label>文档呈现
-          <select value={documentMode} onChange={(event) => setDocumentMode(event.target.value)} disabled={busy}>
-            <option value="project">跟随保存的阅读方式</option>
-            <option value="original">保留可用原文样式和目录</option>
+          <select value={documentMode} onChange={(event) => setDocumentMode(event.target.value as DocumentMode)} disabled={busy}>
+            <option value="project">跟随保存版 · {savedReadingLabel}</option>
+            <option value="standard">标准阅读</option>
+            <option value="handbook">手册模板</option>
+            <option value="original">原样 HTML</option>
           </select>
         </label>}
         {withSource && <label className="fixed-library-export-check">
@@ -353,7 +402,26 @@ function ExportControl({
             onChange={(event) => setLocalVectors(event.target.checked)} />
           <span>生成离线语义检索向量</span>
         </label>}
-        {modules.includes("graphs") && source.warnings.map((warning) => <p key={warning}>{warning}</p>)}
+        {previewRequest && <div role="status">
+          {!currentPreview ? <p>正在核对导出内容…</p> : currentPreview.result ? <>
+            {withGraphs && currentPreview.result.graphs !== null && <p>
+              预计导出 {currentPreview.result.graphs} 张关联图谱
+              {currentPreview.result.historical_sections > 0 &&
+                ` · 随图谱保留 ${currentPreview.result.historical_sections} 个历史依据章节`}
+            </p>}
+            {documentPreview && (documentMode === "project" || documentMode === "original") && <p>
+              成品文档使用{readingLabels[documentPreview.mode]}
+              {documentPreview.original_documents > 0 && ` · ${documentPreview.original_documents} 篇使用原 HTML`}
+            </p>}
+            {!!documentPreview?.fallback_documents && <>
+              <p>{documentPreview.fallback_documents} 篇将使用标准阅读</p>
+              <ul>{documentPreview.fallback_titles.map((title, index) => <li key={index}>{title}</li>)}</ul>
+              {documentPreview.fallback_documents > documentPreview.fallback_titles.length &&
+                <p>其余 {documentPreview.fallback_documents - documentPreview.fallback_titles.length} 篇同样使用标准阅读。</p>}
+            </>}
+            {currentPreview.result.warnings.map((warning) => <p key={warning}>{warning}</p>)}
+          </> : <p>暂时无法核对导出内容，可在导出结果中查看。</p>}
+        </div>}
         <div className="fixed-library-export-actions">
           {!releaseId && !commitId && <button type="button" disabled={busy} onClick={() => void loadSource()}>刷新版本</button>}
           <button type="submit" className="primary" disabled={busy || !modules.length}>{busy ? "正在创建任务…" : "开始导出"}</button>

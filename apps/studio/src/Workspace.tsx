@@ -118,6 +118,8 @@ import {
   type DocumentNavigation,
 } from "./DocumentNavigation";
 import { DocumentBackToTop, DocumentReadingFooter } from "./DocumentReadingFooter";
+import { DocumentArticleOutline, DocumentArticleTitle } from "./DocumentArticle";
+import { scrollToDocumentSection } from "../../../packages/markdown-runtime/src/document-reading";
 import {
   DocumentEmbedSplit,
   DocumentLocalReferenceGraph,
@@ -1599,12 +1601,7 @@ export default function Workspace({
       contentObserver.disconnect();
       cancelAnimationFrame(frame);
       if ((route.section || anchor) && position && container?.contains(position)) {
-        const margin = Number.parseFloat(getComputedStyle(position).scrollMarginTop) || 0;
-        container.scrollTo({
-          top: container.scrollTop + position.getBoundingClientRect().top
-            - container.getBoundingClientRect().top - container.clientTop - margin,
-          behavior: "instant",
-        });
+        scrollToDocumentSection(container, position as HTMLElement, "instant");
       } else if (!(route.section || anchor)) {
         container?.scrollTo({ top: 0, behavior: "instant" });
       }
@@ -3080,6 +3077,7 @@ export default function Workspace({
     }),
     [navigate],
   );
+  const articleSections = useMemo(() => viewDoc ? documentMarkdownSections(viewDoc) : [], [viewDoc]);
   const documentArticle = useMemo(
     () =>
       !originalBook && route.view === "documents" ? (
@@ -3088,17 +3086,14 @@ export default function Workspace({
           <div className="reader-label">
             工作区文档 <span>· 准确修订</span>
           </div>
-          <div className="document-title chapter-heading">
-            <h1>
-              {viewDoc?.name || documentRef?.name || "选择一篇文档开始阅读"}
-            </h1>
+          <DocumentArticleTitle title={viewDoc?.name || documentRef?.name || "选择一篇文档开始阅读"}>
             {titleChapter && chapterTools(titleChapter)}
             {viewDoc && <button type="button" id="studio-document-history" className="workspace-history-action"
               disabled={editing || !!documentEditor}
               onClick={() => openObjectHistory("documents", viewDoc.id, viewDoc.name, "studio-document-history")}>
               <Clock3 size={14} aria-hidden="true" /> 文档历史
             </button>}
-          </div>
+          </DocumentArticleTitle>
           {embedError && <p role="status" className="reference-muted">{embedError} <button type="button" onClick={refreshEmbeds}>重试嵌入读取</button></p>}
           {embedProjection?.truncated && <p role="status" className="reference-muted">部分嵌入已达到本篇展开上限。</p>}
           {!viewDoc &&
@@ -3116,56 +3111,26 @@ export default function Workspace({
                 正在读取正文…
               </p>
             ))}
-          {viewDoc &&
-            viewDoc.sections.some((section) => section.heading_level !== 0) && (
-              <details
-                className="article-toc"
-                key={viewDoc.revision_id}
-                open={viewDoc.sections.length <= 6}
-              >
-                <summary>
-                  <b>本篇目录</b>
-                  <span>
-                    {
-                      viewDoc.sections.filter(
-                        (section) => section.heading_level !== 0,
-                      ).length
-                    }{" "}
-                    个章节
-                  </span>
-                </summary>
-                <nav aria-label="本篇目录">
-                  {viewDoc.sections.map((s, index) => {
-                    if (s.heading_level === 0) return null;
-                    const depth =
-                      /^ {0,3}(#{1,6})\s/.exec(s.content)?.[1].length || 1;
-                    if (index === 0 && depth === 1 && s.name === viewDoc.name)
-                      return null;
-                    return (
-                      <a
-                        key={s.id}
-                        href={`#section-${s.revision_id}`}
-                        style={{
-                          paddingInlineStart: Math.max(0, depth - 2) * 14,
-                        }}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          navigate({ section: s.revision_id });
-                        }}
-                      >
-                        {s.name}
-                      </a>
-                    );
-                  })}
-                </nav>
-              </details>
-            )}
+          {viewDoc && <DocumentArticleOutline
+            key={viewDoc.revision_id}
+            title={viewDoc.name}
+            sections={articleSections}
+            onOpen={(section) => {
+              if (route.section !== section) {
+                navigate({ section });
+                return;
+              }
+              const root = documentScrollRoot(reader.current);
+              const target = reader.current?.querySelector<HTMLElement>("#" + CSS.escape("section-" + section));
+              if (root && target) scrollToDocumentSection(root, target);
+            }}
+          />}
           {viewDoc && (
             <Markdown
               documentId={viewDoc.id}
               revisionId={viewDoc.revision_id}
               omitInitialTitle={viewDoc.name}
-              sections={documentMarkdownSections(viewDoc)}
+              sections={articleSections}
               selectedSection={route.section}
               onReferenceLink={openMarkdownReference}
               embedCards={embedCards}
@@ -3204,6 +3169,7 @@ export default function Workspace({
       embedCards,
       handbookReader,
       standardNeighbors,
+      articleSections,
       openStandardDocument,
       route.view,
       viewDoc,

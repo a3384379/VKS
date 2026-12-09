@@ -511,62 +511,6 @@
 .vks-handbook .hb-article .document-reader > .eyebrow {
   display: none;
 }
-.vks-handbook .hb-article .document-reader > h1 {
-  font-size: 25px;
-  color: #243f4b;
-  line-height: 1.6;
-  margin: 0 0 22px;
-}
-.vks-handbook .hb-article .markdown {
-  color: #3c4d5b;
-  font-size: 14px;
-  line-height: 1.95;
-}
-.vks-handbook .hb-article .markdown h2 {
-  font-size: 19px;
-  color: #254b55;
-}
-.vks-handbook .hb-article .markdown h3 {
-  font-size: 16px;
-  color: #3a5965;
-}
-.vks-handbook .hb-article .markdown strong {
-  color: #294b58;
-  font-weight: 650;
-}
-.vks-handbook .hb-pagination {
-  max-width: 1120px;
-  margin: 26px auto 0;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px;
-}
-.vks-handbook .hb-pagination button {
-  flex-direction: column;
-  align-items: flex-start;
-  text-align: left;
-  padding: 18px 22px;
-  border-radius: 10px;
-  min-width: 0;
-}
-.vks-handbook .hb-pagination button:last-child {
-  align-items: flex-end;
-  text-align: right;
-}
-.vks-handbook .hb-pagination small {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 10px;
-  color: #8ca0a8;
-}
-.vks-handbook .hb-pagination strong {
-  font-size: 13px;
-  color: #537c82;
-  font-weight: 600;
-  margin-top: 10px;
-  overflow-wrap: anywhere;
-}
 .vks-handbook .hb-book-footer {
   margin: 45px 0 0;
   text-align: center;
@@ -763,12 +707,6 @@
   .vks-handbook .hb-article .document-reader {
     padding: 22px 20px;
   }
-  .vks-handbook .hb-pagination {
-    gap: 12px;
-  }
-  .vks-handbook .hb-pagination button {
-    padding: 14px;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .vks-handbook .hb-sidebar,
@@ -793,7 +731,6 @@
   .vks-handbook .hb-sidebar,
   .vks-handbook .hb-topbar,
   .vks-handbook .hb-categories,
-  .vks-handbook .hb-pagination,
   .vks-handbook .hb-search-dialog {
     display: none !important;
   }

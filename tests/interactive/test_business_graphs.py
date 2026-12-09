@@ -158,7 +158,7 @@ def example_graph(pid, release, menu, other_page, evidence):
 
 
 @pytest.fixture
-def pilot(materials):
+def pilot(materials, request):
     web, service, owner, manager, projects = materials
     pid, aid = projects[0]
     menu = test_materials.stage(
@@ -167,8 +167,9 @@ def pilot(materials):
     page = test_materials.stage(
         service, owner, manager, pid, aid, "prototype", "<title>Detail sample</title><p>Detail screen preview</p>"
     )
+    public_content, public_filename = getattr(request, "param", ("# Public sample\n\nThe example.", "public.md"))
     public = test_materials.stage(
-        service, owner, manager, pid, aid, "documents", "# Public sample\n\nThe example.", filename="public.md"
+        service, owner, manager, pid, aid, "documents", public_content, filename=public_filename,
     )
     private = test_materials.stage(
         service,

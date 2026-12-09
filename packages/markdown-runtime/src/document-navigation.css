@@ -1,3 +1,79 @@
+.document-reader {
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.document-reader:is(.vks-handbook *, [data-reading-mode="handbook"]) {
+  font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+}
+.document-reader > :is(.document-title, .article-toc, .markdown, .reader-label) {
+  max-width: 1040px;
+  margin-inline: auto;
+}
+.document-reader > .document-title {
+  margin-block: 0 22px;
+}
+.document-reader > .document-title > h1 {
+  max-width: 900px;
+  margin: 0;
+  color: #172d25;
+  font-size: clamp(25px, 2.1vw, 34px);
+  line-height: 1.5;
+  font-weight: 650;
+  letter-spacing: -0.5px;
+}
+.document-reader:is(.vks-handbook *, [data-reading-mode="handbook"]) > .markdown {
+  color: #3c4d5b;
+  font-size: 14px;
+  line-height: 1.95;
+}
+.document-reader:is(.vks-handbook *, [data-reading-mode="handbook"]) > .markdown h2 {
+  color: #254b55;
+  font-size: 19px;
+}
+.document-reader:is(.vks-handbook *, [data-reading-mode="handbook"]) > .markdown h3 {
+  color: #3a5965;
+  font-size: 16px;
+}
+.document-reader:is(.vks-handbook *, [data-reading-mode="handbook"]) > .markdown strong {
+  color: #294b58;
+  font-weight: 650;
+}
+.document-reader > .article-toc {
+  margin-block: 0 30px;
+  border: 1px solid #e6ece6;
+  border-radius: 8px;
+  background: #f7faf8;
+  font-size: 12px;
+}
+.article-toc > summary {
+  cursor: pointer;
+  padding: 13px 18px;
+  color: #476154;
+}
+.article-toc > summary b {
+  margin-inline-end: 12px;
+  font-size: 13px;
+}
+.article-toc > summary span {
+  color: #60786a;
+}
+.article-toc > nav {
+  display: grid;
+  gap: 4px;
+  max-height: 330px;
+  overflow: auto;
+  padding: 0 18px 16px;
+}
+.article-toc > nav > a {
+  padding-block: 4px;
+  padding-inline-start: calc(var(--chapter-depth, 0) * 14px);
+  color: #476154;
+  line-height: 1.55;
+  text-decoration: none;
+}
+.article-toc a:hover {
+  color: #176b57;
+  text-decoration: underline;
+}
 .document-reading-footer {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -55,6 +131,9 @@
   outline-offset: 3px;
 }
 @media (max-width: 780px) {
+  .article-toc > nav {
+    max-height: 260px;
+  }
   :is(.document-reader, .hb-main) > .document-reading-top {
     right: calc(19px + env(safe-area-inset-right, 0px));
     bottom: calc(72px + env(safe-area-inset-bottom, 0px));
@@ -69,6 +148,7 @@
   }
 }
 @media print {
+  .document-reading-footer,
   :is(.document-reader, .hb-main) > .document-reading-top {
     display: none;
   }

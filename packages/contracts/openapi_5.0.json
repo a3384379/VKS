@@ -4468,6 +4468,55 @@
         }
       }
     },
+    "/api/v5/projects/{pid}/exports/preview": {
+      "post": {
+        "summary": "Preview Library Export",
+        "operationId": "preview_library_export_api_v5_projects__pid__exports_preview_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LibraryExportInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_LibraryExportPreview_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v5/projects/{pid}/exports": {
       "post": {
         "summary": "Queue Library Export",
@@ -13355,6 +13404,42 @@
         ],
         "title": "IssueEvidenceInput"
       },
+      "LibraryDocumentPreview": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "standard",
+              "handbook",
+              "original"
+            ],
+            "title": "Mode"
+          },
+          "original_documents": {
+            "type": "integer",
+            "title": "Original Documents"
+          },
+          "fallback_documents": {
+            "type": "integer",
+            "title": "Fallback Documents"
+          },
+          "fallback_titles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Fallback Titles"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "original_documents",
+          "fallback_documents",
+          "fallback_titles"
+        ],
+        "title": "LibraryDocumentPreview"
+      },
       "LibraryExportContext": {
         "properties": {
           "commit_id": {
@@ -13427,6 +13512,16 @@
           "can_include_source": {
             "type": "boolean",
             "title": "Can Include Source"
+          },
+          "document_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "standard",
+              "handbook",
+              "original"
+            ],
+            "title": "Document Mode"
           }
         },
         "type": "object",
@@ -13435,7 +13530,8 @@
           "name",
           "created_at",
           "current",
-          "can_include_source"
+          "can_include_source",
+          "document_mode"
         ],
         "title": "LibraryExportContext"
       },
@@ -13496,7 +13592,12 @@
           },
           "document_mode": {
             "type": "string",
-            "pattern": "^(project|original)$",
+            "enum": [
+              "project",
+              "standard",
+              "handbook",
+              "original"
+            ],
             "title": "Document Mode",
             "default": "project"
           },
@@ -13560,6 +13661,49 @@
           "source"
         ],
         "title": "LibraryExportJob"
+      },
+      "LibraryExportPreview": {
+        "properties": {
+          "graphs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Graphs"
+          },
+          "historical_sections": {
+            "type": "integer",
+            "title": "Historical Sections"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "documents": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LibraryDocumentPreview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "graphs",
+          "historical_sections",
+          "warnings"
+        ],
+        "title": "LibraryExportPreview"
       },
       "LibraryExportReceipt": {
         "properties": {
@@ -14350,6 +14494,24 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[LibraryExportJob]"
+      },
+      "PrototypeEnvelope_LibraryExportPreview_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/LibraryExportPreview"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[LibraryExportPreview]"
       },
       "PrototypeEnvelope_LibraryExportRemoval_": {
         "properties": {

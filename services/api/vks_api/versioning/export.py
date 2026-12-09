@@ -110,11 +110,17 @@ def graphs_at_root(service, s, tree, pid, root):
     }
 
 
-def commit_projection(service, s, actor, pid, scope, *, include_graphs=True):
+def commit_projection(service, s, actor, pid, scope, *, include_graphs=True, graph_coverage_only=False):
     from .state_tree import StateTree
 
     tree = StateTree(service.objects, s)
     root = scope["root_hash"]
+    if graph_coverage_only:
+        commit = s.get(ProjectCommit, scope["commit_id"])
+        compiled = _graph_commit_projection(
+            service, tree, commit, scope.get("release_id") or commit.id, scope["name"], scope["created_at"],
+        )
+        return compiled, compiled.selections, graphs_at_root(service, s, tree, pid, root) if include_graphs else {}
     choices = {eid: row["id"] for eid, row in tree.records(pid, root, "entities")}
     compiled, graphs = _compile(
         s, tree, pid, root, choices, scope, service, include_graphs=include_graphs, actor=actor,
@@ -193,8 +199,9 @@ class _GraphRelease(SimpleNamespace):
 
     @cached_property
     def presentation_settings(self):
-        key = self.state_tree.find(self.project_id, self.state_root_hash, "workspace", "presentation")
-        return self.state_tree.record(key)["settings"] if key else {}
+        from ..document_presentation import presentation_at_root
+
+        return presentation_at_root(self.state_tree, self.project_id, self.state_root_hash)
 
     @cached_property
     def frozen_relations(self):
@@ -227,16 +234,21 @@ def graph_release_projection(service, s, actor, pid, release):
     if release.id in cached:
         return cached[release.id]
     commit = versions._commit(s, pid, release.commit_id)
-    root = commit.root_hash
-    compiled = _GraphRelease(
-        service=service, sequence=commit.sequence,
-        id=release.id, project_id=pid, analysis_set_id=commit.analysis_set_id,
-        published_by=commit.actor_id, manifest_sha256=root,
-        storage_format="legacy_manifest", release_no=release.release_no, created_at=release.created_at,
-        state_tree=StateTree(service.objects, s), state_root_hash=root, graph_read=True,
+    compiled = _graph_commit_projection(
+        service, StateTree(service.objects, s), commit, release.id, release.release_no, release.created_at,
     )
     cached[release.id] = compiled
     return compiled
+
+
+def _graph_commit_projection(service, tree, commit, identity, label, created_at):
+    return _GraphRelease(
+        service=service, sequence=commit.sequence,
+        id=identity, project_id=commit.project_id, analysis_set_id=commit.analysis_set_id,
+        published_by=commit.actor_id, manifest_sha256=commit.root_hash,
+        storage_format="legacy_manifest", release_no=label, created_at=created_at,
+        state_tree=tree, state_root_hash=commit.root_hash, graph_read=True,
+    )
 
 
 def dependency_scope(service, s, pid, root, relation_ids):

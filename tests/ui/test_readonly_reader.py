@@ -557,7 +557,7 @@ def test_rich_markdown_full_document_math_diagrams_images_and_reference_definiti
             expect(page.get_by_role("dialog", name="本地流程截图", exact=True)).to_be_visible()
             page.get_by_role("button", name="关闭大图", exact=True).click()
             page.get_by_text("展开原文说明", exact=True).click()
-            expect(page.locator(".document b")).to_have_text("HTML 加粗")
+            expect(page.locator(".document .markdown b")).to_have_text("HTML 加粗")
             expect(page.locator(".document img[alt='HTML 本地图片']")).to_be_visible()
             expect(page.locator(".document .math-inline .katex")).to_have_count(1)
             expect(page.locator(".document .math-display .katex")).to_have_count(1)

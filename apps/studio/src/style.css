@@ -755,33 +755,6 @@
 .reader-label span {
   color: #a0b0a5;
 }
-.document-title > h1 {
-  font-size: 28px;
-  line-height: 1.5;
-  font-weight: 650;
-  max-width: 900px;
-  letter-spacing: -0.5px;
-}
-.article-toc {
-  padding: 16px 21px;
-  background: #f8faf8;
-  border: 1px solid #e6ece6;
-  border-radius: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  font-size: 12px;
-  margin: 24px 0 30px;
-}
-.article-toc b {
-  font-size: 11px;
-  margin-bottom: 5px;
-  color: #7d9583;
-}
-.article-toc a {
-  color: #708675;
-  text-decoration: none;
-}
 .chapter {
   scroll-margin-top: 20px;
   padding: 16px 0 24px;
@@ -1088,9 +1061,6 @@
   }
   .document-reader {
     padding: 25px 20px 100px;
-  }
-  .document-title > h1 {
-    font-size: 22px;
   }
   .toast {
     max-width: calc(100vw - 30px);
@@ -3038,55 +3008,6 @@
   background: #fff;
   padding-top: 32px;
 }
-.document-reader > .document-title,
-.document-reader > .article-toc,
-.document-reader > .markdown,
-.document-reader > .reader-label {
-  max-width: 1040px;
-  margin-inline: auto;
-}
-.document-title {
-  margin-block: 0 22px;
-}
-.document-title > h1 {
-  margin: 0;
-  color: #172d25;
-  font-size: clamp(25px, 2.1vw, 34px);
-}
-.article-toc {
-  display: block;
-  padding: 0;
-  margin-block: 0 30px;
-  background: #f7faf8;
-}
-.article-toc > summary {
-  cursor: pointer;
-  padding: 13px 18px;
-  color: #476154;
-}
-.article-toc > summary b {
-  margin: 0 12px 0 0;
-  font-size: 13px;
-}
-.article-toc > summary span {
-  color: #84988b;
-  font-size: 12px;
-}
-.article-toc > nav {
-  max-height: 330px;
-  overflow: auto;
-  padding: 0 18px 16px;
-  display: grid;
-  gap: 4px;
-}
-.article-toc a {
-  padding-block: 4px;
-  line-height: 1.55;
-}
-.article-toc a:hover {
-  color: #176b57;
-  text-decoration: underline;
-}
 .knowledge-body .markdown,
 .assistant-answer .markdown,
 .inline-preview .markdown {
@@ -3147,9 +3068,6 @@
 @media (max-width: 750px) {
   .document-reader {
     padding: 25px 20px 80px;
-  }
-  .article-toc > nav {
-    max-height: 260px;
   }
 }
 
