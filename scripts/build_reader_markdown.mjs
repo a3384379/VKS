@@ -90,6 +90,15 @@ css += await fs.readFile(
   "utf8",
 );
 css += await fs.readFile(path.join(root, "packages/markdown-runtime/src/media.css"), "utf8");
+const typography = await fs.readFile(
+  path.join(root, "packages/markdown-runtime/src/document-typography.css"),
+  "utf8",
+);
+css += typography.replace(/\.markdown\b(?!-)/g, ".rich-markdown.markdown");
+css += await fs.readFile(
+  path.join(root, "packages/markdown-runtime/src/document-navigation.css"),
+  "utf8",
+);
 css = (await transform(css, { loader: "css", minify: true })).code.replace(
   /<\/style/gi,
   "<\\/style",

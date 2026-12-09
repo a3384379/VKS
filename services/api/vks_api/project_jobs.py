@@ -4,7 +4,7 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import Depends, Query, Request
-from sqlalchemy import String, and_, case, cast, func, or_, select
+from sqlalchemy import String, and_, case, cast, func, or_, select, text
 from sqlalchemy.orm import defer
 
 from .business_graph_overview import gap_overview
@@ -109,12 +109,19 @@ def install_project_jobs(app, service, actor, envelope):
             can_trace = service._can(s, a, pid, "trace:read")
             if build_summary:
                 archived = Job.result_json["preview_archived"].as_boolean().is_(True)
+                can_build = service._can(s, a, pid, JOB_SCOPES[KIND])
                 metadata.update({
                     "active_count": s.scalar(query.where(Job.state.in_(ACTIVE)).with_only_columns(func.count())),
                     "build_visibility": sha(canonical([
-                        a.id, can_source, can_trace, service._can(s, a, pid, JOB_SCOPES[KIND]),
+                        a.id, can_source, can_trace, can_build,
                     ])),
                 })
+                if (can_source and can_trace and can_build and (analysis_set_id or release_id)
+                        and service.engine.dialect.name == "sqlite"):
+                    scope = f"analysis:{analysis_set_id}" if analysis_set_id else f"release:{release_id}"
+                    metadata["build_revision"] = s.scalar(text(
+                        "SELECT revision FROM graph_build_revision WHERE project=:pid AND creator=:actor AND scope=:scope"
+                    ), {"pid": pid, "actor": a.id, "scope": scope}) or "0"
                 if include_latest_builds:
                     graph = Job.input_json["graph_key"].as_string()
                     scoped = query.where(single).with_only_columns(Job.id, func.row_number().over(

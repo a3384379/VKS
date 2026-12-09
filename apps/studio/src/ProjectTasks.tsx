@@ -78,6 +78,8 @@ export function useTaskPage(
     let stopped = false;
     let buildCheckedAt = -Infinity;
     let buildVisibility: string | undefined;
+    let buildRevision: string | undefined;
+    let refreshLatest = true;
     let recentBuildState: string | undefined;
 
     async function load() {
@@ -86,7 +88,8 @@ export function useTaskPage(
       const signal = abort.signal;
       let delay = 15000;
       try {
-        const light = buildProgress && buildVisibility && performance.now() - buildCheckedAt < 15000;
+        const light = buildProgress && buildVisibility && !refreshLatest &&
+          (buildRevision !== undefined || performance.now() - buildCheckedAt < 15000);
         const result = await apiPage<Task[]>(
           `/api/v5/projects/${project}/tasks?${query}${light ? "&include_latest_builds=false" : ""}`, { signal },
         );
@@ -96,18 +99,23 @@ export function useTaskPage(
           const graphLabels = result.meta.graph_labels as Record<string, string> | undefined;
           if (activeCount || result.data.some((row) => active.has(row.state))) delay = 2500;
           const visibility = typeof result.meta.build_visibility === "string" ? result.meta.build_visibility : undefined;
+          const revision = typeof result.meta.build_revision === "string" ? result.meta.build_revision : undefined;
           const retainBuilds = !!light && visibility === buildVisibility;
           if (buildProgress) {
             const state = JSON.stringify([activeCount, result.data.filter((row) => row.graph_key).map((row) => [
               row.id, row.state, row.preview_id, row.preview_stale, row.adopted_revision_id,
             ])]);
-            if (light && (!retainBuilds || state !== recentBuildState)) {
-              buildCheckedAt = -Infinity;
+            const changed = revision === undefined && buildRevision === undefined
+              ? state !== recentBuildState : revision !== buildRevision;
+            refreshLatest = !retainBuilds && !latest;
+            if (light && (!retainBuilds || changed)) {
+              refreshLatest = true;
               delay = 0;
             } else if (latest) {
               buildCheckedAt = performance.now();
             }
             buildVisibility = visibility;
+            buildRevision = revision;
             recentBuildState = state;
           }
           setSnapshot((previous) => ({
@@ -119,7 +127,11 @@ export function useTaskPage(
       } catch (error) {
         if (!signal.aborted) {
           const accessChanged = error instanceof ApiError && [401, 403, 404].includes(error.status);
-          if (accessChanged) buildVisibility = undefined;
+          if (accessChanged) {
+            buildVisibility = undefined;
+            buildRevision = undefined;
+            refreshLatest = true;
+          }
           setSnapshot((previous) => ({
             key, rows: !accessChanged && previous?.key === key ? previous.rows : [],
             next: !accessChanged && previous?.key === key ? previous.next : "",
@@ -141,7 +153,7 @@ export function useTaskPage(
       clearTimeout(timer);
       if (document.hidden) abort?.abort();
       else {
-        buildCheckedAt = -Infinity;
+        refreshLatest = true;
         if (abort) timer = setTimeout(load, 100);
         else void load();
       }

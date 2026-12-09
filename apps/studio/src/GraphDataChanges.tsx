@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { GraphEffect, GraphEvidence, GraphScenario } from "./businessGraph";
 import "./GraphDataChanges.css";
 
@@ -121,6 +122,19 @@ function DataTable({
   );
 }
 
+function CollapsibleDataTable({ title, label, effects, scene, ...actions }: {
+  title: string;
+  label: string;
+  effects: GraphEffect[];
+  scene: DataScene;
+} & DataActions) {
+  const [open, setOpen] = useState(false);
+  return <details className="business-graph-data-group" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <summary>{title}（{effects.length}）</summary>
+    {open && <DataTable scene={scene} effects={effects} {...actions} label={label} />}
+  </details>;
+}
+
 export function DataOverview({ scene, ...actions }: { scene: DataScene } & DataActions) {
   const writes = scene.effects.filter(documentedWrite);
   const reads = scene.effects.filter((effect) => effect.operation === "read");
@@ -128,14 +142,10 @@ export function DataOverview({ scene, ...actions }: { scene: DataScene } & DataA
   return <>
     {(writes.length > 0 || reads.length > 0) && <DataTable
       scene={scene} effects={writes.length ? writes : reads} {...actions} />}
-    {writes.length > 0 && reads.length > 0 && <details className="business-graph-data-group">
-      <summary>读取资料（{reads.length}）</summary>
-      <DataTable scene={scene} effects={reads} {...actions} label="读取资料表" />
-    </details>}
-    {pending.length > 0 && <details className="business-graph-data-group">
-      <summary>待核对的数据变化（{pending.length}）</summary>
-      <DataTable scene={scene} effects={pending} {...actions} label="待核对的数据变化表" />
-    </details>}
+    {writes.length > 0 && reads.length > 0 && <CollapsibleDataTable
+      scene={scene} effects={reads} {...actions} title="读取资料" label="读取资料表" />}
+    {pending.length > 0 && <CollapsibleDataTable
+      scene={scene} effects={pending} {...actions} title="待核对的数据变化" label="待核对的数据变化表" />}
     {!scene.effects.length && <p className="business-graph-muted">当前范围暂无可读取的数据变化。</p>}
   </>;
 }

@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight, ArrowUp } from "lucide-react";
-import "./DocumentReadingFooter.css";
+import "../../../packages/markdown-runtime/src/document-navigation.css";
 
 type Neighbor = { document: { id: string; name: string } };
 

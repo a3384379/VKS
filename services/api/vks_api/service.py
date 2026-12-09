@@ -238,12 +238,13 @@ class Service:
 
                 migrate_sqlite_releases(connection)
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
-                from .query_indexes import ensure_sqlite_query_indexes
+                from .query_indexes import ensure_sqlite_query_indexes, install_sqlite_build_revisions
 
                 # Existing SQLite tables need additive indexes before create_all
                 # (which only creates indexes for newly created tables).
                 ensure_sqlite_query_indexes(connection)
                 Base.metadata.create_all(connection)
+                install_sqlite_build_revisions(connection)
                 from .versioning.migration import add_external_text_columns, migrate_sqlite_restore_receipts
 
                 add_external_text_columns(connection)
