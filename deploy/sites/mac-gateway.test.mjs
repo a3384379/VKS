@@ -70,7 +70,11 @@ test("Mac gateway maps only the configured Site owner to a project credential", 
     assert.equal(received[6].headers["if-match"], fingerprint);
     assert.equal(received[6].headers["x-vks-graph-window"], "window-id");
     assert.equal((await call(graphRun + "/internal", {})).status, 404);
-    assert.equal(received.length, 7);
+    const preview = "/api/v5/projects/fixture/exports/preview";
+    assert.equal((await call(preview, { "X-CSRF-Token": "csrf" })).status, 200);
+    assert.equal(received[7].path, preview);
+    assert.equal(received[7].headers["x-csrf-token"], "csrf");
+    assert.equal(received.length, 8);
   } finally {
     lines.close();
     gateway.kill();
