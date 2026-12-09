@@ -1,10 +1,12 @@
 """Exercise exact background export through the Studio HTTP and worker entry points."""
 
 from datetime import UTC, datetime
+from io import BytesIO
 
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from PIL import Image
 from sqlalchemy import func, select
 from vks_api import readonly_export
 from vks_api.document_presentation import PresentationInput, PresentationService
@@ -19,6 +21,7 @@ from vks_connect.library import decode_envelope, read_library
 from vks_connect.local_embeddings import DIMENSIONS
 
 from tests.interactive import test_business_graph_authoring, test_business_graphs, test_materials
+from tests.interactive.test_document_navigation import zip_docs
 from tests.versioning.test_version_api import data
 
 materials = test_materials.materials
@@ -310,7 +313,20 @@ def test_fixed_export_uses_archived_graph_instead_of_mutable_side_file(pilot, mo
         assert len(graph["scenarios"][0]["evidence"]) > 0
 
 
+def graph_source_documents():
+    png = BytesIO()
+    Image.new("RGB", (2, 2), color="red").save(png, "PNG")
+    return zip_docs([
+        ("public.md", "# Public sample\n\nThe example. ![Historical image][picture] [^note]\n\n"
+         "## Definitions\n\n[picture]: assets/picture.png\n\n[^note]: Historical footnote.\n\n"
+         "[unused]: assets/unused.png\n\nAn unrelated sentence must stay out."),
+        ("assets/picture.png", png.getvalue()),
+        ("assets/unused.png", png.getvalue()),
+    ]), "documents.zip"
+
+
 @pytest.mark.parametrize("replace_document", [False, True])
+@pytest.mark.parametrize("pilot", [graph_source_documents()], indirect=True, ids=["reference-definitions"])
 def test_export_reads_a_graph_authored_on_another_named_version(pilot, replace_document):
     raw = pilot["raw"]
     pid, aid = raw["project_id"], pilot["aid"]
@@ -363,6 +379,9 @@ def test_export_reads_a_graph_authored_on_another_named_version(pilot, replace_d
         [archived] = payload["graph_evidence_sections"]
         assert (archived["document_revision_id"], archived["section_revision_id"]) == (legacy_document, legacy_section)
         assert archived["content"] == original_content
+        assert archived["reference_source"] == "[picture]: assets/picture.png\n\n[^note]: Historical footnote."
+        assert set(archived["images"]) == {"assets/picture.png"}
+        assert archived["images"]["assets/picture.png"].startswith("data:image/png;base64,")
         assert all(section["id"] != legacy_section for doc in payload["documents"] for section in doc["sections"])
         assert any("A newer example." in doc["markdown"] for doc in payload["documents"])
         assert legacy_section not in payload["chatgpt_plan"]["section_ids"]

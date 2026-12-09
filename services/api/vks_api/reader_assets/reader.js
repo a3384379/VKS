@@ -93,10 +93,10 @@
       citations,
       openSection,
       openDocument,
-      referenceSource: origin?.markdown,
+      referenceSource: origin?.reference_source || origin?.markdown,
       referenceSources: sources.map(
         (doc) =>
-          doc.markdown ||
+          doc.reference_source || doc.markdown ||
           (doc.sections || []).map((section) => section.content).join("\n\n"),
       ),
       resolveImage: (reference) => {
