@@ -1,6 +1,7 @@
 """Project saved Studio graphs onto the exact contents of one offline library."""
 
 import re
+from collections import defaultdict
 from functools import cache
 
 from sqlalchemy import select
@@ -8,7 +9,10 @@ from sqlalchemy import select
 from .business_graph_contracts import GraphEvidence
 from .business_graph_generation import load_active_graph_revisions, load_generated_graph
 from .business_graphs import BusinessGraphService, can_read_impact_target, load_impact_sidecar, load_saved_graph
-from .models import Entity, Revision
+from .exports import allow_artifact
+from .interactive_targets import package_root_ids
+from .materials import MaterialTrash
+from .models import Artifact, Entity, Revision
 from .prototype_menu import menu_position_lookup
 from .service import DomainError
 
@@ -26,8 +30,9 @@ def project_business_graphs(
     service, s, actor, pid, release, choices, documents, prototypes, bindings,
     *, include_linked_graphs=False, frozen_graphs=None, linked_graphs=None, dependencies=None,
     include_documents=True, include_prototype=True, versioned_graphs=False,
+    allow_historical=False, historical_section=None, origins=None, caps,
 ):
-    if not prototypes or not documents or (frozen_graphs == {} and not linked_graphs):
+    if not prototypes or (frozen_graphs == {} and not linked_graphs):
         return []
     graphs = BusinessGraphService(service)
     registry = graphs._registry(pid) if frozen_graphs is None else []
@@ -59,8 +64,6 @@ def project_business_graphs(
     prior_releases = []
     indexes = {}
     if include_linked_graphs and registry:
-        from .materials import MaterialTrash
-
         release_ids = graphs._workspace_releases(s, pid)
         withdrawn = set(s.scalars(select(MaterialTrash.target_id).where(
             MaterialTrash.project_id == pid, MaterialTrash.kind.in_(("version", "purged_version")),
@@ -68,12 +71,35 @@ def project_business_graphs(
         prior_releases = [rid for rid in release_ids[release_ids.index(release.id) + 1:] if rid not in withdrawn]
         indexes = {rid: load_active_graph_revisions(graphs.directory, rid, session=s) for rid in prior_releases}
 
+    pinned_evidence = defaultdict(set)
+    for (rid, _), archive in {**(linked_graphs or {}), **(frozen_graphs or {})}.items():
+        if rid == release.id:
+            continue
+        refs = [*archive.graph.evidence, *getattr(archive, "inputs", ())]
+        if fallback := getattr(archive, "fallback_graph", None):
+            refs.extend(fallback.evidence)
+        pinned_evidence[rid].update(
+            str(revision_id) for ref in refs for revision_id in (ref.document_revision_id, ref.section_revision_id)
+        )
+
+    @cache
+    def package_entities():
+        return set(package_root_ids(service, s, pid))
+
     @cache
     def source_scope(rid):
         if rid == release.id:
             return release, choices
-        analysis, saved = graphs.reading.baseline(s, actor, pid, release_id=rid, versioned=True)
+        analysis, saved = graphs.reading.baseline(s, actor, pid, release_id=rid, graph=True)
         try:
+            if rid in pinned_evidence and getattr(saved, "graph_read", False):
+                roots = package_entities()
+                rows = graphs.reading.revision_rows(s, pinned_evidence[rid], metadata_only=True)
+                wanted = roots | {row.entity_id for row in rows if row.project_id == pid}
+                selected = saved.selections_for(saved.state_tree, wanted)
+                if roots.intersection(selected):
+                    return saved, selected
+                # Legacy prototypes may be attached through non-package entities.
             selected, _ = graphs.reading.selections(s, analysis, saved)
         except DomainError as error:
             if error.code != "VKS_INTEGRITY_ERROR":
@@ -162,19 +188,40 @@ def project_business_graphs(
             return doc.id, doc.name, section.name, original_name
         return None
 
-    def evidence(rid, refs, *, remap=True):
+    def evidence(rid, refs, *, remap=True, used=None):
         visible = {}
+        historical_refs = []
         for ref in refs:
             if found := evidence_record(rid, str(ref.document_revision_id), str(ref.section_revision_id), ref.content_sha256):
                 document_id, document_label, label, original_name = found
-                if dependencies is not None:
-                    dependencies.update((str(ref.document_revision_id), str(ref.section_revision_id)))
+                if used is not None:
+                    used.update((str(ref.document_revision_id), str(ref.section_revision_id)))
                 if not remap:
                     document_id, document_label = ref.document_revision_id, original_name
                 visible[ref.key] = GraphEvidence(
                     key=ref.key, label=label, document_label=document_label, claim=ref.claim,
                     document_revision_id=document_id, section_revision_id=ref.section_revision_id,
                 )
+            elif rid != release.id and allow_historical:
+                historical_refs.append(ref)
+        if historical_refs:
+            _, selected = source_scope(rid)
+            wanted = {
+                str(revision_id) for ref in historical_refs
+                for revision_id in (ref.document_revision_id, ref.section_revision_id)
+            }
+            rows = graphs.links._rows(s, actor, pid, selected, types={"document", "section"}, revision_ids=wanted)
+            allowed = [
+                (entity, row) for entity, row in rows
+                if allow_artifact(s.get(Artifact, row.artifact_id) if row.artifact_id else None, caps, s)
+            ]
+            historical = graphs._project_evidence(s, allowed, historical_refs)
+            if used is not None:
+                used.update(
+                    str(revision_id) for ref in historical.values()
+                    for revision_id in (ref.document_revision_id, ref.section_revision_id)
+                )
+            visible.update(historical)
         return visible
 
     selected_graphs = {}
@@ -183,6 +230,8 @@ def project_business_graphs(
         frozen_candidates.setdefault(key, []).append(rid)
 
     def load_candidate(rid, key, registration):
+        if rid != release.id and withdrawn_origin(rid):
+            return None
         saved, selected = source_scope(rid)
         if not selected:
             return None
@@ -210,15 +259,24 @@ def project_business_graphs(
                     return None
             return page
 
+        used = set()
         loaded = graphs._project_graph(
             (frozen_graphs.get((rid, key)) or (linked_graphs or {}).get((rid, key))) if frozen_graphs is not None else
             load_generated_graph(graphs.directory, pid, saved, key, session=s, objects=service.objects),
             lambda: load_saved_graph(graphs.directory, pid, saved, key) if frozen_graphs is None else None,
-            lambda refs: evidence(rid, refs),
+            lambda refs: evidence(rid, refs, used=used),
             resolve_menu,
             lambda: load_impact_sidecar(graphs.directory, pid, saved, key) if frozen_graphs is None else None,
         )
+        if loaded and dependencies is not None:
+            dependencies.update(used)
+            if rid != release.id and origins is not None:
+                origins.add(rid)
         return (saved, *loaded) if loaded else None
+
+    @cache
+    def withdrawn_origin(rid):
+        return any(s.get(MaterialTrash, (pid, kind, rid)) for kind in ("version", "purged_version"))
 
     for key in graph_keys:
         registration = registry_by_key.get(key)
@@ -289,6 +347,11 @@ def project_business_graphs(
                 for field in ("steps", "transitions", "effects", "impacts"):
                     for item in rendered[field]:
                         item["evidence_keys"] = []
+            elif historical_section is not None:
+                for source in rendered["evidence"]:
+                    pair = source["document_revision_id"], source["section_revision_id"]
+                    if pair not in document_sections:
+                        historical_section(saved, source_scope(saved.id)[1], *pair)
             for module in rendered["modules"]:
                 refs = []
                 for ref in module["prototype_refs"] if include_prototype else ():

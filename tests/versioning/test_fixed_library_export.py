@@ -7,8 +7,10 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from vks_api import readonly_export
+from vks_api.document_presentation import PresentationInput, PresentationService
 from vks_api.knowledge_views import ViewWrite, archive_view, save_view
-from vks_api.models import Analysis, Credential, Job, Release, Revision
+from vks_api.materials import MaterialService
+from vks_api.models import Analysis, Artifact, Credential, Job, Release, Revision
 from vks_api.object_store import ObjectCatalog
 from vks_api.versioning.models import ProjectCommit
 from vks_api.versioning.service import VersionService
@@ -54,6 +56,43 @@ def job_output(web, service, pid, job):
     assert int(download.headers["x-vks-file-size"]) == len(download.content)
     payload = decode_envelope(download.content)[1]
     return payload, status["result"]
+
+
+@pytest.mark.parametrize(("choice", "reader"), [
+    ("project", "handbook"), ("standard", "standard"), ("handbook", "handbook"), ("original", "original"),
+])
+def test_export_document_presentation_previews_the_same_scope_as_the_worker(materials, choice, reader):
+    web, service, owner, manager, projects = materials
+    service.catalogue_writes = True
+    pid, aid = projects[0]
+    plain = test_materials.stage(service, owner, manager, pid, aid, "documents", "# Plain rule\n\nMarkdown rule.")
+    native = test_materials.stage(
+        service, owner, manager, pid, aid, "documents",
+        '<h1 id="top">HTML rule</h1><p>Original body.</p>', filename="rule.html",
+    )
+    test_materials.activate(service, owner, manager, pid, aid, [plain, native])
+    settings = PresentationService(service)
+    current = settings.get(owner, pid, aid)
+    settings.update(owner, pid, PresentationInput(analysis_set_id=aid, mode="handbook"),
+                    str(current["selection_version"]), "handbook-for-export")
+    csrf = login(web)
+    base = f"/api/v5/projects/{pid}/exports"
+    context = data(web.get(base + "/context"))
+    assert context["document_mode"] == "handbook"
+    selector = {"commit_id": context["commit_id"]}
+    options = {"document_mode": choice, "modules": ["documents"]}
+    estimated = data(web.post(base + "/preview", json={**selector, **options}, headers={"X-CSRF-Token": csrf}))
+    assert estimated["documents"] == {
+        "mode": reader,
+        "original_documents": int(reader == "original"),
+        "fallback_documents": int(reader == "original"),
+        "fallback_titles": ["Plain rule"] if reader == "original" else [],
+    }
+    job = accepted(queue(web, base, selector, "export-document-mode", csrf, **options))
+    payload, _ = job_output(web, service, pid, job)
+    assert payload["reader_mode"] == reader
+    assert len(payload["documents"]) == 2
+    assert sum(bool(doc.get("native")) for doc in payload["documents"]) == estimated["documents"]["original_documents"]
 
 
 def test_fixed_current_export_survives_head_advance_and_reclaims_only_expired_output(materials):
@@ -271,7 +310,8 @@ def test_fixed_export_uses_archived_graph_instead_of_mutable_side_file(pilot, mo
         assert len(graph["scenarios"][0]["evidence"]) > 0
 
 
-def test_export_reads_a_graph_authored_on_another_named_version(pilot):
+@pytest.mark.parametrize("replace_document", [False, True])
+def test_export_reads_a_graph_authored_on_another_named_version(pilot, replace_document):
     raw = pilot["raw"]
     pid, aid = raw["project_id"], pilot["aid"]
     service, owner, web = pilot["service"], pilot["owner"], pilot["web"]
@@ -291,17 +331,59 @@ def test_export_reads_a_graph_authored_on_another_named_version(pilot):
     }
     saved = test_business_graph_authoring.save(pilot, headers, authoring, authored)
     assert saved.is_success, saved.text
+    public = next(ref for ref in raw["evidence"] if ref["key"] == "public")
+    legacy_document, legacy_section = public["document_revision_id"], public["section_revision_id"]
+    if replace_document:
+        with service.Session() as s:
+            package_id = s.get(Revision, legacy_document).metadata_json["material_package_id"]
+            original_content = s.get(Revision, legacy_section).content
+        manager = MaterialService(service)
+        replacement = test_materials.stage(
+            service, owner, manager, pid, aid, "documents", "# Public sample\n\nA newer example.",
+            package_id=package_id, filename="public.md",
+        )
+        test_materials.activate(service, owner, manager, pid, aid, [replacement])
     target = versions.save_workspace(owner, pid, {"name": "Export target", "analysis_set_id": aid}, "export-target")
     csrf = login(web)
     base = f"/api/v5/projects/{pid}/exports"
-    job = accepted(queue(web, base, {"release_id": target["release_id"]}, "export-named-graph", csrf))
-    payload, _ = job_output(web, service, pid, job)
+    selector = {"release_id": target["release_id"]}
+    preview = data(web.post(base + "/preview", json=selector, headers={"X-CSRF-Token": csrf}))
+    assert preview["graphs"] == 1
+    assert preview["historical_sections"] == int(replace_document)
+    assert not preview["warnings"]
+    job = accepted(queue(web, base, selector, "export-named-graph", csrf))
+    payload, result = job_output(web, service, pid, job)
     [graph] = payload["business_graphs"]
     assert graph["title"] == authored["title"]
     assert payload["snapshot"]["id"] == target["release_id"]
     direct = web.get(base + "/readonly", params={"release_id": target["release_id"]})
     assert direct.is_success, direct.text
     assert decode_envelope(direct.content)[1]["business_graphs"] == payload["business_graphs"]
+    if replace_document:
+        [archived] = payload["graph_evidence_sections"]
+        assert (archived["document_revision_id"], archived["section_revision_id"]) == (legacy_document, legacy_section)
+        assert archived["content"] == original_content
+        assert all(section["id"] != legacy_section for doc in payload["documents"] for section in doc["sections"])
+        assert any("A newer example." in doc["markdown"] for doc in payload["documents"])
+        assert legacy_section not in payload["chatgpt_plan"]["section_ids"]
+        assert result["composition"]["graphs"] == preview["graphs"]
+
+        graph_only = data(web.post(base + "/preview", json={**selector, "modules": ["graphs"]},
+                                   headers={"X-CSRF-Token": csrf}))
+        assert graph_only["graphs"] == 1
+        assert graph_only["historical_sections"] == 0
+        graphs_job = accepted(queue(web, base, selector, "graph-only-with-history", csrf, modules=["graphs"]))
+        graphs_payload, _ = job_output(web, service, pid, graphs_job)
+        assert not graphs_payload.get("graph_evidence_sections")
+        assert all(not scene["evidence"] for scene in graphs_payload["business_graphs"][0]["scenarios"])
+
+        # A source permission change applies even after the old revision is no longer in the main catalog.
+        with service.db() as s:
+            artifact_id = s.get(Revision, legacy_section).artifact_id
+            s.get(Artifact, artifact_id).kind = "source"
+        restricted = data(web.post(base + "/preview", json=selector, headers={"X-CSRF-Token": csrf}))
+        assert restricted["graphs"] == restricted["historical_sections"] == 0
+        assert web.get(result["download_url"]).status_code == 403
 
 
 def test_export_history_paginates_and_removes_only_its_own_retention_reference(materials):

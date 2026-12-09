@@ -305,14 +305,14 @@ def test_concurrent_corpus_index_build_is_shared_without_blocking_other_corpora(
     def chapters(key):
         return [{"revision_id": key, "document_revision_id": key, "document_name": key, "name": key, "content": key}]
 
-    def construct(rows):
+    def construct(rows, *, check=None):
         key = rows[0]["revision_id"]
         with counter_lock:
             counts[key] += 1
         if key == "same":
             entered.set()
             assert gate.wait(5), "test did not release the slow index build"
-        return original(rows)
+        return original(rows, check=check)
 
     monkeypatch.setattr(interactive_ai, "ChapterIndex", construct)
 

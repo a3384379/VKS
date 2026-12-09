@@ -26,8 +26,8 @@ from .contracts import (
     VersionAnswer,
     VersionComparisonTask,
     VersionDomain,
-    VersionIndexStatus,
     VersionHistory,
+    VersionIndexStatus,
     VersionInfo,
     VersionSearch,
     VersionTrash,
@@ -37,6 +37,7 @@ from .library_exports import (
     LibraryExportHistory,
     LibraryExportInput,
     LibraryExportJob,
+    LibraryExportPreview,
     LibraryExportRemoval,
 )
 from .material_history import DOCUMENT_PACKAGES, compare_package, package_documents, package_history
@@ -546,6 +547,10 @@ def install_versioning(app, service, actor, envelope):
         pid: str, request: Request, a: ActorDep, commit_id: str | None = None, release_id: str | None = None,
     ):
         return envelope(request, library_exports.context(versions, a, pid, commit_id, release_id))
+
+    @app.post(base + "/exports/preview", response_model=PrototypeEnvelope[LibraryExportPreview])
+    def preview_library_export(pid: str, body: LibraryExportInput, request: Request, a: ActorDep):
+        return envelope(request, library_exports.preview(versions, a, pid, body.model_dump(exclude_none=True)))
 
     @app.post(base + "/exports", status_code=202, response_model=PrototypeEnvelope[LibraryExportJob])
     def queue_library_export(pid: str, body: LibraryExportInput, request: Request, a: ActorDep, key: Key):

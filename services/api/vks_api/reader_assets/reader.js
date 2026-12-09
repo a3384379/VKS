@@ -79,8 +79,8 @@
       return null;
     }
   }
-  function markdownOptions(citations, fromDocument, allowRemoteImages = true) {
-    const origin = documentMap?.get(fromDocument);
+  function markdownOptions(citations, fromDocument, allowRemoteImages = true, historicalDocument) {
+    const origin = historicalDocument || documentMap?.get(fromDocument);
     const referenced = [
       ...new Set(
         (citations || []).map((ref) => ref.document_id).filter(Boolean),
@@ -242,6 +242,7 @@
   };
   const ui = {};
   let graphView = null;
+  const historicalGraphSections = new Map();
   let graphReturn = false;
   let graphPrototypes = [];
   const graphEntries = new Map();
@@ -1036,7 +1037,7 @@
           state.category = target.category.id;
           openDocument(target.id);
         },
-        "document-page-link document-page-" + direction,
+        direction === "next" ? "document-reading-next" : "",
         {
           "aria-label": `${label}：${doc.title}`,
           "data-document-id": doc.id,
@@ -1044,8 +1045,8 @@
       );
       link.append(
         el(
-          "span",
-          { class: "document-page-direction", "aria-hidden": "true" },
+          "small",
+          { "aria-hidden": "true" },
           direction === "previous" ? "← 上一篇" : "下一篇 →",
         ),
         el("strong", {}, doc.title),
@@ -1054,7 +1055,7 @@
     };
     return el(
       "nav",
-      { class: "document-pagination", "aria-label": "文章翻页" },
+      { class: "document-reading-footer", "aria-label": "文章翻页" },
       card(previous, "previous"),
       card(next, "next"),
     );
@@ -1173,6 +1174,7 @@
     renderNavigation();
     renderDocList(ui.docFilter.value);
     renderDocument();
+    closeStandardDirectoryAfterOpen();
     if (documentAIReady) documentAIContext();
     if (updateHash)
       history.replaceState(null, "", "#" + new URLSearchParams({ doc: id }));
@@ -1181,6 +1183,19 @@
         .querySelector(".document-link[aria-current='page']")
         ?.scrollIntoView({ block: "nearest" }),
     );
+  }
+
+  function setStandardDirectory(open) {
+    ui.docsView.toggleAttribute("data-mobile-directory-open", open);
+    ui.docDirectory.setAttribute("aria-expanded", String(open));
+    ui.docDirectory.textContent = open ? "返回正文" : "文档目录";
+    ui.docScroll.inert = open;
+  }
+
+  function closeStandardDirectoryAfterOpen() {
+    if (!ui.docsView.hasAttribute("data-mobile-directory-open")) return;
+    setStandardDirectory(false);
+    ui.docScroll.focus({ preventScroll: true });
   }
 
   function emptyReferenceIndex(reason = "当前成品库未包含文档引用索引。") {
@@ -1825,6 +1840,9 @@
     if (!window.VksReadonlyGraph || !Array.isArray(data.business_graphs)) return;
     const graphs = data.business_graphs.filter((graph) => graph?.scenarios?.length);
     if (!graphs.length) return;
+    for (const section of data.graph_evidence_sections || []) {
+      historicalGraphSections.set(graphSectionKey(section), section);
+    }
     const prototypeIds = new Set(data.prototypes.map((item) => item.id));
     const hasPrototype = (target) => prototypeIds.has(target.package_id);
     graphPrototypes = graphs.flatMap((graph) => [
@@ -1848,7 +1866,8 @@
         setView("graphs");
       },
       hasSection: (source) =>
-        sectionMap.get(source.section_revision_id)?.document_id === source.document_revision_id,
+        sectionMap.get(source.section_revision_id)?.document_id === source.document_revision_id
+        || historicalGraphSections.has(graphSectionKey(source)),
       previewSection: previewGraphSection,
       previewPrototype: previewGraphPrototype,
       openPrototype(target) {
@@ -1856,6 +1875,10 @@
       },
       hasPrototype,
     });
+  }
+
+  function graphSectionKey(source) {
+    return JSON.stringify([source.document_revision_id, source.section_revision_id]);
   }
 
   function prototypeGraphTarget(source) {
@@ -1881,19 +1904,22 @@
 
   function previewGraphSection(source, opener) {
     const section = sectionMap.get(source.section_revision_id);
-    if (!section || section.document_id !== source.document_revision_id) return;
+    const historical = historicalGraphSections.get(graphSectionKey(source));
+    if (!historical && section?.document_id !== source.document_revision_id) return;
     const dialog = referenceDialog("关联文档预览", opener);
     dialog.classList.add("reader-graph-preview");
-    const preview = window.VksReaderMarkdown.render(section.content, {
-      ...markdownOptions(undefined, section.document_id, false),
+    const chapter = historical || section;
+    const preview = window.VksReaderMarkdown.render(chapter.content, {
+      ...markdownOptions(undefined, section?.document_id, false, historical),
       link: () => null,
     });
     dialog.append(
-      el("p", { class: "doc-meta" }, section.document_title),
-      el("h3", {}, section.title),
+      el("p", { class: "doc-meta" }, chapter.document_title),
+      historical ? el("p", { class: "doc-meta" }, "图谱依据版本 " + historical.source_release) : null,
+      el("h3", {}, chapter.title),
       el("div", { class: "reader-graph-preview-body" }, preview),
       el("footer", {},
-        button("打开文档原文", () => {
+        historical ? button("返回图谱", () => history.back(), "primary") : button("打开文档原文", () => {
           dialog.close();
           history.replaceState(
             { vksGraphReturn: true }, "", "#" + new URLSearchParams({ section: section.id, fromGraph: "1" }),
@@ -2165,6 +2191,11 @@
       "aria-label": "当前位置",
     });
     ui.docScroll = el("div", { class: "doc-scroll", tabindex: "-1" });
+    ui.docDirectory = button("文档目录", () => {
+      const open = !ui.docsView.hasAttribute("data-mobile-directory-open");
+      setStandardDirectory(open);
+      if (open) ui.docFilter.focus();
+    }, "offline-document-directory", { "aria-expanded": "false", "aria-controls": "offline-document-sidebar" });
     ui.docsView = el(
       "div",
       { class: "docs-view" },
@@ -2173,6 +2204,7 @@
         { class: "document-library-bar" },
         ui.packageSelect,
         ui.categories,
+        ui.docDirectory,
       ),
       ui.breadcrumb,
       el(
@@ -2180,7 +2212,7 @@
         { class: "document-layout" },
         el(
           "aside",
-          { class: "doc-sidebar", "aria-label": "文章与章节目录" },
+          { class: "doc-sidebar", id: "offline-document-sidebar", "aria-label": "文章与章节目录" },
           (ui.sidebarHead = el(
             "div",
             { class: "sidebar-head" },
@@ -2192,6 +2224,13 @@
         ui.docScroll,
       ),
     );
+    ui.docsView.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !ui.docsView.hasAttribute("data-mobile-directory-open")) return;
+      event.preventDefault();
+      setStandardDirectory(false);
+      ui.docDirectory.focus();
+    });
+    window.matchMedia("(max-width: 700px)").addEventListener("change", () => setStandardDirectory(false));
     if (data.reader_mode === "handbook" && window.VksHandbook)
       handbookView = window.VksHandbook.mount({
         root: ui.docsView,
@@ -3162,7 +3201,7 @@
       "article",
       { class: "document document-reader" },
       el("div", { class: "doc-meta" }, `${data.project.name} / 知识文档`),
-      el("h1", {}, doc.title),
+      el("div", { class: "document-title chapter-heading" }, el("h1", {}, doc.title)),
       referenceActions(doc),
     );
     if (doc.native)
@@ -3194,28 +3233,23 @@
         ),
       );
     const chapters = sectionsByDocument.get(doc.id) || [];
-    const outline = chapters.filter(
-      (section) => section.heading_level !== 0 && section.title !== doc.title,
-    );
-    if (outline.length > 1)
+    const { entries, expanded } = window.VksReaderMarkdown.documentOutline(doc.title, chapters.map((section) => ({
+      revision_id: section.id, name: section.title, heading_level: section.heading_level, content: section.content || "",
+    })));
+    if (entries.length)
       article.append(
         el(
           "details",
-          { class: "reader-toc" },
-          el("summary", {}, `本篇目录 · ${outline.length} 个章节`),
+          { class: "article-toc", open: expanded },
+          el("summary", {}, el("b", {}, "本篇目录"), el("span", {}, `${entries.length} 个章节`)),
           el(
             "nav",
             { "aria-label": "本篇目录" },
-            outline.map((section) =>
-              button(
-                section.title,
-                () => openSection(section.id),
-                "reader-toc-link",
-                {
-                  style: `padding-left:${12 + Math.max(0, (section.heading_level || 2) - 2) * 12}px`,
-                },
-              ),
-            ),
+            entries.map((entry) => el("a", {
+              href: "#section-" + entry.id,
+              style: `--chapter-depth:${entry.depth}`,
+              onclick: (event) => { event.preventDefault(); openSection(entry.id); },
+            }, entry.title)),
           ),
         ),
       );
@@ -3246,9 +3280,7 @@
     if (doc.partial && frozenEmbeds?.has(doc.id))
       article.append(...frozenEmbeds.get(doc.id).items.map(frozenEmbedCard));
     article.append(button("↑", () => {
-      const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      ui.docScroll.scrollTo({ top: 0, behavior: reduceMotion ? "instant" : "smooth" });
-      ui.docScroll.focus({ preventScroll: true });
+      window.VksReaderMarkdown.returnToDocumentTop(ui.docScroll);
     }, "document-reading-top", { "aria-label": "回到顶部", title: "回到顶部" }));
     replace(ui.docScroll, article, renderDocumentPagination(doc.id));
     ui.docScroll.scrollTop = 0;
@@ -3286,6 +3318,7 @@
     renderNavigation();
     renderDocList(ui.docFilter.value);
     renderDocument();
+    closeStandardDirectoryAfterOpen();
     requestAnimationFrame(() => {
       const node = document.getElementById("section-" + id);
       scrollReadingPaneTo(node);

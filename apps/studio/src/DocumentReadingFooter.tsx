@@ -1,4 +1,5 @@
 import { ArrowLeft, ArrowRight, ArrowUp } from "lucide-react";
+import { returnToDocumentTop } from "../../../packages/markdown-runtime/src/document-reading";
 import "../../../packages/markdown-runtime/src/document-navigation.css";
 
 type Neighbor = { document: { id: string; name: string } };
@@ -41,8 +42,10 @@ export function DocumentReadingFooter({
 
 export function DocumentBackToTop({
   scrollRoot,
+  focusTarget,
 }: {
   scrollRoot: () => HTMLElement | null;
+  focusTarget?: () => HTMLElement | null;
 }) {
   return (
     <button
@@ -51,15 +54,10 @@ export function DocumentBackToTop({
       aria-label="回到顶部"
       title="回到顶部"
       onClick={() => {
+        const target = focusTarget?.();
         const root = scrollRoot();
-        const reduceMotion = window.matchMedia(
-          "(prefers-reduced-motion: reduce)",
-        ).matches;
-        root?.scrollTo({
-          top: 0,
-          behavior: reduceMotion ? "instant" : "smooth",
-        });
-        root?.focus({ preventScroll: true });
+        if (root) returnToDocumentTop(root);
+        target?.focus({ preventScroll: true });
       }}
     >
       <ArrowUp size={22} strokeWidth={1.7} aria-hidden="true" />

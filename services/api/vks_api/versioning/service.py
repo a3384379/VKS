@@ -749,6 +749,8 @@ class VersionService:
             )
 
     def document(self, actor, pid, stable_id, *, commit_id=None, release_id=None, snippet=False, section_revision_id=None):
+        from ..document_presentation import presentation_at_root, presentation_for_release
+
         with (
             protected_read(self.service, authorize=lambda s: self.authorize_read_scope(s, actor, pid, release_id)),
             self.reading.db() as s,
@@ -783,6 +785,7 @@ class VersionService:
                         return self._snippet_document(revision, selected.content, _release_dto(release))
                     return {
                         **service._dto(s, document, revision, release.analysis_set_id, sections=sections),
+                        "presentation": presentation_for_release(s, release),
                         "scope": _release_dto(release),
                         "read_only": True,
                     }
@@ -820,6 +823,7 @@ class VersionService:
             return {
                 **DocumentService(self.service)._dto(s, doc, revision, sections=sections),
                 "markdown": markdown,
+                "presentation": presentation_at_root(tree, pid, commit.root_hash),
                 "scope": scope,
                 "read_only": True,
             }

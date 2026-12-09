@@ -1,6 +1,7 @@
 """Queue offline libraries from one existing, permission-checked version."""
 
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -24,7 +25,7 @@ class LibraryExportInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     commit_id: str | None = Field(default=None, min_length=1, max_length=36)
     release_id: str | None = Field(default=None, min_length=1, max_length=36)
-    document_mode: str = Field(default="project", pattern="^(project|original)$")
+    document_mode: Literal["project", "standard", "handbook", "original"] = "project"
     include_source: bool = False
     local_vectors: bool = True
     modules: list[ExportModule] = Field(default_factory=lambda: list(MODULES), min_length=1, max_length=3)
@@ -58,6 +59,7 @@ class PinnedLibrarySource(BaseModel):
 class LibraryExportContext(PinnedLibrarySource):
     current: bool
     can_include_source: bool
+    document_mode: Literal["auto", "standard", "handbook", "original"]
 
 
 class LibraryExportJob(BaseModel):
@@ -66,6 +68,20 @@ class LibraryExportJob(BaseModel):
     stage: str
     progress: int
     source: PinnedLibrarySource
+
+
+class LibraryDocumentPreview(BaseModel):
+    mode: Literal["standard", "handbook", "original"]
+    original_documents: int
+    fallback_documents: int
+    fallback_titles: list[str]
+
+
+class LibraryExportPreview(BaseModel):
+    graphs: int | None
+    historical_sections: int
+    warnings: list[str]
+    documents: LibraryDocumentPreview | None = None
 
 
 class LibraryExportReceipt(BaseModel):
@@ -171,6 +187,9 @@ def _source(versions, s, actor, pid, commit_id, release_id):
 
 
 def context(versions, actor, pid, commit_id=None, release_id=None):
+    from ..document_presentation import presentation_at_root, presentation_for_release
+    from .state_tree import StateTree
+
     service = versions.service
     with versions.reading.db() as s:
         service.require(s, actor, pid, "knowledge:export")
@@ -192,10 +211,16 @@ def context(versions, actor, pid, commit_id=None, release_id=None):
                         "VKS_EXPORT_SOURCE_REQUIRED", "当前没有可导出的固定版本。请先在版本管理保存一个可读取的版本。", 409,
                     )
         result = _source(versions, s, actor, pid, commit_id, release_id)
+        presentation = (
+            presentation_at_root(StateTree(service.objects, s), pid, result["root_hash"])
+            if result["storage_format"] == "state_root"
+            else presentation_for_release(s, s.get(Release, release_id))
+        )
         return {
             **result,
             "current": current,
             "can_include_source": service._can(s, actor, pid, "source:read"),
+            "document_mode": presentation["mode"],
         }
 
 
@@ -220,15 +245,45 @@ def enqueue(versions, actor, pid, payload, key):
                 from .graphs import graph_workspace, pin_workspace_export_graphs
                 from .state_tree import StateTree
 
-                if not graph_workspace(StateTree(service.objects, s), pid, pinned["root_hash"]):
-                    if graph_root := pin_workspace_export_graphs(service, s, pid):
-                        pinned["linked_graphs_root"] = graph_root
+                if not graph_workspace(StateTree(service.objects, s), pid, pinned["root_hash"]) and (
+                    graph_root := pin_workspace_export_graphs(service, s, pid)
+                ):
+                    pinned["linked_graphs_root"] = graph_root
             job = service._new_job(
                 s, actor, pid, "export", {**payload, "format": "readonly_html", FIXED: pinned},
             )
             return {**service.job_dto(job), "source": scope}
 
         return service.idem(s, actor, pid, "export.fixed_library", key, payload, start)
+
+
+def preview(versions, actor, pid, options):
+    from ..business_graphs import BusinessGraphService
+    from ..readonly_export import capabilities, project_job
+    from .graphs import graph_workspace
+    from .state_tree import StateTree
+
+    service = versions.service
+    with versions.reading.db() as s:
+        service.require(s, actor, pid, "knowledge:export")
+        if options["include_source"]:
+            service.require(s, actor, pid, "source:read")
+        scope = _source(versions, s, actor, pid, options.get("commit_id"), options.get("release_id"))
+        modules = options.get("modules", MODULES)
+        head = s.get(ProjectHead, pid) if options.get("commit_id") else None
+        legacy_graphs = (
+            "graphs" in modules and head and head.head_commit_id == options["commit_id"]
+            and not graph_workspace(StateTree(service.objects, s), pid, scope["root_hash"])
+            and BusinessGraphService(service)._registry(pid)
+        )
+        if legacy_graphs:
+            options = {**options, "modules": [module for module in modules if module != "graphs"]}
+        job = SimpleNamespace(project_id=pid, input_json={**options, FIXED: scope})
+        result = project_job(service, s, actor, job, capabilities(service, s, actor, job), coverage_only=True)[0]
+        if legacy_graphs:
+            result["graphs"] = None
+            result["warnings"].append("此工作区使用旧版图谱关联，导出任务将固定并核对可带走的图谱。")
+        return result
 
 
 def validate(versions, s, actor, job):
@@ -245,6 +300,7 @@ def validate(versions, s, actor, job):
 def validate_dependencies(service, s, actor, pid, request, deps, source):
     """Recheck only the permission closure used to build this product."""
     from ..exports import allow_artifact
+    from ..materials import MaterialTrash
     from ..models import Artifact, Relation, Revision
     from ..reading import chunks
     from .export import dependency_scope, export_evidence, export_relation, release_projection
@@ -258,6 +314,16 @@ def validate_dependencies(service, s, actor, pid, request, deps, source):
     if artifacts.keys() != artifact_ids or any(not allow_artifact(art, request, s) for art in artifacts.values()):
         raise DomainError("VKS_FORBIDDEN", "导出原型或出处的当前权限已变化，请重新导出", 403)
     revision_ids = set(deps.get("_export_revision_ids", ()))
+    origin_ids = set(deps.get("_export_graph_origin_ids", ()))
+    for batch in chunks(origin_ids):
+        origins = set(s.scalars(select(Release.id).where(
+            Release.project_id == pid, Release.id.in_(batch),
+            Release.id.not_in(select(MaterialTrash.target_id).where(
+                MaterialTrash.project_id == pid, MaterialTrash.kind.in_(("version", "purged_version")),
+            )),
+        )))
+        if origins != set(batch):
+            raise DomainError("VKS_FORBIDDEN", "导出图谱的来源版本已变化，请重新导出", 403)
     revisions = {
         row.id: row for batch in chunks(revision_ids) for row in s.scalars(
             select(Revision).where(Revision.project_id == pid, Revision.id.in_(batch))

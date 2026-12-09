@@ -62,6 +62,12 @@ def presentation_for_release(s, release):
     return PresentationSettings.model_validate(settings).model_dump()
 
 
+def presentation_at_root(tree, pid, root):
+    key = tree.find(pid, root, "workspace", "presentation")
+    settings = tree.record(key)["settings"] if key else {}
+    return PresentationSettings.model_validate(settings).model_dump()
+
+
 def presentation_for_analysis(s, analysis):
     if analysis.state == "frozen":
         from sqlalchemy import select

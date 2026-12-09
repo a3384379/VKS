@@ -201,13 +201,16 @@ def project_references(extension, documents, rows):
 def projection(
     service, s, actor, pid, release_id, caps, document_mode="project", document_ids=None, *,
     explanation_cutoff=None, include_linked_graphs=False, snapshot_override=None, frozen_graphs=None,
-    modules=None, linked_graphs=None,
+    modules=None, linked_graphs=None, coverage_only=False,
 ):
     """Read an immutable release using the same closure as Studio, before names."""
+    from .attachments import mounted_attachments
+    from .business_graph_export import project_business_graphs
     from .explanation_batches import saved_explanations
     from .materials import ROOT, roots
     from .reading import artifact_policy
     from .versioning.export import export_evidence, export_relation
+    from .versioning.graphs import graph_workspace
 
     include_documents = modules is None or "documents" in modules
     include_prototype = modules is None or "prototype" in modules
@@ -226,16 +229,19 @@ def projection(
     else:
         release, choices = snapshot_override
     choices = document_export_choices(s, choices, document_ids)
-    if document_mode not in {"project", "original"}:
+    if document_mode not in {"project", "standard", "handbook", "original"}:
         raise DomainError("VKS_INVALID_INPUT", "文档导出方式无效", 422)
     from .document_presentation import presentation_for_release
 
-    presentation = presentation_for_release(s, release)
-    original_requested = include_documents and (document_mode == "original" or presentation["mode"] == "original")
-    original = include_documents and (original_requested or presentation["mode"] == "auto")
+    mode = presentation_for_release(s, release)["mode"] if document_mode == "project" else document_mode
+    original_requested = include_documents and mode == "original"
+    original = include_documents and mode in {"original", "auto"}
     rows = {
         row.id: (entity, row)
-        for entity, row in links._rows(s, actor, pid, choices)
+        for entity, row in links._rows(
+            s, actor, pid, choices, metadata_only=coverage_only,
+            types={"document", "section", "page"} if coverage_only else None,
+        )
         if allow_artifact(s.get(Artifact, row.artifact_id) if row.artifact_id else None, caps, s)
     }
     mounted_documents = {
@@ -284,8 +290,16 @@ def projection(
             )
         return model_artifacts[artifact_id]
 
-    for entity, row in rows.values() if include_documents or graph_context else ():
-        if entity.type != "document":
+    selected_documents = [(entity, row) for entity, row in rows.values() if entity.type == "document"] if (
+        include_documents or graph_context
+    ) else []
+    if coverage_only:
+        DocumentService.prefetch_section_members(s, selected_documents)
+    for entity, row in selected_documents:
+        if coverage_only:
+            chapters = DocumentService.section_members(s, entity, row, rows.keys())
+            if chapters:
+                documents.append({"id": row.id, "title": row.name, "sections": [{"id": sid} for sid in chapters]})
             continue
         from .document_projection import readable_document
 
@@ -327,6 +341,73 @@ def projection(
         section_ids.update(c["id"] for c in sections)
     if include_documents:
         revisions.update(section_ids)
+
+    historical_sections = {}
+    graph_dependencies, graph_origins = set(), set()
+    managed_graphs = bool(getattr(release, "state_tree", None) and graph_workspace(
+        release.state_tree, pid, release.state_root_hash,
+    ))
+
+    def remember_graph_section(saved, selected, did, sid):
+        nonlocal missing_images
+        if (did, sid) in historical_sections:
+            return
+        if coverage_only:
+            historical_sections[did, sid] = None
+            return
+        doc, section = s.get(Revision, did), s.get(Revision, sid)
+        images, image_dependencies, absent = document_images(
+            service, s, actor, pid, doc, (), caps, mounted_attachments(s, pid, doc, selected),
+            markdown=section.content,
+        )
+        artifacts.update(image_dependencies)
+        missing_images += absent
+        historical_sections[did, sid] = {
+            "document_revision_id": did, "section_revision_id": sid,
+            "document_title": doc.name, "title": section.name, "content": section.content,
+            "source_release": saved.release_no, "images": images,
+        }
+
+    def project_graphs(bindings):
+        if not include_graphs:
+            return []
+        return project_business_graphs(
+            service, s, actor, pid, release, choices, documents, [{"id": art.id} for _, art, _ in packages], bindings,
+            include_linked_graphs=include_linked_graphs, frozen_graphs=frozen_graphs, linked_graphs=linked_graphs,
+            dependencies=graph_dependencies, origins=graph_origins, caps=caps,
+            include_documents=include_documents, include_prototype=include_prototype, versioned_graphs=managed_graphs,
+            allow_historical=not document_ids, historical_section=remember_graph_section,
+        )
+
+    def project_native_documents():
+        if not original:
+            return [], []
+        from .native_export import project_originals
+
+        native, warnings, native_revisions, native_artifacts = project_originals(
+            service, s, actor, pid, choices, links, rows, documents, caps, warn_missing=original_requested,
+        )
+        revisions.update(native_revisions)
+        artifacts.update(native_artifacts)
+        return native, warnings
+
+    def reader_mode(native):
+        return "original" if native else ("handbook" if mode == "handbook" else "standard")
+
+    if coverage_only:
+        graphs = project_graphs([])
+        preview = {"graphs": len(graphs), "historical_sections": len(historical_sections), "warnings": []}
+        if include_documents:
+            native, _ = project_native_documents()
+            fallback = sorted(doc["title"] for doc in documents if not doc.get("native")) if original else []
+            preview["documents"] = {
+                "mode": reader_mode(native),
+                "original_documents": sum(len(bundle["document_ids"]) for bundle in native),
+                "fallback_documents": len(fallback) if native or original_requested else 0,
+                "fallback_titles": fallback[:5] if native or original_requested else [],
+            }
+        return preview, {}, []
+
     package_ids = {p["id"] for p, _, _ in packages}
     source_edges = (
         service._relations(s, s.get(Analysis, release.analysis_set_id), release)
@@ -412,21 +493,14 @@ def projection(
     ) if include_documents else {"packages": []}
     revisions.update(navigation_dependencies["revision_ids"])
     artifacts.update(navigation_dependencies["artifact_ids"])
-    native_documents, native_warnings = [], []
-    if original:
-        from .native_export import project_originals
-
-        native_documents, native_warnings, native_revisions, native_artifacts = project_originals(
-            service, s, actor, pid, choices, links, rows, documents, caps, warn_missing=original_requested
-        )
-        revisions.update(native_revisions)
-        artifacts.update(native_artifacts)
+    native_documents, native_warnings = project_native_documents()
     for rid in revisions:
         row = s.get(Revision, rid)
         if row.artifact_id:
             artifacts.add(row.artifact_id)
     project = s.get(Project, pid)
 
+    graphs = project_graphs(bindings)
     payload = {
         "schema_version": 1,
         "project": {"id": pid, "name": project.name},
@@ -449,9 +523,7 @@ def projection(
         "documents": sorted(documents, key=lambda d: d["title"]) if include_documents else [],
         "document_mode": document_mode,
         "original_requested": original_requested,
-        "reader_mode": "original"
-        if original_requested or native_documents
-        else ("handbook" if presentation.get("mode") == "handbook" else "standard"),
+        "reader_mode": reader_mode(native_documents),
         "native_documents": native_documents,
         "bindings": bindings,
         "navigation": navigation,
@@ -467,7 +539,6 @@ def projection(
     if extension is not None:
         payload["capabilities"] = {"document_references": True, "document_references_version": 1}
         payload["document_references"] = project_references(extension, documents, rows)
-    from .business_graph_export import project_business_graphs
     from .knowledge_workbench_export import project_workbench_extensions
 
     if include_documents:
@@ -480,22 +551,13 @@ def projection(
             if artifact_id := s.get(Revision, rid).artifact_id:
                 artifacts.add(artifact_id)
 
-    from .versioning.graphs import graph_workspace
-
-    managed_graphs = bool(getattr(release, "state_tree", None) and graph_workspace(
-        release.state_tree, pid, release.state_root_hash,
-    ))
-    graph_dependencies = set()
-    if include_graphs and (graphs := project_business_graphs(
-        service, s, actor, pid, release, choices, documents, [{"id": art.id} for _, art, _ in packages], bindings,
-        include_linked_graphs=include_linked_graphs, frozen_graphs=frozen_graphs, linked_graphs=linked_graphs,
-        dependencies=graph_dependencies if frozen_graphs is not None else None,
-        include_documents=include_documents, include_prototype=include_prototype, versioned_graphs=managed_graphs,
-    )):
+    if graphs:
         payload["business_graphs"] = graphs
         revisions.update(graph_dependencies)
         artifacts.update(row.artifact_id for rid in graph_dependencies
                          if (row := s.get(Revision, rid)) and row.artifact_id)
+        if historical_sections:
+            payload["graph_evidence_sections"] = list(historical_sections.values())
     deps = {
         "_export_revision_ids": sorted(revisions),
         "_export_relation_ids": sorted(relation_ids),
@@ -504,6 +566,8 @@ def projection(
         "_export_source_snapshot_ids": [],
         "_export_navigation_scope_version": 1,
     }
+    if graph_origins:
+        deps["_export_graph_origin_ids"] = sorted(graph_origins)
     if state_release is not None and state_release.storage_format == "state_root":
         payload["schema_version"] = 2
         payload["snapshot"].update(
@@ -692,7 +756,7 @@ def studio_local_index(payload, validate_scope, reusable, report):
         raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", str(error), 503) from error
 
 
-def project_job(service, s, actor, job, caps):
+def project_job(service, s, actor, job, caps, *, coverage_only=False):
     from .versioning.export import commit_projection, graphs_at_root
     from .versioning.graphs import load_linked_graphs
     from .versioning.library_exports import validate
@@ -712,28 +776,38 @@ def project_job(service, s, actor, job, caps):
             include_linked_graphs=options.get("include_linked_graphs", False),
         )
     if source["storage_format"] == "state_root":
-        compiled, choices, graphs = commit_projection(service, s, actor, pid, source, include_graphs=include_graphs)
+        compiled, choices, graphs = commit_projection(
+            service, s, actor, pid, source, include_graphs=include_graphs, graph_coverage_only=coverage_only,
+        )
         result = projection(
             service, s, actor, pid, compiled.id, caps, mode, document_ids,
             explanation_cutoff=source["created_at"], snapshot_override=(compiled, choices), frozen_graphs=graphs,
             modules=modules, linked_graphs=load_linked_graphs(service, s, pid, source),
+            coverage_only=coverage_only,
         )
-        result[0]["schema_version"] = 2
-        result[0].setdefault("capabilities", {})["state_root"] = True
-        result[0]["snapshot"].update(storage_format="state_root", root_hash=source["root_hash"],
-                                     commit_id=source["commit_id"])
+        if not coverage_only:
+            result[0]["schema_version"] = 2
+            result[0].setdefault("capabilities", {})["state_root"] = True
+            result[0]["snapshot"].update(storage_format="state_root", root_hash=source["root_hash"],
+                                         commit_id=source["commit_id"])
     else:
         root = source.get("root_hash")
         graphs = graphs_at_root(service, s, StateTree(service.objects, s), pid, root) if root and include_graphs else {}
         result = projection(
             service, s, actor, pid, release_id, caps, mode, document_ids,
             explanation_cutoff=source["created_at"], frozen_graphs=graphs, modules=modules,
+            coverage_only=coverage_only,
         )
     payload = result[0]
     if include_graphs:
         payload["warnings"].extend(source["warnings"])
-        if not payload.get("business_graphs"):
+        graph_count = payload["graphs"] if coverage_only else len(payload.get("business_graphs", ()))
+        if not graph_count:
             payload["warnings"].append("所选版本中没有与可读证据和原型匹配的固定关联图谱。")
+        elif modules is not None and "documents" not in modules:
+            payload["warnings"].append("未选择文档，图谱中的原文入口将省略。")
+    if coverage_only:
+        return result
     if modules is not None:
         payload["modules"] = modules
     payload["provenance"] = {
