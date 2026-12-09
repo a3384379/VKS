@@ -121,6 +121,7 @@ function diagram(
   showImpacts: boolean,
   select: (selection: Selection) => void,
   selected: () => Selection,
+  detailsContent: HTMLElement,
   viewport?: { restore?: Viewport; save: (value: Viewport) => void },
 ) {
   const root = node("div", "offline-graph-diagram");
@@ -140,6 +141,7 @@ function diagram(
       effectKey: item.kind === "effect" ? item.key : "",
       impactKey: item.kind === "impact" ? item.key : "",
       restoreViewport: viewport?.restore,
+      detailsContent,
       onViewportChange: viewport?.save,
       onSelectStep: (key) => select({ kind: "step", key }),
       onSelectEdge: (key) => select({ kind: "edge", key }),
@@ -698,7 +700,7 @@ function mount(reader: Reader) {
     if (listMode) flowList();
     else {
       const viewportKey = JSON.stringify([current.graph, current.scenario, current.panel]);
-      drawing = diagram(activeScene, current.panel === "impact", select, () => selected, {
+      drawing = diagram(activeScene, current.panel === "impact", select, () => selected, inspector, {
         restore: viewports.get(viewportKey),
         save: (viewport) => viewports.set(viewportKey, viewport),
       });
