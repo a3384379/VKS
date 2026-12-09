@@ -1,5 +1,7 @@
 # VKS 1.0 候选版实施记录
 
+2026-12-09 起，成品库插件跨宿主、取证和读取优化见[实施记录](upgrades/library-plugin-next/IMPLEMENTATION.md)。
+
 2026-12-07，按 5.3.1 方案改造关联图谱的工作区自动演进、接口和版本写入，见 [关联图谱自动演进](upgrades/v5.2/GRAPH_AUTO_EVOLUTION.md)。
 
 2026-12-04 起，5.0 开发预览的实现、迁移方式与发行边界见 [5.0 实施记录](upgrades/v5/IMPLEMENTATION.md)及[迁移与灾备](upgrades/v5/MIGRATION.md)。

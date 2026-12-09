@@ -1,0 +1,36 @@
+# VKS 成品库插件 5.2.1-rc.1
+
+使用本机只读成品库 HTML 检索原文、查看业务流程和核对保存版本。插件接入方式与 Studio 在线接入分别配置。
+
+## 安装与选库
+
+解压对应操作系统和处理器架构的候选包。保留 `bin/`、`models/` 和 `skills/` 的相对位置。下面命令中的 `vks-connect` 使用包内程序的完整路径。Windows 使用 `bin/vks-connect.exe`。
+
+- **Codex** 使用包内插件注册。打开 VKS 面板并选取原有成品库，已选库也可从默认档案恢复。旧启动参数 `mcp --codex-library` 继续读取旧档案。
+- **TRAE** 在 MCP 设置中选择本地运行，合并下文生成的 `mcpServers.vks-library` 项。可通过「技能与命令」导入包内 `skills/vks-requirements/SKILL.md`。TRAE 官方说明要求 `command` 路径中没有空格。[MCP 设置](https://docs.trae.cn/ide_add-mcp-servers) · [技能设置](https://docs.trae.cn/ide_skills)
+- **Qoder IDE** 在 MCP 设置中添加 STDIO，合并下文生成的 `mcpServers.vks-library` 项。复制同一 Skill 到 `.qoder/skills/vks-requirements/`。Qoder CLI 可运行 `qoder mcp add vks-library -- /absolute/path/vks-connect mcp --library --host qoder`。[IDE MCP](https://docs.qoder.com/user-guide/chat/model-context-protocol) · [CLI MCP](https://docs.qoder.com/cli/mcp-servers) · [技能设置](https://docs.qoder.com/extensions/skills)
+
+以 TRAE 为例，其他宿主将 `trae` 换成 `qoder` 或 `generic`。使用 `codex` 可生成 Codex 独立 MCP 的 TOML 片段。同一客户端选用插件或独立 MCP 中的一种注册方式。
+
+```sh
+vks-connect library-config --host trae --command /absolute/path/vks-connect
+vks-connect library use "/absolute/path/业务成品库.html" --host trae
+vks-connect library doctor --host trae
+```
+
+可为 MCP、选库和诊断命令一致添加 `--library-profile <档案名>`。不同档案分别记住选库。所有命令统一传 `--config-dir` 或继承 `VKS_CONNECT_CONFIG_DIR` 时，可将档案写到指定本地盘。
+
+## 查询、流程与原文
+
+1. 让宿主调用 `get_vks_library_context` 获取指纹，再用 `search_vks_library` 查具体规则。读回决定结论的章节。文档工具可读目录和导出时实际包含的整篇 Markdown。
+2. 用图谱目录、场景和有限追踪查看已记录的步骤、条件及影响边界。读回原文以核对图谱主张。准确的历史证据链接仅来自支持该定位的新导出。
+3. 用工具返回的 `file_url` 核对原文。宿主打不开本机链接时，可在本机运行 `vks-connect library open --host trae --section-id <准确章节ID>`。图谱证据位置用 `--graph-ref`、`--scenario-key` 和 `--evidence-key` 一起打开。
+4. Codex 面板可切换「业务流程」，展开保存的场景和证据。严格视图内的查询应继续使用视图内的文档证据。
+
+## 更新、回退与卸载
+
+- 将新包解压到并列的版本目录。保存旧目录，切换本插件的程序路径后运行 `library doctor`，再确认宿主列出了四个读取工具并能回读一个现有章节。
+- 候选程序异常时，恢复原有插件目录或原有 `command/args`。随后重启对应 MCP。档案可继续使用原来选择的 HTML。
+- 卸载时移除宿主中的 VKS 注册项及专用于该实例的 Skill，再移除程序目录。成品库原文件和档案按用户需要保留。
+
+包内 `build-info.json` 记录构建提交、版本、平台、模型摘要和签名状态。原生包运行验证、宿主实机试用和系统支持范围各有独立记录。

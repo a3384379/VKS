@@ -4,6 +4,7 @@ import json
 from base64 import b64encode
 from copy import deepcopy
 from gzip import compress
+from hashlib import sha256
 
 import pytest
 from fastapi.testclient import TestClient
@@ -145,6 +146,11 @@ def test_linked_current_export_keeps_historical_evidence_and_requires_exact_prot
     assert archived["section_revision_id"] == original["section_revision_id"]
     assert archived["source_release"] == visible["release_no"]
     assert "The example." in archived["content"]
+    origin = next(ref["origin"] for ref in after_edit_graph["scenarios"][0]["evidence"] if ref["key"] == original["key"])
+    assert after_edit_graph["source_release_id"] == origin["source_release_id"] == graph["release_id"]
+    assert archived["body_sha256"] == origin["body_sha256"] == sha256(archived["content"].encode("utf-8")).hexdigest()
+    assert origin["revision_fingerprint"] == original["content_sha256"] != origin["body_sha256"]
+    assert after_edit_payload["capabilities"]["business_graphs_version"] == 1
     assert any("Changed material." in doc["markdown"] for doc in after_edit_payload["documents"])
     assert original["document_revision_id"] not in {doc["id"] for doc in after_edit_payload["documents"]}
     assert {original["document_revision_id"], original["section_revision_id"]} <= set(deps["_export_revision_ids"])
@@ -216,6 +222,9 @@ def test_linked_export_retargets_only_unchanged_document_evidence(pilot, materia
     assert evidence["document_revision_id"] == new_id
     assert evidence["section_revision_id"] == source["section_revision_id"]
     assert evidence["claim"] == source["claim"]
+    assert evidence["origin"]["document_revision_id"] == source["document_revision_id"]
+    assert evidence["origin"]["section_revision_id"] == source["section_revision_id"]
+    assert evidence["origin"]["relation_to_readable"] == "verified_equivalent"
     assert {new_id, source["section_revision_id"]} <= set(dependencies["_export_revision_ids"])
     assert source["document_revision_id"] not in {doc["id"] for doc in payload["documents"]}
 

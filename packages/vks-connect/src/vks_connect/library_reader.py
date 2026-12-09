@@ -219,20 +219,20 @@ class ReaderHandler(BaseHTTPRequestHandler):
         self.reply(200, result)
 
 
-def open_reader(path, root=None):
+def open_reader(path, root=None, *, preference_path=None):
     import webbrowser
 
     root = root or default_directory()
     # Keep the Codex sidebar's selected file independent of standalone reading.
-    store = LibraryStore(root / "reader.library.json")
-    if path is None:
+    store = LibraryStore(preference_path or root / "reader.library.json")
+    if path is None and preference_path is None:
         from pathlib import Path
 
         selected = asyncio.run(choose_library_file())
         if not selected:
             return
         path = Path(selected)
-    library = store.select(path)
+    library = store.current() if path is None else store.select(path)
     with (ThreadingHTTPServer(("127.0.0.1", 0), ReaderHandler) as server,
           TemporaryDirectory(prefix="vks-reader-links-") as links):
         server.authority = f"127.0.0.1:{server.server_port}"

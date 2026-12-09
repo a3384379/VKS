@@ -57,16 +57,17 @@ class API(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
 
-async def smoke_library(command, cwd, env, settings):
+async def smoke_library(command, cwd, env, settings, host="codex"):
     env = {k: v for k, v in env.items() if k != "VKS_CONNECT_TOKEN"}
-    env["VKS_CONNECT_CONFIG_DIR"] += "-library"
+    env["VKS_CONNECT_CONFIG_DIR"] += "-library-" + host
     library_file = cwd / "只读 成品库.html"
     payload = {
         "schema_version": 1,
         "project": {"id": "local-project", "name": "收费"},
         "snapshot": {"id": "saved", "name": "v7", "sha256": INSTANCE},
         "documents": [
-            {"title": "收费标准公式", "sections": [{"id": "section-7", "title": "收费标准", "content": "核对计费基数与单价"}]}
+            {"id": "doc-7", "title": "收费标准公式", "markdown": "核对计费基数与单价",
+             "sections": [{"id": "section-7", "title": "收费标准", "content": "核对计费基数与单价"}]}
         ],
         "bindings": [{"id": "binding-1", "title": "缴费关联", "summary": "原关联", "section_ids": ["section-7"]}],
     }
@@ -94,27 +95,42 @@ async def smoke_library(command, cwd, env, settings):
     ):
         await client.initialize()
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-        panel = tools["open_vks_workspace"]
-        assert panel.meta["openai/ui"]["entrypoints"] == [{"type": "global"}]
-        assert tools["choose_vks_library"].meta["ui"]["visibility"] == ["app"]
-        assert tools["analyze_vks_library"].meta["ui"]["visibility"] == ["app"]
-        assert tools["vks_library_chatgpt_plan"].meta["ui"]["visibility"] == ["app"]
-        assert tools["search_vks_library"].meta["ui"]["visibility"] == ["app", "model"]
-        for name in ("read_vks_library_references", "check_vks_library_references"):
-            assert tools[name].meta["ui"]["visibility"] == ["app", "model"]
+        if host in {"generic", "trae", "qoder"}:
+            assert not {"open_vks_workspace", "choose_vks_library", "configure_vks_library_embedding",
+                        "analyze_vks_library", "save_workspace_document"} & set(tools)
+            panel = None
+        else:
+            panel = tools["open_vks_workspace"]
+        if panel:
+            assert panel.meta["openai/ui"]["entrypoints"] == [{"type": "global"}]
+            assert tools["choose_vks_library"].meta["ui"]["visibility"] == ["app"]
+            assert tools["search_vks_library"].meta["ui"]["visibility"] == ["app", "model"]
+            assert ("analyze_vks_library" in tools) == ("--codex-library" in settings)
+            uri = panel.meta["ui"]["resourceUri"]
+            resource = (await client.read_resource(uri)).contents[0]
+            assert resource.mimeType == "text/html;profile=mcp-app" and "window.VksReaderMarkdown={" in resource.text
+            blank = await client.call_tool(panel.name, {})
+            assert not blank.isError and "message" in blank.meta["vks/library"]
         assert "search_knowledge" not in tools and "open_vks_studio" not in tools
-        uri = panel.meta["ui"]["resourceUri"]
-        resource = (await client.read_resource(uri)).contents[0]
-        assert resource.mimeType == "text/html;profile=mcp-app" and "window.VksReaderMarkdown={" in resource.text
-        blank = await client.call_tool(panel.name, {})
-        assert not blank.isError and "message" in blank.meta["vks/library"]
+        use_args = [] if "--codex-library" in settings else ["--host", host]
         selected = await asyncio.to_thread(
-            subprocess.check_output, [str(command), "library", "use", str(library_file)], cwd=cwd, env=env
+            subprocess.check_output, [str(command), "library", "use", str(library_file), *use_args], cwd=cwd, env=env
         )
         context = json.loads(selected)
-        picked = await client.call_tool(panel.name, {})
-        assert picked.meta["vks/library"]["library"] == context and context["version"] == "v7"
+        picked = await client.call_tool("get_vks_library_context", {})
+        data = picked.structuredContent["data"]
+        assert data["host_capabilities"]["host"] == host
+        assert {name: data[name] for name in context} == context and context["version"] == "v7"
         scope = {"library_ref": context["library_ref"]}
+        assert all(tools[name].outputSchema for name in (
+            "list_vks_library_graphs", "read_vks_library_graph", "trace_vks_library_flow", "read_vks_library_document",
+        ))
+        directory = await client.call_tool("list_vks_library_graphs", scope)
+        assert not directory.isError and directory.structuredContent["data"]["items"] == []
+        document = await client.call_tool(
+            "read_vks_library_document", {**scope, "operation": "read", "document_revision_id": "doc-7"},
+        )
+        assert not document.isError and document.structuredContent["data"]["content"] == "核对计费基数与单价"
         references = await client.call_tool("check_vks_library_references", scope)
         assert not references.isError, references.structuredContent
         assert references.structuredContent["data"]["index_state"] == "not_available"
@@ -175,9 +191,12 @@ async def smoke(command: Path, cwd: Path, url: str, server_settings):
     )
     assert rejected.returncode == 1 and "保留一种注册方式" in rejected.stderr
     settings = server_settings["args"] if server_settings else []
-    if "--codex-library" in settings:
+    if "--codex-library" in settings or "--library" in settings:
         await smoke_library(command, cwd, env, settings)
         settings = []
+    for host in ("generic", "trae", "qoder"):
+        await smoke_library(command, cwd, env, ["mcp", "--library", "--host", host], host=host)
+    await smoke_library(command, cwd, env, ["mcp", "--codex-library"])
     args = settings or server["args"]
     params = StdioServerParameters(command=str(command), args=args, cwd=cwd, env=env)
     async with stdio_client(params) as (read, write), ClientSession(read, write) as client:

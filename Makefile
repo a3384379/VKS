@@ -17,5 +17,6 @@ contracts:
 	uv run python scripts/freeze_v4_contracts.py
 	uv run python scripts/freeze_v5_contracts.py
 	uv run python scripts/build_contracts.py
+	uv run python scripts/freeze_library_contracts.py
 demo:
 	uv run python scripts/build_demo.py

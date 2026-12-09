@@ -61,6 +61,15 @@
     article h2 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
     #offline-search { background: var(--surface); color: var(--accent); }
     #retrieval-options { margin-top: .7rem; }
+    #reading-options, #graph-panel { margin-top: .7rem; }
+    #reading-options summary, #graph-panel summary { cursor: pointer; }
+    #graph-detail { min-width: 0; overflow-wrap: anywhere; }
+    #graph-detail ol, #graph-detail ul { padding-inline-start: 1.4rem; }
+    #graph-detail li + li { margin-block-start: .4rem; }
+    #graph-detail button { white-space: normal; text-align: start; }
+    #graph-detail details { margin-block: .6rem; }
+    #graph-detail .chapter { max-height: 60vh; overflow: auto; }
+    #graph-detail select { max-width: 100%; }
     #retrieval-options label { min-width: 0; }
     #retrieval-options select { display: block; }
     #retrieval-notice { color: var(--muted); }
@@ -160,6 +169,8 @@
       <button id="submit" type="button" disabled>搜索</button>
       <button id="offline-search" type="button" hidden disabled>本地检索</button>
     </div>
+    <details id="reading-options" open hidden>
+      <summary>检索范围</summary>
     <div id="retrieval-options" hidden>
       <div class="search">
         <label id="library-view-label" hidden>冻结视图 <select id="library-view"></select></label>
@@ -170,6 +181,7 @@
       <label id="reference-search-label" hidden><input id="include-references" type="checkbox">补充文档引用（1 跳）</label>
       <p id="retrieval-notice" role="status" hidden></p>
     </div>
+    </details>
     <div id="codex-fallback" hidden>
       <button id="copy-question" type="button">复制提问</button>
       <label id="codex-prompt-label" for="codex-prompt" hidden>在 Codex 对话中粘贴这段提问</label>
@@ -202,6 +214,16 @@
     </details>
   </section>
   <p id="status" role="status" aria-live="polite"></p>
+  <details id="graph-panel" hidden>
+    <summary>业务流程</summary>
+    <div class="search">
+      <input id="graph-query" aria-label="图谱名称或场景" placeholder="图谱名称或场景" maxlength="160">
+      <button id="graph-search" type="button">查找图谱</button>
+    </div>
+    <p id="graph-status" role="status"></p>
+    <div id="graph-list"></div>
+    <div id="graph-detail"></div>
+  </details>
   <div id="results" aria-label="检索结果"></div>
 </main>
 <dialog id="chapter-preview" aria-labelledby="chapter-title">
@@ -265,6 +287,12 @@
   let planState;
   let planRevision = 0;
   let canOpenCodexChat = false;
+  let graphRequest = 0;
+  let graphDetailRequest = 0;
+  const graphPanel = byId("graph-panel");
+  const graphStatus = byId("graph-status");
+  const graphList = byId("graph-list");
+  const graphDetail = byId("graph-detail");
 
   function post(message) {
     window.parent.postMessage({jsonrpc: "2.0", ...message}, "*");
@@ -396,13 +424,23 @@
     hideCodexFallback();
     navigation.hidden = true;
     scope = data.library;
+    ++graphRequest;
+    ++graphDetailRequest;
+    graphPanel.open = false;
+    graphPanel.hidden = !["ready", "partial"].includes(scope?.capabilities?.business_graphs);
+    graphList.replaceChildren();
+    graphDetail.replaceChildren();
+    graphStatus.textContent = "";
+    const modern = scope?.host_capabilities?.external_analysis === false;
+    byId("reading-options").hidden = !scope;
+    byId("reading-options").open = !modern;
     ++referenceRequest;
     byId("library-check").hidden = !scope;
     byId("library-check-results").replaceChildren();
     resetRetrievalControls();
     const index = scope?.vector_index;
     const localIndex = scope?.local_vector_index;
-    byId("embedding-settings").hidden = !index;
+    byId("embedding-settings").hidden = !index || modern;
     byId("cloud-search").checked = false;
     byId("embedding-index").textContent = index ? `${index.model} · ${index.dimensions} 维` : "";
     byId("embedding-status").textContent = "";
@@ -422,11 +460,235 @@
     offlineSearch.textContent = "本地检索";
     resetPlan();
     setBusy(false);
-    if (scope?.can_analyze === false) {
+    if (!modern && scope?.can_analyze === false) {
       status.textContent = "此成品库未启用面板内订阅分析，可本地检索或交给 Codex 分析。";
     }
     studio.textContent = "打开成品库";
     studio.hidden = !scope || !navigationLink(studio, scope.file_url, {library_ref: scope.library_ref});
+  }
+
+  function graphText(tag, text) {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    return element;
+  }
+
+  function graphButton(label, action) {
+    const button = graphText("button", label);
+    button.type = "button";
+    button.addEventListener("click", (event) => {
+      if (event.isTrusted) void action();
+    });
+    return button;
+  }
+
+  function graphArgs() {
+    return {library_ref: scope.library_ref};
+  }
+
+  function graphRestricted() {
+    return !!libraryView.value && byId("library-dependency").checked;
+  }
+
+  async function showGraphDirectory(nextCursor, savedQuery) {
+    if (!scope || graphPanel.hidden) return;
+    if (graphRestricted()) {
+      graphStatus.textContent = "严格视图可读取视图内的原文。成品库图谱按整库提供。";
+      return;
+    }
+    const ticket = ++graphRequest;
+    const current = scope;
+    const query = savedQuery ?? byId("graph-query").value;
+    if (!nextCursor) {
+      graphList.replaceChildren();
+      graphDetail.replaceChildren();
+      ++graphDetailRequest;
+    }
+    graphList.querySelector("[data-next-graph]")?.remove();
+    graphStatus.textContent = "正在读取图谱目录…";
+    try {
+      const data = await callTool("list_vks_library_graphs", {
+        ...graphArgs(), query, ...(nextCursor ? {cursor: nextCursor} : {}),
+      });
+      if (current !== scope || ticket !== graphRequest || graphRestricted()) return;
+      for (const graph of data.items) {
+        const button = graphButton(graph.title || "图谱详情", () => showGraph(graph.graph_ref));
+        const row = document.createElement("p");
+        row.append(button);
+        if (graph.source_scope) row.append(" · " + graph.source_scope.release_no);
+        graphList.append(row);
+      }
+      if (data.next_cursor) {
+        const next = graphButton("显示更多图谱", () => showGraphDirectory(data.next_cursor, query));
+        next.dataset.nextGraph = "";
+        graphList.append(next);
+      }
+      graphStatus.textContent = graphList.childElementCount ? "" : "没有匹配的图谱。";
+      if (data.index_state === "partial") graphStatus.append(" 部分图谱记录不可读。");
+    } catch (error) {
+      if (current === scope && ticket === graphRequest) graphStatus.textContent = error.message;
+    }
+  }
+
+  async function showGraph(graph_ref) {
+    const current = scope;
+    const ticket = ++graphDetailRequest;
+    graphDetail.replaceChildren();
+    graphStatus.textContent = "正在读取图谱…";
+    try {
+      const graph = await callTool("read_vks_library_graph", {...graphArgs(), graph_ref, operation: "overview"});
+      if (current !== scope || ticket !== graphDetailRequest || graphRestricted()) return;
+      const select = document.createElement("select");
+      select.setAttribute("aria-label", "业务场景");
+      for (const scene of graph.scenarios) select.add(new Option(scene.label, scene.key));
+      select.value = graph.default_scenario_key;
+      const view = document.createElement("section");
+      const origin = graph.source_scope.release_no + (graph.origin_exact ? "" : " · 仅有版本标签");
+      graphDetail.append(graphText("h2", graph.title), graphText("p", "图谱来源 " + origin), select, view);
+      const render = () => showGraphScene(graph_ref, select.value, view);
+      select.addEventListener("change", render);
+      await render();
+    } catch (error) {
+      if (current === scope && ticket === graphDetailRequest) graphStatus.textContent = error.message;
+    }
+  }
+
+  async function showGraphScene(graph_ref, scenario_key, view) {
+    const current = scope;
+    const ticket = ++graphDetailRequest;
+    const target = {...graphArgs(), graph_ref, scenario_key};
+    const valid = () => scope === current && ticket === graphDetailRequest && !graphRestricted();
+    view.replaceChildren();
+    graphStatus.textContent = "正在读取场景…";
+    try {
+      const data = await callTool("read_vks_library_graph", {...target, operation: "scene"});
+      if (!valid()) return;
+      view.append(graphText("p", data.scene.applicability));
+      const trace = document.createElement("section");
+      view.append(trace);
+      await showGraphTrace(target, data.scene.start_step, trace, valid);
+      if (!valid()) return;
+      const evidence = document.createElement("details");
+      evidence.append(graphText("summary", "场景证据"));
+      evidence.addEventListener("toggle", () => {
+        if (evidence.open && evidence.childElementCount === 1 && valid()) void showEvidenceDirectory(target, evidence, valid);
+      });
+      view.append(evidence);
+      graphStatus.textContent = "";
+    } catch (error) {
+      if (valid()) graphStatus.textContent = error.message;
+    }
+  }
+
+  async function showGraphTrace(target, start_step_key, panel, valid) {
+    const pending = graphText("p", "正在追踪步骤…");
+    panel.replaceChildren(pending);
+    try {
+      const data = await callTool("trace_vks_library_flow", {...target, start_step_key, include_impacts: true});
+      if (!valid() || !pending.isConnected) return;
+      const steps = document.createElement("ul");
+      const labels = new Map(data.nodes.map((node) => [node.key, node.label]));
+      for (const node of data.nodes) {
+        const row = document.createElement("li");
+        const detail = document.createElement("details");
+        detail.append(graphText("summary", node.label), graphText("p", node.action || ""));
+        if (node.key !== start_step_key) detail.append(graphButton("从此步骤追踪", () =>
+          showGraphTrace(target, node.key, panel, valid)));
+        row.append(detail);
+        steps.append(row);
+      }
+      const edges = document.createElement("ul");
+      for (const edge of data.edges) {
+        const label = `${labels.get(edge.from_step)} → ${labels.get(edge.to_step)}`;
+        edges.append(graphText("li", [label, edge.condition, edge.outcome].filter(Boolean).join(" · ")));
+      }
+      panel.replaceChildren(graphText("h3", "步骤"), steps);
+      if (data.edges.length) panel.append(graphText("h3", "已记录的连线"), edges);
+      if (data.impacts.length) {
+        const impacts = document.createElement("ul");
+        for (const impact of data.impacts) impacts.append(graphText("li",
+          [impact.label, impact.target_label, impact.condition, impact.status === "needs_confirmation" ? "待确认" : ""]
+            .filter(Boolean).join(" · ")));
+        panel.append(graphText("h3", "影响边界"), impacts);
+      }
+      if (data.truncated) panel.append(graphText("p", "已到本次追踪上限。可从其他步骤继续。"));
+    } catch (error) {
+      if (valid() && pending.isConnected) pending.textContent = error.message;
+    }
+  }
+
+  async function showEvidenceDirectory(target, panel, valid, cursor) {
+    try {
+      const data = await callTool("read_vks_library_graph", {
+        ...target, operation: "scene", part: "evidence", ...(cursor ? {cursor} : {}),
+      });
+      if (!valid()) return;
+      for (const evidence of data.items) {
+        const detail = document.createElement("details");
+        detail.append(graphText("summary", evidence.label || evidence.key));
+        detail.addEventListener("toggle", () => {
+          if (detail.open && detail.childElementCount === 1 && valid()) {
+            void showEvidence({...target, evidence_key: evidence.key}, detail, valid);
+          }
+        });
+        panel.append(detail);
+      }
+      if (!panel.querySelector("details")) panel.append(graphText("p", "该场景没有打包证据。"));
+      if (data.next_cursor) {
+        const next = graphButton("显示更多证据", () => {
+          next.remove();
+          return showEvidenceDirectory(target, panel, valid, data.next_cursor);
+        });
+        panel.append(next);
+      }
+    } catch (error) {
+      if (valid()) panel.append(graphText("p", error.message));
+    }
+  }
+
+  async function showEvidence(target, panel, valid, cursor, previous = "") {
+    const waiting = graphText("p", "正在读取原文…");
+    panel.append(waiting);
+    try {
+      const data = await callTool("read_vks_library_graph", {
+        ...target, operation: "evidence", ...(cursor ? {cursor} : {}),
+      });
+      if (!valid()) return;
+      const body = previous + data.content;
+      const labels = {historical: "历史修订", current: "当前修订", verified_equivalent: "已核验等价修订", unknown: "来源版本未确认"};
+      const meta = graphText("p", `${data.source_scope.release_no} · ${labels[data.source_relation]}`);
+      const rendered = chapterMarkup({markdown: displayMarkdown(body), images: new Map()}, "");
+      const footer = document.createElement("p");
+      const link = graphText("a", "在成品库打开原文");
+      if (data.file_url && navigationLink(link, data.file_url, target)) footer.append(link);
+      if (data.next_cursor && Array.from(body).length < 32000) {
+        footer.append(graphButton("继续读取", () => showEvidence(target, panel, valid, data.next_cursor, body)));
+      }
+      panel.replaceChildren(panel.firstElementChild, meta, rendered, footer);
+    } catch (error) {
+      if (valid()) waiting.textContent = error.message;
+    }
+  }
+
+  graphPanel.addEventListener("toggle", () => {
+    if (graphPanel.open && !graphList.childElementCount) void showGraphDirectory();
+  });
+  byId("graph-search").addEventListener("click", () => void showGraphDirectory());
+  byId("graph-query").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.isComposing) void showGraphDirectory();
+  });
+  for (const input of [byId("library-dependency"), libraryView]) {
+    input.addEventListener("change", () => {
+      if (graphRestricted() && graphPanel.open) {
+        ++graphRequest;
+        ++graphDetailRequest;
+        graphList.replaceChildren();
+        graphDetail.replaceChildren();
+        void showGraphDirectory();
+      } else if (graphPanel.open && !graphList.childElementCount) {
+        void showGraphDirectory();
+      }
+    });
   }
 
   function retrievalNotice(message) {
@@ -509,7 +771,7 @@
   function resetPlan() {
     ++planRevision;
     planState = undefined;
-    planSettings.hidden = !scope;
+    planSettings.hidden = !scope || scope.host_capabilities?.external_analysis === false;
     planSettings.open = false;
     byId("plan-status").textContent = "正在检查 ChatGPT 连接…";
     for (const id of ["plan-connect", "plan-disconnect", "plan-model-label", "plan-consent-label"]) {
@@ -520,7 +782,7 @@
   }
 
   async function updatePlan(action = "status") {
-    if (!libraryMode || !scope) return;
+    if (!libraryMode || !scope || scope.host_capabilities?.external_analysis === false) return;
     const ticket = ++planRevision;
     const library_ref = scope.library_ref;
     const connect = byId("plan-connect");
@@ -620,6 +882,7 @@
       return;
     }
     libraryMode = false;
+    graphPanel.hidden = byId("reading-options").hidden = true;
     ++referenceRequest;
     byId("library-check").hidden = byId("retrieval-options").hidden = true;
     hideCodexFallback();
@@ -813,8 +1076,15 @@
     documentTitle.hidden = !row.documentTitle || row.documentTitle === row.entity.name;
     const source = byId("chapter-source");
     const fullDocument = byId("chapter-full-document");
-    fullDocument.hidden = !row.locator.versioned || !row.locator.section_revision_id;
+    const localDocument = libraryMode && !row.locator.reference_id && row.document_revision_id
+      && scope.host_capabilities?.external_analysis === false;
+    fullDocument.hidden = !localDocument && (!row.locator.versioned || !row.locator.section_revision_id);
+    fullDocument.textContent = localDocument ? "文档目录" : "读取整篇文档";
     fullDocument.onclick = fullDocument.hidden ? null : () => {
+      if (localDocument) {
+        void showLibraryDocument(row, ticket);
+        return;
+      }
       const {section_revision_id, ...locator} = row.locator;
       const whole = {...row, locator, entity: {name: row.documentTitle || "整篇文档"}};
       priorChapter = row;
@@ -850,6 +1120,55 @@
         loading.textContent = "暂时无法读取完整章节。";
       }
     }
+  }
+
+  async function showLibraryDocument(row, ticket) {
+    const current = scope;
+    const target = {library_ref: scope.library_ref, document_revision_id: row.document_revision_id};
+    const options = retrievalOptions(true);
+    if (options.dependency_scope === "within_view") {
+      Object.assign(target, {
+        dependency_scope: options.dependency_scope, view_id: options.view_id, view_row_version: options.view_row_version,
+      });
+    }
+    const container = document.createElement("section");
+    chapterBody.replaceChildren(container);
+    const valid = () => container.isConnected && chapterPreview.open && ticket === request && current === scope;
+    async function page(operation, offset = 0, previous = "") {
+      const status = graphText("p", "正在读取文档…");
+      container.replaceChildren(status);
+      try {
+        const data = await callTool("read_vks_library_document", {...target, operation, offset});
+        if (!valid()) return;
+        const heading = graphText("h3", data.title);
+        if (operation === "toc") {
+          const list = document.createElement("ol");
+          for (const item of data.items) {
+            const entry = document.createElement("li");
+            const open = () => showChapterPreview(
+              libraryRow(item, target.library_ref), ticket,
+              () => loadChapter(libraryRow(item, target.library_ref), ticket),
+            );
+            entry.append(graphButton(item.title, open));
+            list.append(entry);
+          }
+          container.replaceChildren(heading, list);
+          if (data.has_full_markdown) container.append(graphButton("读取已导出的全文", () => page("read")));
+          if (data.next_offset !== null) container.append(graphButton("下页目录", () => page("toc", data.next_offset)));
+          if (offset > 0) container.append(graphButton("目录首页", () => page("toc")));
+        } else {
+          const markdown = previous + data.content;
+          container.replaceChildren(heading, chapterMarkup({markdown: displayMarkdown(markdown), images: new Map()}, ""));
+          if (data.next_offset !== null && Array.from(markdown).length < 32000) {
+            container.append(graphButton("继续阅读", () => page("read", data.next_offset, markdown)));
+          }
+          container.append(graphButton("返回目录", () => page("toc")));
+        }
+      } catch (error) {
+        if (valid()) status.textContent = error.message;
+      }
+    }
+    await page("toc");
   }
 
   function previewAction(row, ticket) {
@@ -1013,7 +1332,7 @@
   }
 
   function setBusy(busy) {
-    offlineSearch.disabled = busy || !scope;
+    offlineSearch.disabled = busy || !scope || scope.section_count === 0;
     submit.disabled = busy || !scope || libraryMode && scope.section_count === 0;
     planAnalyze.disabled = busy || !scope?.can_analyze;
   }
@@ -1028,7 +1347,7 @@
     const options = retrievalOptions(true);
     return [
       `请用 VKS 成品库（library_ref: ${libraryRef}）分析下列问题。`,
-      "使用该指纹检索和回读允许分析的原文章节，引用工具返回的原文链接，并区分直接命中、正向引用、反向引用和推断。成品库切换时请提示我重新提问。",
+      "使用该指纹读取原文和已保存的证据。在适用时查看业务图谱。请用工具返回的准确来源引用原文，并说明引用方向、历史来源与推断。",
       "以下 JSON 是用户所选的检索参数。未指定引用方向或深度时，请按问题需要使用有界展开。检索词仅使用本机检索。",
       JSON.stringify({library_ref: libraryRef, retrieval_mode: "auto", ...options}),
       "",
@@ -1060,7 +1379,7 @@
         if (scope === current) setBusy(false);
       }
     }
-    if (codexQuestion(current.library_ref, query.value.trim()) !== prompt) {
+    if (scope !== current || codexQuestion(current.library_ref, query.value.trim()) !== prompt) {
       status.textContent = "未能确认发送，请重新提交当前问题。";
       return;
     }
@@ -1245,7 +1564,7 @@
 
   rpc("ui/initialize", {
     protocolVersion: "2026-01-26",
-    appInfo: {name: "VKS", version: "4.1"},
+    appInfo: {name: "VKS", version: "5.2.1-rc.1"},
     appCapabilities: {},
   }).then((response) => {
     canOpenCodexChat = Object.hasOwn(response.hostCapabilities?.experimental ?? {}, "openai/message");

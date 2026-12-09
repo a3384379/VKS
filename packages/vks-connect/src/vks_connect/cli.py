@@ -16,10 +16,10 @@ from pathlib import Path
 from .clinic import doctor
 from .config import Connection, connection_path, default_directory, load_connection, save_connection
 from .credentials import credential_store, load_token, session_variable, token_reference, validate_token
-from .gateway import READONLY_TOOLS, REQUIREMENTS_READONLY, VERSION, APIBridge, run_stdio
+from .gateway import READONLY_TOOLS, REQUIREMENTS_READONLY, APIBridge, run_stdio
 from .library import LibraryStore
 from .library_embeddings import DEFAULT_ENDPOINT, EmbeddingSettings, LibraryEmbeddings
-from .library_mcp import run_library_stdio
+from .library_mcp import CONNECTOR_VERSION, LIBRARY_HOSTS, open_library_section, run_library_stdio
 
 
 def connection_arguments(parser):
@@ -108,9 +108,43 @@ def output_config(args, connection):
             print(f"{name} = {json.dumps(value, ensure_ascii=False)}")
 
 
+def library_arguments(parser, *, default_host=None):
+    parser.add_argument("--library-profile", help="独立的成品库选择档案")
+    parser.add_argument("--host", choices=LIBRARY_HOSTS, default=default_host)
+
+
+def library_store(root, args):
+    host = args.host or ("codex" if getattr(args, "codex_library", False) else "generic")
+    legacy = getattr(args, "codex_library", False) or (args.action == "library" and args.host is None)
+    profile = args.library_profile or (
+        args.connection if legacy else "default" if host == "codex" else host
+    )
+    return LibraryStore(connection_path(Path(root), profile).with_suffix(".library.json"))
+
+
+def print_library_config(args, root):
+    executable = args.command or (Path(sys.executable) if getattr(sys, "frozen", False) else shutil.which("vks-connect"))
+    if not executable or not Path(executable).is_absolute() or not Path(executable).is_file():
+        raise ValueError("请通过 --command 指定连接器的准确绝对可执行文件路径")
+    library_store(root, args)  # Validate the profile before emitting a config.
+    command = str(Path(executable).resolve())
+    arguments = ["--config-dir", str(Path(root).resolve()), "mcp", "--library", "--host", args.host]
+    if args.library_profile:
+        arguments += ["--library-profile", args.library_profile]
+    if args.host == "codex":
+        print("[mcp_servers.vks_library]")
+        print("command = " + json.dumps(command, ensure_ascii=False))
+        print("args = " + json.dumps(arguments, ensure_ascii=False))
+    else:
+        entry = {"command": command, "args": arguments}
+        if args.host == "generic":
+            entry["type"] = "stdio"
+        print(json.dumps({"mcpServers": {"vks-library": entry}}, ensure_ascii=False, indent=2))
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog="vks-connect")
-    parser.add_argument("--version", action="version", version=VERSION)
+    parser.add_argument("--version", action="version", version=CONNECTOR_VERSION)
     parser.add_argument("--config-dir", type=Path)
     commands = parser.add_subparsers(dest="action", required=True)
 
@@ -139,12 +173,25 @@ def build_parser():
     source = mcp.add_mutually_exclusive_group()
     source.add_argument("--codex-sidebar", action="store_true", help="通过 VKS API 启用 Codex 左栏工作台")
     source.add_argument("--codex-library", action="store_true", help="读取本机成品库并启用 Codex 左栏")
+    source.add_argument("--library", action="store_true", help="读取本机成品库")
     connection_arguments(mcp)
+    library_arguments(mcp)
 
     library = commands.add_parser("library", help="选择、查看或打开本机成品库")
-    library.add_argument("operation", choices=("use", "status", "open"))
+    library.add_argument("operation", choices=("use", "status", "open", "doctor"))
     library.add_argument("file", type=Path, nargs="?")
     connection_arguments(library)
+    library_arguments(library)
+    library.add_argument("--section-id")
+    library.add_argument("--document-revision-id")
+    library.add_argument("--reference-id")
+    library.add_argument("--graph-ref")
+    library.add_argument("--scenario-key")
+    library.add_argument("--evidence-key")
+
+    library_config = commands.add_parser("library-config", help="输出本机成品库的宿主配置")
+    library_config.add_argument("--command", type=Path)
+    library_arguments(library_config, default_host="generic")
 
     embedding = commands.add_parser("embedding", help="管理成品库的查询嵌入连接")
     embedding.add_argument("operation", choices=("set", "status", "remove"))
@@ -182,7 +229,14 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     root = args.config_dir or os.getenv("VKS_CONNECT_CONFIG_DIR") or default_directory()
     try:
+        if args.action == "library-config":
+            print_library_config(args, root)
+            return 0
         path = connection_path(Path(root), args.connection)
+        if args.action == "mcp" and not (args.library or args.codex_library) and (args.host or args.library_profile):
+            raise ValueError("--host 和 --library-profile 适用于本机成品库。")
+        if args.action == "mcp" and args.codex_library and args.host not in {None, "codex"}:
+            raise ValueError("--codex-library 使用 Codex 入口。其他宿主请使用 --library。")
         if args.action == "embedding":
             store = LibraryStore(path.with_suffix(".library.json"))
             embedding = LibraryEmbeddings(store.preference_path.with_suffix(".embedding.json"))
@@ -209,20 +263,47 @@ def main(argv=None):
                     )
                 )
             return 0
-        if args.action == "library" or (args.action == "mcp" and args.codex_library):
-            store = LibraryStore(path.with_suffix(".library.json"))
-            if args.action == "mcp":
-                asyncio.run(run_library_stdio(store, VERSION))
-            elif args.operation == "open":
-                from .library_reader import open_reader
+        if args.action == "mcp" and (args.library or args.codex_library):
+            host = "legacy" if args.codex_library else args.host or "generic"
+            asyncio.run(run_library_stdio(library_store(root, args), CONNECTOR_VERSION, host=host))
+            return 0
+        if args.action == "library":
+            store = library_store(root, args)
+            selectors = {key: getattr(args, key) for key in (
+                "document_revision_id", "reference_id", "graph_ref", "scenario_key", "evidence_key",
+            )}
+            targeted = args.section_id is not None or any(value is not None for value in selectors.values())
+            if args.operation == "open":
+                if targeted:
+                    if args.file:
+                        raise ValueError("准确定位使用当前档案所选成品库。")
+                    request = store.begin()
+                    # The browser may read the redirect after the launcher returns.
+                    handoff = Path(root).resolve() / "library-links"
+                    handoff.mkdir(parents=True, exist_ok=True, mode=0o700)
+                    asyncio.run(open_library_section(
+                        request.library, args.section_id, handoff, **selectors,
+                        verify=lambda: store.finish(request),
+                    ))
+                else:
+                    from .library_reader import open_reader
 
-                open_reader(args.file, Path(root))
-            elif args.operation == "use" and args.file is not None:
+                    open_reader(args.file, Path(root),
+                                preference_path=store.preference_path if args.host or args.library_profile else None)
+            elif not targeted and args.operation == "use" and args.file is not None:
                 print(json.dumps(store.select(args.file).context(), ensure_ascii=False, indent=2))
-            elif args.operation == "status" and args.file is None:
-                print(json.dumps(store.current().context(), ensure_ascii=False, indent=2))
+            elif not targeted and args.operation in {"status", "doctor"} and args.file is None:
+                request = store.begin()
+                context = request.library.context()
+                if args.operation == "doctor":
+                    first = next(iter(request.library.sections), None)
+                    if first:
+                        request.library.read(first, 0, 100)
+                    context["local_check"] = {"ok": True, "section_read": first is not None}
+                    store.finish(request)
+                print(json.dumps(context, ensure_ascii=False, indent=2))
             else:
-                raise ValueError("用法：library use <成品库 HTML 路径>、library status 或 library open [成品库 HTML 路径]")
+                raise ValueError("用法：library use <HTML 路径>、library status、library doctor 或 library open")
             return 0
         if args.action == "configure":
             runtime = args.runtime_url

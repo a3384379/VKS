@@ -1,0 +1,296 @@
+"""Regression coverage for snapshot-bound graph evidence and document reads."""
+
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+import sys
+from copy import deepcopy
+from hashlib import sha256
+from pathlib import Path
+
+import pytest
+from jsonschema import Draft202012Validator
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+from mcp.shared.memory import create_connected_server_and_client_session
+from vks_api import mcp_gateway  # noqa: F401  # Loads the source connector package.
+from vks_connect import library, library_mcp
+from vks_connect.library_graph_contracts import INPUTS, OUTPUTS
+from vks_connect.library_graphs import digest_text
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def scene_fixture(body, *, historical=False):
+    origin = {
+        "source_release_id": "previous" if historical else "current",
+        "document_revision_id": "previous-doc" if historical else "doc",
+        "section_revision_id": "previous-section" if historical else "rules",
+        "revision_fingerprint": "c" * 64,
+        "body_sha256": sha256(body.encode("utf-8")).hexdigest(),
+        "relation_to_readable": "same_revision",
+    }
+    evidence = {
+        "key": "policy", "label": "依据", "claim": "此处是图谱主张", "document_label": "材料",
+        "document_revision_id": origin["document_revision_id"], "section_revision_id": origin["section_revision_id"],
+        "origin": origin,
+    }
+    return {
+        "key": "normal", "label": "日常办理", "applicability": "当单据有效",
+        "start_step": "start", "terminal_steps": ["end"], "main_path": ["start", "end"],
+        "modules": [{"key": "counter", "label": "窗口", "kind": "menu", "prototype_refs": []}],
+        "steps": [{"key": k, "module_key": "counter", "label": k, "action": "按规则操作", "evidence_keys": ["policy"]}
+                  for k in ("start", "end")],
+        "transitions": [
+            {"key": "go", "from_step": "start", "to_step": "end", "kind": "conditional",
+             "condition": "校验通过", "outcome": "处理完成", "evidence_keys": ["policy"]},
+            {"key": "back", "from_step": "end", "to_step": "start", "kind": "retry",
+             "condition": "需要重试", "outcome": "重新核对", "evidence_keys": ["policy"]},
+        ],
+        "data_objects": [], "effects": [], "impacts": [], "gaps": [], "evidence": [evidence],
+    }
+
+
+@pytest.fixture
+def graph_payload():
+    current = "现行正文 🧾\r\n|项目|规则|\r\n" + "详细条件。" * 100
+    previous = "历史原文 🏷️\narchive_only_fixture\n" + "历史规则。" * 100
+    return {
+        "schema_version": 1,
+        "project": {"id": "proj", "name": "项目"},
+        "snapshot": {"id": "current", "name": "v2", "sha256": "a" * 64},
+        "capabilities": {"business_graphs_version": 1},
+        "documents": [{
+            "id": "doc", "title": "材料", "markdown": current, "partial": False,
+            "sections": [{"id": "rules", "title": "规则", "content": current, "start_line": 1},
+                         {"id": "outside", "title": "范围外条款", "content": "禁止泄漏的范围外正文"}],
+        }, {
+            "id": "partial", "title": "仅部分", "partial": True, "markdown": "缺少其余原文。",
+            "sections": [{"id": "part", "title": "已打包原文", "content": "严格按本章核对。"}],
+        }],
+        "bindings": [], "prototypes": [],
+        "business_graphs": [
+            {"graph_key": "cash", "title": "现金业务", "release_no": release,
+             "source_release_id": source, "default_scenario_key": "normal", "menu": {"label": "办理"},
+             "scenarios": [scene_fixture(body, historical=source == "previous")]}
+            for source, release, body in (("current", "v2", current), ("previous", "v1", previous))
+        ],
+        "graph_evidence_sections": [{
+            "document_revision_id": "previous-doc", "section_revision_id": "previous-section",
+            "content": previous, "title": "旧规则", "document_title": "材料", "source_release": "v1",
+            "body_sha256": digest_text(previous), "reference_source": "辅助定义", "images": {},
+        }],
+    }
+
+
+def write_payload(path, data):
+    import base64
+    import gzip
+
+    encoded = base64.b64encode(gzip.compress(json.dumps(data).encode("utf-8"))).decode("ascii")
+    path.write_text(
+        '<script id="vks-payload" type="application/octet-stream" data-encoding="gzip-base64">' + encoded + "</script>",
+        encoding="utf-8",
+    )
+    return path
+
+
+@pytest.mark.asyncio
+async def test_stdio_graph_and_document_contracts(tmp_path, graph_payload):
+    source = write_payload(tmp_path / "中文 成品库.html", graph_payload)
+    config = tmp_path / "config"
+    code = "from vks_connect.cli import main; raise SystemExit(main())"
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join((str(ROOT / "packages/vks-connect/src"), str(ROOT)))}
+    cli = [sys.executable, "-c", code, "--config-dir", str(config)]
+    await asyncio.to_thread(
+        subprocess.run, [*cli, "library", "use", str(source), "--host", "qoder"],
+        env=env, check=True, capture_output=True,
+    )
+    params = StdioServerParameters(
+        command=cli[0], args=[*cli[1:], "mcp", "--library", "--host", "qoder"], env=env,
+    )
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
+        await client.initialize()
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        assert all(not tool.meta for tool in tools.values())
+        assert not {"open_vks_workspace", "save_workspace_document", "analyze_vks_library"} & tools.keys()
+        for name in INPUTS:
+            assert tools[name].inputSchema == INPUTS[name] and tools[name].outputSchema == OUTPUTS[name]
+
+        async def call(name, **args):
+            result = await client.call_tool(name, args)
+            assert not result.isError, result.structuredContent
+            if name in OUTPUTS:
+                Draft202012Validator(OUTPUTS[name]).validate(result.structuredContent)
+            return result.structuredContent["data"]
+
+        info = await call("get_vks_library_context")
+        assert info["host_capabilities"]["ui"] is False
+        scope = {"library_ref": info["library_ref"]}
+        first = await call("list_vks_library_graphs", **scope, limit=1, query="日常")
+        second = await call("list_vks_library_graphs", **scope, limit=1, query="日常", cursor=first["next_cursor"])
+        current, archived = first["items"][0], second["items"][0]
+        assert current["graph_ref"] != archived["graph_ref"]
+        assert current["graph_key"] == archived["graph_key"] == "cash"
+        assert archived["source_scope"]["source_release_id"] == "previous"
+
+        graph = {**scope, "graph_ref": archived["graph_ref"]}
+        target = {**graph, "scenario_key": "normal"}
+        overview = await call("read_vks_library_graph", **graph, operation="overview")
+        assert overview["scope_applied"] == "library_only" and overview["scenarios"][0]["counts"]["effects"] == 0
+        steps = await call("read_vks_library_graph", **target, operation="scene", part="steps")
+        assert [row["key"] for row in steps["items"]] == ["start", "end"]
+        trace = await call("trace_vks_library_flow", **target, start_step_key="end", direction="incoming")
+        assert trace["edges"][0]["from_step"] == "start" and trace["edges"][0]["to_step"] == "end"
+        assert trace["edges"][0]["kind"] == "conditional" and trace["edges"][0]["traversal"] == "incoming"
+        limited = await call("trace_vks_library_flow", **target, start_step_key="start", max_depth=0)
+        assert [row["key"] for row in limited["nodes"]] == ["start"] and limited["stop_reasons"] == ["depth_limit"]
+        ev = await call("read_vks_library_graph", **target, operation="evidence", evidence_key="policy", max_chars=100)
+        original = graph_payload["graph_evidence_sections"][0]["content"]
+        assert ev["content"] == original[:100] and ev["source_relation"] == "historical"
+        assert ev["body_sha256"] == digest_text(original) != ev["origin"]["revision_fingerprint"]
+        assert ev["link_precision"] == "graph_evidence" and "graphEvidence=" in ev["file_url"]
+        more = await call("read_vks_library_graph", **target, operation="evidence", evidence_key="policy",
+                          cursor=ev["next_cursor"], max_chars=100)
+        assert more["content"] == original[100:200] and more["reference_source"] == "辅助定义"
+
+        text = await call("read_vks_library_document", **scope, operation="read", document_revision_id="doc", max_chars=100)
+        assert text["content"] == graph_payload["documents"][0]["markdown"][:100] and text["next_offset"] == 100
+        for name, args, code in (
+            ("read_vks_library_graph", {**graph, "operation": "overview", "evidence_key": "policy"}, "VKS_INVALID_INPUT"),
+            ("read_vks_library_graph", {**target, "operation": "scene", "limit": 2}, "VKS_INVALID_INPUT"),
+            ("read_vks_library_graph", {**target, "operation": "evidence", "evidence_key": "policy",
+                                        "dependency_scope": "within_view"}, "VKS_INVALID_INPUT"),
+            ("list_vks_library_graphs", {**scope, "query": "其他", "cursor": first["next_cursor"]}, "VKS_CURSOR_STALE"),
+            ("read_vks_library_document", {**scope, "operation": "read", "document_revision_id": "partial"},
+             "VKS_LIBRARY_DOCUMENT_PARTIAL"),
+        ):
+            result = await client.call_tool(name, args)
+            assert result.isError and result.structuredContent["error"]["code"] == code
+
+
+def test_view_scope_integrity_and_legacy_evidence(tmp_path, graph_payload, monkeypatch):
+    path = tmp_path / "export.html"
+    fixed = library.read_library(write_payload(path, graph_payload))[0]
+    current, previous = fixed.graphs.graphs
+    view = {"view_id": "rules-only", "view_row_version": 1, "dependency_scope": "within_view"}
+    fixed.workbench.views = {("rules-only", 1): {"definition": {"object_kind": "section"}}}
+    monkeypatch.setattr(fixed.workbench, "selection", lambda **_: ({"doc"}, {"rules"}))
+    assert fixed.graphs.read_graph(current, "evidence", "normal", evidence_key="policy", **view)["origin_exact"]
+    with pytest.raises(library.LibraryError) as old:
+        fixed.graphs.read_graph(previous, "evidence", "normal", evidence_key="policy", **view)
+    assert old.value.code == "VKS_LIBRARY_SCOPE_UNSUPPORTED"
+    toc = fixed.graphs.read_document("doc", "toc", **view)
+    assert [row["section_id"] for row in toc["items"]] == ["rules"] and toc["file_url"] is None
+    with pytest.raises(library.LibraryError) as outside:
+        fixed.graphs.read_document("doc", "read", **view)
+    assert outside.value.code == "VKS_LIBRARY_OUTSIDE_SCOPE"
+
+    invalid_payload = deepcopy(graph_payload)
+    invalid_payload["graph_evidence_sections"][0]["content"] = "另一段正文"
+    invalid = library.read_library(write_payload(path, invalid_payload))[0]
+    with pytest.raises(library.LibraryError) as bad_hash:
+        invalid.graphs.read_graph(list(invalid.graphs.graphs)[1], "evidence", "normal", evidence_key="policy")
+    assert bad_hash.value.code == "VKS_LIBRARY_GRAPH_INTEGRITY"
+    legacy = deepcopy(graph_payload)
+    del legacy["capabilities"]
+    for row in legacy["business_graphs"]:
+        del row["source_release_id"]
+        del row["scenarios"][0]["evidence"][0]["origin"]
+    del legacy["graph_evidence_sections"][0]["body_sha256"]
+    old_library = library.read_library(write_payload(path, legacy))[0]
+    old_ref = list(old_library.graphs.graphs)[1]
+    reply = old_library.graphs.read_graph(old_ref, "evidence", "normal", evidence_key="policy")
+    assert reply["origin"] is None and not reply["origin_exact"] and reply["file_url"] is None
+    assert reply["content"] == graph_payload["graph_evidence_sections"][0]["content"]
+    assert "previous-section" not in old_library.sections
+    assert not old_library.search("archive_only_fixture", 20)
+
+
+@pytest.mark.asyncio
+async def test_two_byte_checks_and_cross_process_selection_generation(tmp_path, graph_payload, monkeypatch):
+    monkeypatch.setattr(library, "CTIME_TRACKS_CHANGES", False)
+    path = write_payload(tmp_path / "first.html", graph_payload)
+    relocated = tmp_path / "relocated.html"
+    shutil.copyfile(path, relocated)
+    preference = tmp_path / "profile.json"
+    store = library.LibraryStore(preference)
+    external = library.LibraryStore(preference)
+    first = store.select(path)
+    checks = []
+    verify = library.verify_digest
+
+    def counted(*args):
+        checks.append(args[0])
+        return verify(*args)
+
+    monkeypatch.setattr(library, "verify_digest", counted)
+    server = library_mcp.create_library_server(store, "test", host="generic")
+    async with create_connected_server_and_client_session(server, raise_exceptions=True) as client:
+        params = {"library_ref": first.ref, "query": "现行正文"}
+        result = await client.call_tool("search_vks_library", params)
+        assert not result.isError and checks == [path, path]
+        captured = store.begin(first.ref)
+        assert external.select(relocated).ref == first.ref
+        with pytest.raises(library.LibraryError) as error:
+            store.finish(captured)
+        assert error.value.code == "VKS_LIBRARY_CHANGED"
+        again = await client.call_tool("search_vks_library", params)
+        assert not again.isError and again.structuredContent["data"][0]["file_url"].startswith(relocated.as_uri())
+
+
+def test_frozen_library_tool_catalog():
+    from scripts.freeze_library_contracts import CATALOG, render
+
+    assert CATALOG.read_text(encoding="utf-8") == render()
+    assert set(INPUTS) == set(OUTPUTS)
+    for value in (*INPUTS.values(), *OUTPUTS.values()):
+        Draft202012Validator.check_schema(value)
+
+
+def test_lexical_postings_keep_old_substrings_scores_and_offsets(tmp_path, graph_payload, monkeypatch):
+    rows = graph_payload["documents"][0]["sections"]
+    rows.extend({"id": f"section-{index}", "title": "业务条款",
+                 "content": f"编号 {index}。\n" + "长文前部没有结论。" * 80 + (
+                     "月底按原规则计费；prepayments 成功才算办理。" if index % 31 == 0 else "后置要求。"
+                 )} for index in range(103))
+    fixed = library.read_library(write_payload(tmp_path / "index.html", graph_payload))[0]
+    eligible = set(fixed.sections) - {"section-0"}
+    queries = ("费", "pay", "原规则计费；prepay", "没有这个命中", "编号 后置要求")
+    expected = [fixed.search(query, 20, eligible=eligible) for query in queries]
+    assert any(row["section_id"] == "section-31" for row in expected[1])
+
+    monkeypatch.setattr(fixed._lexical, "select", lambda sections, *_: (
+        sid for sid in sections if sid in eligible
+    ))
+    assert [fixed.search(query, 20, eligible=eligible) for query in queries] == expected
+
+
+def test_browser_opens_pinned_historical_graph_evidence(tmp_path, graph_payload):
+    from playwright.sync_api import expect, sync_playwright
+    from vks_api.readonly_export import html_library
+
+    from tests.ui.test_frontend_browser import chromium_path
+
+    # Production exports contain at most one projection per business key.
+    graph_payload["business_graphs"][1]["graph_key"] = "archive"
+    path = tmp_path / "只读 原文.html"
+    path.write_bytes(html_library(graph_payload))
+    fixed = library.read_library(path)[0]
+    archived = list(fixed.graphs.graphs)[1]
+    result = fixed.graphs.read_graph(archived, "evidence", "normal", evidence_key="policy")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chromium_path(playwright))
+        page = browser.new_page(viewport={"width": 430, "height": 780}, offline=True)
+        page.goto(result["file_url"])
+        dialog = page.get_by_role("dialog", name="关联文档预览")
+        expect(dialog).to_contain_text("历史原文 🏷️")
+        expect(dialog).to_contain_text("图谱依据版本 v1")
+        expect(dialog).not_to_contain_text("现行正文")
+        page.get_by_role("button", name="关闭原文", exact=True).click()
+        expect(dialog).not_to_be_visible()
+        page.goto(result["file_url"].replace("sectionRevision=previous-section", "sectionRevision=rules"))
+        expect(dialog).not_to_be_visible()
+        browser.close()

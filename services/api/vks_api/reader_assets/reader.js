@@ -1902,7 +1902,7 @@
     showGraphPrototype(source);
   }
 
-  function previewGraphSection(source, opener) {
+  function previewGraphSection(source, opener, direct = false) {
     const section = sectionMap.get(source.section_revision_id);
     const historical = historicalGraphSections.get(graphSectionKey(source));
     if (!historical && section?.document_id !== source.document_revision_id) return;
@@ -1919,7 +1919,7 @@
       el("h3", {}, chapter.title),
       el("div", { class: "reader-graph-preview-body" }, preview),
       el("footer", {},
-        historical ? button("返回图谱", () => history.back(), "primary") : button("打开文档原文", () => {
+        historical ? button(direct ? "关闭原文" : "返回图谱", () => direct ? dialog.close() : history.back(), "primary") : button("打开文档原文", () => {
           dialog.close();
           history.replaceState(
             { vksGraphReturn: true }, "", "#" + new URLSearchParams({ section: section.id, fromGraph: "1" }),
@@ -2338,6 +2338,24 @@
     });
     function applyLocation() {
       const params = new URLSearchParams(location.hash.slice(1));
+      const graphIndex = params.get("graphEvidence");
+      if (graphView && data.capabilities?.business_graphs_version === 1 && /^\d+$/.test(graphIndex ?? "")) {
+        const graph = data.business_graphs[Number(graphIndex)];
+        const scene = graph?.scenarios.find((row) => row.key === params.get("scene"));
+        const bodySha256 = params.get("bodySha256");
+        const matches = scene?.evidence.filter((row) => row.key === params.get("evidence")
+          && row.document_revision_id === params.get("docRevision")
+          && row.section_revision_id === params.get("sectionRevision")
+          && row.origin?.source_release_id === params.get("sourceRelease")
+          && row.origin?.body_sha256 === bodySha256);
+        const chapter = matches?.length === 1 && historicalGraphSections.get(graphSectionKey(matches[0]));
+        if (chapter && chapter.body_sha256 === bodySha256 && /^[a-f0-9]{64}$/.test(bodySha256)) {
+          graphView.show(new URLSearchParams({ graph: graph.graph_key, scenario: scene.key }));
+          setView("graphs");
+          previewGraphSection(matches[0], undefined, true);
+          return;
+        }
+      }
       if (graphView?.show(params)) {
         setGraphReturn(false);
         setView("graphs");

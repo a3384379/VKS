@@ -8,7 +8,6 @@ import math
 import os
 import re
 import stat
-import tempfile
 import threading
 import unicodedata
 import zlib
@@ -18,7 +17,9 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from urllib.parse import urlencode
+from uuid import uuid4
 
+from .config import save_private_json
 from .library_vectors import LibraryVectors
 from .local_embeddings import DIMENSIONS, MODEL, PROFILE
 from .sidebar import IMAGE_MAX_BYTES, RASTER_TYPES
@@ -191,6 +192,31 @@ class Library:
         from .library_workbench import LibraryWorkbench
 
         self.workbench = LibraryWorkbench(self, payload)
+        self._graphs = None
+        self._graph_lock = threading.Lock()
+        self._lexical = None
+        self._lexical_lock = threading.Lock()
+        self.graph_payload = {key: payload[key] for key in (
+            "business_graphs", "graph_evidence_sections",
+        ) if key in payload}
+        capabilities = payload.get("capabilities")
+        if isinstance(capabilities, dict) and "business_graphs_version" in capabilities:
+            self.graph_payload["business_graphs_version"] = capabilities["business_graphs_version"]
+
+    @property
+    def graphs(self):
+        from .library_graphs import LibraryGraphs
+
+        with self._graph_lock:
+            if self._graphs is None:
+                self._graphs = LibraryGraphs(self, self.graph_payload)
+            return self._graphs
+
+    def scope(self):
+        return {
+            "library_ref": self.ref, "project_id": self.project_id,
+            "snapshot_id": self.snapshot_id, "manifest_sha256": self.manifest,
+        }
 
     def context(self):
         return {
@@ -208,7 +234,8 @@ class Library:
             "can_analyze": bool(self.plan_sections),
             "vector_index": self.vectors.info() if self.vectors else None,
             "local_vector_index": self.local_vectors.info() if self.local_vectors else None,
-            "capabilities": {**self.references.capabilities(), **self.workbench.capabilities()},
+            "capabilities": {**self.references.capabilities(), **self.workbench.capabilities(),
+                             **self.graphs.capabilities()},
         }
 
     def section(self, section_id):
@@ -237,6 +264,7 @@ class Library:
             "section_id": sid,
             "title": section.title,
             "document_title": section.document_title,
+            **({"document_revision_id": section.document_id} if section.document_id else {}),
             "file_url": self.url(sid),
         }
 
@@ -248,15 +276,28 @@ class Library:
         ranked = self.search_candidates(query, limit, semantic=semantic, eligible=eligible)
         return [self.search_result(sid, query, match) for sid, match in ranked]
 
-    def search_candidates(self, query, limit, *, semantic=(), eligible=None):
+    def search_candidates(self, query, limit, *, semantic=(), eligible=None, checkpoint=lambda: None):
         query = normalized(query).strip()
         if not query:
             return []
         query_terms = set(terms(query))
         scored = []
-        for sid, section in self.sections.items():
-            if eligible is not None and sid not in eligible:
-                continue
+        if len(self.sections) >= 64 and len(query_terms) <= 32 and (eligible is None or len(eligible) >= 64):
+            from .library_lexical import LexicalCandidates
+
+            with self._lexical_lock:
+                if self._lexical is None:
+                    self._lexical = LexicalCandidates(self.sections)
+                index = self._lexical
+            candidates_to_score = index.select(self.sections, query, query_terms, eligible, checkpoint)
+        else:
+            candidates_to_score = (
+                sid for sid in self.sections if eligible is None or sid in eligible
+            )
+        for position, sid in enumerate(candidates_to_score):
+            if position % 256 == 0:
+                checkpoint()
+            section = self.sections[sid]
             score = sum(
                 (1 + math.log(section.counts[term])) / (1 + len(section.indexed_text) / 2400)
                 + (4 if term in section.indexed_title else 0)
@@ -358,6 +399,8 @@ def file_signature(info):
 def library_errors():
     try:
         yield
+    except LibraryError:
+        raise
     except gzip.BadGzipFile:
         raise LibraryError("成品库内容损坏，请重新选择。") from None
     except OSError:
@@ -410,47 +453,123 @@ def read_library(path, *, previous=None):
         return Library(path, digest, payload), signature
 
 
+@dataclass(frozen=True)
+class LibraryRead:
+    library: Library
+    selection: tuple[Path, str | None]
+    signature: tuple[int, ...]
+
+
+def must_hash(signature):
+    # Sync software can preserve mtime. On coarse clocks and platforms where
+    # ctime means creation time, only the bytes establish identity.
+    return not CTIME_TRACKS_CHANGES or any(stamp % 1_000_000 == 0 for stamp in signature[-2:])
+
+
+def verify_digest(path, expected_signature, checkpoint):
+    digest = sha256()
+    buffer = memoryview(bytearray(1024 * 1024))
+    with path.open("rb") as stream:
+        if file_signature(os.fstat(stream.fileno())) != expected_signature:
+            return None
+        remaining = expected_signature[2]
+        while remaining:
+            checkpoint()
+            count = stream.readinto(buffer[:min(remaining, len(buffer))])
+            if not count:
+                return None
+            digest.update(buffer[:count])
+            remaining -= count
+        if (stream.read(1) or file_signature(os.fstat(stream.fileno())) != expected_signature
+                or file_signature(path.stat()) != expected_signature):
+            return None
+    return digest.hexdigest()
+
+
+def changed_library():
+    return LibraryError("成品库已切换，请重新获取版本并搜索。", "VKS_LIBRARY_CHANGED")
+
+
 class LibraryStore:
     def __init__(self, preference_path):
         self.preference_path = preference_path
         self.lock = threading.Lock()
+        self.build_lock = threading.Lock()
         self.cached = None
 
     def select(self, path):
+        library, signature = read_library(Path(path))
         with self.lock:
-            library, signature = read_library(Path(path))
-            self.preference_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            temporary = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w", encoding="utf-8", dir=self.preference_path.parent, delete=False
-                ) as stream:
-                    temporary = Path(stream.name)
-                    json.dump({"path": str(library.path)}, stream, ensure_ascii=False)
-                temporary.replace(self.preference_path)
-            finally:
-                if temporary is not None:
-                    temporary.unlink(missing_ok=True)
+            save_private_json(self.preference_path, {
+                "path": str(library.path), "selection_generation": uuid4().hex,
+            })
             self.cached = (library, signature)
-            return library
+        return library
+
+    def selection(self):
+        try:
+            with self.preference_path.open(encoding="utf-8") as stream:
+                picked = json.loads(stream.read(32768))
+            return Path(picked["path"]), picked.get("selection_generation")
+        except FileNotFoundError:
+            raise LibraryError("请选择本机 VKS 成品库。", "VKS_LIBRARY_UNAVAILABLE") from None
+        except (ValueError, TypeError, KeyError, OSError):
+            raise LibraryError("成品库路径不可用，请重新选择。", "VKS_LIBRARY_UNAVAILABLE") from None
+
+    def checkpoint(self, request):
+        if self.selection() != request.selection:
+            raise changed_library()
+
+    def begin(self, expected_ref=None, *, checkpoint=lambda: None):
+        selection = self.selection()
+        path, _ = selection
+        with library_errors():
+            signature = file_signature(path.stat())
+            with self.lock:
+                cached = self.cached
+            if (cached is not None and cached[0].path == path and cached[1] == signature
+                    and (not must_hash(signature) or verify_digest(path, signature, checkpoint) == cached[0].ref)):
+                library = cached[0]
+            else:
+                # I/O and hashing are independent of parsing. Only the parser
+                # holds the build lock, so selection can progress concurrently.
+                path, raw, signature = read_source(path)
+                digest = sha256(raw).hexdigest()
+                with self.build_lock:
+                    with self.lock:
+                        cached = self.cached
+                    if cached is not None and cached[0].path == path and cached[0].ref == digest:
+                        library = cached[0]
+                    else:
+                        _, payload = decode_envelope(raw)
+                        library = Library(path, digest, payload)
+                    with self.lock:
+                        if self.selection() != selection:
+                            raise changed_library()
+                        if file_signature(path.stat()) != signature:
+                            raise changed_library()
+                        self.cached = (library, signature)
+        request = LibraryRead(library, selection, signature)
+        self.checkpoint(request)
+        if expected_ref is not None and library.ref != expected_ref:
+            raise changed_library()
+        return request
+
+    def finish(self, request, *, checkpoint=lambda: None):
+        self.checkpoint(request)
+        with library_errors():
+            path, _ = request.selection
+            signature = file_signature(path.stat())
+            if signature == request.signature and (
+                not must_hash(signature) or verify_digest(path, signature, checkpoint) == request.library.ref
+            ):
+                self.checkpoint(request)
+                return
+        # A changed file still goes through normal validation so invalid sources
+        # and valid replacements keep their existing distinct error codes.
+        checked = self.begin(request.library.ref, checkpoint=checkpoint)
+        if checked.selection != request.selection:
+            raise changed_library()
 
     def current(self, expected_ref=None):
-        with self.lock:
-            try:
-                with self.preference_path.open(encoding="utf-8") as stream:
-                    picked = json.loads(stream.read(32768))
-                path = Path(picked["path"])
-                signature = file_signature(path.stat())
-            except FileNotFoundError:
-                raise LibraryError("请选择本机 VKS 成品库。", "VKS_LIBRARY_UNAVAILABLE") from None
-            except (ValueError, TypeError, KeyError, OSError):
-                raise LibraryError("成品库路径不可用，请重新选择。", "VKS_LIBRARY_UNAVAILABLE") from None
-            # Sync software can preserve mtime on replacement. Without an
-            # independent, precise change time the file bytes establish identity.
-            verify_bytes = not CTIME_TRACKS_CHANGES or any(stamp % 1_000_000 == 0 for stamp in signature[-2:])
-            if self.cached is None or self.cached[0].path != path or self.cached[1] != signature or verify_bytes:
-                self.cached = read_library(path, previous=self.cached[0] if self.cached else None)
-            library, _ = self.cached
-            if expected_ref is not None and library.ref != expected_ref:
-                raise LibraryError("成品库已切换，请重新获取版本并搜索。", "VKS_LIBRARY_CHANGED")
-            return library
+        return self.begin(expected_ref).library

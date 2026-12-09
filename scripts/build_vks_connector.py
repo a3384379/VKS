@@ -177,7 +177,7 @@ def bundle(uv, work, out, source, python, installer, platform_name, model_dir):
     shutil.copyfile(PACKAGE / "freeze.lock.txt", root / "licenses/freeze.lock.txt")
     shutil.copyfile(PACKAGE / "offline.lock.txt", root / "licenses/offline.lock.txt")
     shutil.copyfile(PACKAGE / "licenses/BGE-LICENSE.txt", root / "licenses/BGE-LICENSE.txt")
-    shutil.copyfile(REPO / "docs/upgrades/v3.1-plugin/连接器安装与诊断.md", root / "README.md")
+    shutil.copyfile(REPO / "docs/upgrades/library-plugin-next/README.md", root / "README.md")
     shutil.copyfile(REPO / "docs/upgrades/v3.1-plugin/windows-codex.md", root / "windows-codex.md")
     shutil.copyfile(REPO / "docs/upgrades/v3.1-plugin/chatgpt-plan.md", root / "chatgpt-plan.md")
     shutil.copytree(work / "frozen/vks-connect", root / "bin", symlinks=True)
@@ -203,11 +203,22 @@ def bundle(uv, work, out, source, python, installer, platform_name, model_dir):
             "vks": {
                 "type": "stdio",
                 "command": "./bin/" + exe,
-                "args": ["mcp", "--codex-library"],
+                "args": ["mcp", "--library", "--host", "codex"],
             }
         },
     }
     (root / "mcp.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    adapters = root / "hosts"
+    adapters.mkdir()
+    for host in ("generic", "trae", "qoder"):
+        entry = {"command": ("C:/VKS/bin/" if os.name == "nt" else "/absolute/path/to/VKS/bin/") + exe,
+                 "args": ["mcp", "--library", "--host", host]}
+        if host == "generic":
+            entry["type"] = "stdio"
+        (adapters / f"{host}.mcp.json").write_text(
+            json.dumps({"mcpServers": {"vks-library": entry}}, indent=2) + "\n", encoding="utf-8",
+        )
+    shutil.copyfile(REPO / "packages/contracts/vks-library-mcp.json", adapters / "vks-library-mcp.json")
     if sys.platform == "darwin":
         run("codesign", "--verify", "--strict", root / "bin" / exe, cwd=work)
     git = shutil.which("git")
@@ -219,6 +230,9 @@ def bundle(uv, work, out, source, python, installer, platform_name, model_dir):
                 "python": platform.python_version(),
                 "os": platform.platform(),
                 "contract_sha256": hashlib.sha256((source / CATALOG.name).read_bytes()).hexdigest(),
+                "library_contract_sha256": hashlib.sha256(
+                    (adapters / "vks-library-mcp.json").read_bytes()
+                ).hexdigest(),
                 "wheel_sha256": hashlib.sha256(installer.read_bytes()).hexdigest(),
                 "commit": run(git, "-C", REPO, "rev-parse", "HEAD", cwd=work, capture=True) if git else None,
                 "working_tree_clean": not bool(run(git, "-C", REPO, "status", "--porcelain", cwd=work, capture=True))

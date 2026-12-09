@@ -109,7 +109,9 @@ def planned_search(library, queries, limit, *, vectors=(), index=None, eligible=
     results = {}
     for query, ranked in zip(queries, semantic, strict=True):
         checkpoint()
-        candidates = library.search_candidates(query, pool, semantic=ranked, eligible=eligible)
+        candidates = library.search_candidates(
+            query, pool, semantic=ranked, eligible=eligible, checkpoint=checkpoint,
+        )
         if query == primary and len(queries) > 1:
             # Preserve the strongest direct hits before allocating room to the facets.
             for sid, match in candidates[:limit // 3]:

@@ -1,0 +1,4283 @@
+{
+  "version": 1,
+  "tools": [
+    {
+      "name": "list_vks_library_graphs",
+      "description": "列出已固定成品库中的图谱及来源。仅按成品库范围读取。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "library_ref": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 160,
+            "default": ""
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 20
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "library_ref"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "type": "object",
+                "properties": {
+                  "library_ref": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "project_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "snapshot_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "manifest_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                },
+                "required": [
+                  "library_ref",
+                  "project_id",
+                  "snapshot_id",
+                  "manifest_sha256"
+                ],
+                "additionalProperties": false
+              },
+              "operation": {
+                "const": "list"
+              },
+              "scope_applied": {
+                "enum": [
+                  "library_only",
+                  "within_view"
+                ]
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "stop_reasons": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "item_budget_exceeded",
+                    "response_budget",
+                    "depth_limit",
+                    "node_limit",
+                    "edge_limit"
+                  ]
+                },
+                "maxItems": 5
+              },
+              "index_state": {
+                "enum": [
+                  "ready",
+                  "partial",
+                  "not_available"
+                ]
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "graph_ref": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 160
+                        },
+                        "graph_key": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 96,
+                          "pattern": "^[a-zA-Z0-9_.:-]+$"
+                        },
+                        "title": {
+                          "type": "string"
+                        },
+                        "menu_label": {
+                          "type": "string"
+                        },
+                        "scenario_count": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "default_scenario_key": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 96,
+                          "pattern": "^[a-zA-Z0-9_.:-]+$"
+                        },
+                        "origin_exact": {
+                          "type": "boolean"
+                        },
+                        "source_scope": {
+                          "type": "object",
+                          "properties": {
+                            "project_id": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "source_release_id": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 96,
+                                  "pattern": "^[a-zA-Z0-9_.:-]+$"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "release_no": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "project_id",
+                            "source_release_id",
+                            "release_no"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "graph_ref",
+                        "graph_key",
+                        "title",
+                        "menu_label",
+                        "scenario_count",
+                        "default_scenario_key",
+                        "origin_exact",
+                        "source_scope"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "graph_ref": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 160
+                        },
+                        "item_budget_exceeded": {
+                          "const": true
+                        }
+                      },
+                      "required": [
+                        "graph_ref",
+                        "item_budget_exceeded"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "maxItems": 50
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "total_items": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "next_cursor": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "scope",
+              "operation",
+              "scope_applied",
+              "truncated",
+              "stop_reasons",
+              "index_state",
+              "items",
+              "offset",
+              "total_items",
+              "next_cursor"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "read_vks_library_graph",
+      "description": "读取指定图谱概览、场景分段或精确证据正文。历史来源与可读位置分别报告。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "library_ref": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "graph_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "operation": {
+            "enum": [
+              "overview",
+              "scene",
+              "evidence"
+            ]
+          },
+          "scenario_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "pattern": "^[a-zA-Z0-9_.:-]+$"
+          },
+          "part": {
+            "enum": [
+              "summary",
+              "steps",
+              "transitions",
+              "data_objects",
+              "effects",
+              "impacts",
+              "gaps",
+              "evidence"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 20
+          },
+          "cursor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "evidence_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "pattern": "^[a-zA-Z0-9_.:-]+$"
+          },
+          "max_chars": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 8000,
+            "default": 4000
+          },
+          "view_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "pattern": "^[a-zA-Z0-9_.:-]+$"
+          },
+          "view_row_version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "dependency_scope": {
+            "enum": [
+              "within_release",
+              "within_view"
+            ],
+            "default": "within_release"
+          }
+        },
+        "required": [
+          "library_ref",
+          "operation"
+        ],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "library_ref": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "graph_ref": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              },
+              "operation": {
+                "const": "overview"
+              }
+            },
+            "required": [
+              "library_ref",
+              "graph_ref",
+              "operation"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "library_ref": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "graph_ref": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              },
+              "operation": {
+                "const": "scene"
+              },
+              "scenario_key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[a-zA-Z0-9_.:-]+$"
+              },
+              "part": {
+                "const": "summary",
+                "default": "summary"
+              }
+            },
+            "required": [
+              "library_ref",
+              "graph_ref",
+              "operation",
+              "scenario_key"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "library_ref": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "graph_ref": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              },
+              "operation": {
+                "const": "scene"
+              },
+              "scenario_key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[a-zA-Z0-9_.:-]+$"
+              },
+              "part": {
+                "enum": [
+                  "steps",
+                  "transitions",
+                  "data_objects",
+                  "effects",
+                  "impacts",
+                  "gaps",
+                  "evidence"
+                ]
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "default": 20
+              },
+              "cursor": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              }
+            },
+            "required": [
+              "library_ref",
+              "graph_ref",
+              "operation",
+              "scenario_key",
+              "part"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "library_ref": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "graph_ref": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              },
+              "operation": {
+                "const": "evidence"
+              },
+              "scenario_key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[a-zA-Z0-9_.:-]+$"
+              },
+              "evidence_key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[a-zA-Z0-9_.:-]+$"
+              },
+              "max_chars": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 8000,
+                "default": 4000
+              },
+              "cursor": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "view_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[a-zA-Z0-9_.:-]+$"
+              },
+              "view_row_version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "dependency_scope": {
+                "enum": [
+                  "within_release",
+                  "within_view"
+                ],
+                "default": "within_release"
+              }
+            },
+            "required": [
+              "library_ref",
+              "graph_ref",
+              "operation",
+              "scenario_key",
+              "evidence_key"
+            ],
+            "additionalProperties": false,
+            "dependentRequired": {
+              "view_id": [
+                "view_row_version"
+              ],
+              "view_row_version": [
+                "view_id"
+              ]
+            },
+            "if": {
+              "required": [
+                "dependency_scope"
+              ],
+              "properties": {
+                "dependency_scope": {
+                  "const": "within_view"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "view_id",
+                "view_row_version"
+              ]
+            }
+          }
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "scope": {
+                    "type": "object",
+                    "properties": {
+                      "library_ref": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "snapshot_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "manifest_sha256": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    },
+                    "required": [
+                      "library_ref",
+                      "project_id",
+                      "snapshot_id",
+                      "manifest_sha256"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "operation": {
+                    "const": "overview"
+                  },
+                  "scope_applied": {
+                    "enum": [
+                      "library_only",
+                      "within_view"
+                    ]
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  },
+                  "stop_reasons": {
+                    "type": "array",
+                    "items": {
+                      "enum": [
+                        "item_budget_exceeded",
+                        "response_budget",
+                        "depth_limit",
+                        "node_limit",
+                        "edge_limit"
+                      ]
+                    },
+                    "maxItems": 5
+                  },
+                  "graph_ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "graph_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "menu_label": {
+                    "type": "string"
+                  },
+                  "scenario_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "default_scenario_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "origin_exact": {
+                    "type": "boolean"
+                  },
+                  "source_scope": {
+                    "type": "object",
+                    "properties": {
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "source_release_id": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 96,
+                            "pattern": "^[a-zA-Z0-9_.:-]+$"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "release_no": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "project_id",
+                      "source_release_id",
+                      "release_no"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "menu": {
+                    "type": "object",
+                    "properties": {
+                      "route": {
+                        "type": "string"
+                      },
+                      "frame_path": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        },
+                        "maxItems": 40
+                      },
+                      "package_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "target_label": {
+                        "type": "string"
+                      },
+                      "selector": {
+                        "type": "string"
+                      },
+                      "state": {
+                        "type": "string"
+                      },
+                      "open_steps": {
+                        "type": "array",
+                        "items": {
+                          "type": "object"
+                        },
+                        "maxItems": 100
+                      }
+                    },
+                    "required": [
+                      "label"
+                    ],
+                    "additionalProperties": true
+                  },
+                  "scenarios": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "key": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 96,
+                          "pattern": "^[a-zA-Z0-9_.:-]+$"
+                        },
+                        "label": {
+                          "type": "string"
+                        },
+                        "counts": {
+                          "type": "object",
+                          "properties": {
+                            "steps": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "transitions": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "data_objects": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "effects": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "impacts": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "gaps": {
+                              "type": "integer",
+                              "minimum": 0
+                            },
+                            "evidence": {
+                              "type": "integer",
+                              "minimum": 0
+                            }
+                          },
+                          "required": [
+                            "steps",
+                            "transitions",
+                            "data_objects",
+                            "effects",
+                            "impacts",
+                            "gaps",
+                            "evidence"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "key",
+                        "label",
+                        "counts"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "maxItems": 12
+                  }
+                },
+                "required": [
+                  "scope",
+                  "operation",
+                  "scope_applied",
+                  "truncated",
+                  "stop_reasons",
+                  "graph_ref",
+                  "graph_key",
+                  "title",
+                  "menu_label",
+                  "scenario_count",
+                  "default_scenario_key",
+                  "origin_exact",
+                  "source_scope",
+                  "menu",
+                  "scenarios"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "scope": {
+                    "type": "object",
+                    "properties": {
+                      "library_ref": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "snapshot_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "manifest_sha256": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    },
+                    "required": [
+                      "library_ref",
+                      "project_id",
+                      "snapshot_id",
+                      "manifest_sha256"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "operation": {
+                    "const": "scene"
+                  },
+                  "scope_applied": {
+                    "enum": [
+                      "library_only",
+                      "within_view"
+                    ]
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  },
+                  "stop_reasons": {
+                    "type": "array",
+                    "items": {
+                      "enum": [
+                        "item_budget_exceeded",
+                        "response_budget",
+                        "depth_limit",
+                        "node_limit",
+                        "edge_limit"
+                      ]
+                    },
+                    "maxItems": 5
+                  },
+                  "graph_ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "graph_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "menu_label": {
+                    "type": "string"
+                  },
+                  "scenario_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "default_scenario_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "origin_exact": {
+                    "type": "boolean"
+                  },
+                  "source_scope": {
+                    "type": "object",
+                    "properties": {
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "source_release_id": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 96,
+                            "pattern": "^[a-zA-Z0-9_.:-]+$"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "release_no": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "project_id",
+                      "source_release_id",
+                      "release_no"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "scenario_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "part": {
+                    "const": "summary"
+                  },
+                  "scene": {
+                    "type": "object",
+                    "properties": {
+                      "key": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "counts": {
+                        "type": "object",
+                        "properties": {
+                          "steps": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "transitions": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "data_objects": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "effects": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "impacts": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "gaps": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "evidence": {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        },
+                        "required": [
+                          "steps",
+                          "transitions",
+                          "data_objects",
+                          "effects",
+                          "impacts",
+                          "gaps",
+                          "evidence"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "applicability": {
+                        "type": "string"
+                      },
+                      "main_path": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 96,
+                          "pattern": "^[a-zA-Z0-9_.:-]+$"
+                        },
+                        "maxItems": 40
+                      },
+                      "start_step": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "terminal_steps": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 96,
+                          "pattern": "^[a-zA-Z0-9_.:-]+$"
+                        },
+                        "maxItems": 40
+                      },
+                      "modules": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "label": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "enum": [
+                                "menu",
+                                "service",
+                                "external"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "key"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "maxItems": 40
+                      }
+                    },
+                    "required": [
+                      "key",
+                      "label",
+                      "counts",
+                      "applicability",
+                      "main_path",
+                      "start_step",
+                      "terminal_steps",
+                      "modules"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "scope",
+                  "operation",
+                  "scope_applied",
+                  "truncated",
+                  "stop_reasons",
+                  "graph_ref",
+                  "graph_key",
+                  "title",
+                  "menu_label",
+                  "scenario_count",
+                  "default_scenario_key",
+                  "origin_exact",
+                  "source_scope",
+                  "scenario_key",
+                  "part",
+                  "scene"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "scope": {
+                    "type": "object",
+                    "properties": {
+                      "library_ref": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "snapshot_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "manifest_sha256": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    },
+                    "required": [
+                      "library_ref",
+                      "project_id",
+                      "snapshot_id",
+                      "manifest_sha256"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "operation": {
+                    "const": "scene"
+                  },
+                  "scope_applied": {
+                    "enum": [
+                      "library_only",
+                      "within_view"
+                    ]
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  },
+                  "stop_reasons": {
+                    "type": "array",
+                    "items": {
+                      "enum": [
+                        "item_budget_exceeded",
+                        "response_budget",
+                        "depth_limit",
+                        "node_limit",
+                        "edge_limit"
+                      ]
+                    },
+                    "maxItems": 5
+                  },
+                  "graph_ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "graph_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "menu_label": {
+                    "type": "string"
+                  },
+                  "scenario_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "default_scenario_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "origin_exact": {
+                    "type": "boolean"
+                  },
+                  "source_scope": {
+                    "type": "object",
+                    "properties": {
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "source_release_id": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 96,
+                            "pattern": "^[a-zA-Z0-9_.:-]+$"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "release_no": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "project_id",
+                      "source_release_id",
+                      "release_no"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "scenario_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "part": {
+                    "const": "steps"
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "label": {
+                              "type": "string"
+                            },
+                            "module_key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "action": {
+                              "type": "string"
+                            },
+                            "evidence_keys": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 96,
+                                "pattern": "^[a-zA-Z0-9_.:-]+$"
+                              },
+                              "maxItems": 1000
+                            },
+                            "knowledge": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "kind": {
+                                    "type": "string"
+                                  },
+                                  "text": {
+                                    "type": "string"
+                                  },
+                                  "condition": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "evidence_key": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 96,
+                                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "text",
+                                  "condition",
+                                  "evidence_key"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "maxItems": 1000
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "label"
+                          ],
+                          "additionalProperties": true
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "item_budget_exceeded": {
+                              "const": true
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "item_budget_exceeded"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "maxItems": 50
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "total_items": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "next_cursor": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "scope",
+                  "operation",
+                  "scope_applied",
+                  "truncated",
+                  "stop_reasons",
+                  "graph_ref",
+                  "graph_key",
+                  "title",
+                  "menu_label",
+                  "scenario_count",
+                  "default_scenario_key",
+                  "origin_exact",
+                  "source_scope",
+                  "scenario_key",
+                  "part",
+                  "items",
+                  "offset",
+                  "total_items",
+                  "next_cursor"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "scope": {
+                    "type": "object",
+                    "properties": {
+                      "library_ref": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "snapshot_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "manifest_sha256": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    },
+                    "required": [
+                      "library_ref",
+                      "project_id",
+                      "snapshot_id",
+                      "manifest_sha256"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "operation": {
+                    "const": "scene"
+                  },
+                  "scope_applied": {
+                    "enum": [
+                      "library_only",
+                      "within_view"
+                    ]
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  },
+                  "stop_reasons": {
+                    "type": "array",
+                    "items": {
+                      "enum": [
+                        "item_budget_exceeded",
+                        "response_budget",
+                        "depth_limit",
+                        "node_limit",
+                        "edge_limit"
+                      ]
+                    },
+                    "maxItems": 5
+                  },
+                  "graph_ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "graph_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "menu_label": {
+                    "type": "string"
+                  },
+                  "scenario_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "default_scenario_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "origin_exact": {
+                    "type": "boolean"
+                  },
+                  "source_scope": {
+                    "type": "object",
+                    "properties": {
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "source_release_id": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 96,
+                            "pattern": "^[a-zA-Z0-9_.:-]+$"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "release_no": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "project_id",
+                      "source_release_id",
+                      "release_no"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "scenario_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "part": {
+                    "const": "transitions"
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "from_step": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "to_step": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "kind": {
+                              "enum": [
+                                "next",
+                                "conditional",
+                                "async",
+                                "check",
+                                "retry"
+                              ]
+                            },
+                            "condition": {
+                              "type": "string"
+                            },
+                            "outcome": {
+                              "type": "string"
+                            },
+                            "evidence_keys": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 96,
+                                "pattern": "^[a-zA-Z0-9_.:-]+$"
+                              },
+                              "maxItems": 1000
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "from_step",
+                            "to_step",
+                            "kind"
+                          ],
+                          "additionalProperties": true
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "item_budget_exceeded": {
+                              "const": true
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "item_budget_exceeded"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "maxItems": 50
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "total_items": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "next_cursor": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "scope",
+                  "operation",
+                  "scope_applied",
+                  "truncated",
+                  "stop_reasons",
+                  "graph_ref",
+                  "graph_key",
+                  "title",
+                  "menu_label",
+                  "scenario_count",
+                  "default_scenario_key",
+                  "origin_exact",
+                  "source_scope",
+                  "scenario_key",
+                  "part",
+                  "items",
+                  "offset",
+                  "total_items",
+                  "next_cursor"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "scope": {
+                    "type": "object",
+                    "properties": {
+                      "library_ref": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "snapshot_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "manifest_sha256": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    },
+                    "required": [
+                      "library_ref",
+                      "project_id",
+                      "snapshot_id",
+                      "manifest_sha256"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "operation": {
+                    "const": "scene"
+                  },
+                  "scope_applied": {
+                    "enum": [
+                      "library_only",
+                      "within_view"
+                    ]
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  },
+                  "stop_reasons": {
+                    "type": "array",
+                    "items": {
+                      "enum": [
+                        "item_budget_exceeded",
+                        "response_budget",
+                        "depth_limit",
+                        "node_limit",
+                        "edge_limit"
+                      ]
+                    },
+                    "maxItems": 5
+                  },
+                  "graph_ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "graph_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "menu_label": {
+                    "type": "string"
+                  },
+                  "scenario_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "default_scenario_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "origin_exact": {
+                    "type": "boolean"
+                  },
+                  "source_scope": {
+                    "type": "object",
+                    "properties": {
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "source_release_id": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 96,
+                            "pattern": "^[a-zA-Z0-9_.:-]+$"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "release_no": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "project_id",
+                      "source_release_id",
+                      "release_no"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "scenario_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "part": {
+                    "const": "data_objects"
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "label": {
+                              "type": "string"
+                            },
+                            "correlation_keys": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              },
+                              "maxItems": 100
+                            }
+                          },
+                          "required": [
+                            "key"
+                          ],
+                          "additionalProperties": true
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "item_budget_exceeded": {
+                              "const": true
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "item_budget_exceeded"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "maxItems": 50
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "total_items": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "next_cursor": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "scope",
+                  "operation",
+                  "scope_applied",
+                  "truncated",
+                  "stop_reasons",
+                  "graph_ref",
+                  "graph_key",
+                  "title",
+                  "menu_label",
+                  "scenario_count",
+                  "default_scenario_key",
+                  "origin_exact",
+                  "source_scope",
+                  "scenario_key",
+                  "part",
+                  "items",
+                  "offset",
+                  "total_items",
+                  "next_cursor"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "scope": {
+                    "type": "object",
+                    "properties": {
+                      "library_ref": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "snapshot_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "manifest_sha256": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    },
+                    "required": [
+                      "library_ref",
+                      "project_id",
+                      "snapshot_id",
+                      "manifest_sha256"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "operation": {
+                    "const": "scene"
+                  },
+                  "scope_applied": {
+                    "enum": [
+                      "library_only",
+                      "within_view"
+                    ]
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  },
+                  "stop_reasons": {
+                    "type": "array",
+                    "items": {
+                      "enum": [
+                        "item_budget_exceeded",
+                        "response_budget",
+                        "depth_limit",
+                        "node_limit",
+                        "edge_limit"
+                      ]
+                    },
+                    "maxItems": 5
+                  },
+                  "graph_ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "graph_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "menu_label": {
+                    "type": "string"
+                  },
+                  "scenario_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "default_scenario_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "origin_exact": {
+                    "type": "boolean"
+                  },
+                  "source_scope": {
+                    "type": "object",
+                    "properties": {
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "source_release_id": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 96,
+                            "pattern": "^[a-zA-Z0-9_.:-]+$"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "release_no": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "project_id",
+                      "source_release_id",
+                      "release_no"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "scenario_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "part": {
+                    "const": "effects"
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "step_key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "object_key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "operation": {
+                              "type": "string"
+                            },
+                            "timing": {
+                              "type": "string"
+                            },
+                            "condition": {
+                              "type": "string"
+                            },
+                            "before": {
+                              "type": "string"
+                            },
+                            "after": {
+                              "type": "string"
+                            },
+                            "field": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "evidence_keys": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 96,
+                                "pattern": "^[a-zA-Z0-9_.:-]+$"
+                              },
+                              "maxItems": 1000
+                            }
+                          },
+                          "required": [
+                            "key"
+                          ],
+                          "additionalProperties": true
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "item_budget_exceeded": {
+                              "const": true
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "item_budget_exceeded"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "maxItems": 50
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "total_items": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "next_cursor": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "scope",
+                  "operation",
+                  "scope_applied",
+                  "truncated",
+                  "stop_reasons",
+                  "graph_ref",
+                  "graph_key",
+                  "title",
+                  "menu_label",
+                  "scenario_count",
+                  "default_scenario_key",
+                  "origin_exact",
+                  "source_scope",
+                  "scenario_key",
+                  "part",
+                  "items",
+                  "offset",
+                  "total_items",
+                  "next_cursor"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "scope": {
+                    "type": "object",
+                    "properties": {
+                      "library_ref": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "snapshot_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "manifest_sha256": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    },
+                    "required": [
+                      "library_ref",
+                      "project_id",
+                      "snapshot_id",
+                      "manifest_sha256"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "operation": {
+                    "const": "scene"
+                  },
+                  "scope_applied": {
+                    "enum": [
+                      "library_only",
+                      "within_view"
+                    ]
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  },
+                  "stop_reasons": {
+                    "type": "array",
+                    "items": {
+                      "enum": [
+                        "item_budget_exceeded",
+                        "response_budget",
+                        "depth_limit",
+                        "node_limit",
+                        "edge_limit"
+                      ]
+                    },
+                    "maxItems": 5
+                  },
+                  "graph_ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "graph_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "menu_label": {
+                    "type": "string"
+                  },
+                  "scenario_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "default_scenario_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "origin_exact": {
+                    "type": "boolean"
+                  },
+                  "source_scope": {
+                    "type": "object",
+                    "properties": {
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "source_release_id": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 96,
+                            "pattern": "^[a-zA-Z0-9_.:-]+$"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "release_no": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "project_id",
+                      "source_release_id",
+                      "release_no"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "scenario_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "part": {
+                    "const": "impacts"
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "scenario_key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "source_step_key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "source_effect_keys": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 96,
+                                "pattern": "^[a-zA-Z0-9_.:-]+$"
+                              },
+                              "maxItems": 100
+                            },
+                            "target_graph_key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "target_scenario_key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "target_label": {
+                              "type": "string"
+                            },
+                            "kind": {
+                              "type": "string"
+                            },
+                            "label": {
+                              "type": "string"
+                            },
+                            "condition": {
+                              "type": "string"
+                            },
+                            "basis": {
+                              "type": "string"
+                            },
+                            "timing": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "enum": [
+                                "documented",
+                                "needs_confirmation"
+                              ]
+                            },
+                            "evidence_keys": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 96,
+                                "pattern": "^[a-zA-Z0-9_.:-]+$"
+                              },
+                              "maxItems": 1000
+                            }
+                          },
+                          "required": [
+                            "key"
+                          ],
+                          "additionalProperties": true
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "item_budget_exceeded": {
+                              "const": true
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "item_budget_exceeded"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "maxItems": 50
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "total_items": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "next_cursor": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "scope",
+                  "operation",
+                  "scope_applied",
+                  "truncated",
+                  "stop_reasons",
+                  "graph_ref",
+                  "graph_key",
+                  "title",
+                  "menu_label",
+                  "scenario_count",
+                  "default_scenario_key",
+                  "origin_exact",
+                  "source_scope",
+                  "scenario_key",
+                  "part",
+                  "items",
+                  "offset",
+                  "total_items",
+                  "next_cursor"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "scope": {
+                    "type": "object",
+                    "properties": {
+                      "library_ref": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "snapshot_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "manifest_sha256": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    },
+                    "required": [
+                      "library_ref",
+                      "project_id",
+                      "snapshot_id",
+                      "manifest_sha256"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "operation": {
+                    "const": "scene"
+                  },
+                  "scope_applied": {
+                    "enum": [
+                      "library_only",
+                      "within_view"
+                    ]
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  },
+                  "stop_reasons": {
+                    "type": "array",
+                    "items": {
+                      "enum": [
+                        "item_budget_exceeded",
+                        "response_budget",
+                        "depth_limit",
+                        "node_limit",
+                        "edge_limit"
+                      ]
+                    },
+                    "maxItems": 5
+                  },
+                  "graph_ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "graph_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "menu_label": {
+                    "type": "string"
+                  },
+                  "scenario_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "default_scenario_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "origin_exact": {
+                    "type": "boolean"
+                  },
+                  "source_scope": {
+                    "type": "object",
+                    "properties": {
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "source_release_id": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 96,
+                            "pattern": "^[a-zA-Z0-9_.:-]+$"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "release_no": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "project_id",
+                      "source_release_id",
+                      "release_no"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "scenario_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "part": {
+                    "const": "gaps"
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "target_key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "question": {
+                              "type": "string"
+                            },
+                            "missing_evidence": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "key"
+                          ],
+                          "additionalProperties": true
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "item_budget_exceeded": {
+                              "const": true
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "item_budget_exceeded"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "maxItems": 50
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "total_items": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "next_cursor": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "scope",
+                  "operation",
+                  "scope_applied",
+                  "truncated",
+                  "stop_reasons",
+                  "graph_ref",
+                  "graph_key",
+                  "title",
+                  "menu_label",
+                  "scenario_count",
+                  "default_scenario_key",
+                  "origin_exact",
+                  "source_scope",
+                  "scenario_key",
+                  "part",
+                  "items",
+                  "offset",
+                  "total_items",
+                  "next_cursor"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "scope": {
+                    "type": "object",
+                    "properties": {
+                      "library_ref": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "snapshot_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "manifest_sha256": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    },
+                    "required": [
+                      "library_ref",
+                      "project_id",
+                      "snapshot_id",
+                      "manifest_sha256"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "operation": {
+                    "const": "scene"
+                  },
+                  "scope_applied": {
+                    "enum": [
+                      "library_only",
+                      "within_view"
+                    ]
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  },
+                  "stop_reasons": {
+                    "type": "array",
+                    "items": {
+                      "enum": [
+                        "item_budget_exceeded",
+                        "response_budget",
+                        "depth_limit",
+                        "node_limit",
+                        "edge_limit"
+                      ]
+                    },
+                    "maxItems": 5
+                  },
+                  "graph_ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "graph_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "menu_label": {
+                    "type": "string"
+                  },
+                  "scenario_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "default_scenario_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "origin_exact": {
+                    "type": "boolean"
+                  },
+                  "source_scope": {
+                    "type": "object",
+                    "properties": {
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "source_release_id": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 96,
+                            "pattern": "^[a-zA-Z0-9_.:-]+$"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "release_no": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "project_id",
+                      "source_release_id",
+                      "release_no"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "scenario_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "part": {
+                    "const": "evidence"
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "label": {
+                              "type": "string"
+                            },
+                            "document_label": {
+                              "type": "string"
+                            },
+                            "claim": {
+                              "type": "string"
+                            },
+                            "document_revision_id": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "section_revision_id": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "origin": {
+                              "type": "object",
+                              "properties": {
+                                "source_release_id": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 96,
+                                  "pattern": "^[a-zA-Z0-9_.:-]+$"
+                                },
+                                "document_revision_id": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 96,
+                                  "pattern": "^[a-zA-Z0-9_.:-]+$"
+                                },
+                                "section_revision_id": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 96,
+                                  "pattern": "^[a-zA-Z0-9_.:-]+$"
+                                },
+                                "revision_fingerprint": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                },
+                                "body_sha256": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                },
+                                "relation_to_readable": {
+                                  "enum": [
+                                    "same_revision",
+                                    "verified_equivalent"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "source_release_id",
+                                "document_revision_id",
+                                "section_revision_id",
+                                "revision_fingerprint",
+                                "body_sha256",
+                                "relation_to_readable"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "document_revision_id",
+                            "section_revision_id"
+                          ],
+                          "additionalProperties": true
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "item_budget_exceeded": {
+                              "const": true
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "item_budget_exceeded"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "maxItems": 50
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "total_items": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "next_cursor": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "scope",
+                  "operation",
+                  "scope_applied",
+                  "truncated",
+                  "stop_reasons",
+                  "graph_ref",
+                  "graph_key",
+                  "title",
+                  "menu_label",
+                  "scenario_count",
+                  "default_scenario_key",
+                  "origin_exact",
+                  "source_scope",
+                  "scenario_key",
+                  "part",
+                  "items",
+                  "offset",
+                  "total_items",
+                  "next_cursor"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "scope": {
+                    "type": "object",
+                    "properties": {
+                      "library_ref": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "snapshot_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "manifest_sha256": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    },
+                    "required": [
+                      "library_ref",
+                      "project_id",
+                      "snapshot_id",
+                      "manifest_sha256"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "operation": {
+                    "const": "evidence"
+                  },
+                  "scope_applied": {
+                    "enum": [
+                      "library_only",
+                      "within_view"
+                    ]
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  },
+                  "stop_reasons": {
+                    "type": "array",
+                    "items": {
+                      "enum": [
+                        "item_budget_exceeded",
+                        "response_budget",
+                        "depth_limit",
+                        "node_limit",
+                        "edge_limit"
+                      ]
+                    },
+                    "maxItems": 5
+                  },
+                  "graph_ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                  },
+                  "graph_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "menu_label": {
+                    "type": "string"
+                  },
+                  "scenario_count": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "default_scenario_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "origin_exact": {
+                    "type": "boolean"
+                  },
+                  "source_scope": {
+                    "type": "object",
+                    "properties": {
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "source_release_id": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 96,
+                            "pattern": "^[a-zA-Z0-9_.:-]+$"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "release_no": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "project_id",
+                      "source_release_id",
+                      "release_no"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "scenario_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "evidence_key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "origin": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "source_release_id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 96,
+                            "pattern": "^[a-zA-Z0-9_.:-]+$"
+                          },
+                          "document_revision_id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 96,
+                            "pattern": "^[a-zA-Z0-9_.:-]+$"
+                          },
+                          "section_revision_id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 96,
+                            "pattern": "^[a-zA-Z0-9_.:-]+$"
+                          },
+                          "revision_fingerprint": {
+                            "type": "string",
+                            "pattern": "^[a-f0-9]{64}$"
+                          },
+                          "body_sha256": {
+                            "type": "string",
+                            "pattern": "^[a-f0-9]{64}$"
+                          },
+                          "relation_to_readable": {
+                            "enum": [
+                              "same_revision",
+                              "verified_equivalent"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "source_release_id",
+                          "document_revision_id",
+                          "section_revision_id",
+                          "revision_fingerprint",
+                          "body_sha256",
+                          "relation_to_readable"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "source_relation": {
+                    "enum": [
+                      "current",
+                      "historical",
+                      "verified_equivalent",
+                      "unknown"
+                    ]
+                  },
+                  "body_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "readable_locator": {
+                    "type": "object",
+                    "properties": {
+                      "storage": {
+                        "enum": [
+                          "documents",
+                          "graph_evidence_sections"
+                        ]
+                      },
+                      "document_revision_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "section_revision_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      }
+                    },
+                    "required": [
+                      "storage",
+                      "document_revision_id",
+                      "section_revision_id"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "file_url": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "link_precision": {
+                    "enum": [
+                      "section",
+                      "graph_evidence",
+                      "unavailable"
+                    ]
+                  },
+                  "has_images": {
+                    "type": "boolean"
+                  },
+                  "reference_source": {
+                    "type": "string",
+                    "maxLength": 4000
+                  },
+                  "reference_source_truncated": {
+                    "type": "boolean"
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "total_chars": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "content": {
+                    "type": "string",
+                    "maxLength": 8000
+                  },
+                  "next_cursor": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "scope",
+                  "operation",
+                  "scope_applied",
+                  "truncated",
+                  "stop_reasons",
+                  "graph_ref",
+                  "graph_key",
+                  "title",
+                  "menu_label",
+                  "scenario_count",
+                  "default_scenario_key",
+                  "origin_exact",
+                  "source_scope",
+                  "scenario_key",
+                  "evidence_key",
+                  "origin",
+                  "source_relation",
+                  "body_sha256",
+                  "readable_locator",
+                  "file_url",
+                  "link_precision",
+                  "has_images",
+                  "offset",
+                  "total_chars",
+                  "content",
+                  "next_cursor"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "trace_vks_library_flow",
+      "description": "沿保存的场景连线进行有界只读追踪。反查保留业务连线原方向。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "library_ref": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "graph_ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "scenario_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "pattern": "^[a-zA-Z0-9_.:-]+$"
+          },
+          "start_step_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "pattern": "^[a-zA-Z0-9_.:-]+$"
+          },
+          "direction": {
+            "enum": [
+              "outgoing",
+              "incoming",
+              "both"
+            ],
+            "default": "outgoing"
+          },
+          "max_depth": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4,
+            "default": 2
+          },
+          "max_nodes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 40,
+            "default": 20
+          },
+          "max_edges": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 40
+          },
+          "include_impacts": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "library_ref",
+          "graph_ref",
+          "scenario_key",
+          "start_step_key"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "type": "object",
+                "properties": {
+                  "library_ref": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "project_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "snapshot_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "manifest_sha256": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                },
+                "required": [
+                  "library_ref",
+                  "project_id",
+                  "snapshot_id",
+                  "manifest_sha256"
+                ],
+                "additionalProperties": false
+              },
+              "operation": {
+                "const": "trace"
+              },
+              "scope_applied": {
+                "enum": [
+                  "library_only",
+                  "within_view"
+                ]
+              },
+              "truncated": {
+                "type": "boolean"
+              },
+              "stop_reasons": {
+                "type": "array",
+                "items": {
+                  "enum": [
+                    "item_budget_exceeded",
+                    "response_budget",
+                    "depth_limit",
+                    "node_limit",
+                    "edge_limit"
+                  ]
+                },
+                "maxItems": 5
+              },
+              "graph_ref": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 160
+              },
+              "graph_key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[a-zA-Z0-9_.:-]+$"
+              },
+              "title": {
+                "type": "string"
+              },
+              "menu_label": {
+                "type": "string"
+              },
+              "scenario_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "default_scenario_key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[a-zA-Z0-9_.:-]+$"
+              },
+              "origin_exact": {
+                "type": "boolean"
+              },
+              "source_scope": {
+                "type": "object",
+                "properties": {
+                  "project_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "source_release_id": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "release_no": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "project_id",
+                  "source_release_id",
+                  "release_no"
+                ],
+                "additionalProperties": false
+              },
+              "scenario_key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[a-zA-Z0-9_.:-]+$"
+              },
+              "start_step_key": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[a-zA-Z0-9_.:-]+$"
+              },
+              "direction": {
+                "enum": [
+                  "outgoing",
+                  "incoming",
+                  "both"
+                ]
+              },
+              "nodes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 96,
+                      "pattern": "^[a-zA-Z0-9_.:-]+$"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "module_key": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 96,
+                      "pattern": "^[a-zA-Z0-9_.:-]+$"
+                    },
+                    "action": {
+                      "type": "string"
+                    },
+                    "evidence_keys": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "maxItems": 1000
+                    },
+                    "knowledge": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "kind": {
+                            "type": "string"
+                          },
+                          "text": {
+                            "type": "string"
+                          },
+                          "condition": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "evidence_key": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 96,
+                            "pattern": "^[a-zA-Z0-9_.:-]+$"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "text",
+                          "condition",
+                          "evidence_key"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "maxItems": 1000
+                    },
+                    "depth": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "label",
+                    "depth"
+                  ],
+                  "additionalProperties": true
+                },
+                "maxItems": 40
+              },
+              "edges": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 96,
+                      "pattern": "^[a-zA-Z0-9_.:-]+$"
+                    },
+                    "from_step": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 96,
+                      "pattern": "^[a-zA-Z0-9_.:-]+$"
+                    },
+                    "to_step": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 96,
+                      "pattern": "^[a-zA-Z0-9_.:-]+$"
+                    },
+                    "kind": {
+                      "enum": [
+                        "next",
+                        "conditional",
+                        "async",
+                        "check",
+                        "retry"
+                      ]
+                    },
+                    "condition": {
+                      "type": "string"
+                    },
+                    "outcome": {
+                      "type": "string"
+                    },
+                    "evidence_keys": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "maxItems": 1000
+                    },
+                    "traversal": {
+                      "enum": [
+                        "outgoing",
+                        "incoming"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "from_step",
+                    "to_step",
+                    "kind",
+                    "traversal"
+                  ],
+                  "additionalProperties": true
+                },
+                "maxItems": 100
+              },
+              "impacts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 96,
+                      "pattern": "^[a-zA-Z0-9_.:-]+$"
+                    },
+                    "scenario_key": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 96,
+                      "pattern": "^[a-zA-Z0-9_.:-]+$"
+                    },
+                    "source_step_key": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 96,
+                      "pattern": "^[a-zA-Z0-9_.:-]+$"
+                    },
+                    "source_effect_keys": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "maxItems": 100
+                    },
+                    "target_graph_key": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 96,
+                      "pattern": "^[a-zA-Z0-9_.:-]+$"
+                    },
+                    "target_scenario_key": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 96,
+                      "pattern": "^[a-zA-Z0-9_.:-]+$"
+                    },
+                    "target_label": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "condition": {
+                      "type": "string"
+                    },
+                    "basis": {
+                      "type": "string"
+                    },
+                    "timing": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "documented",
+                        "needs_confirmation"
+                      ]
+                    },
+                    "evidence_keys": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "maxItems": 1000
+                    },
+                    "target_status": {
+                      "enum": [
+                        "resolved",
+                        "ambiguous",
+                        "target_unavailable"
+                      ]
+                    },
+                    "target_graph_ref": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 160
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "target_status",
+                    "target_graph_ref"
+                  ],
+                  "additionalProperties": true
+                },
+                "maxItems": 100
+              }
+            },
+            "required": [
+              "scope",
+              "operation",
+              "scope_applied",
+              "truncated",
+              "stop_reasons",
+              "graph_ref",
+              "graph_key",
+              "title",
+              "menu_label",
+              "scenario_count",
+              "default_scenario_key",
+              "origin_exact",
+              "source_scope",
+              "scenario_key",
+              "start_step_key",
+              "direction",
+              "nodes",
+              "edges",
+              "impacts"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "read_vks_library_document",
+      "description": "分页读取准确文档修订的目录或已导出的完整 Markdown。",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "library_ref": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "document_revision_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "pattern": "^[a-zA-Z0-9_.:-]+$"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "default": 0
+          },
+          "view_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96,
+            "pattern": "^[a-zA-Z0-9_.:-]+$"
+          },
+          "view_row_version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "dependency_scope": {
+            "enum": [
+              "within_release",
+              "within_view"
+            ],
+            "default": "within_release"
+          },
+          "operation": {
+            "enum": [
+              "toc",
+              "read"
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "default": 20
+          },
+          "max_chars": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 8000,
+            "default": 4000
+          }
+        },
+        "required": [
+          "library_ref",
+          "operation"
+        ],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "library_ref": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "document_revision_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[a-zA-Z0-9_.:-]+$"
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647,
+                "default": 0
+              },
+              "view_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[a-zA-Z0-9_.:-]+$"
+              },
+              "view_row_version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "dependency_scope": {
+                "enum": [
+                  "within_release",
+                  "within_view"
+                ],
+                "default": "within_release"
+              },
+              "operation": {
+                "const": "toc"
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "default": 20
+              }
+            },
+            "required": [
+              "library_ref",
+              "document_revision_id",
+              "operation"
+            ],
+            "additionalProperties": false,
+            "dependentRequired": {
+              "view_id": [
+                "view_row_version"
+              ],
+              "view_row_version": [
+                "view_id"
+              ]
+            },
+            "if": {
+              "required": [
+                "dependency_scope"
+              ],
+              "properties": {
+                "dependency_scope": {
+                  "const": "within_view"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "view_id",
+                "view_row_version"
+              ]
+            }
+          },
+          {
+            "type": "object",
+            "properties": {
+              "library_ref": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "document_revision_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[a-zA-Z0-9_.:-]+$"
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2147483647,
+                "default": 0
+              },
+              "view_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 96,
+                "pattern": "^[a-zA-Z0-9_.:-]+$"
+              },
+              "view_row_version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "dependency_scope": {
+                "enum": [
+                  "within_release",
+                  "within_view"
+                ],
+                "default": "within_release"
+              },
+              "operation": {
+                "const": "read"
+              },
+              "max_chars": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 8000,
+                "default": 4000
+              }
+            },
+            "required": [
+              "library_ref",
+              "document_revision_id",
+              "operation"
+            ],
+            "additionalProperties": false,
+            "dependentRequired": {
+              "view_id": [
+                "view_row_version"
+              ],
+              "view_row_version": [
+                "view_id"
+              ]
+            },
+            "if": {
+              "required": [
+                "dependency_scope"
+              ],
+              "properties": {
+                "dependency_scope": {
+                  "const": "within_view"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "view_id",
+                "view_row_version"
+              ]
+            }
+          }
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "scope": {
+                    "type": "object",
+                    "properties": {
+                      "library_ref": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "snapshot_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "manifest_sha256": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    },
+                    "required": [
+                      "library_ref",
+                      "project_id",
+                      "snapshot_id",
+                      "manifest_sha256"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "operation": {
+                    "const": "toc"
+                  },
+                  "scope_applied": {
+                    "enum": [
+                      "library_only",
+                      "within_view"
+                    ]
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  },
+                  "stop_reasons": {
+                    "type": "array",
+                    "items": {
+                      "enum": [
+                        "item_budget_exceeded",
+                        "response_budget",
+                        "depth_limit",
+                        "node_limit",
+                        "edge_limit"
+                      ]
+                    },
+                    "maxItems": 5
+                  },
+                  "document_revision_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "partial": {
+                    "type": "boolean"
+                  },
+                  "has_full_markdown": {
+                    "type": "boolean"
+                  },
+                  "file_url": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "section_id": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "title": {
+                              "type": "string"
+                            },
+                            "start_line": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "file_url": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "section_id",
+                            "title",
+                            "start_line",
+                            "file_url"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "section_id": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 96,
+                              "pattern": "^[a-zA-Z0-9_.:-]+$"
+                            },
+                            "item_budget_exceeded": {
+                              "const": true
+                            }
+                          },
+                          "required": [
+                            "section_id",
+                            "item_budget_exceeded"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    },
+                    "maxItems": 50
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "total_items": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "next_offset": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "scope",
+                  "operation",
+                  "scope_applied",
+                  "truncated",
+                  "stop_reasons",
+                  "document_revision_id",
+                  "title",
+                  "partial",
+                  "has_full_markdown",
+                  "file_url",
+                  "items",
+                  "offset",
+                  "total_items",
+                  "next_offset"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "scope": {
+                    "type": "object",
+                    "properties": {
+                      "library_ref": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "project_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "snapshot_id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 96,
+                        "pattern": "^[a-zA-Z0-9_.:-]+$"
+                      },
+                      "manifest_sha256": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    },
+                    "required": [
+                      "library_ref",
+                      "project_id",
+                      "snapshot_id",
+                      "manifest_sha256"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "operation": {
+                    "const": "read"
+                  },
+                  "scope_applied": {
+                    "enum": [
+                      "library_only",
+                      "within_view"
+                    ]
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  },
+                  "stop_reasons": {
+                    "type": "array",
+                    "items": {
+                      "enum": [
+                        "item_budget_exceeded",
+                        "response_budget",
+                        "depth_limit",
+                        "node_limit",
+                        "edge_limit"
+                      ]
+                    },
+                    "maxItems": 5
+                  },
+                  "document_revision_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 96,
+                    "pattern": "^[a-zA-Z0-9_.:-]+$"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "partial": {
+                    "type": "boolean"
+                  },
+                  "has_full_markdown": {
+                    "type": "boolean"
+                  },
+                  "file_url": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "total_chars": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "content": {
+                    "type": "string",
+                    "maxLength": 8000
+                  },
+                  "next_offset": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "scope",
+                  "operation",
+                  "scope_applied",
+                  "truncated",
+                  "stop_reasons",
+                  "document_revision_id",
+                  "title",
+                  "partial",
+                  "has_full_markdown",
+                  "file_url",
+                  "offset",
+                  "total_chars",
+                  "content",
+                  "next_offset"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "data"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ]
+}
