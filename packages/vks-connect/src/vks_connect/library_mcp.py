@@ -456,8 +456,10 @@ def create_library_server(store, version, embedding=None, plan=None, *, host="le
                 raise LibraryError("工具参数不符合当前读取操作的契约。", "VKS_INVALID_INPUT")
             if name == SIDEBAR_TOOL:
                 try:
-                    library = await anyio.to_thread.run_sync(store.current)
-                    data = {"library": selected_context(library, host)}
+                    picked = await anyio.to_thread.run_sync(store.begin)
+                    context = await anyio.to_thread.run_sync(selected_context, picked.library, host)
+                    store.checkpoint(picked)
+                    data = {"library": context}
                 except LibraryError as error:
                     data = {"message": str(error)}
                 return types.CallToolResult(
@@ -478,7 +480,9 @@ def create_library_server(store, version, embedding=None, plan=None, *, host="le
             def verify_request():
                 store.finish(request, checkpoint=anyio.from_thread.check_cancelled)
             if name == CONTEXT:
-                return ok(selected_context(library, host))
+                context = await anyio.to_thread.run_sync(selected_context, library, host)
+                store.checkpoint(request)
+                return ok(context)
             if name in INPUTS:
                 options = {key: value for key, value in arguments.items() if key != "library_ref"}
 
@@ -642,11 +646,16 @@ def create_library_server(store, version, embedding=None, plan=None, *, host="le
                 )
             section = arguments.get("section_id")
             if name == SECTION:
-                return ok(library.read(section, arguments.get("offset", 0), arguments.get("max_chars", 8000)))
+                result = library.read(section, arguments.get("offset", 0), arguments.get("max_chars", 8000))
+                store.checkpoint(request)
+                return ok(result)
             if name == BINDINGS:
-                return ok(library.associations(section, arguments.get("offset", 0), arguments.get("limit", 8)))
+                result = library.associations(section, arguments.get("offset", 0), arguments.get("limit", 8))
+                store.checkpoint(request)
+                return ok(result)
             if name == IMAGE:
                 media, data = library.image(section, arguments["path"])
+                store.checkpoint(request)
                 return types.CallToolResult(content=[types.ImageContent(type="image", data=data, mimeType=media)])
             await open_library_section(
                 library, section, server.request_context.lifespan_context,

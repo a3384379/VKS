@@ -29,6 +29,8 @@ vks-connect library doctor --host trae
 
 ## 更新、回退与卸载
 
+TRAE、Qoder IDE 和通用客户端的 JSON 配置可由 `library-config --host trae --command <程序路径> --apply <配置路径>` 安装或更新。省略 `--apply` 时只预览配置。已有同名但归属不同的项目会提示冲突。卸载时可用同一宿主参数和 `--uninstall <配置路径>` 移除由连接器登记的项目。
+
 - 将新包解压到并列的版本目录。保存旧目录，切换本插件的程序路径后运行 `library doctor`，再确认宿主列出了四个读取工具并能回读一个现有章节。
 - 候选程序异常时，恢复原有插件目录或原有 `command/args`。随后重启对应 MCP。档案可继续使用原来选择的 HTML。
 - 卸载时移除宿主中的 VKS 注册项及专用于该实例的 Skill，再移除程序目录。成品库原文件和档案按用户需要保留。

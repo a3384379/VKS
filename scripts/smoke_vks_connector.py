@@ -59,7 +59,8 @@ class API(BaseHTTPRequestHandler):
 
 async def smoke_library(command, cwd, env, settings, host="codex"):
     env = {k: v for k, v in env.items() if k != "VKS_CONNECT_TOKEN"}
-    env["VKS_CONNECT_CONFIG_DIR"] += "-library-" + host
+    profile = "legacy-codex" if "--codex-library" in settings else host
+    env["VKS_CONNECT_CONFIG_DIR"] += "-library-" + profile
     library_file = cwd / "只读 成品库.html"
     payload = {
         "schema_version": 1,

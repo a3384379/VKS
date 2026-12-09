@@ -294,3 +294,29 @@ def test_browser_opens_pinned_historical_graph_evidence(tmp_path, graph_payload)
         page.goto(result["file_url"].replace("sectionRevision=previous-section", "sectionRevision=rules"))
         expect(dialog).not_to_be_visible()
         browser.close()
+
+
+def test_library_installer_only_manages_its_own_entry(tmp_path):
+    from vks_connect.library_install import OWNER_FIELD, update_config
+
+    config = tmp_path / "mcp.json"
+    other = {"command": "another-mcp", "args": ["start"], "env": {"KEEP": "synthetic"}}
+    settings = {"mcpServers": {"other": other}, "theme": "dark"}
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    initial = {"command": "/VKS/old/vks-connect", "args": ["mcp", "--library", "--host", "trae"]}
+    assert update_config(config, "trae", initial) == "added"
+    assert update_config(config, "trae", initial) == "unchanged"
+    upgraded = {**initial, "command": "/VKS/new/vks-connect"}
+    assert update_config(config, "trae", upgraded) == "updated"
+    assert json.loads(config.read_text())["mcpServers"]["vks-library"] == {
+        **upgraded, "env": {OWNER_FIELD: "vks-connect:trae"},
+    }
+    assert update_config(config, "trae", initial) == "updated"
+    assert update_config(config, "trae", remove=True) == "removed"
+    assert json.loads(config.read_text()) == settings
+
+    settings["mcpServers"]["vks-library"] = other
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    with pytest.raises(ValueError, match="已有同名 MCP"):
+        update_config(config, "trae", upgraded)
+    assert json.loads(config.read_text()) == settings

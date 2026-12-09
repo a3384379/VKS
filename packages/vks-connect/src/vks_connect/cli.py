@@ -19,6 +19,7 @@ from .credentials import credential_store, load_token, session_variable, token_r
 from .gateway import READONLY_TOOLS, REQUIREMENTS_READONLY, APIBridge, run_stdio
 from .library import LibraryStore
 from .library_embeddings import DEFAULT_ENDPOINT, EmbeddingSettings, LibraryEmbeddings
+from .library_install import SERVER_NAME, update_config
 from .library_mcp import CONNECTOR_VERSION, LIBRARY_HOSTS, open_library_section, run_library_stdio
 
 
@@ -123,6 +124,11 @@ def library_store(root, args):
 
 
 def print_library_config(args, root):
+    if args.host == "codex" and (args.apply or args.uninstall):
+        raise ValueError("Codex 使用已有插件安装流程，或合并生成的 TOML 配置片段。")
+    if args.uninstall:
+        print(json.dumps({"vks_library": update_config(args.uninstall.resolve(), args.host, remove=True)}))
+        return
     executable = args.command or (Path(sys.executable) if getattr(sys, "frozen", False) else shutil.which("vks-connect"))
     if not executable or not Path(executable).is_absolute() or not Path(executable).is_file():
         raise ValueError("请通过 --command 指定连接器的准确绝对可执行文件路径")
@@ -139,7 +145,10 @@ def print_library_config(args, root):
         entry = {"command": command, "args": arguments}
         if args.host == "generic":
             entry["type"] = "stdio"
-        print(json.dumps({"mcpServers": {"vks-library": entry}}, ensure_ascii=False, indent=2))
+        if args.apply:
+            print(json.dumps({"vks_library": update_config(args.apply.resolve(), args.host, entry)}))
+        else:
+            print(json.dumps({"mcpServers": {SERVER_NAME: entry}}, ensure_ascii=False, indent=2))
 
 
 def build_parser():
@@ -191,6 +200,9 @@ def build_parser():
 
     library_config = commands.add_parser("library-config", help="输出本机成品库的宿主配置")
     library_config.add_argument("--command", type=Path)
+    changes = library_config.add_mutually_exclusive_group()
+    changes.add_argument("--apply", type=Path, metavar="MCP_JSON", help="仅更新此 JSON 中登记的 VKS 条目")
+    changes.add_argument("--uninstall", type=Path, metavar="MCP_JSON", help="仅移除此 JSON 中本程序登记的 VKS 条目")
     library_arguments(library_config, default_host="generic")
 
     embedding = commands.add_parser("embedding", help="管理成品库的查询嵌入连接")
@@ -355,6 +367,6 @@ def main(argv=None):
         print("VKS 连接器无法读取文件或访问系统密钥库，请检查本机路径与权限。", file=sys.stderr)
     except tomllib.TOMLDecodeError:
         print("现有配置不是有效的 UTF-8 TOML 文件。", file=sys.stderr)
-    except ValueError as exc:
+    except (TypeError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
     return 1
