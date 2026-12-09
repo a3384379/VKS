@@ -931,6 +931,8 @@ class Service:
         a = s.get(Artifact, e.artifact_id)
         if not a or a.project_id != pid:
             return False
+        if self._can(s, actor, pid, "source:read") and self._can(s, actor, pid, "trace:read"):
+            return True
         policy = artifact_policy(s, a)
         return (
             ((a.kind != "source" and not policy.get("requires_source_read")) or self._can(s, actor, pid, "source:read"))

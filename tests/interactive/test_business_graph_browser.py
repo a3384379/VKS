@@ -165,6 +165,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             "scenarios": [{"key": "first", "label": "初始场景", "main_path": [initial["label"]]}],
             "detail": [{
                 "key": "first", "label": "初始场景", "applicability": "测试当前材料",
+                "start_step": initial["key"], "terminal_steps": [initial["key"]],
                 "main_path": [initial["key"]], "steps": [initial], "modules": graph["modules"],
                 "transitions": [], "data_objects": [], "effects": [], "evidence": [],
             }],
@@ -349,6 +350,12 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             views.get_by_role("button", name="影响范围", exact=True).click()
             expect(preview.get_by_role("checkbox", name="显示全部影响连线")).to_be_visible()
             expect(preview.locator('[data-node-id="effect:read-order"]')).to_be_visible()
+            fullscreen = page.get_by_role("dialog", name=re.compile("图谱全屏"))
+            preview.get_by_role("button", name="全屏查看", exact=True).click()
+            expect(fullscreen.get_by_role("checkbox", name="显示全部影响连线")).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(fullscreen).to_have_count(0)
+            expect(preview.get_by_role("button", name="全屏查看", exact=True)).to_be_focused()
             views.get_by_role("button", name="业务流程", exact=True).click()
             expect(preview.get_by_role("region", name="业务流程节点画布")).to_be_visible()
             assert "view=links" in page.url
@@ -451,6 +458,11 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             generated_views.get_by_role("button", name="业务流程", exact=True).click()
             expect(dialog.get_by_role("button", name="替换图谱", exact=True)).to_be_disabled()
             page.set_viewport_size({"width": 390, "height": 720})
+            dialog.get_by_role("button", name="全屏查看", exact=True).click()
+            expect(fullscreen.get_by_role("button", name="退出全屏", exact=True)).to_be_visible()
+            assert fullscreen.evaluate("frame => frame.clientWidth === innerWidth && frame.clientHeight === innerHeight")
+            fullscreen.get_by_role("button", name="退出全屏", exact=True).click()
+            expect(dialog.get_by_role("button", name="全屏查看", exact=True)).to_be_focused()
             assert dialog.evaluate("""dialog => {
                 const { left, right, height } = dialog.getBoundingClientRect();
                 return left >= 0 && right <= innerWidth && height <= innerHeight &&
@@ -609,6 +621,19 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             assert page.url == selected_url
             expect(branch).to_have_attribute("aria-pressed", "true")
             expect(details.get_by_role("heading", name="收款待确认", exact=True)).to_be_visible()
+            locate.press("Enter")
+            inline_transform = viewport.evaluate("element => element.style.transform")
+            canvas.get_by_role("button", name="全屏查看", exact=True).press("Enter")
+            expect(fullscreen.get_by_role("button", name="退出全屏", exact=True)).to_be_focused()
+            page.wait_for_function(all_nodes_fit)
+            fullscreen.get_by_role("button", name="放大画布", exact=True).click()
+            page.keyboard.press("Escape")
+            expect(canvas.get_by_role("button", name="全屏查看", exact=True)).to_be_focused()
+            assert viewport.evaluate("element => element.style.transform") == inline_transform
+            assert page.url == selected_url
+            expect(branch).to_have_attribute("aria-pressed", "true")
+            fit.press("Enter")
+            page.wait_for_function(all_nodes_fit)
             flow_tab = page.get_by_role("button", name="业务流程", exact=True)
             impact_tab = page.get_by_role("button", name="影响范围", exact=True)
             effect_node = canvas.locator('[data-node-id="effect:read-order"]')
@@ -707,6 +732,12 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
                             Math.abs((rect[before] + rect[after]) / 2 - midpoint) <= 1
                         );
                 }""", width == 390)
+            page.get_by_role("button", name="切换为画布", exact=True).click()
+            canvas.get_by_role("button", name="全屏查看", exact=True).click()
+            expect(fullscreen.get_by_role("button", name="退出全屏", exact=True)).to_be_visible()
+            fullscreen.get_by_role("button", name="退出全屏", exact=True).click()
+            page.get_by_role("button", name="切换为列表", exact=True).click()
+            expect(edge).to_be_visible()
             page.set_viewport_size({"width": 1330, "height": 840})
             edge.click()
             expect(edge).to_have_attribute("aria-pressed", "true")
