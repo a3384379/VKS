@@ -1,5 +1,7 @@
 # VKS 1.0 候选版验证记录
 
+2026-12-10，成品库插件 5.2.1-rc.1 的 SDK、图谱与原文回读、原生包及性能结果见[验证记录](upgrades/library-plugin-next/VERIFICATION.md)。
+
 2026-12-07，关联图谱 5.3.1 方案的隔离自测、浏览器用例与性能采样见 [关联图谱自动演进](upgrades/v5.2/GRAPH_AUTO_EVOLUTION.md#自测用例)。
 
 2026-12-05，5.2 开发预览的接入中心、同步回执、后台图谱及证据范围见 [5.2 验证记录](upgrades/v5.2/VERIFICATION.md)。
