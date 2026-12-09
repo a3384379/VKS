@@ -87,6 +87,17 @@ def test_association_pagination_filters_and_background_refresh_preserve_current_
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
 
+        def expect_pagination_at_row_end(tolerance):
+            # Sample both positions in one layout pass while asynchronous panels settle.
+            page.wait_for_function("""tolerance => {
+                const panel = document.querySelector(".binding-manager .binding-list-panel");
+                const pagination = panel?.querySelector(".binding-pagination");
+                const row = panel?.querySelector(".binding-table tbody tr:last-child");
+                return pagination && row && Math.abs(
+                    pagination.getBoundingClientRect().top - row.getBoundingClientRect().bottom
+                ) <= tolerance;
+            }""", arg=tolerance, timeout=5000)
+
         def bindings(route):
             response = route.fetch()
             payload = response.json()
@@ -138,9 +149,7 @@ def test_association_pagination_filters_and_background_refresh_preserve_current_
             table = panel.locator(".binding-table-wrap")
             expect(rows).to_have_count(10)
             expect(nav).to_contain_text("第 1 / 3 页")
-            assert abs(nav.bounding_box()["y"] - rows.last.evaluate(
-                "row => row.getBoundingClientRect().bottom"
-            )) <= 1
+            expect_pagination_at_row_end(1)
             assert table.evaluate("el => el.scrollHeight === el.clientHeight && el.scrollTop === 0")
             assert detail.bounding_box()["height"] < list_panel.bounding_box()["height"]
             rows.nth(1).get_by_role("button", name="查看关联详情：示例关联02").click()
@@ -166,9 +175,7 @@ def test_association_pagination_filters_and_background_refresh_preserve_current_
             expect(nav).to_contain_text("第 1 / 1 页")
             for width, height in ((1440, 900), (390, 720)):
                 page.set_viewport_size({"width": width, "height": height})
-                assert abs(nav.bounding_box()["y"] - rows.last.evaluate(
-                    "row => row.getBoundingClientRect().bottom"
-                )) <= 4
+                expect_pagination_at_row_end(4)
             page.set_viewport_size({"width": 1440, "height": 900})
             panel.get_by_label("搜索关联", exact=True).fill("")
             nav.get_by_role("button", name="下一页", exact=True).click()
