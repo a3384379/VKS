@@ -408,6 +408,7 @@ def test_responses_fragmented_crlf_and_utf8_with_citation_validation(reader_file
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
         page = browser.new_page()
+        page.route("https://api.example.test/v1/embeddings", lambda route: route.abort())
         text = "中文回答 " + citation
         stream = (
             "data: "
@@ -627,6 +628,7 @@ def test_ai_remote_images_must_be_exact_images_in_the_cited_original(reader_file
         page = browser.new_page()
         requests = []
         page.on("request", lambda request: requests.append(request.url))
+        page.route("https://api.example.test/v1/embeddings", lambda route: route.abort())
         page.route(allowed, lambda route: route.fulfill(body=image.getvalue(), content_type="image/png"))
         page.route(
             "https://api.example.test/v1/models",
