@@ -6,12 +6,14 @@ from threading import Lock
 
 # At most 128 postings of 60,000 four-byte section positions.
 MAX_TERMS = 128
+MAX_RANKINGS = 32
 
 
 class LexicalCandidates:
     def __init__(self, sections):
         self.ids = tuple(sections)
         self.postings = OrderedDict()
+        self.rankings = OrderedDict()
         self.lock = Lock()
 
     def select(self, sections, query, query_terms, eligible, checkpoint):
@@ -45,3 +47,17 @@ class LexicalCandidates:
             # single characters and exact phrases anywhere in the chapter.
             if position in term_positions or query in section.indexed_title or query in section.indexed_text:
                 yield sid
+
+    def cached_ranking(self, key):
+        with self.lock:
+            ranking = self.rankings.get(key)
+            if ranking is not None:
+                self.rankings.move_to_end(key)
+            return ranking
+
+    def remember_ranking(self, key, ranking):
+        with self.lock:
+            self.rankings[key] = ranking
+            self.rankings.move_to_end(key)
+            if len(self.rankings) > MAX_RANKINGS:
+                self.rankings.popitem(last=False)

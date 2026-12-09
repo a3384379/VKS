@@ -15,11 +15,13 @@ from collections import Counter, defaultdict
 from contextlib import contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
+from heapq import nsmallest
 from pathlib import Path
 from urllib.parse import urlencode
 from uuid import uuid4
 
 from .config import save_private_json
+from .library_cache import MIN_SECTIONS, LibraryTermCache
 from .library_vectors import LibraryVectors
 from .local_embeddings import DIMENSIONS, MODEL, PROFILE
 from .sidebar import IMAGE_MAX_BYTES, RASTER_TYPES
@@ -87,7 +89,7 @@ class Section:
     images: dict
     indexed_title: str
     indexed_text: str
-    counts: Counter
+    counts: dict[str, int]
     document_id: str | None
     start_line: int | None = None
 
@@ -102,7 +104,7 @@ class Document:
 
 
 class Library:
-    def __init__(self, path, digest, payload):
+    def __init__(self, path, digest, payload, *, cache_root=None, checkpoint=lambda: None):
         if payload["schema_version"] not in (1, 2):
             raise ValueError("schema_version")
         self.path = path
@@ -124,6 +126,7 @@ class Library:
         self.sections, self.documents = {}, {}
         exact_documents = True
         for document in items(payload, "documents", 10000):
+            checkpoint()
             title = string(document, "title", 2000)
             did = document.get("id")
             if not isinstance(did, str) or not IDENTITY.fullmatch(did) or did in self.documents:
@@ -148,7 +151,7 @@ class Library:
                     images,
                     indexed_title,
                     indexed_text,
-                    Counter(terms(indexed_title + " " + indexed_text)),
+                    {},
                     did,
                     start_line if type(start_line) is int and start_line > 0 else None,
                 )
@@ -196,6 +199,20 @@ class Library:
         self._graph_lock = threading.Lock()
         self._lexical = None
         self._lexical_lock = threading.Lock()
+        cache = (
+            LibraryTermCache(cache_root, digest, payload["schema_version"])
+            if cache_root is not None and len(self.sections) >= MIN_SECTIONS else None
+        )
+        counts = cache.load(list(self.sections)) if cache is not None else None
+        for index, (sid, section) in enumerate(self.sections.items()):
+            if index % 128 == 0:
+                checkpoint()
+            section.counts = counts[sid] if counts is not None else Counter(
+                terms(section.indexed_title + " " + section.indexed_text),
+            )
+        if cache is not None and counts is None:
+            checkpoint()
+            cache.save(self.sections, checkpoint=checkpoint)
         self.graph_payload = {key: payload[key] for key in (
             "business_graphs", "graph_evidence_sections",
         ) if key in payload}
@@ -281,37 +298,42 @@ class Library:
         if not query:
             return []
         query_terms = set(terms(query))
-        scored = []
-        if len(self.sections) >= 64 and len(query_terms) <= 32 and (eligible is None or len(eligible) >= 64):
+        candidates = max(30, limit * 2)
+        broad_search = len(self.sections) >= 64 and len(query_terms) <= 32 and (eligible is None or len(eligible) >= 64)
+        index = None
+        if broad_search:
             from .library_lexical import LexicalCandidates
 
             with self._lexical_lock:
                 if self._lexical is None:
                     self._lexical = LexicalCandidates(self.sections)
                 index = self._lexical
-            candidates_to_score = index.select(self.sections, query, query_terms, eligible, checkpoint)
-        else:
-            candidates_to_score = (
-                sid for sid in self.sections if eligible is None or sid in eligible
-            )
-        for position, sid in enumerate(candidates_to_score):
-            if position % 256 == 0:
-                checkpoint()
-            section = self.sections[sid]
-            score = sum(
-                (1 + math.log(section.counts[term])) / (1 + len(section.indexed_text) / 2400)
-                + (4 if term in section.indexed_title else 0)
-                for term in query_terms
-                if section.counts[term]
-            )
-            if query in section.indexed_title:
-                score += 20
-            if query in section.indexed_text:
-                score += 4
-            if score:
-                scored.append((-score, sid))
-        candidates = max(30, limit * 2)
-        lexical = [sid for _, sid in sorted(scored)[:candidates]]
+        key = (query, candidates) if index is not None and eligible is None and candidates <= 200 else None
+        lexical = index.cached_ranking(key) if key else None
+        if lexical is None:
+            if index is not None:
+                positions = index.select(self.sections, query, query_terms, eligible, checkpoint)
+            else:
+                positions = (sid for sid in self.sections if eligible is None or sid in eligible)
+            scored = []
+            for position, sid in enumerate(positions):
+                if position % 256 == 0:
+                    checkpoint()
+                section = self.sections[sid]
+                length_weight = 1 + len(section.indexed_text) / 2400
+                score = sum(
+                    (1 + math.log(count)) / length_weight + (4 if term in section.indexed_title else 0)
+                    for term in query_terms if (count := section.counts.get(term, 0))
+                )
+                if query in section.indexed_title:
+                    score += 20
+                if query in section.indexed_text:
+                    score += 4
+                if score:
+                    scored.append((-score, sid))
+            lexical = tuple(sid for _, sid in nsmallest(candidates, scored))
+            if key:
+                index.remember_ranking(key, lexical)
         ranking = lexical
         if semantic:
             fusion = defaultdict(float)
@@ -443,14 +465,14 @@ def decode_envelope(raw):
     return first.span(1), json.loads(decoded)
 
 
-def read_library(path, *, previous=None):
+def read_library(path, *, previous=None, cache_root=None):
     with library_errors():
         path, raw, signature = read_source(path)
         digest = sha256(raw).hexdigest()
         if previous is not None and previous.path == path and previous.ref == digest:
             return previous, signature
         _, payload = decode_envelope(raw)
-        return Library(path, digest, payload), signature
+        return Library(path, digest, payload, cache_root=cache_root), signature
 
 
 @dataclass(frozen=True)
@@ -493,12 +515,15 @@ def changed_library():
 class LibraryStore:
     def __init__(self, preference_path):
         self.preference_path = preference_path
+        self.cache_root = (
+            preference_path.parent / "library-cache" if os.getenv("VKS_CONNECT_LIBRARY_CACHE") == "on" else None
+        )
         self.lock = threading.Lock()
         self.build_lock = threading.Lock()
         self.cached = None
 
     def select(self, path):
-        library, signature = read_library(Path(path))
+        library, signature = read_library(Path(path), cache_root=self.cache_root)
         with self.lock:
             save_private_json(self.preference_path, {
                 "path": str(library.path), "selection_generation": uuid4().hex,
@@ -536,13 +561,14 @@ class LibraryStore:
                 path, raw, signature = read_source(path)
                 digest = sha256(raw).hexdigest()
                 with self.build_lock:
+                    checkpoint()
                     with self.lock:
                         cached = self.cached
                     if cached is not None and cached[0].path == path and cached[0].ref == digest:
                         library = cached[0]
                     else:
                         _, payload = decode_envelope(raw)
-                        library = Library(path, digest, payload)
+                        library = Library(path, digest, payload, cache_root=self.cache_root, checkpoint=checkpoint)
                     with self.lock:
                         if self.selection() != selection:
                             raise changed_library()

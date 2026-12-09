@@ -35,7 +35,7 @@ def timing(samples):
     }
 
 
-async def measure(source, profile, file, queries):
+async def measure(source, profile, file, queries, cache_mode):
     _, raw, _, payload, _ = read_envelope(file)
     fingerprint = sha256(raw).hexdigest()
     file_bytes = len(raw)
@@ -45,10 +45,27 @@ async def measure(source, profile, file, queries):
         **os.environ, "PYTHONPATH": os.pathsep.join((str(source), str(ROOT))),
         "VKS_CONNECT_CONFIG_DIR": str(profile), "PYTHONHASHSEED": "0",
     }
-    launch = ["-c", "from vks_connect.cli import main; raise SystemExit(main())", "mcp", "--codex-library"]
+    launcher = ["-c", "from vks_connect.cli import main; raise SystemExit(main())"]
+    if cache_mode == "disabled":
+        env["VKS_CONNECT_LIBRARY_CACHE"] = "off"
+    elif cache_mode in {"cold", "warm"}:
+        env["VKS_CONNECT_LIBRARY_CACHE"] = "on"
+    cache_root = profile / "library-cache"
+    if cache_mode == "warm":
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, *launcher, "library", "status", env=env, cwd=source,
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+        )
+        await process.communicate()
+        if process.returncode or not any(cache_root.glob("*.terms")):
+            raise RuntimeError("Warm-cache benchmark requires a source and library that create a cache entry")
+    launch = [*launcher, "mcp", "--codex-library"]
     sdk = StdioServerParameters(command=sys.executable, args=launch, cwd=source, env=env)
-    cold, durations, fingerprints = [], [[] for _ in queries], {}
+    cold, first, durations, fingerprints = [], [], [[] for _ in queries], {}
     for _ in range(5):
+        if cache_mode == "cold":
+            for entry in cache_root.glob("*.terms"):
+                entry.unlink()
         start = perf_counter()
         async with (
             stdio_client(sdk) as (read, write),
@@ -67,6 +84,8 @@ async def measure(source, profile, file, queries):
                     elapsed = perf_counter() - start
                     if result.isError:
                         raise RuntimeError(f"Query {index + 1} failed")
+                    if index == repeat == 0:
+                        first.append(elapsed)
                     actual = result.structuredContent["data"]
                     identities = [(row.get("section_id"), row.get("quote_start"), row.get("match"),
                                    row.get("excerpt")) for row in actual]
@@ -83,7 +102,10 @@ async def measure(source, profile, file, queries):
         "sections": sum(len(row["sections"]) for row in payload["documents"]),
         "graphs": len(payload.get("business_graphs", [])),
         "scenarios": sum(len(row["scenarios"]) for row in payload.get("business_graphs", [])),
+        "cache_mode": cache_mode,
+        "cache_bytes": sum(entry.stat().st_size for entry in cache_root.glob("*.terms")),
         "cold_context": timing(cold),
+        "first_search": timing(first),
         "hot": [{**timing(elapsed), "mode": args.get("retrieval_mode", "auto")}
                 for args, elapsed in zip(queries, durations, strict=True)],
         "result_fingerprint": sha256(json.dumps(fingerprints, sort_keys=True).encode()).hexdigest(),
@@ -96,12 +118,13 @@ def main():
     parser.add_argument("queries", type=Path, help="JSON array of search_vks_library arguments")
     parser.add_argument("--source", type=Path, default=ROOT / "packages/vks-connect/src")
     parser.add_argument("--scratch", type=Path, required=True)
+    parser.add_argument("--cache", choices=("default", "cold", "warm", "disabled"), default="default")
     args = parser.parse_args()
     queries = json.loads(args.queries.read_text(encoding="utf-8"))
     if not isinstance(queries, list) or not queries or not all(isinstance(query, dict) for query in queries):
         parser.error("queries must be a non-empty array of search argument objects")
     with TemporaryDirectory(prefix="vks-library-benchmark-", dir=args.scratch) as profile:
-        result = asyncio.run(measure(args.source.resolve(), Path(profile), args.library.resolve(), queries))
+        result = asyncio.run(measure(args.source.resolve(), Path(profile), args.library.resolve(), queries, args.cache))
     print(json.dumps(result, indent=2))
 
 

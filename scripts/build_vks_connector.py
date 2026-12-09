@@ -258,7 +258,35 @@ def bundle(uv, work, out, source, python, installer, platform_name, model_dir):
     shutil.unpack_archive(archive, unpack)
     run(python, REPO / "scripts/smoke_vks_connector.py", "--manifest", unpack / "mcp.json", cwd=work)
     print(publish_verified(archive, out))
+    bundle_qoder(work, root, out, python, version, platform_name)
 
+
+def bundle_qoder(work, root, out, python, version, platform_name):
+    plugin = work / "qoder" / "vks"
+    shutil.copytree(root, plugin, ignore=shutil.ignore_patterns(
+        "mcp.json", "plugin.json", "windows-codex.md", "chatgpt-plan.md", "Open VKS Library.*",
+    ))
+    metadata = plugin / ".qoder-plugin"
+    metadata.mkdir()
+    manifest = {
+        "name": "vks", "displayName": "VKS 成品库", "version": version,
+        "description": "Read a saved local VKS library, trace business flows, and cite exact source revisions.",
+        "descriptionZh": "读取本机成品库、追踪保存的流程并引用准确原文。",
+    }
+    config = {"mcpServers": {"vks": {
+        "command": "${QODER_NODE_RUNTIME}", "args": ["${QODER_PLUGIN_ROOT}/launch.mjs"],
+    }}}
+    for path, data in ((metadata / "plugin.json", manifest), (plugin / ".mcp.json", config)):
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    shutil.copyfile(PLUGIN / "hosts/qoder/launch.mjs", plugin / "launch.mjs")
+    archive = Path(shutil.make_archive(str(work / f"vks-qoder-{version}-{platform_name}"), "zip", root_dir=plugin))
+    unpack = work / "已解压 Qoder 插件"
+    shutil.unpack_archive(archive, unpack)
+    node = shutil.which("node")
+    if not node:
+        raise ValueError("Qoder App packaging requires Node.js for the launcher smoke test")
+    run(python, REPO / "scripts/smoke_vks_connector.py", "--qoder-package", unpack, "--node", node, cwd=work)
+    print(publish_verified(archive, out))
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

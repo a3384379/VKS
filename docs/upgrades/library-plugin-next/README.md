@@ -1,4 +1,4 @@
-# VKS 成品库插件 5.2.1-rc.1
+# VKS 成品库插件 5.2.1-rc.2
 
 使用本机只读成品库 HTML 检索原文、查看业务流程和核对保存版本。插件接入方式与 Studio 在线接入分别配置。
 
@@ -8,6 +8,8 @@
 
 - **Codex** 使用包内插件注册。打开 VKS 面板并选取原有成品库，已选库也可从默认档案恢复。旧启动参数 `mcp --codex-library` 继续读取旧档案。
 - **TRAE** 在 MCP 设置中选择本地运行，合并下文生成的 `mcpServers.vks-library` 项。可通过「技能与命令」导入包内 `skills/vks-requirements/SKILL.md`。TRAE 官方说明要求 `command` 路径中没有空格。[MCP 设置](https://docs.trae.cn/ide_add-mcp-servers) · [技能设置](https://docs.trae.cn/ide_skills)
+- **Qoder Desktop** 在支持 MCP Apps 的版本中进入「扩展 → 插件 → 添加插件」，导入对应平台的 `vks-qoder-…zip`。启用后，从侧栏「更多」打开 VKS，选择成品库并查看流程。「交给 Qoder 分析」打开带当前库和检索范围的草稿。缺少消息能力时可复制提问。[Qoder Desktop 本地导入与调试](https://docs.qoder.com/developers/app-plugins/quickstart#package-and-import-locally)
+
 - **Qoder IDE** 在 MCP 设置中添加 STDIO，合并下文生成的 `mcpServers.vks-library` 项。复制同一 Skill 到 `.qoder/skills/vks-requirements/`。Qoder CLI 可运行 `qoder mcp add vks-library -- /absolute/path/vks-connect mcp --library --host qoder`。[IDE MCP](https://docs.qoder.com/user-guide/chat/model-context-protocol) · [CLI MCP](https://docs.qoder.com/cli/mcp-servers) · [技能设置](https://docs.qoder.com/extensions/skills)
 
 以 TRAE 为例，其他宿主将 `trae` 换成 `qoder` 或 `generic`。使用 `codex` 可生成 Codex 独立 MCP 的 TOML 片段。同一客户端选用插件或独立 MCP 中的一种注册方式。
@@ -26,6 +28,10 @@ vks-connect library doctor --host trae
 2. 用图谱目录、场景和有限追踪查看已记录的步骤、条件及影响边界。读回原文以核对图谱主张。准确的历史证据链接仅来自支持该定位的新导出。
 3. 用工具返回的 `file_url` 核对原文。宿主打不开本机链接时，可在本机运行 `vks-connect library open --host trae --section-id <准确章节ID>`。图谱证据位置用 `--graph-ref`、`--scenario-key` 和 `--evidence-key` 一起打开。
 4. Codex 面板可切换「业务流程」，展开保存的场景和证据。严格视图内的查询应继续使用视图内的文档证据。
+
+## 本机检索缓存
+
+较大的成品库可在本机设置 `VKS_CONNECT_LIBRARY_CACHE=on` 后生成共用的词频缓存。实测未确认冷启动收益，候选版默认关闭。缓存目录是连接器配置根下的 `library-cache/`，按准确 HTML 指纹、导出结构和词频格式版本区分。缓存只保存检索派生数据。可删除该目录中的 `.terms` 文件重新生成，或设置 `VKS_CONNECT_LIBRARY_CACHE=off` 关闭缓存。档案和当前成品库仍各自保存。
 
 ## 更新、回退与卸载
 

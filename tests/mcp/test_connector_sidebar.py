@@ -677,3 +677,55 @@ def test_online_sidebar_search_preview_and_studio_share_the_resolved_version():
         assert image["project_id"] == PROJECT and image["release_id"] == latest and image["document_revision_id"] == REVISION
         for name in ("get_project_context", "search_knowledge", "get_workspace_document"):
             assert by_name[name]["project_id"] == PROJECT and by_name[name]["release_id"] == RELEASE
+
+
+@pytest.mark.parametrize("message_support", ["available", "rejected", "missing"])
+def test_qoder_sidebar_prefills_draft_or_preserves_copy_fallback(message_support):
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
+        page = browser.new_page(viewport={"width": 440, "height": 900}, offline=True)
+        page.set_content('<iframe title="VKS" sandbox="allow-scripts" style="width:100%;height:95vh"></iframe>')
+        page.evaluate(
+            """({html, messageSupport}) => {
+              const frame = document.querySelector("iframe");
+              const send = (payload) => frame.contentWindow.postMessage({jsonrpc:"2.0", ...payload}, "*");
+              window.drafts = [];
+              window.addEventListener("message", ({source, data}) => {
+                if (source !== frame.contentWindow) return;
+                const {id, method, params} = data;
+                if (method === "ui/initialize") {
+                  send({id, result:{hostCapabilities:messageSupport === "missing" ? {} : {message:{}}}});
+                } else if (method === "ui/notifications/initialized") {
+                  send({method:"ui/notifications/tool-result", params:{structuredContent:{data:{
+                    view:"library", host:"qoder", native_picker:true, library:{section_count:2,
+                      library_ref:"a".repeat(64), file_url:"file:///tmp/sample.html", file_name:"样本.html",
+                      project_name:"本机项目", version:"v1", capabilities:{},
+                      host_capabilities:{external_analysis:false, native_picker:true}}}}}});
+                } else if (method === "ui/message") {
+                  window.drafts.push(params);
+                  if (messageSupport === "rejected") send({id, error:{code:-32603, message:"mock failure"}});
+                  else send({id, result:{}});
+                }
+              });
+              frame.srcdoc = html;
+            }""",
+            {"html": sidebar_page(), "messageSupport": message_support},
+        )
+        app = page.frame_locator('iframe[title="VKS"]')
+        expect(app.get_by_text("本机项目 · v1 · 样本.html")).to_be_visible()
+        expect(app.get_by_text("在面板内分析 · ChatGPT 订阅")).to_be_hidden()
+        app.get_by_label("向成品库提问").fill("核对保存的办理流程")
+        app.get_by_role("button", name="交给 Qoder 分析").click()
+        if message_support == "available":
+            expect(app.locator("#status")).to_have_text("已在 Qoder 打开提问草稿。")
+        else:
+            expect(app.get_by_role("button", name="复制提问")).to_be_visible()
+            assert "核对保存的办理流程" in app.locator("#codex-prompt").input_value()
+        drafts = page.evaluate("window.drafts")
+        if message_support == "missing":
+            assert drafts == []
+        else:
+            assert len(drafts) == 1
+            assert drafts[0]["_meta"] == {"qoder/message": {"target": "new", "send": False}}
+            assert "a" * 64 in drafts[0]["content"][0]["text"]
+        browser.close()

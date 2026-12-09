@@ -286,7 +286,8 @@
   let navigationRequest = 0;
   let planState;
   let planRevision = 0;
-  let canOpenCodexChat = false;
+  let appHost = "codex";
+  let hostCapabilities = {};
   let graphRequest = 0;
   let graphDetailRequest = 0;
   const graphPanel = byId("graph-panel");
@@ -450,12 +451,14 @@
     byId("navigation").setAttribute("aria-label", "成品库链接");
     document.querySelector('label[for="studio-address"]').textContent = "成品库地址";
     pickLibrary.textContent = scope ? "更换成品库" : "选择成品库";
-    pickLibrary.hidden = false;
+    pickLibrary.hidden = appHost === "qoder" && (data.native_picker ?? scope?.host_capabilities?.native_picker) === false;
+    const hostLabel = appHost === "qoder" ? "Qoder" : "Codex";
+    byId("codex-prompt-label").textContent = `在 ${hostLabel} 对话中粘贴这段提问`;
     scopeLabel.textContent = scope
       ? `${scope.project_name} · ${scope.version} · ${scope.file_name}${localIndex ? " · 本地向量" : ""}`
       : data.message || "请选择本机 VKS 只读成品库 HTML。";
     query.disabled = !scope;
-    submit.textContent = "交给 Codex 分析";
+    submit.textContent = appHost === "qoder" ? "交给 Qoder 分析" : "交给 Codex 分析";
     offlineSearch.hidden = false;
     offlineSearch.textContent = "本地检索";
     resetPlan();
@@ -872,13 +875,19 @@
   });
 
   function begin(result) {
-    if (result._meta?.["vks/library"]) {
+    const snapshot = result?.structuredContent?.data;
+    if (!result?.isError && snapshot?.view === "library" && snapshot.host === "qoder") {
+      appHost = "qoder";
+      useLibrary(snapshot);
+      return;
+    }
+    if (result?._meta?.["vks/library"]) {
       useLibrary(result._meta["vks/library"]);
       return;
     }
-    const data = result._meta?.["vks/workspace"];
+    const data = result?._meta?.["vks/workspace"];
     if (!data) {
-      scopeLabel.textContent = result.structuredContent?.error?.message || "无法读取工作台，请重新打开。";
+      scopeLabel.textContent = result?.structuredContent?.error?.message || "无法读取工作台，请重新打开。";
       return;
     }
     libraryMode = false;
@@ -910,7 +919,7 @@
     selectProject();
   }
 
-  window.addEventListener("message", ({source, data}) => {
+  function receive({source, data}) {
     if (source !== window.parent || data?.jsonrpc !== "2.0") return;
     const call = pending.get(data.id);
     if (call && !data.method) {
@@ -922,10 +931,23 @@
       begin(data.params);
     } else if (data.method === "ui/notifications/host-context-changed" && data.params?.theme) {
       document.documentElement.dataset.theme = data.params.theme;
+    } else if (data.method === "ui/notifications/tool-cancelled") {
+      ++request;
+      ++graphRequest;
+      ++graphDetailRequest;
+      setBusy(false);
+      status.textContent = "读取已取消，可以重新检索。";
     } else if (data.method === "ui/resource-teardown" && data.id !== undefined) {
+      window.removeEventListener("message", receive);
+      for (const call of pending.values()) {
+        clearTimeout(call.timeout);
+        call.reject(new Error("阅读面板已关闭。"));
+      }
+      pending.clear();
       post({id: data.id, result: {}});
     }
-  });
+  }
+  window.addEventListener("message", receive);
 
   function displayMarkdown(source) {
     // Historical documents may set Mermaid display options. Keep the graph and
@@ -1343,7 +1365,7 @@
     codexPrompt.value = "";
   }
 
-  function codexQuestion(libraryRef, question) {
+  function libraryQuestion(libraryRef, question) {
     const options = retrievalOptions(true);
     return [
       `请用 VKS 成品库（library_ref: ${libraryRef}）分析下列问题。`,
@@ -1355,37 +1377,44 @@
     ].join("\n");
   }
 
-  async function sendToCodex() {
+  async function handoffQuestion() {
     const question = query.value.trim();
     if (!question || submit.disabled) return;
     hideCodexFallback();
     const current = scope;
-    const prompt = codexQuestion(current.library_ref, question);
-    if (canOpenCodexChat) {
+    const prompt = libraryQuestion(current.library_ref, question);
+    const qoder = appHost === "qoder";
+    const hostLabel = qoder ? "Qoder" : "Codex";
+    const canHandoff = qoder ? !!hostCapabilities.message
+      : Object.hasOwn(hostCapabilities.experimental ?? {}, "openai/message");
+    let handoffUnconfirmed = false;
+    if (canHandoff) {
       setBusy(true);
-      status.textContent = "正在打开 Codex 对话…";
+      status.textContent = `正在打开 ${hostLabel} 对话…`;
       try {
         const response = await rpc("ui/message", {
           role: "user",
           content: [{type: "text", text: prompt}],
-          _meta: {"openai/message": {target: "new", send: true}},
+          _meta: {[qoder ? "qoder/message" : "openai/message"]: {target: "new", send: !qoder}},
         });
         if (response?.isError) throw new Error();
-        if (scope === current) status.textContent = "已发送到 Codex 对话。";
+        if (scope === current) status.textContent = qoder ? "已在 Qoder 打开提问草稿。" : "已发送到 Codex 对话。";
         return;
       } catch {
         if (scope !== current) return;
+        handoffUnconfirmed = true;
       } finally {
         if (scope === current) setBusy(false);
       }
     }
-    if (scope !== current || codexQuestion(current.library_ref, query.value.trim()) !== prompt) {
+    if (scope !== current || libraryQuestion(current.library_ref, query.value.trim()) !== prompt) {
       status.textContent = "未能确认发送，请重新提交当前问题。";
       return;
     }
     codexPrompt.value = prompt;
     codexFallback.hidden = false;
-    status.textContent = "可复制提问并粘贴到 Codex 对话。";
+    status.textContent = handoffUnconfirmed ? `未能确认交接，请先查看 ${hostLabel} 对话。也可复制提问。`
+      : `可复制提问并粘贴到 ${hostLabel} 对话。`;
   }
 
   query.addEventListener("input", hideCodexFallback);
@@ -1394,7 +1423,7 @@
     const prompt = codexPrompt.value;
     try {
       await navigator.clipboard.writeText(prompt);
-      if (codexPrompt.value === prompt) status.textContent = "提问已复制，请粘贴到 Codex 对话。";
+      if (codexPrompt.value === prompt) status.textContent = `提问已复制，请粘贴到 ${appHost === "qoder" ? "Qoder" : "Codex"} 对话。`;
     } catch {
       if (codexPrompt.value !== prompt) return;
       codexPrompt.hidden = byId("codex-prompt-label").hidden = false;
@@ -1553,7 +1582,7 @@
     }
   }
   function submitQuery(event) {
-    if (event.isTrusted) void (libraryMode ? sendToCodex() : search());
+    if (event.isTrusted) void (libraryMode ? handoffQuestion() : search());
   }
   submit.addEventListener("click", submitQuery);
   planAnalyze.addEventListener("click", (event) => { if (event.isTrusted) void analyze(); });
@@ -1564,10 +1593,10 @@
 
   rpc("ui/initialize", {
     protocolVersion: "2026-01-26",
-    appInfo: {name: "VKS", version: "5.2.1-rc.1"},
+    appInfo: {name: "VKS", version: "5.2.1-rc.2"},
     appCapabilities: {},
   }).then((response) => {
-    canOpenCodexChat = Object.hasOwn(response.hostCapabilities?.experimental ?? {}, "openai/message");
+    hostCapabilities = response.hostCapabilities ?? {};
     if (response.hostContext?.theme) document.documentElement.dataset.theme = response.hostContext.theme;
     post({method: "ui/notifications/initialized", params: {}});
   }).catch((error) => {

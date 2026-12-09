@@ -320,3 +320,163 @@ def test_library_installer_only_manages_its_own_entry(tmp_path):
     with pytest.raises(ValueError, match="已有同名 MCP"):
         update_config(config, "trae", upgraded)
     assert json.loads(config.read_text()) == settings
+
+
+def test_term_cache_reuses_content_across_profiles_and_recovers(tmp_path, graph_payload, monkeypatch):
+    import vks_connect.library as reader
+
+    monkeypatch.setattr(reader, "MIN_SECTIONS", 1)
+    monkeypatch.setenv("VKS_CONNECT_LIBRARY_CACHE", "on")
+    path = write_payload(tmp_path / "source.html", graph_payload)
+    profile = tmp_path / "profiles"
+    first_store = library.LibraryStore(profile / "codex.library.json")
+    first = first_store.select(path)
+    saved = list(first_store.cache_root.glob("*.terms"))
+    assert len(saved) == 1
+    cache_file = saved[0]
+    relocated = tmp_path / "renamed library.html"
+    shutil.copyfile(path, relocated)
+    other = library.LibraryStore(profile / "qoder.library.json")
+
+    def expect_no_rebuild(_):
+        pytest.fail("cached term statistics should be reused")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reader, "terms", expect_no_rebuild)
+        second = other.select(relocated)
+    assert second.ref == first.ref
+    assert second.path == relocated
+    assert list(other.cache_root.glob("*.terms")) == saved
+    old = first.search("现行正文", 10)
+    new = second.search("现行正文", 10)
+    assert new[0]["file_url"] == relocated.as_uri() + "#section=rules"
+    assert [(row["section_id"], row["excerpt"]) for row in new] == [
+        (row["section_id"], row["excerpt"]) for row in old
+    ]
+
+    valid = cache_file.read_bytes()
+    cache_file.write_bytes(valid[:-4] + b"garbage")
+    rebuilt = library.LibraryStore(other.preference_path).current(second.ref)
+    assert rebuilt.search("现行正文", 10) == new
+    assert cache_file.read_bytes() == valid
+
+    # Source validation precedes cache access, even if the old entry still exists.
+    relocated.write_bytes(b"corrupt HTML")
+    with pytest.raises(library.LibraryError) as invalid:
+        library.LibraryStore(other.preference_path).current(second.ref)
+    assert invalid.value.code == "VKS_LIBRARY_INVALID"
+
+
+def test_term_cache_write_failure_falls_back_and_never_removes_unowned_files(tmp_path, graph_payload, monkeypatch):
+    from vks_connect import library_cache
+
+    monkeypatch.setattr(library, "MIN_SECTIONS", 1)
+    monkeypatch.setenv("VKS_CONNECT_LIBRARY_CACHE", "on")
+    path = write_payload(tmp_path / "source.html", graph_payload)
+    store = library.LibraryStore(tmp_path / "default.library.json")
+    store.cache_root.mkdir()
+    unrelated = store.cache_root / "unrelated.terms"
+    unrelated.write_bytes(b"keep")
+    monkeypatch.setattr(library_cache, "DISK_BYTES", 1)
+    assert store.select(path).search("现行正文", 10)
+    assert list(store.cache_root.iterdir()) == [unrelated]
+    with monkeypatch.context() as patch:
+        def cannot_write(*_args, **_kwargs):
+            raise PermissionError("read-only disk")
+
+        patch.setattr(library_cache, "DISK_BYTES", 512 * 1024 * 1024)
+        patch.setattr(library_cache.tempfile, "NamedTemporaryFile", cannot_write)
+        assert library.LibraryStore(store.preference_path).current().search("现行正文", 10)
+
+
+@pytest.mark.asyncio
+async def test_qoder_mcp_app_opens_only_after_host_advertises_the_app_protocol(tmp_path, graph_payload):
+    from vks_connect.sidebar import MIME_TYPE, SIDEBAR_TOOL, SIDEBAR_URI
+
+    from scripts.smoke_vks_connector import initialize_mcp_app
+
+    store = library.LibraryStore(tmp_path / "qoder.library.json")
+    selected = store.select(write_payload(tmp_path / "saved.html", graph_payload))
+    root = ROOT / "packages/vks-connect/src"
+    code = "from vks_connect.cli import main; raise SystemExit(main())"
+    params = StdioServerParameters(
+        command=sys.executable, args=["-c", code, "--config-dir", str(tmp_path), "mcp", "--library", "--host", "qoder"],
+        env={**os.environ, "PYTHONPATH": os.pathsep.join((str(root), str(ROOT)))},
+    )
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
+        await client.initialize()
+        assert not (await client.list_resources()).resources
+        result = await client.call_tool(SIDEBAR_TOOL, {})
+        assert result.isError and result.structuredContent["error"]["code"] == "VKS_READONLY_PROFILE"
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
+        await initialize_mcp_app(client)
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        assert tools[SIDEBAR_TOOL].meta["qoder/ui"]["entrypoints"] == [{"type": "global"}]
+        assert "openai/ui" not in tools[SIDEBAR_TOOL].meta
+        assert tools[SIDEBAR_TOOL].annotations.readOnlyHint
+        assert tools[SIDEBAR_TOOL].meta["ui"]["resourceUri"] == SIDEBAR_URI
+        assert "vks_library_chatgpt_plan" not in tools
+        [content] = (await client.read_resource(SIDEBAR_URI)).contents
+        assert content.mimeType == MIME_TYPE and content.meta["qoder/ui"]["preferredDisplayMode"] == "fullscreen"
+        assert len(content.text.encode("utf-8")) < 5_000_000
+        result = await client.call_tool(SIDEBAR_TOOL, {})
+        assert not result.isError
+        data = result.structuredContent["data"]
+        assert data["view"] == "library" and data["host"] == "qoder"
+        assert data["library"]["library_ref"] == selected.ref
+        assert data["library"]["host_capabilities"]["ui"] is True
+
+
+@pytest.mark.asyncio
+async def test_sdk_cancel_stops_file_verification_without_publishing_old_result(tmp_path, graph_payload, monkeypatch):
+    from threading import Event
+
+    from mcp import types
+
+    monkeypatch.setattr(library, "CTIME_TRACKS_CHANGES", False)
+    path = write_payload(tmp_path / "cancel.html", graph_payload)
+    with path.open("ab") as stream:
+        stream.write(b" " * (4 * 1024 * 1024))
+    store = library.LibraryStore(tmp_path / "selection.json")
+    fixed = store.select(path)
+    reached, stopped = asyncio.Event(), asyncio.Event()
+    release = Event()
+    loop = asyncio.get_running_loop()
+    verify = library.verify_digest
+
+    def watch(path, signature, checkpoint):
+        def visit():
+            if not release.is_set():
+                loop.call_soon_threadsafe(reached.set)
+                release.wait(timeout=2.0)
+            checkpoint()
+
+        try:
+            return verify(path, signature, visit)
+        except asyncio.CancelledError:
+            loop.call_soon_threadsafe(stopped.set)
+            raise
+
+    monkeypatch.setattr(library, "verify_digest", watch)
+    server = library_mcp.create_library_server(store, "test", host="generic")
+
+    async with create_connected_server_and_client_session(server, raise_exceptions=True) as client:
+        request_id = client._request_id
+        request = asyncio.create_task(client.call_tool(library_mcp.SEARCH, {
+            "library_ref": fixed.ref, "query": "现行正文",
+        }))
+        try:
+            await asyncio.wait_for(reached.wait(), timeout=2.0)
+            await client.send_notification(types.ClientNotification(types.CancelledNotification(
+                params=types.CancelledNotificationParams(requestId=request_id, reason="read cancelled by host"),
+            )))
+            # A subsequent ping confirms that the session processed cancellation.
+            await client.send_ping()
+            release.set()
+            await asyncio.wait_for(stopped.wait(), timeout=2.0)
+        finally:
+            release.set()
+            request.cancel()
+            await asyncio.gather(request, return_exceptions=True)
+        next_request = await client.call_tool(library_mcp.CONTEXT, {})
+        assert not next_request.isError and next_request.structuredContent["data"]["library_ref"] == fixed.ref
