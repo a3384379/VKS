@@ -5,9 +5,9 @@ const controls = [
   "textarea:not(:disabled)", "a[href]", "summary", "[tabindex]",
 ].join(",");
 
-export function keepModalFocus(event: KeyboardEvent<HTMLDialogElement>) {
+export function keepModalFocus(event: KeyboardEvent<HTMLElement>, scope = event.currentTarget) {
   if (event.key !== "Tab") return;
-  const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(controls)).filter(
+  const items = Array.from(scope.querySelectorAll<HTMLElement>(controls)).filter(
     element => element.tabIndex >= 0 && element.getClientRects().length > 0,
   );
   const first = items[0];

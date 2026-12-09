@@ -147,6 +147,19 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
             expect(details.get_by_text("unknown", exact=True)).to_be_visible()
             page.get_by_role("button", name="返回业务流程", exact=True).click()
             graph.get_by_role("button", name=re.compile(r"^step start")).first.click()
+            if width <= 650:
+                graph.get_by_role("button", name="切换为画布", exact=True).click()
+            fullscreen = page.get_by_role("dialog", name=re.compile("图谱全屏"))
+            maximize = graph.get_by_role("button", name="全屏查看", exact=True)
+            maximize.click()
+            expect(fullscreen.get_by_role("button", name="退出全屏", exact=True)).to_be_visible()
+            assert fullscreen.evaluate("frame => frame.clientWidth === innerWidth && frame.clientHeight === innerHeight")
+            expect(fullscreen.get_by_role("button", name=re.compile(r"^step start")).first).to_have_attribute("aria-pressed", "true")
+            page.keyboard.press("Escape")
+            expect(fullscreen).to_have_count(0)
+            expect(maximize).to_be_focused()
+            if width <= 650:
+                graph.get_by_role("button", name="切换为列表", exact=True).click()
             if width > 650:
                 graph.get_by_role("button", name="定位选中项", exact=True).click()
                 viewport = graph.locator(".react-flow__viewport")
