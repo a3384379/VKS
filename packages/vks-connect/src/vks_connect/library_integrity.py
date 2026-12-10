@@ -27,6 +27,15 @@ def open_source(path, flags):
     return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
 
 
+def path_signature(path, signature_of=file_signature):
+    # Windows Python can report birth time for stat(path) and change time for
+    # fstat(fd). Use handle metadata for both pathname and stream checks there.
+    if os.name == "nt":
+        with open(path, "rb", opener=open_source) as stream:
+            return signature_of(os.fstat(stream.fileno()))
+    return signature_of(path.stat())
+
+
 def verify_digest(path, expected_signature, checkpoint, *, signature_of=file_signature, chunk_bytes=1024 * 1024):
     digest = sha256()
     buffer = memoryview(bytearray(chunk_bytes))
@@ -42,7 +51,7 @@ def verify_digest(path, expected_signature, checkpoint, *, signature_of=file_sig
             digest.update(buffer[:count])
             remaining -= count
         if (stream.read(1) or signature_of(os.fstat(stream.fileno())) != expected_signature
-                or signature_of(path.stat()) != expected_signature):
+                or path_signature(path, signature_of) != expected_signature):
             return None
     return digest.hexdigest()
 
@@ -94,7 +103,7 @@ def matches_segments(path, signature, segments, file_signature, checkpoint):
             checkpoint()
             if not all(job.result() for job in completed):
                 return False
-        return file_signature(path.stat()) == signature
+        return path_signature(path, file_signature) == signature
     finally:
         stopped.set()
         for job in jobs:

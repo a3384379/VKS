@@ -144,6 +144,7 @@ async def smoke_library(command, cwd, env, settings, host="codex", *, launcher=N
         )
         context = json.loads(selected)
         picked = await client.call_tool("get_vks_library_context", {})
+        assert not picked.isError, (profile, picked.structuredContent)
         data = picked.structuredContent["data"]
         assert data["host_capabilities"]["host"] == host
         if qoder_ui:

@@ -21,7 +21,8 @@ from uuid import uuid4
 
 from .config import read_library_selection, save_private_json
 from .library_cache import MIN_SECTIONS, LibraryTermCache
-from .library_integrity import file_signature, matches_segments, source_segments, verify_digest as _verify_digest
+from .library_integrity import file_signature, matches_segments, path_signature, source_segments
+from .library_integrity import verify_digest as _verify_digest
 from .library_search_text import keyword_score, normalized, quote_start, terms
 from .library_vectors import LibraryVectors
 from .local_embeddings import DIMENSIONS, MODEL, PROFILE
@@ -535,7 +536,7 @@ class LibraryStore:
         selection = self.selection()
         path, _ = selection
         with library_errors():
-            signature = file_signature(path.stat())
+            signature = path_signature(path, file_signature)
             with self.lock:
                 cached = self.cached
             if (cached is not None and cached[0].path == path and cached[1] == signature
@@ -568,7 +569,7 @@ class LibraryStore:
                         checkpoint()
                         if self.selection() != selection:
                             raise changed_library()
-                        if file_signature(path.stat()) != signature:
+                        if path_signature(path, file_signature) != signature:
                             raise changed_library()
                         self.cached = (library, signature)
                 finally:
@@ -583,7 +584,7 @@ class LibraryStore:
         self.checkpoint(request)
         with library_errors():
             path, _ = request.selection
-            signature = file_signature(path.stat())
+            signature = path_signature(path, file_signature)
             if signature == request.signature and (
                 not must_hash(signature) or matches_source(request.library, path, signature, checkpoint)
             ):
