@@ -36,7 +36,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from .config import is_loopback, validate_url
+from .config import REQUIREMENTS_READONLY, is_loopback, validate_url
 from .observation import CALL_HEADER, HOSTED_CALL, HostedCall, secret
 from .sidebar import (
     IMAGE_MAX_BYTES,
@@ -77,7 +77,6 @@ def load_packaged_catalog():
 
 
 FULL = "full"
-REQUIREMENTS_READONLY = "requirements-readonly"
 VERSION_READ_TOOLS = (
     "get_project_version_context",
     "list_project_versions",

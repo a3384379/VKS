@@ -13,6 +13,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID
 
+DEFAULT_ENDPOINT = "https://api.openai.com/v1"
+REQUIREMENTS_READONLY = "requirements-readonly"
+
 
 def is_loopback(host: str) -> bool:
     if host == "localhost":
@@ -128,3 +131,9 @@ def save_private_json(path: Path, data):
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def read_library_selection(path):
+    with path.open(encoding="utf-8") as stream:
+        picked = json.loads(stream.read(32768))
+    return Path(picked["path"]), picked.get("selection_generation")

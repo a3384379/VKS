@@ -496,3 +496,145 @@ async def test_sdk_cancel_stops_file_verification_without_publishing_old_result(
             await asyncio.gather(request, return_exceptions=True)
         next_request = await client.call_tool(library_mcp.CONTEXT, {})
         assert not next_request.isError and next_request.structuredContent["data"]["library_ref"] == fixed.ref
+
+
+@pytest.fixture
+def projected_library(tmp_path, graph_payload, monkeypatch):
+    from vks_connect.library_cache import MIN_SECTIONS
+
+    if os.name != "posix":
+        pytest.skip("Authenticated query projections require POSIX owner checks")
+    monkeypatch.setenv("VKS_CONNECT_LIBRARY_CACHE", "on")
+    graph_payload["documents"][0]["sections"].extend(
+        {"id": f"rules-{index}", "title": f"支付规则 {index}", "content": "核对续费条款与 PRE123 单据。"}
+        for index in range(MIN_SECTIONS)
+    )
+    source = write_payload(tmp_path / "中库 合同.html", graph_payload)
+    with source.open("ab") as stream:
+        stream.write(b" ")
+    preference = tmp_path / "profile/default.library.json"
+    store = library.LibraryStore(preference)
+    selected = store.select(source)
+    entry = store.query_root / (selected.ref + ".query")
+    assert entry.is_file() and entry.stat().st_mode & 0o077 == 0
+    return preference, selected, entry
+
+
+def projected_stdio(preference, enabled, prelude=""):
+    return StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-c", prelude + "\nfrom vks_connect.cli import main; raise SystemExit(main())",
+            "--config-dir", str(preference.parent), "mcp", "--library", "--host", "codex",
+        ],
+        env={
+            "PYTHONPATH": os.pathsep.join((str(ROOT / "packages/vks-connect/src"), str(ROOT))),
+            "VKS_CONNECT_LIBRARY_CACHE": "on" if enabled else "off",
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_query_projection_preserves_sdk_discovery_results_and_handoff(projected_library):
+    preference, selected, _ = projected_library
+    queries = [
+        {"query": "续费条款", "retrieval_mode": "keyword"},
+        {"query": "费", "retrieval_mode": "keyword"},
+        {"query": "RE12", "retrieval_mode": "keyword"},
+        {"query": "没有命中", "retrieval_mode": "keyword"},
+        {"query": "支付有哪些规则以及如何核对单据", "retrieval_mode": "auto"},
+        {"query": "核对和续费", "retrieval_mode": "auto", "subqueries": ["核对", "续费"]},
+    ]
+
+    async def read_session(enabled):
+        async with stdio_client(projected_stdio(preference, enabled)) as (read, write), ClientSession(read, write) as client:
+            initialize = await client.initialize()
+            tools = await client.list_tools()
+            resources = await client.list_resources()
+            resource = await client.read_resource(resources.resources[0].uri)
+            context = await client.call_tool(library_mcp.CONTEXT, {})
+            results = [
+                await client.call_tool(library_mcp.SEARCH, {"library_ref": selected.ref, **query}) for query in queries
+            ]
+            section = await client.call_tool(library_mcp.SECTION, {"library_ref": selected.ref, "section_id": "rules"})
+            assert not section.isError
+            assert await client.list_tools() == tools
+            assert await client.call_tool(library_mcp.CONTEXT, {}) == context
+        assert all(not reply.isError for reply in [context, *results])
+        return initialize, tools, resources, resource, context, results, section
+
+    assert await read_session(True) == await read_session(False)
+
+
+@pytest.mark.asyncio
+async def test_query_projection_rejects_changes_and_rebuilds_tampered_cache(projected_library):
+    preference, selected, entry = projected_library
+    with entry.open("r+b") as stream:
+        stream.seek(-1, os.SEEK_END)
+        last = stream.read(1)
+        stream.seek(-1, os.SEEK_END)
+        stream.write(bytes([last[0] ^ 1]))
+    broken = entry.stat().st_ino
+    async with stdio_client(projected_stdio(preference, True)) as (read, write), ClientSession(read, write) as client:
+        await client.initialize()
+        context = await client.call_tool(library_mcp.CONTEXT, {})
+        assert not context.isError
+    assert entry.stat().st_ino != broken
+    async with stdio_client(projected_stdio(preference, True)) as (read, write), ClientSession(read, write) as client:
+        await client.initialize()
+        context = await client.call_tool(library_mcp.CONTEXT, {})
+        assert context.structuredContent["data"]["library_ref"] == selected.ref
+        details = selected.path.stat()
+        with selected.path.open("r+b") as stream:
+            stream.seek(-1, os.SEEK_END)
+            stream.write(b"\n")
+        os.utime(selected.path, ns=(details.st_atime_ns, details.st_mtime_ns))
+        response = await client.call_tool(library_mcp.SEARCH, {
+            "library_ref": selected.ref, "query": "续费", "retrieval_mode": "keyword",
+        })
+        assert response.isError
+        assert response.structuredContent["error"]["code"] == "VKS_LIBRARY_CHANGED"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_projected_sdk_query_keeps_session_usable(tmp_path, projected_library):
+    from mcp import types
+    from mcp.shared.exceptions import McpError
+
+    preference, selected, _ = projected_library
+    ready = tmp_path / "checking-original"
+    prelude = f"""
+from pathlib import Path
+import time
+from vks_connect.library_query_route import QueryRoute
+verify = QueryRoute._verified
+def pause_once(self, path, signature, checkpoint):
+    ready = Path({str(ready)!r})
+    if not ready.exists():
+        ready.touch()
+        end = time.monotonic() + 3
+        while time.monotonic() < end:
+            checkpoint()
+            time.sleep(0.005)
+    return verify(self, path, signature, checkpoint)
+QueryRoute._verified = pause_once
+"""
+    async with stdio_client(projected_stdio(preference, True, prelude)) as (read, write), ClientSession(read, write) as client:
+        await client.initialize()
+        assert not (await client.call_tool(library_mcp.CONTEXT, {})).isError
+        ident = client._request_id
+        query = {"library_ref": selected.ref, "query": "续费条款", "retrieval_mode": "keyword"}
+        request = asyncio.create_task(client.call_tool(library_mcp.SEARCH, query))
+        try:
+            async with asyncio.timeout(2):
+                while not ready.exists():
+                    await asyncio.sleep(0.005)
+                await client.send_notification(types.ClientNotification(types.CancelledNotification(
+                    params=types.CancelledNotificationParams(requestId=ident, reason="cancel first query"),
+                )))
+                with pytest.raises(McpError, match="Request cancelled"):
+                    await request
+        finally:
+            request.cancel()
+            await asyncio.gather(request, return_exceptions=True)
+        assert not (await client.call_tool(library_mcp.SEARCH, query)).isError

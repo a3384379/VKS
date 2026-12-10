@@ -4,12 +4,10 @@ import base64
 import gzip
 import io
 import json
-import math
 import os
 import re
 import stat
 import threading
-import unicodedata
 import zlib
 from collections import Counter, defaultdict
 from contextlib import contextmanager
@@ -21,9 +19,10 @@ from pathlib import Path
 from urllib.parse import urlencode
 from uuid import uuid4
 
-from .config import save_private_json
+from .config import read_library_selection, save_private_json
 from .library_cache import MIN_SECTIONS, LibraryTermCache
-from .library_integrity import matches_segments, source_segments
+from .library_integrity import file_signature, matches_segments, source_segments, verify_digest as _verify_digest
+from .library_search_text import keyword_score, normalized, quote_start, terms
 from .library_vectors import LibraryVectors
 from .local_embeddings import DIMENSIONS, MODEL, PROFILE
 from .sidebar import IMAGE_MAX_BYTES, RASTER_TYPES
@@ -39,28 +38,12 @@ PAYLOAD = re.compile(
 )
 SHA256 = re.compile(r"[a-f0-9]{64}")
 IDENTITY = re.compile(r"[a-zA-Z0-9_.:-]{1,96}")
-ASCII_TERMS = re.compile(r"[a-z0-9_]+")
-CJK_TERMS = re.compile(r"[\u3400-\u9fff]+")
-MARKDOWN_MARKER = re.compile(r"#{1,6}\s|`{3,}|~{3,}")
 
 
 class LibraryError(ValueError):
     def __init__(self, message, code="VKS_LIBRARY_INVALID"):
         super().__init__(message)
         self.code = code
-
-
-def normalized(value):
-    return unicodedata.normalize("NFKC", value).casefold()
-
-
-def terms(value):
-    yield from ASCII_TERMS.findall(value)
-    for run in CJK_TERMS.findall(value):
-        if len(run) == 1:
-            yield run
-        else:
-            yield from (run[i : i + 2] for i in range(len(run) - 1))
 
 
 def string(row, key, maximum):
@@ -326,15 +309,10 @@ class Library:
                 if position % 256 == 0:
                     checkpoint()
                 section = self.sections[sid]
-                length_weight = 1 + len(section.indexed_text) / 2400
-                score = sum(
-                    (1 + math.log(count)) / length_weight + (4 if term in section.indexed_title else 0)
-                    for term in query_terms if (count := section.counts.get(term, 0))
-                )
-                if query in section.indexed_title:
-                    score += 20
-                if query in section.indexed_text:
-                    score += 4
+                postings = ((count, term in section.indexed_title)
+                            for term in query_terms if (count := section.counts.get(term, 0)))
+                score = keyword_score(postings, len(section.indexed_text), query in section.indexed_title,
+                                      query in section.indexed_text)
                 if score:
                     scored.append((-score, sid))
             lexical = tuple(sid for _, sid in nsmallest(candidates, scored))
@@ -359,25 +337,7 @@ class Library:
                 "binding_count": len(self.section_bindings.get(sid, ())), "match": match}
 
     def _quote_start(self, sid, query_terms):
-        content = self.sections[sid].content
-        best_score = (-1, False)
-        perfect = (len(query_terms), True)
-        start = offset = 0
-        for raw in content.splitlines(keepends=True):
-            line = raw.rstrip("\r\n")
-            stripped = line.lstrip()
-            if stripped and not MARKDOWN_MARKER.match(stripped):
-                for left in range(0, len(line), 360):
-                    part = line[left:left + 480]
-                    score = (len(query_terms.intersection(terms(normalized(part)))), len(part) >= 24)
-                    if score > best_score:
-                        best_score, start = score, offset + left
-                    if score == perfect or left + 480 >= len(line):
-                        break
-            if best_score == perfect:
-                break
-            offset += len(raw)
-        return start
+        return quote_start(self.sections[sid].content, query_terms)
 
     def read(self, section_id, offset, max_chars):
         content = self.section(section_id).content
@@ -423,10 +383,6 @@ class Library:
                 except ValueError:
                     pass
         raise LibraryError("成品库未包含可预览的图片。", "VKS_LIBRARY_IMAGE_MISSING")
-
-
-def file_signature(info):
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 @contextmanager
@@ -493,7 +449,7 @@ def decode_envelope(raw, *, checkpoint=lambda: None):
     return first.span(1), json.loads(decoded)
 
 
-def read_library(path, *, previous=None, cache_root=None, checkpoint=lambda: None):
+def read_library(path, *, previous=None, cache_root=None, query_root=None, checkpoint=lambda: None):
     with library_errors():
         path, raw, signature = read_source(path, checkpoint=checkpoint)
         digest = sha256(raw).hexdigest()
@@ -502,7 +458,12 @@ def read_library(path, *, previous=None, cache_root=None, checkpoint=lambda: Non
             return previous, signature
         _, payload = decode_envelope(raw, checkpoint=checkpoint)
         segments = source_segments(raw, checkpoint) if must_hash(signature) else ()
-        return Library(path, digest, payload, segments=segments, cache_root=cache_root, checkpoint=checkpoint), signature
+        library = Library(path, digest, payload, segments=segments, cache_root=cache_root, checkpoint=checkpoint)
+        if query_root is not None:
+            from .library_query_cache import save_projection
+
+            save_projection(library, raw, query_root, checkpoint)
+        return library, signature
 
 
 @dataclass(frozen=True)
@@ -519,23 +480,7 @@ def must_hash(signature):
 
 
 def verify_digest(path, expected_signature, checkpoint):
-    digest = sha256()
-    buffer = memoryview(bytearray(READ_CHUNK_BYTES))
-    with path.open("rb") as stream:
-        if file_signature(os.fstat(stream.fileno())) != expected_signature:
-            return None
-        remaining = expected_signature[2]
-        while remaining:
-            checkpoint()
-            count = stream.readinto(buffer[:min(remaining, len(buffer))])
-            if not count:
-                return None
-            digest.update(buffer[:count])
-            remaining -= count
-        if (stream.read(1) or file_signature(os.fstat(stream.fileno())) != expected_signature
-                or file_signature(path.stat()) != expected_signature):
-            return None
-    return digest.hexdigest()
+    return _verify_digest(path, expected_signature, checkpoint, signature_of=file_signature)
 
 
 def matches_source(library, path, signature, checkpoint):
@@ -554,12 +499,16 @@ class LibraryStore:
         self.cache_root = (
             preference_path.parent / "library-cache" if os.getenv("VKS_CONNECT_LIBRARY_CACHE") == "on" else None
         )
+        from .library_query_cache import cache_root as query_cache_root
+
+        self.query_root = query_cache_root(preference_path)
         self.lock = threading.Lock()
         self.build_lock = threading.Lock()
         self.cached = None
 
     def select(self, path, *, checkpoint=lambda: None):
-        library, signature = read_library(Path(path), cache_root=self.cache_root, checkpoint=checkpoint)
+        library, signature = read_library(Path(path), cache_root=self.cache_root, query_root=self.query_root,
+                                          checkpoint=checkpoint)
         with self.lock:
             checkpoint()
             save_private_json(self.preference_path, {
@@ -570,9 +519,7 @@ class LibraryStore:
 
     def selection(self):
         try:
-            with self.preference_path.open(encoding="utf-8") as stream:
-                picked = json.loads(stream.read(32768))
-            return Path(picked["path"]), picked.get("selection_generation")
+            return read_library_selection(self.preference_path)
         except FileNotFoundError:
             raise LibraryError("请选择本机 VKS 成品库。", "VKS_LIBRARY_UNAVAILABLE") from None
         except (ValueError, TypeError, KeyError, OSError):
@@ -611,6 +558,10 @@ class LibraryStore:
                         segments = source_segments(raw, checkpoint) if must_hash(signature) else ()
                         library = Library(path, digest, payload, segments=segments, cache_root=self.cache_root,
                                           checkpoint=checkpoint)
+                        if self.query_root is not None:
+                            from .library_query_cache import save_projection
+
+                            save_projection(library, raw, self.query_root, checkpoint)
                     with self.lock:
                         checkpoint()
                         if self.selection() != selection:

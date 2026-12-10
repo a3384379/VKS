@@ -8,6 +8,7 @@ from threading import RLock
 from uuid import NAMESPACE_URL, uuid5
 
 from .knowledge_filters import matches
+from .library_reference_contracts import REFERENCE_DIRECTIONS
 from .library import IDENTITY, SHA256, LibraryError
 from .library_references import CONTENT_STATES, RESOLUTIONS
 from .library_retrieval import local_search
@@ -23,7 +24,7 @@ except ModuleNotFoundError as error:
 PAGE_BYTES = 56 * 1024
 EXCERPT_CHARS = 480
 SEARCH_CHARS = 6000
-REFERENCE_DIRECTIONS = ("outgoing", "incoming", "both")
+
 KINDS = {"text", "date", "boolean", "number", "select", "multi_select"}
 SYSTEM_FIELDS = {
     "title",

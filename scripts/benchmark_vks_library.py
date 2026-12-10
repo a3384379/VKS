@@ -66,7 +66,7 @@ async def measure(source, profile, file, queries, cache_mode):
     durations, fingerprints = [[] for _ in queries], {}
     for _ in range(5):
         if cache_mode == "cold":
-            for entry in cache_root.glob("*.terms"):
+            for entry in [*cache_root.glob("*.terms"), *cache_root.glob("query/*.query")]:
                 entry.unlink()
             syntax_cache.unlink(missing_ok=True)
         boot_started = perf_counter()
@@ -109,6 +109,7 @@ async def measure(source, profile, file, queries, cache_mode):
         "scenarios": sum(len(row["scenarios"]) for row in payload.get("business_graphs", [])),
         "cache_mode": cache_mode,
         "cache_bytes": sum(entry.stat().st_size for entry in cache_root.glob("*.terms")),
+        "query_projection_bytes": sum(entry.stat().st_size for entry in cache_root.glob("query/*.query")),
         "reference_syntax_cache": syntax_cache.is_file(),
         "cold_context": timing(cold),
         "first_search": timing(first),

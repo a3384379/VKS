@@ -9,6 +9,7 @@ from hashlib import sha256
 
 from .library import IDENTITY, SHA256, LibraryError
 from .library_cache import MIN_SECTIONS, ReferenceValidationCache
+from .library_reference_contracts import CONTENT_STATES, RESOLUTIONS
 from .reference_traversal import direct_reference_path
 
 try:
@@ -20,10 +21,6 @@ except ModuleNotFoundError as error:
     from packages.analyzers.document_references import SourceOccurrences
 
 
-RESOLUTIONS = (
-    "resolved", "missing_document", "missing_section", "ambiguous", "out_of_scope", "unavailable", "unsupported"
-)
-CONTENT_STATES = ("unchanged", "changed", "unknown")
 WARNING_CODES = ("REFERENCE_INDEX_PARTIAL", "REFERENCE_LIMIT_REACHED", "SOURCE_LOCATOR_UNAVAILABLE")
 RESOLVER_VERSION = "document-references-v1"
 RANGE_BASIS = "document_markdown_unicode_codepoints"
@@ -32,29 +29,6 @@ CHANGED_NOTICE = "目标内容已变化，引用含义待复核。"
 NO_INDEX_NOTICE = "当前成品库未包含文档引用索引。"
 UNSUPPORTED = "VKS_REFERENCE_INDEX_UNSUPPORTED"
 INVALID = "VKS_REFERENCE_INDEX_INVALID"
-
-ID_PROPERTY = {"type": "string", "pattern": f"^{IDENTITY.pattern}$"}
-FILTER_PROPERTIES = {
-    "resolution_status": {"type": "array", "items": {"enum": list(RESOLUTIONS)}, "minItems": 1, "uniqueItems": True},
-    "content_status": {"type": "array", "items": {"enum": list(CONTENT_STATES)}, "minItems": 1, "uniqueItems": True},
-    "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
-    "cursor": {"type": "string", "minLength": 1, "maxLength": 256},
-}
-READ_PROPERTIES = {
-    **FILTER_PROPERTIES,
-    "document_revision_id": ID_PROPERTY,
-    "section_id": ID_PROPERTY,
-    "direction": {"enum": ["outgoing", "incoming", "both"], "default": "both"},
-    "include_excluded": {"type": "boolean", "default": False},
-}
-CHECK_PROPERTIES = {
-    **FILTER_PROPERTIES,
-    "include_excluded": {"type": "boolean", "default": False},
-    "document_revision_ids": {
-        "type": "array", "items": ID_PROPERTY, "minItems": 1, "maxItems": 100, "uniqueItems": True,
-    },
-}
-
 
 def _digest(text):
     return sha256(text.encode("utf-8")).hexdigest()

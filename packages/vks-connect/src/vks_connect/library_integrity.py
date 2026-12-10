@@ -19,6 +19,34 @@ class Segment:
     digest: bytes
 
 
+def file_signature(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def open_source(path, flags):
+    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
+
+
+def verify_digest(path, expected_signature, checkpoint, *, signature_of=file_signature, chunk_bytes=1024 * 1024):
+    digest = sha256()
+    buffer = memoryview(bytearray(chunk_bytes))
+    with open(path, "rb", opener=open_source) as stream:
+        if signature_of(os.fstat(stream.fileno())) != expected_signature:
+            return None
+        remaining = expected_signature[2]
+        while remaining:
+            checkpoint()
+            count = stream.readinto(buffer[:min(remaining, len(buffer))])
+            if not count:
+                return None
+            digest.update(buffer[:count])
+            remaining -= count
+        if (stream.read(1) or signature_of(os.fstat(stream.fileno())) != expected_signature
+                or signature_of(path.stat()) != expected_signature):
+            return None
+    return digest.hexdigest()
+
+
 def source_segments(data, checkpoint):
     if len(data) < PARALLEL_MIN_BYTES or (os.cpu_count() or 1) < VERIFY_WORKERS:
         return ()
@@ -37,7 +65,7 @@ def _verify_segment(path, signature, segment, file_signature, stopped):
         return False
     digest = sha256()
     buffer = memoryview(bytearray(VERIFY_CHUNK_BYTES))
-    with path.open("rb", buffering=0) as stream:
+    with open(path, "rb", buffering=0, opener=open_source) as stream:
         if file_signature(os.fstat(stream.fileno())) != signature:
             return False
         stream.seek(segment.offset)

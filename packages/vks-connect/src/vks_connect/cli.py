@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import getpass
 import json
 import os
@@ -13,14 +12,12 @@ import tomllib
 import warnings
 from pathlib import Path
 
-from .clinic import doctor
-from .config import Connection, connection_path, default_directory, load_connection, save_connection
-from .credentials import credential_store, load_token, session_variable, token_reference, validate_token
-from .gateway import READONLY_TOOLS, REQUIREMENTS_READONLY, APIBridge, run_stdio
-from .library import LibraryStore
-from .library_embeddings import DEFAULT_ENDPOINT, EmbeddingSettings, LibraryEmbeddings
+from .config import (
+    DEFAULT_ENDPOINT, REQUIREMENTS_READONLY, Connection, connection_path, default_directory, load_connection,
+    save_connection,
+)
 from .library_install import SERVER_NAME, update_config
-from .library_mcp import CONNECTOR_VERSION, LIBRARY_HOSTS, open_library_section, run_library_stdio
+from .library_tool_contract import CONNECTOR_VERSION, LIBRARY_HOSTS
 
 
 def connection_arguments(parser):
@@ -28,6 +25,9 @@ def connection_arguments(parser):
 
 
 def output_config(args, connection):
+    from .credentials import session_variable
+    from .gateway import READONLY_TOOLS
+
     transport = args.transport
     settings = {"enabled": True, "startup_timeout_sec": 15, "tool_timeout_sec": 40}
     if transport == "stdio":
@@ -114,13 +114,19 @@ def library_arguments(parser, *, default_host=None):
     parser.add_argument("--host", choices=LIBRARY_HOSTS, default=default_host)
 
 
-def library_store(root, args):
+def library_preference(root, args):
     host = args.host or ("codex" if getattr(args, "codex_library", False) else "generic")
     legacy = getattr(args, "codex_library", False) or (args.action == "library" and args.host is None)
     profile = args.library_profile or (
         args.connection if legacy else "default" if host == "codex" else host
     )
-    return LibraryStore(connection_path(Path(root), profile).with_suffix(".library.json"))
+    return connection_path(Path(root), profile).with_suffix(".library.json")
+
+
+def library_store(root, args):
+    from .library import LibraryStore
+
+    return LibraryStore(library_preference(root, args))
 
 
 def print_library_config(args, root):
@@ -223,6 +229,8 @@ def build_parser():
 
 
 def _read_secret(prompt="VKS bearer token: "):
+    from .credentials import validate_token
+
     if not sys.stdin.isatty():
         raise ValueError("auth set 需要交互式终端，请从终端输入凭据")
     with warnings.catch_warnings():
@@ -250,6 +258,9 @@ def main(argv=None):
         if args.action == "mcp" and args.codex_library and args.host not in {None, "codex"}:
             raise ValueError("--codex-library 使用 Codex 入口。其他宿主请使用 --library。")
         if args.action == "embedding":
+            from .library import LibraryStore
+            from .library_embeddings import EmbeddingSettings, LibraryEmbeddings
+
             store = LibraryStore(path.with_suffix(".library.json"))
             embedding = LibraryEmbeddings(store.preference_path.with_suffix(".embedding.json"))
             if args.operation == "set":
@@ -277,9 +288,31 @@ def main(argv=None):
             return 0
         if args.action == "mcp" and (args.library or args.codex_library):
             host = "legacy" if args.codex_library else args.host or "generic"
-            asyncio.run(run_library_stdio(library_store(root, args), CONNECTOR_VERSION, host=host))
+            from .library_query_cache import cache_root
+
+            preference = library_preference(root, args)
+            query_cache = cache_root(preference)
+            stdin = stdout = None
+            if query_cache is not None and query_cache.is_dir():
+                from .library_stdio import serve_cached
+
+                sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+                streams = serve_cached(preference, query_cache, CONNECTOR_VERSION, host=host)
+                if streams is None:
+                    return 0
+                stdin, stdout = streams
+            import asyncio
+
+            from .library import LibraryStore
+            from .library_mcp import run_library_stdio
+
+            asyncio.run(run_library_stdio(LibraryStore(preference), CONNECTOR_VERSION, host=host, stdin=stdin, stdout=stdout))
             return 0
         if args.action == "library":
+            import asyncio
+
+            from .library_mcp import open_library_section
+
             store = library_store(root, args)
             selectors = {key: getattr(args, key) for key in (
                 "document_revision_id", "reference_id", "graph_ref", "scenario_key", "evidence_key",
@@ -337,6 +370,8 @@ def main(argv=None):
             endpoint = connection.mcp_url if args.target == "mcp" else connection.api_base_url
             if not endpoint:
                 raise ValueError("请先配置凭据对应的连接地址")
+            from .credentials import credential_store, token_reference
+
             reference = token_reference(path, args.target, endpoint)
             store = credential_store()
             if args.operation == "set":
@@ -347,10 +382,19 @@ def main(argv=None):
         elif args.action == "doctor":
             if args.transport == "http" and not connection.mcp_url:
                 raise ValueError("请先配置只读 MCP URL")
+            import asyncio
+
+            from .clinic import doctor
+
             result = asyncio.run(doctor(connection, path, args.transport))
             print(json.dumps(result, ensure_ascii=True, indent=2))
             return 0 if result["ok"] else 1
         elif args.action == "mcp":
+            import asyncio
+
+            from .credentials import load_token
+            from .gateway import APIBridge, run_stdio
+
             token = load_token(path, "api", connection.api_base_url)
             asyncio.run(
                 run_stdio(

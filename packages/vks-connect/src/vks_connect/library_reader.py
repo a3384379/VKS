@@ -16,20 +16,11 @@ from .config import default_directory
 from .credentials import CredentialError
 from .library import LibraryError, LibraryStore
 from .library_analysis import analyze_library, string
-from .library_mcp import (
-    ANALYSIS_FIELDS,
-    EVIDENCE_FIELDS,
-    LOCAL_MODE_FIELD,
-    OPEN_FIELDS,
-    SCOPE_FIELDS,
-    VIEW_FIELDS,
-    choose_library_file,
-    open_library_section,
-    reference_options,
-)
-from .library_references import CHECK_PROPERTIES, ID_PROPERTY, READ_PROPERTIES
+from .library_mcp import choose_library_file, open_library_section, reference_options
+from .library_reference_contracts import CHECK_PROPERTIES, ID_PROPERTY, READ_PROPERTIES
 from .library_retrieval import local_search
-from .sidebar import markdown_assets
+from .library_tool_contract import ANALYSIS_FIELDS, EVIDENCE_FIELDS, LOCAL_MODE_FIELD, OPEN_FIELDS, SCOPE_FIELDS, VIEW_FIELDS
+from .sidebar_contract import markdown_assets
 
 SEARCH_PROPERTIES = {
     **SCOPE_FIELDS,

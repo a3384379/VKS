@@ -5,13 +5,9 @@ from hashlib import sha256
 from urllib.parse import urlencode
 
 from .library import SHA256, LibraryError, identity, items, normalized, string
+from .library_graph_contracts import PARTS, TRACE_LIMITS
 from .library_workbench import canonical
 
-PARTS = {
-    "steps": 40, "transitions": 100, "data_objects": 100, "effects": 240,
-    "impacts": 100, "gaps": 1000, "evidence": 1000,
-}
-TRACE_LIMITS = {"max_depth": 4, "max_nodes": 40, "max_edges": 100}
 GRAPH_ERROR = "VKS_LIBRARY_GRAPH_UNAVAILABLE"
 INTEGRITY = "VKS_LIBRARY_GRAPH_INTEGRITY"
 

@@ -1,6 +1,10 @@
 """MCP contracts for reads over the embedded graph and document projections."""
 
-from .library_graphs import PARTS, TRACE_LIMITS
+PARTS = {
+    "steps": 40, "transitions": 100, "data_objects": 100, "effects": 240,
+    "impacts": 100, "gaps": 1000, "evidence": 1000,
+}
+TRACE_LIMITS = {"max_depth": 4, "max_nodes": 40, "max_edges": 100}
 
 LIST_GRAPHS = "list_vks_library_graphs"
 READ_GRAPH = "read_vks_library_graph"

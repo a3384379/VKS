@@ -3,7 +3,7 @@
 import re
 from collections import Counter, defaultdict, deque
 
-from .library import CJK_TERMS, normalized
+from .library_search_text import CJK_TERMS, normalized
 from .local_embeddings import LocalModelError, local_query
 
 CLAUSES = re.compile(

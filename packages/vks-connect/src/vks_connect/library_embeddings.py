@@ -7,12 +7,11 @@ from dataclasses import asdict, dataclass
 import anyio
 import httpx
 
-from .config import save_private_json, validate_url
+from .config import DEFAULT_ENDPOINT, save_private_json, validate_url
 from .credentials import CredentialError, credential_store, load_token, token_reference, validate_token
 from .library_vectors import MAX_DIMENSIONS
 
 MAX_RESPONSE = 512 * 1024
-DEFAULT_ENDPOINT = "https://api.openai.com/v1"
 
 
 @dataclass(frozen=True)

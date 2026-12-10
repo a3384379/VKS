@@ -17,9 +17,42 @@ INDEX_VERSION = 1
 MIN_SECTIONS = 512
 ENTRY_BYTES = 64 * 1024 * 1024
 DISK_BYTES = 512 * 1024 * 1024
+QUERY_DISK_BYTES = 128 * 1024 * 1024
 # Bump whenever exact Markdown reference-source validation changes.
 REFERENCE_SYNTAX_VERSION = b"vks-reference-syntax-v1"
 REFERENCE_SYNTAX_PACKAGES = ("markdown-it-py", "mdit-py-plugins", "beautifulsoup4")
+
+
+def private_info(info, kind):
+    return kind(info.st_mode) and (
+        os.name != "posix" or info.st_uid == os.geteuid() and info.st_mode & 0o077 == 0
+    )
+
+
+def private_cache_key(root, name):
+    path = root / name
+    if not path.exists():
+        # Publish a complete private key atomically. A concurrent winner
+        # supplies the one key both processes use.
+        with tempfile.NamedTemporaryFile(dir=root, prefix=".cache-key-", delete=False) as stream:
+            temporary = Path(stream.name)
+            try:
+                stream.write(token_bytes(32))
+                stream.close()
+                try:
+                    os.link(temporary, path)
+                except FileExistsError:
+                    pass
+            finally:
+                temporary.unlink(missing_ok=True)
+    if not private_info(path.stat(follow_symlinks=False), stat.S_ISREG):
+        return None
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "rb") as stream:
+        if private_info(os.fstat(stream.fileno()), stat.S_ISREG):
+            key = stream.read(33)
+            return key if len(key) == 32 else None
+    return None
 
 
 class ReferenceValidationCache:
@@ -30,8 +63,8 @@ class ReferenceValidationCache:
         self.tag = None
         try:
             root.mkdir(mode=0o700, parents=True, exist_ok=True)
-            if self._private(root.stat(follow_symlinks=False), stat.S_ISDIR):
-                key = self._key(root)
+            if private_info(root.stat(follow_symlinks=False), stat.S_ISDIR):
+                key = private_cache_key(root, "reference-syntax.key")
                 if key is not None:
                     parser_versions = [version(package).encode("ascii") for package in REFERENCE_SYNTAX_PACKAGES]
                     facts = [REFERENCE_SYNTAX_VERSION, unicodedata.unidata_version.encode("ascii"),
@@ -40,42 +73,11 @@ class ReferenceValidationCache:
         except (OSError, ValueError, PackageNotFoundError):
             pass
 
-    @staticmethod
-    def _private(info, kind):
-        return kind(info.st_mode) and (
-            os.name != "posix" or info.st_uid == os.geteuid() and info.st_mode & 0o077 == 0
-        )
-
-    def _key(self, root):
-        path = root / "reference-syntax.key"
-        if not path.exists():
-            # Publish a complete private key atomically. A concurrent winner
-            # supplies the one key both processes use.
-            with tempfile.NamedTemporaryFile(dir=root, prefix=".reference-key-", delete=False) as stream:
-                temporary = Path(stream.name)
-                try:
-                    stream.write(token_bytes(32))
-                    stream.close()
-                    try:
-                        os.link(temporary, path)
-                    except FileExistsError:
-                        pass
-                finally:
-                    temporary.unlink(missing_ok=True)
-        if not self._private(path.stat(follow_symlinks=False), stat.S_ISREG):
-            return None
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
-        with os.fdopen(fd, "rb") as stream:
-            if self._private(os.fstat(stream.fileno()), stat.S_ISREG):
-                key = stream.read(33)
-                return key if len(key) == 32 else None
-        return None
-
     def hit(self):
         if self.tag is None:
             return False
         try:
-            if not self._private(self.path.stat(follow_symlinks=False), stat.S_ISREG):
+            if not private_info(self.path.stat(follow_symlinks=False), stat.S_ISREG):
                 return False
             with self.path.open("rb") as stream:
                 record = json.loads(stream.read(129))
@@ -172,12 +174,13 @@ class LibraryTermCache:
                 continue
             entries.append((info.st_mtime_ns, info.st_size, path))
             total += info.st_size
+        budget = DISK_BYTES - QUERY_DISK_BYTES if os.name == "posix" else DISK_BYTES
         for _, size, path in sorted(entries):
-            if total <= DISK_BYTES:
+            if total <= budget:
                 break
             try:
                 path.unlink(missing_ok=True)
             except OSError:
                 continue
             total -= size
-        return total <= DISK_BYTES
+        return total <= budget
