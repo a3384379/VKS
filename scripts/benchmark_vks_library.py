@@ -62,32 +62,35 @@ async def measure(source, profile, file, queries, cache_mode):
             raise RuntimeError("Warm-cache benchmark requires a source and library that create a cache entry")
     launch = [*launcher, "mcp", "--codex-library"]
     sdk = StdioServerParameters(command=sys.executable, args=launch, cwd=source, env=env)
-    cold, first, durations, fingerprints = [], [], [[] for _ in queries], {}
+    cold, first, cold_result = [], [], []
+    durations, fingerprints = [[] for _ in queries], {}
     for _ in range(5):
         if cache_mode == "cold":
             for entry in cache_root.glob("*.terms"):
                 entry.unlink()
             syntax_cache.unlink(missing_ok=True)
-        start = perf_counter()
+        boot_started = perf_counter()
         async with (
             stdio_client(sdk) as (read, write),
             ClientSession(read, write, read_timeout_seconds=timedelta(seconds=60)) as client,
         ):
             await client.initialize()
             context = await client.call_tool("get_vks_library_context", {})
-            cold.append(perf_counter() - start)
+            cold.append(perf_counter() - boot_started)
             if context.isError:
                 raise RuntimeError("Cannot read sample library")
             for index, args in enumerate(queries):
                 args = {**args, "library_ref": fingerprint}
                 for repeat in range(8):
-                    start = perf_counter()
+                    query_started = perf_counter()
                     result = await client.call_tool("search_vks_library", args)
-                    elapsed = perf_counter() - start
+                    finished = perf_counter()
+                    elapsed = finished - query_started
                     if result.isError:
                         raise RuntimeError(f"Query {index + 1} failed")
                     if index == repeat == 0:
                         first.append(elapsed)
+                        cold_result.append(finished - boot_started)
                     actual = result.structuredContent["data"]
                     identities = [(row.get("section_id"), row.get("quote_start"), row.get("match"),
                                    row.get("excerpt")) for row in actual]
@@ -109,6 +112,7 @@ async def measure(source, profile, file, queries, cache_mode):
         "reference_syntax_cache": syntax_cache.is_file(),
         "cold_context": timing(cold),
         "first_search": timing(first),
+        "cold_first_result": timing(cold_result),
         "hot": [{**timing(elapsed), "mode": args.get("retrieval_mode", "auto")}
                 for args, elapsed in zip(queries, durations, strict=True)],
         "result_fingerprint": sha256(json.dumps(fingerprints, sort_keys=True).encode()).hexdigest(),
