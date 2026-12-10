@@ -109,7 +109,14 @@ def test_library_selection_reads_saved_sections_and_associations(tmp_path):
     (0, 0, True), (123_000_000, 457_000_000, True), (123_000_000, 457_000_001, True),
     (123_456_700, 457_234_600, False),  # Preserved NTFS mtime and unchanged creation time
 ])
-def test_library_same_stat_rewrite_checks_bytes_without_reindexing(tmp_path, monkeypatch, mtime, ctime, change_clock):
+@pytest.mark.parametrize("parallel", [False, True])
+def test_library_same_stat_rewrite_checks_bytes_without_reindexing(tmp_path, monkeypatch, mtime, ctime, change_clock,
+                                                                   parallel):
+    from vks_connect import library_integrity
+
+    if parallel:
+        monkeypatch.setattr(library_integrity, "PARALLEL_MIN_BYTES", 1)
+        monkeypatch.setattr(library_integrity.os, "cpu_count", lambda: 4)
     monkeypatch.setattr(library, "CTIME_TRACKS_CHANGES", change_clock)
     path = tmp_path / "export.html"
     write_library(path, "v19")
@@ -130,6 +137,7 @@ def test_library_same_stat_rewrite_checks_bytes_without_reindexing(tmp_path, mon
 
     monkeypatch.setattr(library, "decode_envelope", count_decode)
     first = store.select(path)
+    assert bool(first.segments) == parallel
     assert store.current() is store.current(first.ref) is first
     assert len(decoded) == 1
 

@@ -2,15 +2,88 @@
 
 import json
 import os
+import stat
 import tempfile
 import unicodedata
 from hashlib import sha256
+from hmac import compare_digest, digest
 from pathlib import Path
+from secrets import token_bytes
+
+from .config import save_private_json
 
 INDEX_VERSION = 1
 MIN_SECTIONS = 512
 ENTRY_BYTES = 64 * 1024 * 1024
 DISK_BYTES = 512 * 1024 * 1024
+# Bump whenever exact Markdown reference-source validation changes.
+REFERENCE_SYNTAX_VERSION = b"vks-reference-syntax-v1"
+
+
+class ReferenceValidationCache:
+    """Remember the last successful source-syntax check for exact HTML bytes."""
+
+    def __init__(self, root, source_hash):
+        self.path = root / "reference-syntax.json"
+        self.tag = None
+        try:
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if self._private(root.stat(follow_symlinks=False), stat.S_ISDIR):
+                key = self._key(root)
+                if key is not None:
+                    self.tag = digest(key, REFERENCE_SYNTAX_VERSION + bytes.fromhex(source_hash), "sha256").hex()
+        except (OSError, ValueError):
+            pass
+
+    @staticmethod
+    def _private(info, kind):
+        return kind(info.st_mode) and (
+            os.name != "posix" or info.st_uid == os.geteuid() and info.st_mode & 0o077 == 0
+        )
+
+    def _key(self, root):
+        path = root / "reference-syntax.key"
+        if not path.exists():
+            # Publish a complete private key atomically. A concurrent winner
+            # supplies the one key both processes use.
+            with tempfile.NamedTemporaryFile(dir=root, prefix=".reference-key-", delete=False) as stream:
+                temporary = Path(stream.name)
+                try:
+                    stream.write(token_bytes(32))
+                    stream.close()
+                    try:
+                        os.link(temporary, path)
+                    except FileExistsError:
+                        pass
+                finally:
+                    temporary.unlink(missing_ok=True)
+        if not self._private(path.stat(follow_symlinks=False), stat.S_ISREG):
+            return None
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+        with os.fdopen(fd, "rb") as stream:
+            if self._private(os.fstat(stream.fileno()), stat.S_ISREG):
+                key = stream.read(33)
+                return key if len(key) == 32 else None
+        return None
+
+    def hit(self):
+        if self.tag is None:
+            return False
+        try:
+            if not self._private(self.path.stat(follow_symlinks=False), stat.S_ISREG):
+                return False
+            with self.path.open("rb") as stream:
+                record = json.loads(stream.read(129))
+            return compare_digest(bytes.fromhex(record["tag"]), bytes.fromhex(self.tag))
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            return False
+
+    def remember(self):
+        if self.tag is not None:
+            try:
+                save_private_json(self.path, {"tag": self.tag})
+            except OSError:
+                pass
 
 
 class LibraryTermCache:

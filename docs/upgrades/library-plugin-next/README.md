@@ -1,4 +1,4 @@
-# VKS 成品库插件 5.2.1-rc.3
+# VKS 成品库插件 5.2.1-rc.4
 
 使用本机只读成品库 HTML 检索原文、查看业务流程和核对保存版本。插件接入方式与 Studio 在线接入分别配置。
 
@@ -36,7 +36,7 @@ vks-connect library doctor --host trae
 
 ## 本机检索缓存
 
-较大的成品库可在本机设置 `VKS_CONNECT_LIBRARY_CACHE=on` 后生成共用的词频缓存。实测未确认冷启动收益，候选版默认关闭。缓存目录是连接器配置根下的 `library-cache/`，按准确 HTML 指纹、导出结构和词频格式版本区分。缓存只保存检索派生数据。可删除该目录中的 `.terms` 文件重新生成，或设置 `VKS_CONNECT_LIBRARY_CACHE=off` 关闭缓存。档案和当前成品库仍各自保存。
+较大的成品库可在本机设置 `VKS_CONNECT_LIBRARY_CACHE=on`，复用词频及最近一份同字节成品库的引用语法校验记录。功能默认关闭。缓存位于连接器配置根下的 `library-cache/`，原文和链接仍从当前 HTML 读取。删除该目录中的 `.terms` 和 `reference-syntax.json` 会触发重建，设置 `VKS_CONNECT_LIBRARY_CACHE=off` 可关闭缓存。
 
 ## 更新、回退与卸载
 

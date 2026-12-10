@@ -23,6 +23,7 @@ from uuid import uuid4
 
 from .config import save_private_json
 from .library_cache import MIN_SECTIONS, LibraryTermCache
+from .library_integrity import matches_segments, source_segments
 from .library_vectors import LibraryVectors
 from .local_embeddings import DIMENSIONS, MODEL, PROFILE
 from .sidebar import IMAGE_MAX_BYTES, RASTER_TYPES
@@ -106,11 +107,12 @@ class Document:
 
 
 class Library:
-    def __init__(self, path, digest, payload, *, cache_root=None, checkpoint=lambda: None):
+    def __init__(self, path, digest, payload, *, segments=(), cache_root=None, checkpoint=lambda: None):
         if payload["schema_version"] not in (1, 2):
             raise ValueError("schema_version")
         self.path = path
         self.ref = digest
+        self.segments = segments
         project, snapshot = payload["project"], payload["snapshot"]
         self.project_id = identity(project)
         self.project_name = string(project, "name", 2000)
@@ -193,7 +195,8 @@ class Library:
             self.local_vectors = LibraryVectors.read(local, self.sections, checkpoint=checkpoint)
         from .library_references import ReferenceIndex
 
-        self.references = ReferenceIndex(self, payload, exact_documents=exact_documents, checkpoint=checkpoint)
+        self.references = ReferenceIndex(self, payload, exact_documents=exact_documents,
+                                         cache_root=cache_root, checkpoint=checkpoint)
         from .library_workbench import LibraryWorkbench
 
         self.workbench = LibraryWorkbench(self, payload)
@@ -498,7 +501,8 @@ def read_library(path, *, previous=None, cache_root=None, checkpoint=lambda: Non
         if previous is not None and previous.path == path and previous.ref == digest:
             return previous, signature
         _, payload = decode_envelope(raw, checkpoint=checkpoint)
-        return Library(path, digest, payload, cache_root=cache_root, checkpoint=checkpoint), signature
+        segments = source_segments(raw, checkpoint) if must_hash(signature) else ()
+        return Library(path, digest, payload, segments=segments, cache_root=cache_root, checkpoint=checkpoint), signature
 
 
 @dataclass(frozen=True)
@@ -532,6 +536,12 @@ def verify_digest(path, expected_signature, checkpoint):
                 or file_signature(path.stat()) != expected_signature):
             return None
     return digest.hexdigest()
+
+
+def matches_source(library, path, signature, checkpoint):
+    if library.segments:
+        return matches_segments(path, signature, library.segments, file_signature, checkpoint)
+    return verify_digest(path, signature, checkpoint) == library.ref
 
 
 def changed_library():
@@ -580,7 +590,7 @@ class LibraryStore:
             with self.lock:
                 cached = self.cached
             if (cached is not None and cached[0].path == path and cached[1] == signature
-                    and (not must_hash(signature) or verify_digest(path, signature, checkpoint) == cached[0].ref)):
+                    and (not must_hash(signature) or matches_source(cached[0], path, signature, checkpoint))):
                 library = cached[0]
             else:
                 # I/O and hashing are independent of parsing. Only the parser
@@ -598,7 +608,9 @@ class LibraryStore:
                         library = cached[0]
                     else:
                         _, payload = decode_envelope(raw, checkpoint=checkpoint)
-                        library = Library(path, digest, payload, cache_root=self.cache_root, checkpoint=checkpoint)
+                        segments = source_segments(raw, checkpoint) if must_hash(signature) else ()
+                        library = Library(path, digest, payload, segments=segments, cache_root=self.cache_root,
+                                          checkpoint=checkpoint)
                     with self.lock:
                         checkpoint()
                         if self.selection() != selection:
@@ -620,7 +632,7 @@ class LibraryStore:
             path, _ = request.selection
             signature = file_signature(path.stat())
             if signature == request.signature and (
-                not must_hash(signature) or verify_digest(path, signature, checkpoint) == request.library.ref
+                not must_hash(signature) or matches_source(request.library, path, signature, checkpoint)
             ):
                 self.checkpoint(request)
                 return

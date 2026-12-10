@@ -51,13 +51,14 @@ async def measure(source, profile, file, queries, cache_mode):
     elif cache_mode in {"cold", "warm"}:
         env["VKS_CONNECT_LIBRARY_CACHE"] = "on"
     cache_root = profile / "library-cache"
+    syntax_cache = cache_root / "reference-syntax.json"
     if cache_mode == "warm":
         process = await asyncio.create_subprocess_exec(
             sys.executable, *launcher, "library", "status", env=env, cwd=source,
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
         )
         await process.communicate()
-        if process.returncode or not any(cache_root.glob("*.terms")):
+        if process.returncode or not (any(cache_root.glob("*.terms")) or syntax_cache.is_file()):
             raise RuntimeError("Warm-cache benchmark requires a source and library that create a cache entry")
     launch = [*launcher, "mcp", "--codex-library"]
     sdk = StdioServerParameters(command=sys.executable, args=launch, cwd=source, env=env)
@@ -66,6 +67,7 @@ async def measure(source, profile, file, queries, cache_mode):
         if cache_mode == "cold":
             for entry in cache_root.glob("*.terms"):
                 entry.unlink()
+            syntax_cache.unlink(missing_ok=True)
         start = perf_counter()
         async with (
             stdio_client(sdk) as (read, write),
@@ -104,6 +106,7 @@ async def measure(source, profile, file, queries, cache_mode):
         "scenarios": sum(len(row["scenarios"]) for row in payload.get("business_graphs", [])),
         "cache_mode": cache_mode,
         "cache_bytes": sum(entry.stat().st_size for entry in cache_root.glob("*.terms")),
+        "reference_syntax_cache": syntax_cache.is_file(),
         "cold_context": timing(cold),
         "first_search": timing(first),
         "hot": [{**timing(elapsed), "mode": args.get("retrieval_mode", "auto")}

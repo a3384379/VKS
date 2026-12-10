@@ -210,7 +210,13 @@ def test_view_scope_integrity_and_legacy_evidence(tmp_path, graph_payload, monke
 
 
 @pytest.mark.asyncio
-async def test_two_byte_checks_and_cross_process_selection_generation(tmp_path, graph_payload, monkeypatch):
+@pytest.mark.parametrize("parallel", [False, True])
+async def test_two_byte_checks_and_cross_process_selection_generation(tmp_path, graph_payload, monkeypatch, parallel):
+    from vks_connect import library_integrity
+
+    if parallel:
+        monkeypatch.setattr(library_integrity, "PARALLEL_MIN_BYTES", 1)
+        monkeypatch.setattr(library_integrity.os, "cpu_count", lambda: 4)
     monkeypatch.setattr(library, "CTIME_TRACKS_CHANGES", False)
     path = write_payload(tmp_path / "first.html", graph_payload)
     relocated = tmp_path / "relocated.html"
@@ -220,13 +226,14 @@ async def test_two_byte_checks_and_cross_process_selection_generation(tmp_path, 
     external = library.LibraryStore(preference)
     first = store.select(path)
     checks = []
-    verify = library.verify_digest
+    verifier = "matches_segments" if parallel else "verify_digest"
+    verify = getattr(library, verifier)
 
     def counted(*args):
         checks.append(args[0])
         return verify(*args)
 
-    monkeypatch.setattr(library, "verify_digest", counted)
+    monkeypatch.setattr(library, verifier, counted)
     server = library_mcp.create_library_server(store, "test", host="generic")
     async with create_connected_server_and_client_session(server, raise_exceptions=True) as client:
         params = {"library_ref": first.ref, "query": "现行正文"}
@@ -428,12 +435,18 @@ async def test_qoder_mcp_app_opens_only_after_host_advertises_the_app_protocol(t
 
 
 @pytest.mark.asyncio
-async def test_sdk_cancel_stops_file_verification_without_publishing_old_result(tmp_path, graph_payload, monkeypatch):
+@pytest.mark.parametrize("parallel", [False, True])
+async def test_sdk_cancel_stops_file_verification_without_publishing_old_result(tmp_path, graph_payload, monkeypatch,
+                                                                               parallel):
     from threading import Event
 
     from mcp import types
+    from vks_connect import library_integrity
 
     monkeypatch.setattr(library, "CTIME_TRACKS_CHANGES", False)
+    if parallel:
+        monkeypatch.setattr(library_integrity, "PARALLEL_MIN_BYTES", 1)
+        monkeypatch.setattr(library_integrity.os, "cpu_count", lambda: 4)
     path = write_payload(tmp_path / "cancel.html", graph_payload)
     with path.open("ab") as stream:
         stream.write(b" " * (4 * 1024 * 1024))
@@ -442,9 +455,12 @@ async def test_sdk_cancel_stops_file_verification_without_publishing_old_result(
     reached, stopped = asyncio.Event(), asyncio.Event()
     release = Event()
     loop = asyncio.get_running_loop()
-    verify = library.verify_digest
+    verifier = "matches_segments" if parallel else "verify_digest"
+    verify = getattr(library, verifier)
 
-    def watch(path, signature, checkpoint):
+    def watch(*args):
+        checkpoint = args[-1]
+
         def visit():
             if not release.is_set():
                 loop.call_soon_threadsafe(reached.set)
@@ -452,12 +468,12 @@ async def test_sdk_cancel_stops_file_verification_without_publishing_old_result(
             checkpoint()
 
         try:
-            return verify(path, signature, visit)
+            return verify(*args[:-1], visit)
         except asyncio.CancelledError:
             loop.call_soon_threadsafe(stopped.set)
             raise
 
-    monkeypatch.setattr(library, "verify_digest", watch)
+    monkeypatch.setattr(library, verifier, watch)
     server = library_mcp.create_library_server(store, "test", host="generic")
 
     async with create_connected_server_and_client_session(server, raise_exceptions=True) as client:

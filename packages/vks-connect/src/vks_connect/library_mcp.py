@@ -77,7 +77,7 @@ OPEN_FIELDS = {
     "graph_ref": {"type": "string", "minLength": 1, "maxLength": 160},
     "scenario_key": ID_PROPERTY, "evidence_key": ID_PROPERTY,
 }
-CONNECTOR_VERSION = "5.2.1-rc.3"
+CONNECTOR_VERSION = "5.2.1-rc.4"
 LIBRARY_HOSTS = ("generic", "codex", "trae", "qoder")
 
 

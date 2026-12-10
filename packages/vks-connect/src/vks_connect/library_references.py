@@ -8,6 +8,7 @@ from datetime import datetime
 from hashlib import sha256
 
 from .library import IDENTITY, SHA256, LibraryError
+from .library_cache import MIN_SECTIONS, ReferenceValidationCache
 from .reference_traversal import direct_reference_path
 
 try:
@@ -73,7 +74,7 @@ def _matches(pattern, value):
 
 
 class ReferenceIndex:
-    def __init__(self, library, payload, *, exact_documents, checkpoint=lambda: None):
+    def __init__(self, library, payload, *, exact_documents, cache_root=None, checkpoint=lambda: None):
         self.library = library
         self.scope = {
             "library_ref": library.ref,
@@ -98,13 +99,21 @@ class ReferenceIndex:
                 type(extension["source_parser_version"]) is not int or extension["source_parser_version"] != 3
             ):
                 raise LibraryError("此成品库的引用语法版本不受支持，请更新连接器。", UNSUPPORTED)
-            self._load(extension, checkpoint=checkpoint)
+            cache = (
+                ReferenceValidationCache(cache_root, library.ref)
+                if cache_root is not None and len(library.sections) >= MIN_SECTIONS else None
+            )
+            hit = cache is not None and cache.hit()
+            self._load(extension, checkpoint=checkpoint, source_syntax_checked=hit)
+            if cache is not None and not hit:
+                checkpoint()
+                cache.remember()
         except LibraryError as error:
             self.state, self.reason, self.error = "error", str(error), error.code
         except (ValueError, TypeError, KeyError, OverflowError):
             self.state, self.reason, self.error = "error", "成品库文档引用索引损坏，请重新导出。", INVALID
 
-    def _load(self, extension, *, checkpoint):
+    def _load(self, extension, *, checkpoint, source_syntax_checked=False):
         _shape(extension, "version scope generation index_state generated_at resolver_version references warnings",
                optional=("source_parser_version",))
         expected_scope = {
@@ -138,7 +147,8 @@ class ReferenceIndex:
             if warning["code"] == "SOURCE_LOCATOR_UNAVAILABLE":
                 missing_positions.add(did)
 
-        identities, occurrences, digests, source_links = set(), set(), {}, {}
+        identities, occurrences, digests = set(), set(), {}
+        source_links = None if source_syntax_checked else {}
         outgoing, incoming = defaultdict(list), defaultdict(list)
         strict_source = "source_parser_version" in extension
         previous_candidates = set()
@@ -239,12 +249,13 @@ class ReferenceIndex:
                 or not 0 <= start < end <= len(self.library.documents[did].markdown)
             ):
                 raise ValueError("source range")
-            if did not in source_links:
-                checkpoint()
-                document = self.library.documents[did]
-                source_links[did] = SourceOccurrences(document.markdown, document.path)
-            if not source_links[did].take(row, position, strict_raw=strict_source):
-                previous_candidates.add(did)
+            if source_links is not None:
+                if did not in source_links:
+                    checkpoint()
+                    document = self.library.documents[did]
+                    source_links[did] = SourceOccurrences(document.markdown, document.path)
+                if not source_links[did].take(row, position, strict_raw=strict_source):
+                    previous_candidates.add(did)
         target_doc, target_sec, target_hash = (
             target["document_revision_id"], target["section_revision_id"], target["content_sha256"]
         )
