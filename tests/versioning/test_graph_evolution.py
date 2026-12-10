@@ -403,6 +403,121 @@ def test_repair_review_and_apply_recheck_access_to_the_original_evidence(evoluti
     assert any(ref["claim"] == RULE for ref in official["evidence"])
 
 
+def test_opposite_rules_require_review_and_preserve_other_applicable_conditions(evolution):
+    case = evolution
+    post, web = case["post"], case["web"]
+    positive = "退款后必须回写原实收单。"
+    negative = "退款后禁止回写原实收单。"
+    scope = save_sources(case, "opposite-rule-sources", refund=f"# 柜台退款制度\n\n{positive}\n",
+                         extra=f"# 渠道例外说明\n\n{negative}\n")
+    source = "/graph-evolution/proposals"
+    base = {**scope, "graph_key": "example"}
+
+    def rule(section, quote, condition):
+        return {"kind": "rule", "scenario_key": "normal", "step_key": "secret_step", "condition": condition,
+                "source": exact_source(case, scope, section, quote)}
+
+    required = rule("柜台退款制度", positive, "柜台退款")
+    forbidden = rule("渠道例外说明", negative, "柜台退款")
+    mobile = {**forbidden, "condition": "手机退款"}
+    original = created(post(source, {**base, "changes": [required]}, "initial-rule"))
+    competing = created(post(source, {**base, "changes": [forbidden, mobile]}, "competing-rules"))
+    [kiosk, phone, alternative] = competing["groups"]
+    assert kiosk["conflict_with"] == [alternative["id"]]
+    assert not phone["conflict_with"]
+    assert post(f"{source}/{original['id']}/apply", apply_request(original, 0), "stale-rule").status_code == 412
+    apply = f"{source}/{competing['id']}/apply"
+    assert post(apply, apply_request(competing, 2), "unreviewed-rule").status_code == 409
+    reason = "柜台沿用第一份制度，手机渠道执行例外。"
+    body = {**apply_request(competing, 1, 2), "conflict_resolutions": [{"group_id": alternative["id"], "reason": reason}]}
+    data(post(apply, body, "reviewed-rule"))
+    facts = data(web.get(case["base"] + "/facts/example", params={"analysis_set_id": case["aid"]}))
+    assert facts["alternative_groups"][0]["change"]["source"]["quote"] == negative
+    assert facts["conflict_resolutions"] == body["conflict_resolutions"]
+    published = data(web.get(case["graph"] + "/scenarios/normal", params={"analysis_set_id": case["aid"]}))
+    action = next(step["action"] for step in published["steps"] if step["key"] == "secret_step")
+    assert f"柜台退款：{positive}" in action and f"手机退款：{negative}" in action
+    assert f"柜台退款：{negative}" not in action
+
+    existing = created(post(source, {**base, "changes": [forbidden]}, "published-rule-conflict"))
+    assert existing["groups"][0]["blocked_reason"]
+
+
+def test_project_discovery_pages_exact_conflicts_and_preserves_distinct_conditions(evolution):
+    case = evolution
+    post, web = case["post"], case["web"]
+    positive = "柜台退款后必须回写原实收单。"
+    negative = "柜台退款后不得回写原实收单。"
+    different = "手机退款后不得回写原实收单。"
+    scope = save_sources(case, "scan-opposite-sources", refund=f"# 制度要求\n\n{positive}\n",
+                         extra=f"# 制度要求\n\n{negative}\n\n{different}\n")
+    run = post("/graph-evolution/runs", {**scope, "mode": "project"}, "scan-opposite-rules")
+    assert run.status_code == 202, run.text
+    scan = run.json()["data"]
+    case["service"].process_job(scan["job_id"])
+    path = case["base"] + f"/runs/{scan['id']}/discoveries"
+
+    first = data(web.get(path, params={"state": "conflict", "limit": 1}))
+    second = data(web.get(path, params={"state": "conflict", "limit": 1, "after": first["next_cursor"]}))
+    assert second["next_cursor"] is None
+    [left], [right] = first["items"], second["items"]
+    assert {left["passage"]["quote"], right["passage"]["quote"]} == {positive, negative}
+    for item, other in ((left, right), (right, left)):
+        [peer] = item["conflicting_sources"]
+        assert item["state"] == "conflict" and peer["passage"] == other["passage"]
+        source = data(web.get(path + f"/{peer['section_id']}/{peer['fact_digest']}/source"))
+        assert source["passage"] == peer["passage"]
+
+    choice = {"section_id": left["section_id"], "fact_digest": left["fact_digest"]}
+    propose = f"/graph-evolution/runs/{scan['id']}/discoveries/proposal"
+    denied = post(propose, {**choice, "target_release_id": scope["target_release_id"], "kind": "rule"}, "unresolved")
+    assert denied.status_code == 409 and "冲突依据" in denied.text
+    reviewed = web.patch(path + "/decisions", json={**choice, "action": "ignore", "reason": "采用经复核的另一份制度"},
+                         headers={"X-CSRF-Token": login(web)})
+    assert data(reviewed)["state"] == "ignored"
+    assert data(web.get(path, params={"state": "conflict"}))["items"] == []
+
+
+def test_studio_compares_conflicting_sources_on_narrow_screen(evolution, tmp_path, monkeypatch):
+    from playwright.sync_api import expect, sync_playwright
+
+    from tests.interactive.test_native_documents_browser import native_studio
+    from tests.ui.test_frontend_browser import chromium_path
+
+    case = evolution
+    positive = "柜台退款后必须回写原实收单。"
+    negative = "柜台退款后禁止回写原实收单。"
+    scope = save_sources(case, "browser-opposite-sources", refund=f"# 制度要求\n\n{positive}\n",
+                         extra=f"# 制度要求\n\n{negative}\n")
+    scan = case["post"]("/graph-evolution/runs", {**scope, "mode": "project"}, "browser-conflicts").json()["data"]
+    case["service"].process_job(scan["job_id"])
+    with (
+        native_studio(case["web"].app, tmp_path, monkeypatch) as url,
+        sync_playwright() as playwright,
+        playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page.goto(url + f"/#project={case['pid']}&analysis={case['aid']}&view=links&reference_tab=graph-gaps&graph_diagnostic=1")
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        page.get_by_role("button", name="项目发现", exact=True).click()
+        review = page.get_by_role("dialog", name="项目发现", exact=True)
+        review.get_by_label("分析记录").select_option(scan["id"])
+        review.get_by_label("发现状态").select_option("conflict")
+        review.get_by_role("button", name=re.compile(re.escape(positive))).click()
+        panel = review.get_by_role("article")
+        expect(panel.get_by_text(positive, exact=True)).to_be_visible()
+        expect(panel.get_by_text(negative, exact=True)).to_be_visible()
+        panel.get_by_role("button", name="查看发现原文").nth(1).click()
+        original = page.get_by_role("dialog", name="核对发现原文", exact=True)
+        expect(original.locator("mark")).to_have_text(negative)
+        original.get_by_role("button", name="关闭", exact=True).click()
+        expect(panel.get_by_role("button", name="查看发现原文").nth(1)).to_be_focused()
+        panel.get_by_label("忽略当前依据的理由").fill("已按最新的经办制度复核。")
+        panel.get_by_role("button", name="忽略当前依据", exact=True).click()
+        expect(review.get_by_text("当前筛选条件没有发现。", exact=True)).to_be_visible()
+
+
 def test_manual_evolution_preserves_keys_freezes_history_and_replays_receipt(evolution, tmp_path):
     case = evolution
     post, web = case["post"], case["web"]
@@ -530,7 +645,7 @@ def test_studio_reviews_new_evidence_and_returns_to_the_same_node(evolution, tmp
         browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
         try:
             page = browser.new_page(viewport={"width": 390, "height": 844})
-            page.goto(url + f"/#project={case['pid']}&analysis={case['aid']}&view=business-graph"
+            page.goto(url + f"/#project={case['pid']}&analysis={case['aid']}&view=business-graph&graph_diagnostic=1"
                       "&graph=example&scenario=normal&step=secret_step")
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台", exact=True).click()
@@ -560,6 +675,7 @@ def test_studio_reviews_new_evidence_and_returns_to_the_same_node(evolution, tmp
             expect(dialog.get_by_text("图谱已更新", exact=True)).to_be_visible()
             dialog.get_by_role("button", name="查看原节点", exact=True).click()
             selected = page.get_by_role("complementary", name="选中项详情")
+            selected.get_by_text("更多节点详情", exact=True).click()
             expect(selected.get_by_text(RULE, exact=False).first).to_be_visible()
             expect(page).to_have_url(re.compile("step=secret_step"))
             selected.get_by_text("节点变更记录", exact=True).click()

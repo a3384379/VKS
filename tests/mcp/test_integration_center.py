@@ -6,6 +6,9 @@ import httpx
 import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from sqlalchemy import select
+
+from vks_api.models import Job
 
 from tests.interactive import test_business_graphs
 from tests.ui.test_frontend_browser import live_api
@@ -133,6 +136,14 @@ async def test_site_catalog_and_sync_receipt_isolation(pilot):
             assert saved_graph["graph"]["evidence"][0]["section_revision_id"] == section["entity_revision_id"]
             finished = await call("complete_sync_session", sync_session_id=sid, completion_key="billing-complete")
             assert finished["state"] == "completed"
+            with service.Session() as session:
+                [background] = session.scalars(select(Job).where(
+                    Job.project_id == pid, Job.kind == "graph_evolution_scan",
+                    Job.input_json["auto_graph"]["source"].as_string() == "documents",
+                )).all()
+                assert background.state == "queued"
+                assert background.input_json["auto_graph"]["revision_ids"] == [updated["entity_revision_id"]]
+                assert "_integration_sync_id" not in background.input_json
             again = await call("complete_sync_session", sync_session_id=sid, completion_key="billing-complete")
             assert again == finished
             sync = (await audit.get(prefix + f"/sync-sessions/{sid}")).json()["data"]
@@ -342,7 +353,7 @@ async def test_sync_write_outcomes_and_request_links(pilot, monkeypatch, profile
             async def close(sid, expected):
                 result = await call("complete_sync_session", sync_session_id=sid, completion_key="close")
                 assert result["state"] == expected
-                detail = await call("get_sync_session", sync_session_id=sid, events_offset=None, changes_offset=0)
+                detail = await call("get_sync_session", sync_session_id=sid, events_offset=None, changes_offset=0, failures_offset=0)
                 assert detail["state"] == expected and detail["closed_at"]
                 return detail
 
@@ -361,6 +372,11 @@ async def test_sync_write_outcomes_and_request_links(pilot, monkeypatch, profile
             await call("save_workspace_document", sync_session_id=primary, idempotency_key="mixed-conflict",
                        error="VKS_VERSION_CONFLICT", **original)
             detail = await close(primary, "partial")
+            [failure] = detail["failures"]
+            assert (failure["action"], failure["error_code"], failure["target_ids"]) == (
+                "document", "VKS_VERSION_CONFLICT", [aid, document["document_id"]],
+            )
+            assert failure["updated_at"]
             [receipt] = [row for row in detail["changes"] if row["kind"] == "document" and row["role"] == "created"]
             assert receipt["target_id"] == saved["entity_revision_id"]
 
@@ -375,6 +391,12 @@ async def test_sync_write_outcomes_and_request_links(pilot, monkeypatch, profile
                 by_child = await api.get(prefix + "/requests", params={"request_id": receipt["request_id"]})
                 assert [row["id"] for row in by_child.json()["data"]] == [receipt["call_id"]]
 
+            replayed_sync = await begin("new session same business key")
+            replay = await call("save_workspace_document", sync_session_id=replayed_sync, idempotency_key="mixed-first", **original)
+            assert replay["entity_revision_id"] == saved["entity_revision_id"]
+            [previous] = [row for row in (await close(replayed_sync, "no_changes"))["changes"] if row["kind"] == "document"]
+            assert previous["role"] == "replayed" and previous["original_sync_id"] == primary
+
             failed = await begin("only failed")
             await call("save_workspace_document", sync_session_id=failed, idempotency_key="only-conflict",
                        error="VKS_VERSION_CONFLICT", **original)
@@ -388,7 +410,7 @@ async def test_sync_write_outcomes_and_request_links(pilot, monkeypatch, profile
             fresh = {**original, "base_revision_id": saved["entity_revision_id"], "row_version": saved["row_version"],
                      "markdown": original["markdown"] + "\nRetried write.\n"}
             updated = await call("save_workspace_document", idempotency_key="retry-resolved", **retry_context, **fresh)
-            await close(retried, "completed")
+            assert (await close(retried, "completed"))["failures"] == []
 
             optional = await begin("optional and no-op")
             await call("save_workspace_document", meta={"vks/sync_id": optional, "vks/optional": True},
@@ -567,3 +589,95 @@ def test_request_cleanup_consumes_retained_batches_and_preserves_recent_data(pil
     with service.db() as db:
         assert list(db.scalars(select(AccessRequest.id))) == [fresh]
         assert db.scalar(select(func.count()).select_from(AccessHour)) == 0
+
+
+def test_request_children_and_receipts_have_independent_cursors(pilot):
+    from vks_api.integration_models import AccessRequest, OperationLink
+    from vks_api.integration_requests import REQUEST, RequestContext
+    from vks_api.models import uid
+
+    web, service, owner = pilot["web"], pilot["service"], pilot["owner"]
+    pid = pilot["raw"]["project_id"]
+    token = service.create_token(owner, pid, {
+        "name": "request pages", "scopes": ["knowledge:read", "knowledge:edit", "audit:read"],
+    })["token"]
+    headers = {"Authorization": "Bearer " + token}
+    prefix = f"/api/v5/projects/{pid}/integrations"
+    sync = web.post(prefix + "/sync-sessions", headers={**headers, "Idempotency-Key": "request-pages"},
+                    json={"title": "request pages"}).json()["data"]
+    parent, stamp = uid(), "2026-12-05T01:02:03.000000Z"
+    child_ids = sorted(uid() for _ in range(33))
+    actor = service.authenticate(token, "token")
+    context = RequestContext(id=parent, actor=actor, project=pid, sync=sync["id"])
+    reset = REQUEST.set(context)
+    try:
+        with service.db() as db:
+            db.add(AccessRequest(id=parent, project_id=pid, created_at=stamp,
+                                 origin="gateway", operation="save_workspace_document",
+                                 duration_ms=1, state="succeeded", http_status=200))
+            for index, child in enumerate(child_ids):
+                db.add(AccessRequest(
+                    id=child, project_id=pid, created_at=stamp, parent_id=parent,
+                    sync_id=sync["id"] if index == 32 else None, origin="gateway_child",
+                    operation="document.save", duration_ms=1, state="succeeded", http_status=200,
+                ))
+            for _ in range(31):
+                service._new_job(db, actor, pid, "document_reference_rebuild", {})
+    finally:
+        REQUEST.reset(reset)
+
+    with service.db() as db:
+        from sqlalchemy import select
+
+        grants = list(db.scalars(select(OperationLink).where(OperationLink.call_id == parent)))
+        assert len(grants) == 31
+        expected = [row.target_id for row in sorted(grants, key=lambda row: (row.created_at, row.id))]
+    url = prefix + "/requests/" + parent
+    first = web.get(url, headers=headers)
+    assert first.is_success, first.text
+    page = first.json()["data"]
+    assert page["sync_id"] == sync["id"]
+    assert [row["id"] for row in page["children"]] == child_ids[:32]
+    assert [row["target_id"] for row in page["changes"]] == expected[:30]
+    next_child = web.get(url, headers=headers, params={"children_cursor": page["children_next_cursor"]}).json()["data"]
+    next_change = web.get(url, headers=headers, params={"changes_cursor": page["changes_next_cursor"]}).json()["data"]
+    assert [row["id"] for row in next_child["children"]] == child_ids[32:]
+    assert [row["target_id"] for row in next_change["changes"]] == expected[30:]
+    assert next_child["children_next_cursor"] is None and next_change["changes_next_cursor"] is None
+    assert next_child["changes"] == page["changes"] and next_change["children"] == page["children"]
+    wrong = web.get(url, headers=headers, params={"children_cursor": page["changes_next_cursor"]})
+    assert wrong.status_code == 422
+
+
+def test_sync_request_pages_merge_current_and_historical_parents(pilot):
+    from vks_api.integration_models import AccessRequest
+    from vks_api.models import uid
+
+    web, service, owner = pilot["web"], pilot["service"], pilot["owner"]
+    pid = pilot["raw"]["project_id"]
+    token = service.create_token(owner, pid, {
+        "name": "same timestamp", "scopes": ["knowledge:read", "knowledge:edit", "audit:read"],
+    })["token"]
+    headers = {"Authorization": "Bearer " + token}
+    prefix = f"/api/v5/projects/{pid}/integrations"
+    sync = web.post(prefix + "/sync-sessions", headers={**headers, "Idempotency-Key": "same-time"},
+                    json={"title": "same time"}).json()["data"]
+    parents = sorted((uid() for _ in range(9)), reverse=True)
+    common = dict(project_id=pid, created_at="2026-12-05T01:02:03.000000Z", operation="graph",
+                  client_id=sync["client_id"], duration_ms=1, state="succeeded", http_status=200)
+    with service.db() as db:
+        for index, parent in enumerate(parents):
+            db.add(AccessRequest(id=parent, origin="gateway", sync_id=sync["id"] if index % 2 else None, **common))
+            for _ in range(2):
+                db.add(AccessRequest(id=uid(), origin="gateway_child", sync_id=sync["id"], parent_id=parent, **common))
+    received, cursor = [], ""
+    for _ in range(5):
+        page = web.get(prefix + "/requests", headers=headers, params={
+            "sync_id": sync["id"], "client": sync["client_id"], "tool": "graph", "limit": 2, "cursor": cursor,
+        })
+        assert page.is_success, page.text
+        page = page.json()
+        assert all(item["sync_id"] == sync["id"] for item in page["data"])
+        received.extend(item["id"] for item in page["data"])
+        cursor = page["meta"].get("next_cursor", "")
+    assert received == parents and not cursor

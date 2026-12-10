@@ -1656,6 +1656,12 @@ class ReadingService:
             return "exact"
         if query in content.casefold():
             return "fulltext"
+        if any(query in value.casefold() for value in ReadingService._search_metadata(metadata, locator, canonical)):
+            return "fulltext"
+        return None
+
+    @staticmethod
+    def _search_metadata(metadata, locator, canonical):
         private_sidecars = {
             "reference_sidecar", "reference_sidecar_sha256", "document_embeds", "document_embeds_sha256",
             "knowledge_properties",
@@ -1673,9 +1679,7 @@ class ReadingService:
                     ],
                 },
             }
-        if query in canonical(searchable).casefold() or query in canonical(locator).casefold():
-            return "fulltext"
-        return None
+        return canonical(searchable), canonical(locator)
 
     def search(self, actor, pid, payload, *, metadata=None, control=None):
         from .documents import DocumentService
@@ -1814,11 +1818,15 @@ class ReadingService:
             dto["progress_mode"] = "stage_only"
             if job.kind == "graph_evolution_scan":
                 return dto
-            from .graph_preview_jobs import legacy_stale_preview, preview_result
+            from .graph_preview_jobs import preview_result, recoverable_preview
             from .integration_models import GraphPreviewCheckpoint
 
-            if legacy_stale_preview(job) and s.get(GraphPreviewCheckpoint, job.id):
-                dto["result"] = dict(preview_result(job), preview_stale=True)
+            if recoverable_preview(s, job) and s.get(GraphPreviewCheckpoint, job.id):
+                dto["result"] = dict(
+                    preview_result(job), preview_recoverable=True,
+                    preview_stale=job.error_json.get("code") == "VKS_VERSION_CONFLICT",
+                    **({"preview_archived": True} if job.result_json.get("preview_archived") else {}),
+                )
             return dto
         version_job_scope = {
             "historical_vector_index": "project:manage",

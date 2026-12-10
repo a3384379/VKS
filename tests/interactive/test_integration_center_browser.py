@@ -77,6 +77,10 @@ def test_sync_receipt_navigation_keeps_exact_revision_and_request_filter(materia
     sync_id, call_id, document_id, revision_id, graph_id, release_id = (str(uuid4()) for _ in range(6))
     stamp = "2026-12-05T06:05:21Z"
     operation = "save_workspace_document"
+    call_page_two = str(uuid4())
+    child_id = str(uuid4())
+    next_child_id = str(uuid4())
+    newer_change_id = str(uuid4())
     request = {
         "id": call_id, "operation": operation, "origin": "site", "state": "succeeded",
         "created_at": stamp, "duration_ms": 281, "http_status": 200, "sync_id": sync_id,
@@ -84,6 +88,8 @@ def test_sync_receipt_navigation_keeps_exact_revision_and_request_filter(materia
     sync = {
         "id": sync_id, "title": "开票同步验收", "client_label": "合成客户端", "state": "completed",
         "created_at": stamp, "closed_at": stamp, "last_activity_at": stamp,
+        "failures": [{"id": "unresolved-step", "action": "graph", "target_ids": [release_id],
+                      "graph_key": "invoice", "error_code": "VKS_VERSION_CONFLICT", "updated_at": stamp}],
         "events": [{"id": f"progress-{i}", "phase": f"对照开票 {i}", "created_at": stamp, "source": "client"} for i in range(1, 32)],
         "changes": [
             {"kind": "document", "stable_id": document_id, "target_id": revision_id,
@@ -98,12 +104,29 @@ def test_sync_receipt_navigation_keeps_exact_revision_and_request_filter(materia
 
     def fixture_response(route):
         path, query = urlsplit(route.request.url).path, parse_qs(urlsplit(route.request.url).query)
+        meta = {}
         if path.endswith("/requests"):
             if query.get("sync_id") == [sync_id]:
                 calls_reads.append(len(calls_reads))
-            data = [request] if query.get("search", [""])[0] in operation else []
-        elif path.endswith("/requests/" + call_id):
-            data = request
+                if query.get("cursor") == ["calls-page-2"]:
+                    data = [{**request, "id": call_page_two, "operation": "关联第 2 页调用"}]
+                else:
+                    data = [request]
+                    meta["next_cursor"] = "calls-page-2"
+            else:
+                data = [request] if query.get("search", [""])[0] in operation else []
+        elif path.endswith(("/requests/" + call_id, "/requests/" + call_page_two)):
+            data = {**request, "id": path.rsplit("/", 1)[-1]}
+            if path.endswith(call_page_two):
+                child = {**request, "id": child_id, "operation": "首个内部请求"}
+                more = {**child, "id": next_child_id, "operation": "追加内部请求"}
+                extra = {**sync["changes"][0], "target_id": newer_change_id, "title": "追加回执"}
+                data.update(
+                    children=[more] if query.get("children_cursor") else [child],
+                    children_next_cursor=None if query.get("children_cursor") else "child-page-2",
+                    changes=[extra] if query.get("changes_cursor") else sync["changes"][:1],
+                    changes_next_cursor=None if query.get("changes_cursor") else "change-page-2",
+                )
         elif path.endswith("/sync-sessions/" + sync_id):
             if fail_sync:
                 return route.fulfill(status=503, json={"error": {"message": "模拟同步读取中断"}})
@@ -114,7 +137,7 @@ def test_sync_receipt_navigation_keeps_exact_revision_and_request_filter(materia
                     "title": "开票说明", "markdown": "这是本次同步写入的原文。"}
         else:
             return route.continue_()
-        return route.fulfill(json={"data": data, "meta": {}})
+        return route.fulfill(json={"data": data, "meta": meta})
 
     with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=chromium_path(playwright))
@@ -158,6 +181,31 @@ def test_sync_receipt_navigation_keeps_exact_revision_and_request_filter(materia
             page.get_by_role("button", name="刷新", exact=True).click()
             expect(page.get_by_role("alert")).to_have_count(0)
             expect(page.get_by_role("heading", name="关联工具调用")).to_be_visible()
+            expect(page.get_by_role("region", name="待处理写入")).to_contain_text("VKS_VERSION_CONFLICT")
+            calls = page.locator("section.integration-panel").filter(
+                has=page.get_by_role("heading", name="关联工具调用", exact=True))
+            calls.get_by_role("button", name="下一页").click()
+            second_call = calls.get_by_role("button", name="关联第 2 页调用", exact=True)
+            expect(second_call).to_be_visible()
+            second_call.press("Enter")
+            show_children = page.get_by_role("button", name="加载更多内部请求")
+            expect(show_children).to_be_visible()
+            show_children.press("Enter")
+            expect(page.get_by_role("button", name="追加内部请求")).to_be_visible()
+            expect(page.get_by_role("button", name="首个内部请求")).to_have_count(1)
+            expect(show_children).to_have_count(0)
+            assert page.locator("#integration-request-children").get_by_role("row").count() == 3
+            page.get_by_role("button", name="加载更多相关变更").click()
+            expect(page.get_by_text("追加回执", exact=False).first).to_be_visible()
+            page.get_by_role("button", name="返回同步详情").click()
+            expect(stage.get_by_text("对照开票 31", exact=True)).to_be_visible()
+            expect(second_call).to_be_focused()
+            page.set_viewport_size({"width": 390, "height": 844})
+            second_call.press("Enter")
+            expect(page.get_by_role("button", name="返回同步详情")).to_be_visible()
+            page.go_back()
+            expect(second_call).to_be_focused()
+            expect(stage.get_by_text("对照开票 31", exact=True)).to_be_visible()
             graph_link = page.get_by_role("link", name="打开图谱修订")
             params = parse_qs(urlsplit(graph_link.get_attribute("href")).fragment)
             assert params["graph_revision"] == [graph_id] and params["release"] == [release_id]

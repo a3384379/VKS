@@ -75,6 +75,7 @@ class SyncOperation(Base):
     operation_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     project_id: Mapped[str] = mapped_column(String(36))
     scope: Mapped[str] = mapped_column(String(64))
+    write_target: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     required: Mapped[bool]
     state: Mapped[str] = mapped_column(String(12))
     error_code: Mapped[str | None] = mapped_column(String(64))

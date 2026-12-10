@@ -10,13 +10,15 @@ GraphKey = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,95}$")]
 GraphDigest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 GraphLabel = Annotated[str, Field(min_length=1, max_length=200)]
 GraphText = Annotated[str, Field(min_length=1, max_length=2000)]
-RequiredEvidence = Annotated[list[GraphKey], Field(min_length=1, max_length=12)]
+RequiredEvidence = Annotated[list[GraphKey], Field(min_length=1)]
 ModuleKind = Literal["menu", "service", "external"]
 TransitionKind = Literal["next", "conditional", "async", "check", "retry"]
 GraphSupplementStatus = Literal["待验证", "待补资料", "已核实"]
 GraphGapStatus = Literal["未补资料", "待验证", "待补资料", "已核实"]
 MAX_SCENE_STEPS = 40
 MAX_GRAPH_SCENARIOS = 12
+MAX_GRAPH_DATA_OBJECTS = 100
+MAX_GRAPH_EFFECTS = 240
 
 
 class GraphRecord(BaseModel):
@@ -53,12 +55,26 @@ class GraphModule(GraphRecord):
     prototype_refs: list[GraphPrototypeRef] = Field(default_factory=list, max_length=8)
 
 
+class GraphKnowledgeEntry(GraphRecord):
+    kind: Literal["purpose", "precondition", "rule", "input", "output", "exception", "permission", "idempotency"]
+    text: GraphText
+    condition: GraphText | None = None
+    evidence_key: GraphKey
+
+
 class GraphStep(GraphRecord):
     key: GraphKey
     module_key: GraphKey
     label: GraphLabel
     action: GraphText
     evidence_keys: RequiredEvidence
+    knowledge: list[GraphKnowledgeEntry] = Field(default_factory=list, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def knowledge_evidence(self):
+        if any(entry.evidence_key not in self.evidence_keys for entry in self.knowledge):
+            raise ValueError("Step knowledge must reference its own evidence")
+        return self
 
 
 class GraphTransition(GraphRecord):
@@ -78,7 +94,7 @@ class GraphDataObject(GraphRecord):
 
 
 class GraphDataObjectInput(GraphDataObject):
-    evidence_keys: list[GraphKey] = Field(default_factory=list, max_length=12)
+    evidence_keys: list[GraphKey] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def correlate_with_evidence(self):
@@ -91,11 +107,12 @@ class GraphEffect(GraphRecord):
     key: GraphKey
     step_key: GraphKey
     object_key: GraphKey
-    operation: Literal["read", "create", "update", "derive"]
+    operation: Literal["read", "create", "update", "derive", "delete"]
     timing: GraphText
     condition: GraphText
     before: GraphText
     after: GraphText
+    field: GraphLabel | None = Field(default=None, exclude_if=lambda value: value is None)
     evidence_keys: RequiredEvidence
 
 
@@ -223,6 +240,7 @@ class GraphAssessmentState(GraphRecord):
 
 
 class GraphGapOverviewItem(GraphGapState):
+    auto_updated: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     target_kind: Literal["graph", "scenario", "module", "step", "transition", "data_object", "effect", "impact"]
     target_label: GraphText
     locations: list[GraphGapLocation]
@@ -247,6 +265,7 @@ class GraphGapOverviewModule(GraphRecord):
     source_release_no: GraphLabel | None = None
     scenarios: list[GraphScenarioSummary]
     gaps: list[GraphGapOverviewItem]
+    open_gap_count: int | None = Field(default=None, ge=0)
     menu_group: GraphMenuGroup | None = None
     menu_order: int | None = Field(default=None, ge=0)
     dependency_status: Literal["current", "changed", "unknown"] | None = None
@@ -331,9 +350,9 @@ class BusinessGraphInput(GraphRecord):
     scenarios: list[GraphScenarioInput] = Field(min_length=1, max_length=MAX_GRAPH_SCENARIOS)
     steps: list[GraphStep] = Field(min_length=1, max_length=120)
     transitions: list[GraphTransition] = Field(max_length=240)
-    data_objects: list[GraphDataObjectInput] = Field(max_length=100)
-    effects: list[GraphEffect] = Field(max_length=240)
-    evidence: list[GraphEvidenceInput] = Field(min_length=1, max_length=120)
+    data_objects: list[GraphDataObjectInput] = Field(max_length=MAX_GRAPH_DATA_OBJECTS)
+    effects: list[GraphEffect] = Field(max_length=MAX_GRAPH_EFFECTS)
+    evidence: list[GraphEvidenceInput] = Field(min_length=1)
     gaps: list[GraphGapInput] = Field(max_length=120)
     impacts: list[GraphImpact] = Field(default_factory=list, max_length=24)
 

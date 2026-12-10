@@ -23,6 +23,8 @@ const fields = [
   "graph_revision",
   "graph_tab",
   "graph_run",
+  "graph_diagnostic",
+  "graph_update",
   "scenario",
   "panel",
   "step",
@@ -55,7 +57,7 @@ export type KnowledgeTab = (typeof knowledgeTabs)[number];
 const versionFields = ["version_tab", "selected_commit", "selected_release", "from_commit", "to_commit", "from_release", "to_release", "compare_offset", "version_read", "history_object", "history_domain"] as const;
 const versionTabs = ["history", "changes", "compare"];
 export type HistoryDomain = VersionHistoryDomain;
-const referenceTabs = ["prototype", "documents", "check"];
+const referenceTabs = ["prototype", "documents", "check", "graph-gaps"];
 const readers = ["auto", "standard", "source", "original", "handbook"];
 export const graphPanels = ["flow", "impact", "data"] as const;
 export type GraphPanel = (typeof graphPanels)[number];
@@ -72,6 +74,9 @@ const graphKey = /^[a-z][a-z0-9_-]{0,95}$/;
 const graphHistoryReference = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}_[a-z][a-z0-9_-]{0,95}$/;
 
 export type Route = Record<(typeof fields)[number], string>;
+export const graphManagementView = (route: Route) => route.view === "links" && route.reference_tab === "graph-gaps";
+export const graphGapsView = (route: Route) => graphManagementView(route) && !route.graph_tab;
+const taskGraphView = (route: Route) => route.view === "business-graph" && !!route.graph_revision && !!route.analysis;
 export type NavigationStatus = {
   phase: "loading" | "runtime" | "locating" | "located" | "degraded" | "failed";
   message: string;
@@ -104,9 +109,15 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
     (route.view !== "integrations" && integrationFields.some((field) => !!route[field])) ||
     (!!route.integration_revision && (route.integration_tab !== "sync" ||
       !uuid.test(route.integration_revision) || !uuid.test(route.integration_record))) ||
-    (!!route.graph_tab && (route.view !== "business-graphs" || !["progress", "records"].includes(route.graph_tab))) ||
-    (!!route.graph_run && (route.view !== "business-graphs" || !route.analysis || !uuid.test(route.graph_run))) ||
-    (!!route.graph_revision && (!route.release || !!route.graph_job || !uuid.test(route.graph_revision))) ||
+    (!!route.graph_tab && !(route.view === "business-graphs" && route.graph_tab === "directory") &&
+      (!(route.view === "business-graphs" || graphManagementView(route)) || !["progress", "records"].includes(route.graph_tab))) ||
+    (!!route.graph_run && (!(route.view === "business-graphs" || graphManagementView(route) && route.graph_tab === "records") ||
+      !route.analysis || !uuid.test(route.graph_run))) ||
+    (!!route.graph_update && (!(graphGapsView(route) || route.view === "business-graphs" || taskGraphView(route)) ||
+      !route.analysis || !uuid.test(route.graph_update))) ||
+    (!!route.graph_diagnostic && route.graph_diagnostic !== "1") ||
+    (!!route.graph_revision && (!(route.release || taskGraphView(route) && route.graph_update) ||
+      !!route.graph_job || !uuid.test(route.graph_revision))) ||
     (!!route.integration_tab && !integrationTabs.includes(route.integration_tab)) ||
     (!!route.integration_profile && !toolProfiles.includes(route.integration_profile)) ||
     (!!route.integration_tool_profile && (!route.integration_tool || !toolProfiles.includes(route.integration_tool_profile))) ||
@@ -147,10 +158,23 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
     (!route.project && !!(route.analysis || route.release || hasTarget)) ||
     (hasTarget && !(route.analysis || route.release));
   if (!invalid && (legacyStorage || route.view === "storage")) storageRoute(route);
+  if (!invalid && route.view === "business-graphs") {
+    if (route.graph_tab === "directory") route.graph_tab = "";
+    if (route.graph_update || route.graph_run || route.graph_diagnostic === "1" ||
+        ["progress", "records"].includes(route.graph_tab)) {
+      route.view = "links";
+      route.reference_tab = "graph-gaps";
+      route.graph_tab = route.graph_update ? "" : route.graph_run ? "records" : route.graph_tab;
+      if (route.graph_update) route.graph_run = "";
+    }
+  }
   return { route, invalid };
 }
 
 export const getRoute = () => parseStudioRoute(location.hash).route;
+
+export const graphDiagnostics = (route: Route) =>
+  route.graph_diagnostic === "1" || new URLSearchParams(location.search).get("graph_diagnostic") === "1";
 
 export const sameWorkspace = (a: Route, b: Route) =>
   a.project === b.project && a.analysis === b.analysis && a.release === b.release;
@@ -166,7 +190,7 @@ function canReturn(origin: ReturnLocation, destination: Route) {
   if (sameWorkspace(origin.route, destination)) return true;
   if (origin.route.project !== destination.project) return false;
   if (destination.view === "business-graph") {
-    return (!!destination.graph_revision || origin.route.view === "business-graphs" || origin.route.view === "business-graph" || origin.route.view === "integrations" ||
+    return (!!destination.graph_revision || graphManagementView(origin.route) || ["business-graphs", "business-graph", "documents", "integrations"].includes(origin.route.view) ||
       origin.route.view === "prototype" && !!origin.route.analysis) &&
       origin.linkedGraph?.graph === destination.graph && origin.linkedGraph.release === destination.release &&
       origin.linkedGraph.analysis === destination.analysis;
@@ -257,7 +281,8 @@ export function useStudioNavigation() {
     };
   }, [select]);
   useEffect(() => {
-    if (attempt.invalid || attempt.route.view !== "storage" || location.hash !== attempt.hash) return;
+    if (attempt.invalid || location.hash !== attempt.hash ||
+        !(attempt.route.view === "storage" || new URLSearchParams(attempt.hash.slice(1)).get("view") === "business-graphs")) return;
     const canonical = routeHash(attempt.route);
     if (attempt.hash !== canonical) {
       history.replaceState(history.state, "", canonical);
@@ -276,12 +301,16 @@ export function useStudioNavigation() {
     }
     if (next.view === "business-graph")
       for (const field of referenceFields) next[field] = "";
-    if (next.view !== "business-graphs" || previous.project !== next.project || !sameWorkspace(previous, next))
+    if (!graphManagementView(next) || !graphManagementView(previous) || !sameWorkspace(previous, next))
       next.graph_tab = patch.graph_tab || "";
-    if (next.view !== "business-graphs" || previous.project !== next.project || !sameWorkspace(previous, next))
+    if (!graphManagementView(next) || next.graph_tab !== "records" || !graphManagementView(previous) || !sameWorkspace(previous, next))
       next.graph_run = patch.graph_run || "";
     if (previous.graph !== next.graph || !sameWorkspace(previous, next))
       next.graph_revision = patch.graph_revision || "";
+    if (!(graphGapsView(next) || taskGraphView(next)) ||
+        !sameWorkspace(previous, next) || previous.view !== next.view ||
+        previous.reference_tab !== next.reference_tab || previous.graph_revision !== next.graph_revision)
+      next.graph_update = patch.graph_update || "";
     if (next.view !== "business-graph")
       for (const field of graphFields) next[field] = "";
     if (next.view === "business-graphs" || next.view === "prototypes" || next.view === "knowledge-workbench" || next.view === "integrations")
@@ -356,8 +385,8 @@ export function useStudioNavigation() {
       for (const field of graphFields) origin.route[field] = "";
       origin.linkedGraph = linkedGraphPosition(target);
     } else if (target.view === "business-graph" &&
-        (target.graph_revision || origin.route.view === "business-graphs" || origin.route.view === "business-graph" ||
-         origin.route.view === "integrations")) {
+        (target.graph_revision || graphManagementView(origin.route) ||
+          ["business-graphs", "business-graph", "documents", "integrations"].includes(origin.route.view))) {
       origin.linkedGraph = linkedGraphPosition(target);
     } else if ((origin.route.view === "business-graphs" || origin.route.view === "business-graph") &&
         target.view === "documents" && target.doc && target.release) {
@@ -371,7 +400,7 @@ export function useStudioNavigation() {
     const key = history.state?.vksReturnKey;
     const origin = returnLocations.current.get(key);
     const displayed = getRoute();
-    if (origin?.route.view !== "business-graphs" ||
+    if (!origin || !(origin.route.view === "business-graphs" || graphManagementView(origin.route)) ||
         displayed.view !== "business-graph" || !canReturn(origin, displayed) ||
         target.view !== "business-graph" || !target.graph) return false;
     const nextKey = rememberReturn({
@@ -389,7 +418,7 @@ export function useStudioNavigation() {
       return;
     }
     if (replaceDirectoryGraph(target)) return;
-    const directory: Route = { ...displayed, ...directoryScope, view: "business-graphs" };
+    const directory: Route = { ...displayed, ...directoryScope, view: "business-graphs", graph_tab: "", graph_run: "", graph_update: "" };
     for (const field of [...graphFields, ...graphDirectoryExcludedFields]) directory[field] = "";
     const key = rememberReturn({
       route: directory,

@@ -129,7 +129,7 @@ def test_unbound_local_matches_render_complete_safe_markdown_and_open_original(r
             assert page.locator(".assistant").evaluate("node => node.scrollWidth <= node.clientWidth")
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             preview.get_by_role("link", name="跨文章引用", exact=True).click()
-            expect(page.locator(".document > h1")).to_have_text("其他文档")
+            expect(page.locator(".document .document-title > h1")).to_have_text("其他文档")
             assert page.url.endswith("#section=s2")
             page.get_by_role("button", name="交互原型", exact=True).click()
             page.get_by_role("tab", name="文档", exact=True).click()
@@ -139,7 +139,7 @@ def test_unbound_local_matches_render_complete_safe_markdown_and_open_original(r
             expect(source_preview).to_be_visible()
             expect(page.get_by_role("button", name="交互原型", exact=True)).to_have_attribute("aria-pressed", "true")
             source_preview.get_by_role("button", name="打开文档原文", exact=True).click()
-            expect(page.locator(".document > h1")).to_have_text("任务操作手册")
+            expect(page.locator(".document .document-title > h1")).to_have_text("任务操作手册")
             assert page.url.endswith("#section=s1")
             expect(page.locator(".document .rich-markdown strong").first).to_have_text("创建任务")
             assert page.evaluate("window.relatedSourceDocuments") == documents

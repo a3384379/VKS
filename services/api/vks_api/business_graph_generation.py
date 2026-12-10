@@ -5,6 +5,7 @@ import logging
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import zip_longest
 from pathlib import Path
 from typing import Annotated, Literal
@@ -43,7 +44,7 @@ from .business_graph_contracts import (
     indexed,
 )
 from .chatgpt_plan import current_selection, studio_plan
-from .models import Analysis, Project, Release, Revision, now
+from .models import Analysis, Job, Project, Release, Revision, now
 from .prototype_contracts import PrototypeEnvelope
 from .service import Actor, DomainError, canonical, sha
 from .token_budget import request_input_tokens
@@ -84,6 +85,8 @@ MODEL_INSTRUCTIONS = (
     "生成方向只限定关注范围，不能作为事实。写明范围时优先返回一个直接相关场景和必要的关键步骤；"
     "没有明确范围时列出最有依据的主要场景。把最贴合生成方向的场景放第一项。"
     "每个步骤、连线和数据变化引用 1 到 2 个直接支持该事实的 passages.key，使用 evidence_keys。无需抄写原文。"
+    "数据变化只记录某一步明确读取、创建、更新、衍生或删除的对象，并引用支持其结果和适用条件的原文。"
+    "资料中被提及或用于核对的对象不能写成新建或更新。算例只作为示例，不能推导通用金额、时点或状态。"
     "只依据明确的资料写条件、字段、状态、接口和金额。缺少依据的部分列入 gaps，并指向已有步骤或场景；"
     "没有可证实的流程时返回 status=insufficient，其余列表为空。"
     "入口模块的 key 为 module-menu，kind 为 menu；每个场景的 start_step 指向该模块的一个已定义步骤。"
@@ -115,6 +118,10 @@ class GraphGenerationRequest(GraphGenerationScope):
 class GraphGenerationConfirm(GraphGenerationScope):
     preview_id: UUID
     replace_existing: bool = False
+
+
+class GraphPreviewArchive(GraphRecord):
+    archived: bool
 
 
 class GraphGenerationState(GraphRecord):
@@ -193,7 +200,7 @@ class StoredGraphProposal(GraphRecord):
     created_by: UUID
     analysis_set_id: UUID | None
     graph: BusinessGraphInput
-    inputs: list[GraphEvidenceInput] = Field(min_length=1, max_length=120)
+    inputs: list[GraphEvidenceInput] = Field(min_length=1)
     input_fingerprint: GraphDigest
     existing_version: GraphDigest
     origin: Literal["generated", "authored"] = "generated"
@@ -218,6 +225,15 @@ class LegacyGraphArchive(GraphRecord):
 
 
 GRAPH_ARCHIVE = TypeAdapter(StoredGraphProposal | LegacyGeneratedGraphArchive | LegacyGraphArchive)
+
+
+def encode_graph_archive(proposal):
+    from .business_graphs import MAX_GRAPH_ARCHIVE_BYTES
+
+    raw = proposal.model_dump_json(exclude={"added_scenario_keys"}).encode()
+    if len(raw) > MAX_GRAPH_ARCHIVE_BYTES:
+        raise DomainError("VKS_LIMIT_EXCEEDED", f"「{proposal.graph.title}」的图谱归档超过保存上限，请缩小资料范围后重试", 413)
+    return raw
 
 
 class ActiveGraphRevisions(GraphRecord):
@@ -274,12 +290,21 @@ def generated_graph_exists(directory, release_id, graph_key, index):
     return bool(index and graph_key in index.revisions) or generated_graph_path(directory, release_id, graph_key).is_file()
 
 
-def read_graph_object(objects, session, release, graph_key, revision_id, payload_hash):
+@lru_cache(maxsize=128)
+def parse_progress_archive(raw):
+    return GRAPH_ARCHIVE.validate_json(raw)
+
+
+def read_graph_object(objects, session, release, graph_key, revision_id, payload_hash, *, catalog_row=None):
     from .business_graphs import MAX_GRAPH_ARCHIVE_BYTES
 
-    raw = objects.read(payload_hash, session=session, limit=MAX_GRAPH_ARCHIVE_BYTES)
+    raw = objects.read(payload_hash, session=session, row=catalog_row, limit=MAX_GRAPH_ARCHIVE_BYTES)
     try:
-        record = GRAPH_ARCHIVE.validate_json(raw)
+        record = (
+            parse_progress_archive(raw)
+            if session.info.get("vks_graph_read_facts") and len(raw) <= 128 * 1024
+            else GRAPH_ARCHIVE.validate_json(raw)
+        )
     except ValidationError as exc:
         raise DomainError("VKS_OBJECT_CORRUPT", "业务图谱对象内容无效", 409) from exc
     expected = (release.project_id, release.id, getattr(release, "root_hash", None) or release.manifest_sha256, graph_key)
@@ -503,7 +528,7 @@ def compile_scenarios(draft):
         scenarios.append(GraphScenarioInput(
             **scene.model_dump(include={"key", "label", "applicability", "start_step"}),
             main_path=main_path, terminal_steps=terminals, step_keys=list(member_keys),
-            transition_keys=[edge.key for edge in edges], evidence_keys=list(evidence)[:12],
+            transition_keys=[edge.key for edge in edges], evidence_keys=list(evidence),
         ))
     if used_steps != steps.keys() or len(transitions) > 100:
         raise ValueError("Unused graph steps or excessive transitions")
@@ -850,7 +875,7 @@ class GraphGenerator:
         except OSError as error:
             raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "图谱资料目录不可写", 503) from error
 
-    def _publish(self, pid, target, proposals, *, session, actor, evolution_hash=None, history_refs=None):
+    def _publish(self, pid, target, proposals, *, session, actor, evolution_hash=None, history_refs=None, resolved_gaps=None):
         from .business_graphs import load_graph_file
         from .integration_sync import record
 
@@ -863,12 +888,11 @@ class GraphGenerator:
             GraphSelection.project_id == pid, GraphSelection.release_id == release.id,
         ).limit(1))
         if versioned or synchronized or database_graph:
-            from .business_graphs import MAX_GRAPH_BYTES
-
             established = load_active_graph_revisions(directory, release.id, session=session)
             graph_keys = set(established.revisions) if established else set()
             if len(graph_keys | {proposal.graph.graph_key for proposal in proposals}) > 512:
                 raise DomainError("VKS_LIMIT_EXCEEDED", "此保存版本的图谱数量超过上限", 413)
+            from .graph_progress_outline import record_published
             from .versioning.graphs import graph_selection_record, update_graph_workspace
 
             managed, _ = self._workspace_proposal(session, pid, release.id, proposals[0].graph.graph_key)
@@ -883,11 +907,9 @@ class GraphGenerator:
                     )
                     if not origin or sum(self.graphs._same_menu_slot(page, origin) for page in pages) != 1:
                         raise DomainError("VKS_VERSION_CONFLICT", "当前工作区的菜单已变化，请重新准备图谱", 412)
-                raw = proposal.model_dump_json(exclude={"added_scenario_keys"}).encode()
-                if len(raw) > MAX_GRAPH_BYTES:
-                    raise DomainError("VKS_LIMIT_EXCEEDED", "图谱资料超过保存上限，请缩小范围后重试", 413)
                 key = proposal.graph.graph_key
-                content_hash = self.service.objects.put(session, raw).hash
+                content_hash = self.service.objects.put(session, encode_graph_archive(proposal)).hash
+                record_published(session, content_hash, proposal)
                 if not managed:
                     stored = session.get(GraphSelection, (pid, release.id, key))
                     if stored is None:
@@ -905,6 +927,16 @@ class GraphGenerator:
                         record_before = tree.record(previous)
                         if evolution_hash or record_before.get("evolution_hash") or record_before.get("previous_graph_ref"):
                             selection["previous_graph_ref"] = previous
+                    if resolved_gaps is not None:
+                        from .business_graphs import graph_gap_key
+
+                        current = {graph_gap_key(key, gap) for gap in proposal.graph.gaps}
+                        verified = record_before.get("auto_resolved_gaps", {}) if previous else {}
+                        evidence = {ref.key for ref in proposal.graph.evidence}
+                        selection["auto_resolved_gaps"] = {
+                            gap: proof for gap, proof in (verified | resolved_gaps).items()
+                            if gap in current and proof in evidence
+                        }
                 if evolution_hash is not None:
                     selection["evolution_hash"] = evolution_hash
                 if history_refs:
@@ -912,6 +944,9 @@ class GraphGenerator:
                 selections.append(selection)
                 record(session, pid, "graph", proposal.preview_id, stable_id=key, scope_id=release.id,
                        role="created" if managed else "legacy_graph_saved", digest=content_hash)
+            from .graph_read_facts import prime_inputs
+
+            prime_inputs(self.service, session, release, proposals)
             return update_graph_workspace(self.service, session, pid, str(proposals[0].created_by), selections)
         index_path = active_graph_revisions_path(directory, release.id)
         current_index = load_active_graph_revisions(directory, release.id)
@@ -984,6 +1019,26 @@ class GraphGenerator:
                 s.scalar(select(ai_gateway.ModelPolicy).where(ai_gateway.ModelPolicy.project_id == pid).with_for_update())
             yield s
 
+    def _saved_preview_target(self, s, actor, pid, key, job, proposal):
+        form = GraphGenerationRequest.model_validate(job.input_json["form"])
+        release_id = str(proposal.graph.release_id)
+        try:
+            target = self._read(s, actor, pid, key, form)
+        except DomainError as error:
+            if not form.analysis_set_id or error.status not in (404, 409, 412):
+                raise
+            target = None
+        moved = target is None or str(target.release.id) != release_id
+        if moved:
+            target = self._read(s, actor, pid, key, GraphGenerationScope(release_id=proposal.graph.release_id))
+        for evidence in (proposal.inputs, proposal.graph.evidence):
+            if len(self.graphs._evidence(s, actor, pid, target.choices, evidence)) != len(evidence):
+                raise DomainError("VKS_FORBIDDEN", "当前授权无法读取生成所用的资料", 403)
+        stale = moved or (
+            not job.result_json.get("adopted_revision_id") and target.existing_version != proposal.existing_version
+        )
+        return target, stale
+
     def resume_preview(self, actor, pid, key, preview_id):
         from .business_graphs import missing
         from .graph_preview_jobs import load_checkpoint
@@ -993,29 +1048,35 @@ class GraphGenerator:
             if checkpoint is None:
                 raise missing()
             job, proposal = checkpoint
-            form = GraphGenerationRequest.model_validate(job.input_json["form"])
-            stale = False
-            try:
-                target = self._read(s, actor, pid, key, form)
-                if str(target.release.id) != str(proposal.graph.release_id):
-                    raise DomainError("VKS_VERSION_CONFLICT", "依据版本已变化", 412)
-                if not job.result_json.get("adopted_revision_id"):
-                    self._verify_current(s, actor, pid, key, target, proposal.input_fingerprint, proposal.existing_version)
-            except DomainError as error:
-                if error.status not in (409, 412):
-                    raise
-                stale = True
-                target = self._read(s, actor, pid, key, GraphGenerationScope(release_id=proposal.graph.release_id))
-            if len(self.graphs._evidence(s, actor, pid, target.choices, proposal.inputs)) != len(proposal.inputs):
-                raise DomainError("VKS_FORBIDDEN", "当前授权无法读取生成所用的资料", 403)
+            target, stale = self._saved_preview_target(s, actor, pid, key, job, proposal)
             return self._project(s, actor, pid, target, proposal).model_copy(update={"stale": stale})
+
+    def set_preview_archive(self, actor, pid, key, preview_id, archived):
+        from .business_graphs import missing
+        from .graph_preview_jobs import load_checkpoint
+
+        with self._write_session(pid) as s:
+            s.get(Job, str(preview_id), with_for_update=True)
+            checkpoint = load_checkpoint(self, s, actor, pid, key, preview_id)
+            if checkpoint is None:
+                raise missing()
+            job, _ = checkpoint
+            if job.result_json.get("adopted_revision_id"):
+                raise DomainError("VKS_STATE_CONFLICT", "此预览已保存为图谱", 409)
+            if job.result_json.get("preview_archived", False) != archived:
+                job.result_json = dict(job.result_json, preview_archived=archived)
+                job.updated_at = now()
+            return GraphPreviewArchive(archived=archived)
 
     def confirm(self, actor, pid, key, form):
         from .business_graphs import load_graph_file, missing
         from .graph_preview_jobs import load_checkpoint
+        from .integration_sync import bind_write_target
 
+        bind_write_target(form.release_id or form.analysis_set_id)
         with self._write_session(pid) as s:
             target = self._read(s, actor, pid, key, form)
+            s.get(Job, str(form.preview_id), with_for_update=True)
             checkpoint = load_checkpoint(self, s, actor, pid, key, form.preview_id)
             job, proposal = checkpoint if checkpoint else (
                 None, load_graph_file(self._preview_path(form.preview_id), StoredGraphProposal),
@@ -1024,6 +1085,8 @@ class GraphGenerator:
                 str(proposal.created_by), str(proposal.graph.project_id), proposal.graph.graph_key, proposal.analysis_set_id,
             ) != (actor.id, pid, key, form.analysis_set_id):
                 raise missing()
+            if job and job.result_json.get("preview_archived"):
+                raise DomainError("VKS_STATE_CONFLICT", "请先恢复归档的预览", 409)
             if str(proposal.graph.release_id) != target.release.id:
                 raise DomainError("VKS_VERSION_CONFLICT", "保存版本已变化，请重新生成预览", 412)
             _, selected = self._workspace_proposal(s, pid, target.release.id, key)
@@ -1095,3 +1158,9 @@ def install_graph_generation(app, graphs, actor, envelope):
         pid: UUID, graph_key: GraphKey, preview_id: UUID, request: Request, a: ActorDep,
     ):
         return envelope(request, generator.resume_preview(a, str(pid), graph_key, preview_id))
+
+    @app.patch(endpoint + "/previews/{preview_id}", response_model=PrototypeEnvelope[GraphPreviewArchive])
+    def archive_graph_preview(
+        pid: UUID, graph_key: GraphKey, preview_id: UUID, form: GraphPreviewArchive, request: Request, a: ActorDep,
+    ):
+        return envelope(request, generator.set_preview_archive(a, str(pid), graph_key, preview_id, form.archived))

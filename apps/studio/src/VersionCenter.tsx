@@ -26,6 +26,9 @@ import { FileDownloadLink } from "./FileDownloadLink";
 import BusinessGraphRestore from "./BusinessGraphRestore";
 import { exactLocationUrl, type Route } from "./studioNavigation";
 import { MarkdownReadingContext, RichMarkdown } from "./RichMarkdown";
+import { DocumentArticleOutline, DocumentArticleTitle } from "./DocumentArticle";
+import { DocumentBackToTop, DocumentReadingFooter } from "./DocumentReadingFooter";
+import { articleScrollRoot, scrollToDocumentSection } from "../../../packages/markdown-runtime/src/document-reading";
 import type { HistoricalPackage } from "./HistoricalPrototype";
 import type { GraphScenario } from "./businessGraph";
 const HistoricalPrototype = lazy(() => import("./HistoricalPrototype"));
@@ -88,7 +91,11 @@ type Entry = {
 type Document = {
   markdown: string;
   entity_revision_id: string;
-  sections?: { entity_id: string; name: string; content: string }[];
+  sections?: {
+    entity_id: string; entity_revision_id: string; name: string; content: string;
+    locator?: { startLine?: number; line_start?: number; headingEndLine?: number };
+  }[];
+  presentation?: { mode: "auto" | "standard" | "handbook" | "original" };
 };
 type ChangeSide = {
   title: string;
@@ -1621,6 +1628,7 @@ function VersionReading({
 }) {
   const tab = domain === "prototypes" || domain === "graphs" ? domain : "documents";
   const packageId = domain === "document_packages" ? object : "";
+  const articleReader = useRef<HTMLDivElement>(null);
   const [packageDocument, setPackageDocument] = useState("");
   const [sceneKey, setScene] = useState("");
   const [step, setStep] = useState("");
@@ -1788,6 +1796,18 @@ function VersionReading({
           query
       : "",
   );
+  const documentSections = (document?.value?.sections || []).map((section) => ({
+    id: section.entity_id,
+    revision_id: section.entity_revision_id,
+    name: section.name,
+    content: section.content,
+    start_line: section.locator?.startLine ?? section.locator?.line_start,
+    heading_level: section.locator?.headingEndLine === 0 ? 0 : undefined,
+  }));
+  const entries = catalog?.value || [];
+  const activeIndex = active ? entries.indexOf(active) : -1;
+  const previous = activeIndex > 0 ? entries[activeIndex - 1] : undefined;
+  const next = activeIndex >= 0 ? entries[activeIndex + 1] : undefined;
   const linkScope = query + ":" + (active?.stable_id || "");
   const [linkPage, setLinkPage] = useState({ scope: "", offset: 0 });
   const linkOffset = linkPage.scope === linkScope ? linkPage.offset : 0;
@@ -2029,44 +2049,76 @@ function VersionReading({
         <article className="version-document">
           {tab === "documents" && active && (
             <>
-              <div className="version-heading">
-                <h2>{active.title}</h2>
-                {item.commit_id && onRestore && (
-                  <button
-                    type="button"
-                    onClick={() => onRestore(item, packageId || active.stable_id, packageId ? "document_package" : "document")}
-                  >
-                    {packageId ? "恢复此资料包" : "恢复此文档"}
-                  </button>
-                )}
-              </div>
-              {document?.value && (
-                <MarkdownReadingContext.Provider
-                  value={{
-                    documents: (catalog?.value || []).map((entry) => ({
-                      id: entry.stable_id,
-                      revision_id: entry.revision_id,
-                      name: entry.title,
-                      path: entry.path,
-                    })),
-                    historicalVersion: {
-                      projectId: project,
-                      commitId: item.release_id ? undefined : item.commit_id,
-                      releaseId: item.release_id,
-                    },
-                    onDocument: (entry) =>
-                      chooseDocument(entry.id),
+              <div className="document-reader version-article" tabIndex={-1} ref={articleReader}
+                data-reading-mode={document?.value?.presentation?.mode === "handbook" ? "handbook" : "standard"}>
+                <DocumentArticleTitle title={active.title}>
+                  {item.commit_id && onRestore && (
+                    <button
+                      type="button"
+                      onClick={() => onRestore(item, packageId || active.stable_id, packageId ? "document_package" : "document")}
+                    >
+                      {packageId ? "恢复此资料包" : "恢复此文档"}
+                    </button>
+                  )}
+                </DocumentArticleTitle>
+                {document?.value && <DocumentArticleOutline
+                  key={active.revision_id}
+                  title={active.title}
+                  sections={documentSections}
+                  onOpen={(revision) => {
+                    const node = articleReader.current?.ownerDocument.getElementById("section-" + revision);
+                    const root = articleScrollRoot(articleReader.current);
+                    if (root && node && articleReader.current?.contains(node)) {
+                      scrollToDocumentSection(root, node);
+                      node.tabIndex = -1;
+                      node.focus({ preventScroll: true });
+                    }
                   }}
-                >
-                  <RichMarkdown
-                    documentId={active.stable_id}
-                    revisionId={active.revision_id}
+                />}
+                {document?.value && (
+                  <MarkdownReadingContext.Provider
+                    value={{
+                      documents: (catalog?.value || []).map((entry) => ({
+                        id: entry.stable_id,
+                        revision_id: entry.revision_id,
+                        name: entry.title,
+                        path: entry.path,
+                      })),
+                      historicalVersion: {
+                        projectId: project,
+                        commitId: item.release_id ? undefined : item.commit_id,
+                        releaseId: item.release_id,
+                      },
+                      onDocument: (entry) =>
+                        chooseDocument(entry.id),
+                    }}
                   >
-                    {document.value.markdown}
-                  </RichMarkdown>
-                </MarkdownReadingContext.Provider>
-              )}
-              {!document && <p role="status">正在读取历史正文…</p>}
+                    <RichMarkdown
+                      documentId={active.stable_id}
+                      revisionId={active.revision_id}
+                      omitInitialTitle={active.title}
+                      sections={documentSections}
+                    >
+                      {document.value.markdown}
+                    </RichMarkdown>
+                  </MarkdownReadingContext.Provider>
+                )}
+                {!document && <p role="status">正在读取历史正文…</p>}
+                {document?.value && <>
+                  <DocumentReadingFooter
+                    previous={previous && { document: { id: previous.stable_id, name: previous.title } }}
+                    next={next && { document: { id: next.stable_id, name: next.title } }}
+                    onOpen={(id) => {
+                      chooseDocument(id);
+                      articleScrollRoot(articleReader.current)?.scrollTo({ top: 0 });
+                    }}
+                  />
+                  <DocumentBackToTop
+                    scrollRoot={() => articleScrollRoot(articleReader.current)}
+                    focusTarget={() => articleReader.current}
+                  />
+                </>}
+              </div>
               <button
                 type="button"
                 onClick={() => setShowLinks((visible) => !visible)}

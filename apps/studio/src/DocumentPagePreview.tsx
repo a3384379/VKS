@@ -28,6 +28,7 @@ export function DocumentPagePreview({
   section,
   fragment,
   error,
+  notice,
   onClose,
   onOpen,
 }: {
@@ -40,6 +41,7 @@ export function DocumentPagePreview({
   section?: string;
   fragment: string;
   error?: string;
+  notice?: string;
   onClose: () => void;
   onOpen?: () => void;
 }) {
@@ -120,6 +122,7 @@ export function DocumentPagePreview({
         )}
       </div>
       <footer>
+        {notice && <small>{notice}</small>}
         <button type="button" onClick={() => dialog.current?.close()}>
           返回当前阅读
         </button>

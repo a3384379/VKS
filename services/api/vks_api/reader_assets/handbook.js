@@ -290,9 +290,6 @@
       article.classList.add("document-reader");
       article.querySelector(".rich-markdown")?.classList.add("markdown");
       wrapper.append(article);
-      docScroll
-        .querySelector(":scope > .document-pagination")
-        ?.classList.add("hb-pagination");
       docScroll.append(footer());
       update();
     }

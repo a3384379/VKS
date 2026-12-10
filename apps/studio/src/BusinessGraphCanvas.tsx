@@ -4,11 +4,13 @@ import {
   ArrowRight,
   ChartNoAxesColumnIncreasing,
   Database,
+  Expand,
   Link2,
   LocateFixed,
   Maximize,
   PanelsTopLeft,
   Server,
+  X,
 } from "lucide-react";
 import {
   Background,
@@ -33,10 +35,11 @@ import {
   type Rect,
   type Viewport,
 } from "@xyflow/react";
-import type {
-  GraphEffect,
-  GraphScenario,
-  GraphTransition,
+import {
+  graphTransitionCondition,
+  type GraphEffect,
+  type GraphScenario,
+  type GraphTransition,
 } from "./businessGraph";
 import {
   canvasColumnGap,
@@ -45,6 +48,8 @@ import {
   layoutBusinessGraph,
   parallelTransitionLanes,
 } from "./businessGraphCanvasLayout";
+import { keepModalFocus } from "./dialogFocus";
+import { GraphFullscreenDetails } from "./GraphFullscreenDetails";
 import "@xyflow/react/dist/style.css";
 import "./BusinessGraphCanvas.css";
 
@@ -103,6 +108,7 @@ const operationNames: Record<GraphEffect["operation"], string> = {
   create: "新增",
   update: "更新",
   derive: "派生",
+  delete: "删除",
 };
 const transitionNames: Record<GraphTransition["kind"], string> = {
   next: "继续",
@@ -427,6 +433,7 @@ type Props = {
   restoreViewport?: Viewport;
   onViewportChange?: (viewport: Viewport) => void;
   onViewportChangeEnd?: () => void;
+  detailsContent?: HTMLElement;
 };
 
 function transitionHandles(
@@ -584,7 +591,7 @@ function buildCanvas(scene: GraphScenario, showImpacts: boolean, activate: (hand
       mainPosition !== undefined &&
       main.get(edge.to_step) === mainPosition + 1;
     const isFeedback = feedbackTransition(edge);
-    const context = edge.condition.trim();
+    const context = graphTransitionCondition(edge.condition);
     const quiet = edge.kind === "next";
     const label = edge.kind === "conditional" && context ? context : transitionNames[edge.kind];
     const feedbackLane = backwardFeedback.has(edge.key) ? feedbackCount++ : undefined;
@@ -650,6 +657,28 @@ function miniMapNodeColor(node: CanvasNode) {
   return node.data.kind === "main" ? "#9dc6b0" : node.data.kind === "branch" ? "#dcbf8c" : "#abc5dc";
 }
 
+function focusedImpactEdges(edges: CanvasEdge[], selected: string) {
+  const related = new Set([selected]);
+  const transition = selected.startsWith("edge:") ? edges.find(({ id }) => id === selected) : undefined;
+  if (transition) {
+    related.add(transition.source);
+    related.add(transition.target);
+  }
+  const viewingImpact = selected.startsWith("impact:");
+  for (const { source, target, data } of edges) {
+    if (viewingImpact && target === selected) related.add(source);
+    if (!viewingImpact && data?.kind === "data" && related.has(source)) related.add(target);
+  }
+  return edges.filter(({ source, target, data }) => {
+    switch (data?.kind) {
+      case "data": return related.has(target);
+      case "impact":
+      case "pending": return viewingImpact ? target === selected : related.has(source);
+      default: return true;
+    }
+  });
+}
+
 export default function BusinessGraphCanvas({
   scene,
   stepKey,
@@ -665,18 +694,47 @@ export default function BusinessGraphCanvas({
   restoreViewport,
   onViewportChange,
   onViewportChangeEnd,
+  detailsContent,
 }: Props) {
   const flowId = useId().replace(/[^a-z0-9_-]/gi, "");
+  const fullscreenTitle = useId();
+  const fullscreenDetails = useId();
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
+  const [showAllConnections, setShowAllConnections] = useState(false);
   const [minimumZoom, setMinimumZoom] = useState(unfittedMinimumZoom);
+  const [inlineHeight, setInlineHeight] = useState(0);
+  const [detailsHidden, setDetailsHidden] = useState(false);
+  const fullscreen = inlineHeight > 0;
+  const [canvasContent] = useState(() => document.createElement("div"));
+  const inlineHost = useRef<HTMLDivElement>(null);
+  const fullscreenHost = useRef<HTMLDivElement>(null);
+  const surface = useRef<HTMLDialogElement>(null);
+  const closeFullscreenButton = useRef<HTMLButtonElement>(null);
   const pane = useRef<HTMLDivElement>(null);
   const flow = useRef<ReactFlowInstance<CanvasNode, CanvasEdge> | null>(null);
   const priorFit = useRef<Viewport | null>(null);
+  const fullscreenFit = useRef(false);
+  const inlineViewport = useRef<Viewport | null>(null);
   const savedViewport = useRef(usableViewport(restoreViewport, Number.MIN_VALUE) ? restoreViewport : undefined);
   const handlers = useRef({ onSelectStep, onSelectEdge, onSelectImpact, onSelectEffect, onViewportChange, onViewportChangeEnd });
+  const attachInlineHost = useCallback((element: HTMLDivElement | null) => {
+    inlineHost.current = element;
+    if (element) element.append(canvasContent);
+    else canvasContent.remove();
+  }, [canvasContent]);
   useLayoutEffect(() => {
     handlers.current = { onSelectStep, onSelectEdge, onSelectImpact, onSelectEffect, onViewportChange, onViewportChangeEnd };
   });
+  useLayoutEffect(() => {
+    const dialog = surface.current;
+    if (!fullscreen || !dialog) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") event.stopPropagation();
+      keepModalFocus(event, dialog);
+    };
+    dialog.addEventListener("keydown", onKey);
+    return () => dialog.removeEventListener("keydown", onKey);
+  }, [fullscreen]);
   const activate = useCallback((handler: SelectionHandler, key: string) => handlers.current[handler]?.(key), []);
   const model = useMemo(() => buildCanvas(scene, showImpacts, activate), [scene, showImpacts, activate]);
   const { bands, bounds, path } = model;
@@ -694,17 +752,41 @@ export default function BusinessGraphCanvas({
     : impactKey ? `impact:${impactKey}` : `step:${stepKey}`;
   const nodes = useMemo(() => model.nodes.map(node =>
     node.id === selectedId ? { ...node, selected: true } : node), [model, selectedId]);
-  const edges = useMemo(() => model.edges.map(edge =>
-    edge.data?.selectedBy === selectedId ? {
+  const edges = useMemo(() => {
+    const visible = showImpacts && !showAllConnections ? focusedImpactEdges(model.edges, selectedId) : model.edges;
+    return visible.map((edge) => edge.data?.selectedBy === selectedId ? {
       ...edge, selected: true,
       markerEnd: typeof edge.markerEnd === "object" ? { ...edge.markerEnd, color: "#176752" } : edge.markerEnd,
-    } : edge), [model, selectedId]);
-  const rememberMove = useCallback((_: unknown, position: Viewport) => handlers.current.onViewportChange?.(position), []);
+    } : edge);
+  }, [model, selectedId, showImpacts, showAllConnections]);
+  const rememberMove = useCallback((_: unknown, position: Viewport) => {
+    if (!inlineViewport.current) handlers.current.onViewportChange?.(position);
+  }, []);
   const endMove = useCallback((_: unknown, position: Viewport) => {
+    if (inlineViewport.current) return;
     handlers.current.onViewportChange?.(position);
     handlers.current.onViewportChangeEnd?.();
   }, []);
   const activateEdge = useCallback((_: unknown, edge: CanvasEdge) => edge.data?.onActivate?.(), []);
+  function openFullscreen() {
+    const dialog = surface.current;
+    const instance = flow.current;
+    const height = inlineHost.current?.offsetHeight;
+    if (!dialog || !instance || !height || !fullscreenHost.current || fullscreen) return;
+    inlineViewport.current = instance.getViewport();
+    setDetailsHidden(false);
+    setInlineHeight(height);
+    // Move the stable portal host so React Flow keeps one instance across both layouts.
+    fullscreenHost.current.append(canvasContent);
+    dialog.showModal();
+  }
+  function closeFullscreen() {
+    const dialog = surface.current;
+    if (!dialog || !fullscreen) return;
+    dialog.close();
+    inlineHost.current?.append(canvasContent);
+    setInlineHeight(0);
+  }
   function locateSelection() {
     const instance = flow.current;
     const element = pane.current;
@@ -733,7 +815,7 @@ export default function BusinessGraphCanvas({
       if (!element || !element.clientWidth || !element.clientHeight) return;
       const fit = getViewportForBounds(
         { x: boundsX, y: boundsY, width: boundsWidth, height: boundsHeight },
-        element.clientWidth, element.clientHeight, 0, 0.96, 0.1,
+        element.clientWidth, element.clientHeight, 0, fullscreen ? 1.35 : 0.96, 0.1,
       );
       const previous = priorFit.current;
       priorFit.current = fit;
@@ -741,6 +823,20 @@ export default function BusinessGraphCanvas({
       setMinimumZoom(floor);
       const instance = flow.current;
       if (!instance) return;
+      if (fullscreenFit.current !== fullscreen) {
+        fullscreenFit.current = fullscreen;
+        if (fullscreen) {
+          void instance.setViewport(fit);
+          closeFullscreenButton.current?.focus({ preventScroll: true });
+        } else {
+          const previousViewport = inlineViewport.current;
+          inlineViewport.current = null;
+          void instance.setViewport(previousViewport ?? fit);
+          canvasContent.querySelector<HTMLButtonElement>(".business-graph-fullscreen-button")
+            ?.focus({ preventScroll: true });
+        }
+        return;
+      }
       if (!previous) {
         void instance.setViewport(initialViewport(fit, element.clientHeight));
         return;
@@ -754,7 +850,7 @@ export default function BusinessGraphCanvas({
     const observer = new ResizeObserver(updateFit);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [boundsX, boundsY, boundsWidth, boundsHeight, initialViewport]);
+  }, [boundsX, boundsY, boundsWidth, boundsHeight, fullscreen, initialViewport]);
   if (!path.length) return <p>当前版本中没有可读取的流程步骤。</p>;
 
   return (
@@ -764,107 +860,144 @@ export default function BusinessGraphCanvas({
       role="region"
       data-expanded={showImpacts}
     >
-      <div className="business-graph-canvas-key" aria-label="连线图例">
-        <span>
-          <i data-kind="main" />
-          主干
-        </span>
-        <span>
-          <i data-kind="branch" />
-          条件分支
-        </span>
-        <span>
-          <i data-kind="feedback" />
-          回查或重试
-        </span>
-        {showImpacts && (
-          <>
-            <span>
-              <i data-kind="impact" />
-              数据与下游影响
-            </span>
-            <span>
-              <i data-kind="pending" />
-              待核实影响
-            </span>
-          </>
-        )}
-      </div>
-      <div className="business-graph-canvas-area">
-        <div className="business-graph-canvas-pane" ref={pane}>
-          <ReactFlow<CanvasNode, CanvasEdge>
-            id={flowId}
-            nodes={nodes}
-            edges={edges}
-            nodeTypes={nodeTypes}
-            edgeTypes={edgeTypes}
-            defaultViewport={savedViewport.current}
-            onInit={(instance) => {
-              flow.current = instance;
-              const fit = priorFit.current;
-              if (!fit) return;
-              void instance.setViewport(initialViewport(fit, pane.current?.clientHeight ?? 0));
-            }}
-            minZoom={minimumZoom}
-            maxZoom={maximumZoom}
-            ariaLabelConfig={ariaLabelConfig}
-            nodesDraggable={false}
-            nodesConnectable={false}
-            nodesFocusable={false}
-            edgesReconnectable={false}
-            edgesFocusable={false}
-            disableKeyboardA11y
-            deleteKeyCode={null}
-            elementsSelectable={false}
-            preventScrolling
-            zoomOnScroll
-            zoomOnDoubleClick={false}
-            onEdgeClick={activateEdge}
-            onMove={rememberMove}
-            onMoveEnd={endMove}
-          >
-            <Background gap={18} size={1} color="#dcece3" aria-hidden="true" />
-            <ViewportPortal>
-              <div className="business-graph-canvas-bands" aria-hidden="true">
-                {bands.map(({ name, kind, box }) => (
-                  <div key={name} data-kind={kind} style={{ left: box.x, top: box.y, width: box.width, height: box.height }}>
-                    <span>{name}</span>
-                  </div>
-                ))}
-              </div>
-            </ViewportPortal>
-            {toolbar &&
-              createPortal(
-                <>
-                  <Controls showInteractive={false} showFitView={false} orientation="horizontal">
-                    <ControlButton className="business-graph-locate" onClick={locateSelection}
-                      aria-label="定位选中项" title="居中并放大选中项，未选择时定位起点">
-                      <LocateFixed size={15} aria-hidden="true" /><span>定位选中项</span>
-                    </ControlButton>
-                    <ControlButton className="react-flow__controls-fitview" onClick={() => fitDiagram()}
-                      aria-label="显示完整画布" title="显示完整画布">
-                      <Maximize size={15} aria-hidden="true" />
-                    </ControlButton>
-                  </Controls>
-                  {nodes.length > 6 && (
-                    <MiniMap
-                      style={miniMapStyle}
-                      pannable
-                      zoomable
-                      bgColor="#fff"
-                      maskColor="#e7f0eb"
-                      maskStrokeColor="#789688"
-                      maskStrokeWidth={1}
-                      nodeColor={miniMapNodeColor}
-                    />
-                  )}
-                </>,
-                toolbar,
-              )}
-          </ReactFlow>
+      <div ref={attachInlineHost} style={fullscreen ? { minHeight: inlineHeight } : undefined} />
+      <dialog
+        className="business-graph-canvas-surface"
+        ref={surface}
+        aria-labelledby={fullscreenTitle}
+        onCancel={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          closeFullscreen();
+        }}
+      >
+        <header className="business-graph-fullscreen-header">
+          <h2 id={fullscreenTitle}>{scene.label} · 图谱全屏</h2>
+          <div className="business-graph-fullscreen-actions">
+            {fullscreen && detailsContent && <button type="button" aria-expanded={!detailsHidden}
+              aria-controls={fullscreenDetails} onClick={() => setDetailsHidden((current) => !current)}>
+              节点详情
+            </button>}
+            <button type="button" ref={closeFullscreenButton} onClick={closeFullscreen}>
+              <X size={16} aria-hidden="true" />退出全屏
+            </button>
+          </div>
+        </header>
+        <div className="business-graph-fullscreen-body" ref={fullscreenHost} />
+        {fullscreen && detailsContent && <GraphFullscreenDetails
+          id={fullscreenDetails} content={detailsContent} hidden={detailsHidden} />}
+      </dialog>
+      {createPortal(<>
+        <div className="business-graph-canvas-key" aria-label="连线图例">
+          <span>
+            <i data-kind="main" />
+            主干
+          </span>
+          <span>
+            <i data-kind="branch" />
+            条件分支
+          </span>
+          <span>
+            <i data-kind="feedback" />
+            回查或重试
+          </span>
+          {showImpacts && (
+            <>
+              <span>
+                <i data-kind="impact" />
+                数据与下游影响
+              </span>
+              <span>
+                <i data-kind="pending" />
+                待核实影响
+              </span>
+              <label className="business-graph-canvas-connections">
+                <input type="checkbox" checked={showAllConnections}
+                  onChange={(event) => setShowAllConnections(event.target.checked)} />显示全部影响连线
+              </label>
+            </>
+          )}
         </div>
-        <div className="business-graph-canvas-toolbar" ref={setToolbar} />
-      </div>
+        <div className="business-graph-canvas-area">
+          <div className="business-graph-canvas-pane" ref={pane}>
+            <ReactFlow<CanvasNode, CanvasEdge>
+              id={flowId}
+              nodes={nodes}
+              edges={edges}
+              nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
+              defaultViewport={savedViewport.current}
+              onInit={(instance) => {
+                flow.current = instance;
+                const fit = priorFit.current;
+                if (!fit) return;
+                void instance.setViewport(initialViewport(fit, pane.current?.clientHeight ?? 0));
+              }}
+              minZoom={minimumZoom}
+              maxZoom={maximumZoom}
+              ariaLabelConfig={ariaLabelConfig}
+              nodesDraggable={false}
+              nodesConnectable={false}
+              nodesFocusable={false}
+              edgesReconnectable={false}
+              edgesFocusable={false}
+              disableKeyboardA11y
+              deleteKeyCode={null}
+              elementsSelectable={false}
+              preventScrolling
+              zoomOnScroll
+              zoomOnDoubleClick={false}
+              onEdgeClick={activateEdge}
+              onMove={rememberMove}
+              onMoveEnd={endMove}
+            >
+              <Background gap={18} size={1} color="#dcece3" aria-hidden="true" />
+              <ViewportPortal>
+                <div className="business-graph-canvas-bands" aria-hidden="true">
+                  {bands.map(({ name, kind, box }) => (
+                    <div key={name} data-kind={kind} style={{ left: box.x, top: box.y, width: box.width, height: box.height }}>
+                      <span>{name}</span>
+                    </div>
+                  ))}
+                </div>
+              </ViewportPortal>
+              {toolbar &&
+                createPortal(
+                  <>
+                    <Controls showInteractive={false} showFitView={false} orientation="horizontal">
+                      <ControlButton className="business-graph-locate" onClick={locateSelection}
+                        aria-label="定位选中项" title="居中并放大选中项，未选择时定位起点">
+                        <LocateFixed size={15} aria-hidden="true" /><span>定位选中项</span>
+                      </ControlButton>
+                      <ControlButton className="react-flow__controls-fitview" onClick={() => fitDiagram()}
+                        aria-label="显示完整画布" title="显示完整画布">
+                        <Maximize size={15} aria-hidden="true" />
+                      </ControlButton>
+                      {!fullscreen && <ControlButton className="business-graph-fullscreen-button" onClick={openFullscreen}
+                        aria-haspopup="dialog" aria-label="全屏查看" title="全屏查看">
+                        <Expand size={15} aria-hidden="true" />
+                      </ControlButton>}
+                    </Controls>
+                    {nodes.length > 6 && (
+                      <MiniMap
+                        style={miniMapStyle}
+                        pannable
+                        zoomable
+                        bgColor="#fff"
+                        maskColor="#e7f0eb"
+                        maskStrokeColor="#789688"
+                        maskStrokeWidth={1}
+                        nodeColor={miniMapNodeColor}
+                      />
+                    )}
+                  </>,
+                  toolbar,
+                )}
+            </ReactFlow>
+          </div>
+          <div className="business-graph-canvas-toolbar" ref={setToolbar} />
+        </div>
+      </>, canvasContent)}
       {!scene.terminal_steps.includes(path.at(-1) ?? "") && (
         <p className="business-graph-muted">
           当前可读取的主路径尚未到达结束点。

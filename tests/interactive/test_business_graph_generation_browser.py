@@ -146,7 +146,7 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
         browser = playwright.chromium.launch(executable_path=chromium_path(playwright))
         page = browser.new_page(viewport={"width": 1320, "height": 860})
         try:
-            page.goto(url + "/#" + urlencode({
+            page.goto(url + "/?graph_diagnostic=1#" + urlencode({
                 "project": pid, "analysis": aid, "view": "prototype",
                 "package": prototype["package_id"], "page_ref": menu["page_ref"],
             }))
@@ -155,7 +155,7 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             entry = page.get_by_role("button", name="关联图谱", exact=True)
             expect(entry).to_be_visible(timeout=30000)
             entry.click()
-            graph = page.get_by_role("region", name="关联图谱", exact=True)
+            graph = page.get_by_role("region", name="图谱", exact=True)
             expect(graph.get_by_role("status").filter(has_text="该模块暂无可查看的图谱资料")).to_be_visible()
             graph.get_by_role("button", name="AI 生成图谱", exact=True).click()
             dialog = page.get_by_role("dialog", name="AI 图谱生成")
@@ -182,6 +182,23 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
                 tasks.get_by_role("button", name="全部任务", exact=True).click()
                 tasks.get_by_role("button", name="查看预览", exact=True).click(timeout=15000)
                 expect(dialog).to_be_visible()
+                dialog.get_by_role("button", name="归档预览", exact=True).click()
+                expect(dialog).to_be_hidden()
+                records = url + "/#" + urlencode({
+                    "project": pid, "analysis": aid, "view": "links", "reference_tab": "graph-gaps", "graph_tab": "records",
+                })
+                page.goto(records.replace("graph_tab=records", "graph_tab=progress"))
+                progress = page.get_by_role("region", name="构建进度", exact=True)
+                expect(progress.get_by_text("当前范围没有任务记录。")).to_be_visible()
+                expect(progress.get_by_text("预览就绪", exact=True)).to_have_count(0)
+                page.goto(records)
+                history = page.get_by_role("region", name="构建记录", exact=True)
+                expect(history.get_by_text("预览已归档", exact=True)).to_be_visible()
+                history.get_by_role("button", name="查看归档预览", exact=True).click()
+                expect(dialog.get_by_text("此预览已归档", exact=True)).to_be_visible()
+                expect(dialog.get_by_role("button", name="保存图谱", exact=True)).to_have_count(0)
+                dialog.get_by_role("button", name="恢复待处理", exact=True).click()
+                expect(dialog.get_by_role("button", name="归档预览", exact=True)).to_be_visible()
                 print("graph job and preview", job_id, "graph", "fee-items", "source release", saved["id"])
             else:
                 pending = dialog.get_by_role("status").filter(has_text="完整结果生成后一次性显示")
@@ -191,7 +208,7 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
                 expect(dialog.get_by_text("等待首项结果", exact=False)).to_have_count(0)
                 expect(generate).to_be_disabled()
                 release_first_request.set()
-                expect(pending).to_have_count(0)
+                expect(pending).to_have_count(0, timeout=15000)
             canvas = dialog.get_by_role("region", name="业务流程节点画布", exact=True)
             inspector = dialog.get_by_role("region", name="预览选中项", exact=True)
             expect(canvas).to_be_visible()
@@ -213,7 +230,7 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             assert dialog.bounding_box()["width"] <= 390
             page.set_viewport_size({"width": 1320, "height": 860})
             expect(dialog.get_by_text("收费项目怎样生效？", exact=False)).to_be_visible()
-            assert f"release={saved['id']}" in inspector.get_by_role("link", name="收费项目", exact=False).get_attribute("href")
+            assert f"release={saved['id']}" in inspector.get_by_role("link", name="收费项目", exact=True).get_attribute("href")
             assert len(calls) == 1
             empty = page.request.get(
                 url + f"/api/v3/projects/{pid}/business-graphs/fee-items",
@@ -233,11 +250,19 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             gap_action.press("Escape")
             expect(gaps).not_to_be_visible()
             expect(gap_action).to_be_focused()
-            graph.get_by_role("button", name="返回收费项目", exact=True).click()
+            if background:
+                graph.get_by_role("button", name="返回构建记录", exact=True).click()
+                expect(history.get_by_text("已保存", exact=True)).to_be_visible()
+                page.goto(url + "/?graph_diagnostic=1#" + urlencode({
+                    "project": pid, "analysis": aid, "view": "prototype",
+                    "package": prototype["package_id"], "page_ref": menu["page_ref"],
+                }))
+            else:
+                graph.get_by_role("button", name="返回收费项目", exact=True).click()
             expect(entry).to_be_visible(timeout=30000)
             assert f"analysis={aid}" in page.url
             newer = manager.checkpoint(owner, pid, aid, "更新图谱参考资料", uid())
-            studio_primary_action(page, "关联图谱目录").click()
+            studio_primary_action(page, "图谱").click()
             expect(graph.get_by_role("heading", name="填写名称及类别", exact=True)).to_be_visible()
             assert len(calls) == 1
             graph.get_by_role("button", name="AI 生成图谱", exact=True).click()
@@ -267,6 +292,7 @@ def test_generate_then_publish_from_empty_menu_graph(materials, tmp_path, monkey
             expect(dialog).to_contain_text(f"生成依据 {saved['release_no']}")
             dialog.get_by_role("button", name="生成图谱预览", exact=True).click()
             replace = dialog.get_by_role("button", name="替换图谱", exact=True)
+            expect(replace).to_be_visible(timeout=30000)
             expect(replace).to_be_disabled()
             dialog.get_by_role("checkbox", name="确认替换此版本的已有图谱").check()
             expect(replace).to_be_enabled()

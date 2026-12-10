@@ -108,6 +108,32 @@ class VectorStore:
                 CREATE TRIGGER IF NOT EXISTS content_embeddings_update_epoch AFTER UPDATE ON content_embeddings BEGIN UPDATE chunk_epoch SET value=value+1 WHERE id=1; END;
                 CREATE TRIGGER IF NOT EXISTS content_embeddings_delete_epoch AFTER DELETE ON content_embeddings BEGIN UPDATE chunk_epoch SET value=value+1 WHERE id=1; END;
             """)
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS chunk_scope_epoch(
+                    project TEXT NOT NULL, space TEXT NOT NULL, value INTEGER NOT NULL,
+                    PRIMARY KEY(project, space)
+                )
+            """)
+            for table in ("chunks", "content_embeddings"):
+                for event, row in (("INSERT", "NEW"), ("DELETE", "OLD"), ("UPDATE", "NEW")):
+                    moved = """
+                        INSERT INTO chunk_scope_epoch(project, space, value)
+                        SELECT OLD.project, OLD.space, 1
+                        WHERE OLD.project IS NOT NULL AND OLD.space IS NOT NULL
+                          AND (OLD.project IS NOT NEW.project OR OLD.space IS NOT NEW.space)
+                        ON CONFLICT(project, space) DO UPDATE SET value=value+1;
+                    """ if event == "UPDATE" else ""
+                    db.execute(f"""
+                        CREATE TRIGGER IF NOT EXISTS {table}_{event.lower()}_scope_epoch
+                        AFTER {event} ON {table} BEGIN
+                            {moved}
+                            INSERT INTO chunk_scope_epoch(project, space, value)
+                            SELECT {row}.project, {row}.space, 1
+                            WHERE {row}.project IS NOT NULL AND {row}.space IS NOT NULL
+                            ON CONFLICT(project, space) DO UPDATE SET value=value+1;
+                        END
+                    """)
         os.chmod(self.path, 0o600)
 
     @contextmanager
@@ -1418,6 +1444,10 @@ class VectorRag:
             text += "\n重新关联方向：" + instruction
             key += ":" + sha(text)
 
+        from .inference_pipeline import CURRENT_PIPELINE, READ_SESSION, WRITE_SESSION
+
+        pipeline = CURRENT_PIPELINE.get()
+
         def inputs():
             try:
                 settings, config, space = self.config(actor, pid)
@@ -1431,11 +1461,9 @@ class VectorRag:
             if not settings.enabled or not self.store.has_vectors(pid, space, scope):
                 return None
             snapshot = self.vector_search.snapshot(self.store, pid, space, scope, settings.dimensions)
-            return settings, config, space, self.store.query_vector(pid, space, key), snapshot
+            prefetched = self.store.query_vector(pid, space, key) if pipeline else None
+            return settings, config, space, prefetched, snapshot
 
-        from .inference_pipeline import CURRENT_PIPELINE, READ_SESSION, WRITE_SESSION
-
-        pipeline = CURRENT_PIPELINE.get()
         ready = (
             pipeline.read(inputs, priority=True, vector_lookup=(self, actor, pid, key))
             if pipeline and pipeline.capacity > 1 and not (READ_SESSION.get() or WRITE_SESSION.get())
@@ -1448,7 +1476,10 @@ class VectorRag:
             lock = self.query_locks.setdefault((pid, space, key), threading.Lock())
         with lock:
             learned_key = (str(self.store.path), pid, space, key)
-            if query is None and pipeline:
+            if not pipeline:
+                # A previous waiter may have just committed this query vector.
+                query = self.store.query_vector(pid, space, key)
+            elif query is None:
                 with self.lock:
                     query = pipeline.new_query_vectors.get(learned_key)
             if isinstance(query, bytes) and len(query) == settings.dimensions * 4:

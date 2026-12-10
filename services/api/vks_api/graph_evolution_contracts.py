@@ -32,12 +32,22 @@ class GraphChange(GraphRecord):
     source: Passage
     condition: ShortText | None = None
     label: ShortText | None = None
-    operation: Literal["read", "create", "update", "derive"] | None = None
+    operation: Literal["read", "create", "update", "derive", "delete"] | None = None
+    knowledge_kind: Literal["purpose", "precondition", "rule", "input", "output", "exception", "permission", "idempotency"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    timing: ShortText | None = Field(default=None, exclude_if=lambda value: value is None)
+    field: GraphLabel | None = Field(default=None, exclude_if=lambda value: value is None)
+    before: ShortText | None = Field(default=None, exclude_if=lambda value: value is None)
+    after: ShortText | None = Field(default=None, exclude_if=lambda value: value is None)
     requires_rule: bool = False
     terminates: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @model_validator(mode="after")
     def valid_change(self):
+        if self.knowledge_kind and self.kind != "rule":
+            raise ValueError("Structured step knowledge requires a rule change")
+        exact = (self.timing, self.field, self.before, self.after)
+        if any(exact) and (self.kind != "effect" or any(value and value not in self.source.quote for value in exact)):
+            raise ValueError("Structured data effects require exact quoted field values")
         if self.kind == "effect" and not (self.label and self.operation):
             raise ValueError("A data effect needs an object and operation")
         if self.kind == "branch" and not (self.condition and self.label):
@@ -123,7 +133,7 @@ class GraphEvidenceRepairChange(GraphRecord):
     action: Literal["replace", "withdraw"]
     reason: ShortText
     source: Passage | None = None
-    independent_evidence_keys: list[GraphKey] = Field(default_factory=list, max_length=12)
+    independent_evidence_keys: list[GraphKey] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def valid_repair(self):

@@ -3,6 +3,7 @@ import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { Viewport } from "@xyflow/react";
 import BusinessGraphCanvas from "../apps/studio/src/BusinessGraphCanvas";
+import { DataOverview, documentedWrite, effectText, operationNames } from "../apps/studio/src/GraphDataChanges";
 import "./reader_business_graph.css";
 import type {
   GraphEffect,
@@ -68,13 +69,6 @@ const edgeKinds: Record<GraphTransition["kind"], string> = {
   check: "回查",
   retry: "重试",
 };
-const operations: Record<GraphEffect["operation"], string> = {
-  read: "读取",
-  create: "新增",
-  update: "更新",
-  derive: "计算",
-};
-
 function node<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className = "",
@@ -127,6 +121,7 @@ function diagram(
   showImpacts: boolean,
   select: (selection: Selection) => void,
   selected: () => Selection,
+  detailsContent: HTMLElement,
   viewport?: { restore?: Viewport; save: (value: Viewport) => void },
 ) {
   const root = node("div", "offline-graph-diagram");
@@ -146,6 +141,7 @@ function diagram(
       effectKey: item.kind === "effect" ? item.key : "",
       impactKey: item.kind === "impact" ? item.key : "",
       restoreViewport: viewport?.restore,
+      detailsContent,
       onViewportChange: viewport?.save,
       onSelectStep: (key) => select({ kind: "step", key }),
       onSelectEdge: (key) => select({ kind: "edge", key }),
@@ -243,19 +239,31 @@ function mount(reader: Reader) {
   let activeScene: Scenario;
   let selected: Selection;
   let drawing: ReturnType<typeof diagram> | null = null;
+  let dataView: ReturnType<typeof createRoot> | undefined;
   let listMode = matchMedia("(max-width: 650px)").matches;
   const viewports = new Map<string, Viewport>();
   const expandedGroups = new Set<string>();
   const groupControls = new Map<string, { button: HTMLButtonElement; list: HTMLUListElement }>();
   let gapEvents: AbortController | undefined;
-  const panelButtons = Object.entries(panels).map(([key, label]) => {
-    const panel = key as Panel;
-    const button = action(label, () => {
-      if (current) choose({ graph: current.graph, scenario: current.scenario, panel });
-    });
+  const panelButtons = (["flow", "impact"] as const).map((panel) => {
+    const button = action(panels[panel], () => switchPanel(panel));
     tabs.append(button);
     return { panel, button };
   });
+
+  function switchPanel(panel: Panel) {
+    if (!current || current.panel === panel) return;
+    let item = current.item;
+    if (panel === "flow") {
+      const step = item?.kind === "effect"
+        ? activeScene.effects.find((effect) => effect.key === item?.key)?.step_key
+        : item?.kind === "impact"
+          ? activeScene.impacts?.find((impact) => impact.key === item?.key)?.source_step_key
+          : undefined;
+      if (step) item = { kind: "step", key: step };
+    }
+    choose({ ...current, panel, item });
+  }
 
   function choose(next: Position, replace = false) {
     if (!show(graphQuery(next))) return;
@@ -263,7 +271,10 @@ function mount(reader: Reader) {
   }
 
   function select(item: Selection) {
-    if (current) choose({ ...current, item }, true);
+    if (current) {
+      const panel = item.kind === "effect" && current.panel !== "data" ? "impact" : current.panel;
+      choose({ ...current, panel, item }, panel === current.panel);
+    }
   }
 
   function moduleRow(graph: Graph) {
@@ -380,7 +391,7 @@ function mount(reader: Reader) {
   }
 
   function effectLabel(effect: GraphEffect) {
-    return operations[effect.operation] + " · " + (effectObject(effect)?.label ?? "数据对象");
+    return operationNames[effect.operation] + " · " + (effectObject(effect)?.label ?? "数据对象");
   }
 
   function relatedImpacts(matches: (impact: GraphImpact) => boolean) {
@@ -401,18 +412,29 @@ function mount(reader: Reader) {
     inspector.append(node("p", "offline-graph-eyebrow", module?.label ?? "业务步骤"), node("h2", "", step.label));
     if (step.action) inspector.append(node("p", "offline-graph-description", step.action));
     const changes = activeScene.effects.filter((effect) => effect.step_key === step.key);
-    if (changes.length) {
-      const section = node("section", "offline-graph-inspector-section");
+    const writes = changes.filter(documentedWrite);
+    const reads = changes.filter((effect) => effect.operation === "read");
+    function effectLinks(items: GraphEffect[]) {
       const list = node("ul", "offline-graph-inspector-links");
-      section.append(node("h3", "", "数据变化"), list);
-      for (const effect of changes) {
+      for (const effect of items) {
         const row = node("li");
         row.append(action(effectLabel(effect),
           () => select({ kind: "effect", key: effect.key }), "offline-graph-text-action"));
-        if (effect.timing) row.append(node("small", "", effect.timing));
+        if (effectText(effect.timing)) row.append(node("small", "", effect.timing));
         list.append(row);
       }
+      return list;
+    }
+    if (writes.length) {
+      const section = node("section", "offline-graph-inspector-section");
+      section.setAttribute("aria-label", "本步写入");
+      section.append(node("h3", "", "本步写入"), effectLinks(writes));
       inspector.append(section);
+    }
+    if (reads.length) {
+      const folded = node("details", "offline-graph-inspector-section business-graph-data-group");
+      folded.append(node("summary", "", `读取资料（${reads.length}）`), effectLinks(reads));
+      inspector.append(folded);
     }
     const links = activeScene.transitions.filter((edge) => edge.from_step === step.key);
     if (links.length) {
@@ -447,9 +469,11 @@ function mount(reader: Reader) {
     const object = effectObject(effect);
     inspector.append(node("p", "offline-graph-eyebrow", "数据变化"), node("h2", "", effectLabel(effect)));
     appendDetails(inspector, [
-      ["时点", effect.timing], ["条件", effect.condition],
-      ["变化前", effect.before], ["变化后", effect.after],
+      ["字段", effect.field],
+      ["发生时点", effectText(effect.timing)], ["触发条件", effectText(effect.condition)],
+      ["变化前", effectText(effect.before)], ["变化后", effectText(effect.after)],
       ["数据定位", object?.correlation_keys.join(" · ")],
+      ["结果", !effectText(effect.before) && !effectText(effect.after) ? "具体结果待补" : ""],
     ]);
     relatedImpacts((impact) => impact.source_effect_keys.includes(effect.key));
     const related = sources(effect.evidence_keys);
@@ -631,6 +655,8 @@ function mount(reader: Reader) {
     if (!current) return;
     drawing?.dispose();
     drawing = null;
+    dataView?.unmount();
+    dataView = undefined;
     gapEvents?.abort();
     gapEvents = undefined;
     main.replaceChildren();
@@ -639,6 +665,13 @@ function mount(reader: Reader) {
     const title = current.panel === "flow" ? "流程画布" : panels[current.panel];
     intro.append(iconHeading("h2", title, current.panel === "data" ? "data" : "flow"));
     const actions = node("div", "offline-graph-panel-actions");
+    if (activeScene.effects.length || current.panel === "data") {
+      const inData = current.panel === "data";
+      actions.append(action(inData ? "返回业务流程" : "查看全部数据变化", () => {
+        switchPanel(inData ? "flow" : "data");
+        main.querySelector<HTMLButtonElement>(".offline-graph-data-toggle")?.focus({ preventScroll: true });
+      }, "offline-graph-data-toggle"));
+    }
     if (current.panel !== "data") {
       const modeButton = action(listMode ? "切换为画布" : "切换为列表", () => {
         listMode = !listMode;
@@ -654,23 +687,20 @@ function mount(reader: Reader) {
     main.append(intro);
     if (activeScene.applicability) main.append(node("p", "offline-graph-applicability", activeScene.applicability));
     if (current.panel === "data") {
-      if (!activeScene.effects.length) {
-        main.append(node("p", "offline-graph-muted", "此场景没有记录数据变化。"));
-        return;
-      }
-      const list = node("ul", "offline-graph-rows");
-      for (const effect of activeScene.effects) {
-        const label = effectObject(effect)?.label ?? "数据对象";
-        const detail = [operations[effect.operation], effect.timing].filter(Boolean).join(" · ");
-        list.append(selectedRow(label, detail, { kind: "effect", key: effect.key }));
-      }
-      main.append(list);
+      const table = node("div", "offline-graph-data");
+      main.append(table);
+      dataView = createRoot(table);
+      dataView.render(createElement(DataOverview, {
+        scene: { ...activeScene, evidence: activeScene.evidence.filter(reader.hasSection) },
+        onSelect: (key) => select({ kind: "effect", key }),
+        onSource: reader.previewSection,
+      }));
       return;
     }
     if (listMode) flowList();
     else {
       const viewportKey = JSON.stringify([current.graph, current.scenario, current.panel]);
-      drawing = diagram(activeScene, current.panel === "impact", select, () => selected, {
+      drawing = diagram(activeScene, current.panel === "impact", select, () => selected, inspector, {
         restore: viewports.get(viewportKey),
         save: (viewport) => viewports.set(viewportKey, viewport),
       });

@@ -41,6 +41,36 @@ test("blocks cross-origin writes and remote bootstrap", async () => {
   assert.equal(bootstrap.status, 404);
 });
 
+test("proxies graph automatic evolution with authenticated Site identity", async (context) => {
+  const env = { VKS_MAC_GATEWAY: "https://gateway.example", VKS_SITES_GATEWAY_TOKEN: "fixture-token" };
+  const endpoint = "/api/v5/projects/project-fixture/graphs/automatic";
+  const forwarded = [];
+  context.mock.method(globalThis, "fetch", async (url, { method, headers }) => {
+    forwarded.push([url.pathname + url.search, method, headers.get("x-csrf-token"), headers.get("idempotency-key")]);
+    return Response.json({ data: { state: "queued" } });
+  });
+  const browser = { ...user, Origin: site, "X-CSRF-Token": "csrf", "Idempotency-Key": "request-key" };
+  const request = (method, route, headers = browser) => worker.fetch(new Request(site + route, {
+    method, headers, ...(method === "POST" ? { body: "{}" } : {}),
+  }), env);
+  const routes = [["POST", endpoint], ["GET", endpoint + "?analysis_set_id=draft"],
+    ["GET", endpoint + "/run"], ["POST", endpoint + "/run/resolve"],
+    ["GET", endpoint + "/run/findings"], ["POST", endpoint + "/run/previews"],
+    ["GET", endpoint + "/run/previews/proposal"], ["POST", endpoint + "/run/previews/save"]];
+  for (const [method, route] of routes) {
+    const response = await request(method, route);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual(forwarded.at(-1), [route, method, "csrf", "request-key"]);
+  }
+  assert.equal((await request("GET", endpoint, {})).status, 401);
+  assert.equal((await request("POST", endpoint, { ...browser, Origin: "https://outside.example" })).status, 403);
+  assert.equal((await request("POST", endpoint + "/run")).status, 404);
+  assert.equal((await request("GET", endpoint + "/run/resolve")).status, 404);
+  assert.equal((await request("POST", endpoint + "/run/findings")).status, 404);
+  assert.equal(forwarded.length, routes.length);
+});
+
 test("proxies only the registered v4 routes with Site identity and same-origin writes", async (context) => {
   const env = { VKS_MAC_GATEWAY: "https://gateway.example", VKS_SITES_GATEWAY_TOKEN: "fixture-token" };
   const project = "/api/v4/projects/project-fixture";
@@ -335,6 +365,29 @@ test("routes VKS 5 version operations through the authenticated Site", async (co
     method: "PUT", headers: { ...user, Origin: site, "X-Document-Version": "7", "If-Match": "12" }, body: "{}",
   });
   assert.equal((await worker.fetch(request, env)).status, 200);
+});
+
+test("proxies library coverage preview only as an authenticated same-origin POST", async (context) => {
+  const env = { VKS_MAC_GATEWAY: "https://gateway.example", VKS_SITES_GATEWAY_TOKEN: "fixture-token" };
+  const path = "/api/v5/projects/fixture/exports/preview";
+  const headers = { ...user, Origin: site, "X-CSRF-Token": "csrf", Cookie: "vks_session=browser" };
+  const call = (method, requestHeaders, route = path) => worker.fetch(new Request(site + route, {
+    method, headers: requestHeaders, ...(method === "POST" ? { body: '{"document_mode":"standard"}' } : {}),
+  }), env);
+  const upstream = context.mock.method(globalThis, "fetch", async (url, request) => {
+    assert.equal(url.pathname, path);
+    assert.equal(request.method, "POST");
+    assert.equal(request.headers.get("x-csrf-token"), "csrf");
+    assert.equal(request.headers.get("cookie"), "vks_session=browser");
+    assert.deepEqual(await new Response(request.body).json(), { document_mode: "standard" });
+    return Response.json({ data: { graphs: 87, historical_sections: 46 } });
+  });
+  assert.equal((await call("POST", {})).status, 401);
+  assert.equal((await call("POST", { ...headers, Origin: "https://outside.example" })).status, 403);
+  assert.equal((await call("GET", headers)).status, 404);
+  assert.equal((await call("POST", headers, path + "/other")).status, 404);
+  assert.deepEqual(await (await call("POST", headers)).json(), { data: { graphs: 87, historical_sections: 46 } });
+  assert.equal(upstream.mock.callCount(), 1);
 });
 
 test("routes graph evolution through the authenticated Site and carries scan preconditions", async (context) => {

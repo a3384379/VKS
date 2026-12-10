@@ -53,8 +53,9 @@ test("bulk follow-up includes open gaps with pinned evidence and menus awaiting 
       },
     ],
   };
-  const prompt = buildBusinessGraphGapPrompt(overview, "业务项目");
+  const prompt = buildBusinessGraphGapPrompt(overview, "业务项目", "project-id");
   const checklist = JSON.parse(prompt.split("\n```json\n")[1].split("\n```\n")[0]);
+  assert.equal(checklist.project_id, "project-id");
   assert.equal(checklist.scope.analysis_set_id, "current");
   assert.equal(checklist.open_gap_count, 1);
   assert.deepEqual(checklist.modules.map((module) => module.graph_key), ["charge", "reports"]);
@@ -66,8 +67,11 @@ test("bulk follow-up includes open gaps with pinned evidence and menus awaiting 
   assert.equal(gap.status, undefined);
   assert.equal(gap.evidence[0].section_revision_id, "revision-sec");
   assert.equal(gap.missing_evidence, overview.modules[0].gaps[0].missing_evidence);
-  assert.match(prompt, /import_business_graph_supplements/);
-  assert.match(prompt, /documents\[\]\.markdown/);
+  assert.match(prompt, /图谱管理 → 资料缺口 → 导入补充资料/);
+  for (const tool of ["list_business_graphs", "get_business_graph_authoring", "list_workspace_documents", "get_workspace_document"]) {
+    assert.match(prompt, new RegExp(tool));
+  }
+  assert.doesNotMatch(prompt, /import_business_graph_supplements/);
   assert.doesNotMatch(prompt, /这里存有图谱结论/);
   assert.doesNotMatch(prompt, /已核实|待验证|项目闭环状态/);
 });

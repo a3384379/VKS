@@ -39,6 +39,8 @@ export type GraphSummary = {
 };
 
 export type GraphStep = EvidenceKeys & {
+  knowledge?: { kind: "purpose" | "precondition" | "rule" | "input" | "output" | "exception" | "permission" | "idempotency"; text: string; condition?: string; evidence_key: string }[];
+
   key: string;
   module_key: string;
   label: string;
@@ -58,7 +60,8 @@ export type GraphEffect = EvidenceKeys & {
   key: string;
   step_key: string;
   object_key: string;
-  operation: "read" | "create" | "update" | "derive";
+  operation: "read" | "create" | "update" | "derive" | "delete";
+  field?: string;
   timing: string;
   condition: string;
   before: string;
@@ -102,6 +105,25 @@ export type GraphScenario = {
   evidence: GraphEvidence[];
   gaps: { key?: string; target_key: string; question: string; missing_evidence: string; status?: GraphGapStatus }[];
 };
+
+export function graphTransitionCondition(condition: string) {
+  return condition.trim().replace(/^[0-9]{1,9}[.)][ \t]+/u, "");
+}
+
+export function graphNodeIntroduction(action: string) {
+  const text = action.trim();
+  const first = text.match(/^[^\r\n]*?[。！？]/u)?.[0] || text.split(/\r?\n/u, 1)[0];
+  return first.length > 120 ? `${first.slice(0, 119)}…` : first;
+}
+
+export function primaryGraphDocuments(evidence: GraphEvidence[]) {
+  const documents = new Set<string>();
+  return evidence.filter((source) => {
+    if (documents.has(source.document_revision_id) || documents.size >= 3) return false;
+    documents.add(source.document_revision_id);
+    return true;
+  });
+}
 
 export type GraphScope = { release_id: string } | { analysis_set_id: string };
 
@@ -160,6 +182,7 @@ export type GraphGapLocation = {
 export type GraphGapStatus = "未补资料" | "待验证" | "待补资料" | "已核实";
 
 export type GraphGapItem = {
+  auto_updated?: boolean;
   key: string;
   target_key: string;
   target_kind: "graph" | "scenario" | "module" | "step" | "transition" | "data_object" | "effect" | "impact";
@@ -193,6 +216,7 @@ export type GraphGapModule = {
   source_release_no?: string;
   scenarios: { key: string; label: string }[];
   gaps: GraphGapItem[];
+  open_gap_count?: number;
 };
 
 export type GraphGapOverview = {
@@ -224,10 +248,11 @@ export type GraphResult<T> =
 export const graphEndpoint = (project: string) =>
   `/api/v3/projects/${encodeURIComponent(project)}/business-graphs`;
 
-export function graphOverviewPath(project: string, scope: GraphScope) {
-  return project && ("release_id" in scope ? scope.release_id : scope.analysis_set_id)
-    ? `${graphEndpoint(project)}/gaps/overview?${new URLSearchParams(scope)}`
-    : "";
+export function graphOverviewPath(project: string, scope: GraphScope, summary = false) {
+  if (!project || !("release_id" in scope ? scope.release_id : scope.analysis_set_id)) return "";
+  const query = new URLSearchParams(scope);
+  if (summary) query.set("summary", "true");
+  return `${graphEndpoint(project)}/gaps/overview?${query}`;
 }
 
 type GraphModuleMatch = {
@@ -251,8 +276,8 @@ export function matchGraphModules(modules: GraphGapModule[], query: string) {
   });
 }
 
-export function groupGraphModules(rows: GraphModuleMatch[]) {
-  const groups = new Map<string, { group: GraphMenuGroup | null; rows: GraphModuleMatch[] }>();
+export function groupGraphModules<Row extends { module: GraphGapModule }>(rows: Row[]) {
+  const groups = new Map<string, { group: GraphMenuGroup | null; rows: Row[] }>();
   for (const row of rows) {
     const group = row.module.menu_group || null;
     const key = group?.key ?? "";
@@ -293,7 +318,7 @@ export function graphDestination(
 export function useGraphResource<T>(
   path: string,
   retry: string | number = 0,
-  backgroundRevision = 0,
+  backgroundRevision: number | string = 0,
 ): GraphResult<T> {
   const [request, setRequest] = useState<{
     path: string;

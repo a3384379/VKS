@@ -1,14 +1,23 @@
 """Project chosen evidence groups without rewriting unrelated graph elements."""
 
+import re
+import unicodedata
+from collections import defaultdict
 from itertools import combinations
 
 from pydantic import ValidationError
 
-from .business_graph_contracts import BusinessGraphInput, GraphEvidenceInput, GraphPrototypeRef
+from .business_graph_contracts import (
+    MAX_GRAPH_DATA_OBJECTS, MAX_GRAPH_EFFECTS, BusinessGraphInput, GraphDataObjectInput, GraphEffect,
+    GraphEvidenceInput, GraphPrototypeRef,
+)
 from .graph_evolution_contracts import FactElement, GraphChangeGroup
 from .service import DomainError, canonical, sha
 
-OPERATION_NAMES = {"read": "读取", "create": "创建", "update": "更新", "derive": "派生"}
+OPERATION_NAMES = {"read": "读取", "create": "创建", "update": "更新", "derive": "派生", "delete": "删除"}
+RULE_MODALITY = re.compile(r"必须|应当|不得(?!不)|不允许|禁止")
+REQUIRED_MODALITY = {"必须", "应当"}
+PUBLISHED_RULE_CONFLICT = "当前步骤对同一适用范围记录了相反规则，请先核对并处理已有规则。"
 
 
 def group_id(change):
@@ -90,19 +99,161 @@ def rule_text(change):
     return f"{change.condition}：{change.source.quote}" if change.condition else change.source.quote
 
 
+def rule_competition(text):
+    if len(text.splitlines()) != 1:
+        return None
+    plain = unicodedata.normalize("NFKC", text).strip().rstrip("。.!！？?")
+    terms = list(RULE_MODALITY.finditer(plain))
+    if len(terms) != 1:
+        return None
+    marker = terms[0]
+    if not (statement := normalized(plain[marker.end():])):
+        return None
+    scope = (normalized(plain[:marker.start()]), statement)
+    return scope, marker.group() in REQUIRED_MODALITY
+
+
+EFFECT_VALUES = ("timing", "before", "after")
+EFFECT_DEFAULTS = {
+    "condition": "原文未明确触发条件",
+    "timing": "原文未明确时点",
+    "before": "原文未说明此前状态",
+    "after": "原文未说明具体状态值",
+}
+EFFECT_CONFLICT = "现有图谱对同一数据字段记录了不同变化，请核对适用依据。"
+EFFECT_ACTION_PREFIXES = {
+    "create": re.compile(r"(?:新增|创建|生成)(?:了|一条|一笔|新的)?"),
+    "delete": re.compile(r"(?:删除|移除)(?:了|一条|一笔|新的)?"),
+}
+
+
+def effect_value(value, field, change=None):
+    key = normalized(value or "")
+    if field == "after" and change and (prefix := EFFECT_ACTION_PREFIXES.get(change.operation)):
+        label = normalized(change.label)
+        # A verb plus the object records the operation itself, with the original wording kept as evidence.
+        if key.endswith(label) and prefix.fullmatch(key.removesuffix(label)):
+            return OPERATION_NAMES[change.operation] + label
+    return "" if key == EFFECT_DEFAULTS.get(field) else key
+
+
+def effect_identity(step, object_key, operation, field, condition):
+    return step, object_key, operation, normalized(field or ""), effect_value(condition, "condition")
+
+
+def effect_disagrees(left, change):
+    for field in EFFECT_VALUES:
+        current = effect_value(left(field), field, change)
+        requested = effect_value(getattr(change, field), field, change)
+        if current and requested and current != requested:
+            return True
+    return False
+
+
+def new_effect(change, object_key, source):
+    parts = [change.step_key, object_key, change.operation, change.condition]
+    if change.field:
+        parts.append(change.field)
+    return {
+        "key": "effect-" + sha(canonical(parts)), "step_key": change.step_key, "object_key": object_key,
+        "operation": change.operation, "field": change.field, "evidence_keys": [source],
+        **{name: getattr(change, name) or default for name, default in EFFECT_DEFAULTS.items()},
+    }
+
+
+class EffectIndex:
+    def __init__(self, graph):
+        self.objects = {row.key: row for row in graph.data_objects}
+        self.sources = {row.key: row for row in graph.evidence}
+        self.by_passage = defaultdict(set)
+        for row in graph.evidence:
+            self.by_passage[row.document_revision_id, row.section_revision_id, row.claim].add(row.key)
+        self.by_label = defaultdict(list)
+        self.by_step = defaultdict(set)
+        self.by_identity = defaultdict(list)
+        self.effect_count = len(graph.effects)
+        self.keys = {graph.graph_key, *(item.key for rows in (
+            graph.modules, graph.scenarios, graph.steps, graph.transitions, graph.data_objects, graph.effects, graph.impacts,
+        ) for item in rows)}
+        for row in graph.data_objects:
+            self.by_label[normalized(row.label)].append(row.key)
+        for row in graph.effects:
+            self.by_step[row.step_key].add(row.object_key)
+            identity = effect_identity(row.step_key, row.object_key, row.operation, row.field, row.condition)
+            self.by_identity[identity].append(row)
+
+    def object_key(self, change):
+        label = normalized(change.label)
+        matches = self.by_label.get(label, ())
+        if len(matches) == 1:
+            return matches[0]
+        used = self.by_step.get(change.step_key, ())
+        local = [key for key in matches if key in used]
+        return local[0] if len(local) == 1 else "data-" + sha(canonical([change.step_key, label]))
+
+    def matching(self, change):
+        identity = effect_identity(change.step_key, self.object_key(change), change.operation, change.field, change.condition)
+        return self.by_identity.get(identity, ())
+
+    def already_present(self, group, step, effects):
+        if group.supplementary_sources:
+            return None
+        reference = evidence_for(group)
+        prior = self.sources.get(reference.key)
+        if prior is not None and prior != reference:
+            raise DomainError("VKS_INVALID_EVIDENCE", "原文引用标识冲突", 422)
+        if not effects:
+            # Only add a locally valid record with a fresh key. Full projection
+            # keeps the exact error for limits, cross-record collisions and
+            # unusual input, then validates the complete selection on save.
+            change = group.change
+            key = self.object_key(change)
+            effect = new_effect(change, key, reference.key)
+            if self.effect_count >= MAX_GRAPH_EFFECTS or effect["key"] in self.keys:
+                return None
+            try:
+                if key not in self.objects:
+                    if len(self.objects) >= MAX_GRAPH_DATA_OBJECTS or key in self.keys:
+                        return None
+                    GraphDataObjectInput(key=key, label=change.label, evidence_keys=[reference.key])
+                GraphEffect.model_validate(effect)
+            except ValidationError:
+                return None
+            return False
+        effect = next((row for row in effects if reference.key in row.evidence_keys), None)
+        return (
+            prior is not None and effect is not None
+            and reference.key in step.evidence_keys
+            and reference.key in self.objects[effect.object_key].evidence_keys
+            and not any(getattr(group.change, field) and not effect_value(getattr(effect, field), field)
+                        for field in EFFECT_VALUES)
+        )
+
+
+def competing_change(change):
+    scope = (change.kind, getattr(change, "scenario_key", None), getattr(change, "step_key", None))
+    if change.kind == "branch":
+        return (*scope, normalized(change.condition)), normalized(change.label)
+    if change.kind == "effect" and (after := effect_value(change.after, "after", change)):
+        return ("effect", *effect_identity(change.step_key, normalized(change.label), change.operation,
+                                           change.field, change.condition)), after
+    if change.kind == "rule" and (claim := rule_competition(rule_text(change))):
+        return (*scope, *claim[0]), claim[1]
+    return None
+
+
+def published_rule_conflicts(action, rule):
+    claim = rule_competition(rule)
+    return claim is not None and any(
+        rule_competition(line) == (claim[0], not claim[1]) for line in action.splitlines()
+    )
+
+
 def contains_statement(action, statement):
     return f"\n{statement}\n" in f"\n{action}\n"
 
 
-def select_data_object(graph, change):
-    used = {effect.object_key for effect in graph.effects if effect.step_key == change.step_key}
-    matches = [row for row in graph.data_objects if row.key in used and normalized(row.label) == normalized(change.label)]
-    return matches[0].key if len(matches) == 1 else "data-" + sha(canonical([
-        change.step_key, normalized(change.label),
-    ]))
-
-
-def describe_change(graph, change, step, section, document):
+def describe_change(graph, change, step, section, document, *, existing_effects=()):
     before = step.action
     previous = step.action
     after = change.source.quote
@@ -110,21 +261,28 @@ def describe_change(graph, change, step, section, document):
     if change.kind == "rule":
         rule = rule_text(change)
         after = before if contains_statement(before, rule) else f"{before}\n{rule}"
-        if len(after) > 2000:
+        structured = [item.text for item in step.knowledge if normalized(item.condition or "") == normalized(change.condition or "")]
+        if published_rule_conflicts("\n".join([before, *structured]), rule):
+            blocked = PUBLISHED_RULE_CONFLICT
+        elif change.knowledge_kind:
+            previous = [item.model_dump(mode="json") for item in step.knowledge]
+            after = change.source.quote
+        elif len(after) > 2000:
             blocked = "补充后的动作超过图谱长度上限，请缩短选中的原文。"
             after = rule[:2000]
     elif change.kind == "evidence":
         before = "当前步骤已引用的章节"
         previous = [ref.model_dump(mode="json") for ref in graph.evidence if ref.key in step.evidence_keys]
     elif change.kind == "effect":
-        key = select_data_object(graph, change)
-        existing = [effect for effect in graph.effects if effect.step_key == step.key and effect.object_key == key]
+        existing = existing_effects
         previous = [effect.model_dump(mode="json") for effect in existing]
         before = "；".join(f"{OPERATION_NAMES[effect.operation]} · {effect.condition}" for effect in existing)[:2000]
         before = before or "该步骤尚未记录这一数据变化"
         after = f"{OPERATION_NAMES[change.operation]}「{change.label}」"
         if change.condition:
             after += f" · {change.condition}"
+        if any(effect_disagrees(lambda field: getattr(effect, field), change) for effect in existing):
+            blocked = EFFECT_CONFLICT
     elif change.kind == "branch":
         scenario = next(row for row in graph.scenarios if row.key == change.scenario_key)
         branches = [row for row in graph.transitions if row.key in scenario.transition_keys
@@ -142,10 +300,6 @@ def describe_change(graph, change, step, section, document):
         content_sha256=section.content_sha256, before=before, before_fingerprint=sha(canonical(previous)),
         after=after, blocked_reason=blocked,
     )
-
-
-def branch_scope(change):
-    return change.scenario_key, change.step_key, normalized(change.condition)
 
 
 def link_groups(groups):
@@ -168,15 +322,33 @@ def link_groups(groups):
     for first, second in combinations(repairs, 2):
         if first.change.evidence_key == second.change.evidence_key:
             first.blocked_reason = second.blocked_reason = "同一条依据只能选择一种处理方式。"
-    branches = [group for group in groups if group.change.kind == "branch"]
-    for first, second in combinations(branches, 2):
-        left, right = first.change, second.change
-        if (
-            branch_scope(left) == branch_scope(right)
-            and normalized(left.label) != normalized(right.label)
-        ):
+    alternatives = [(group, claim) for group in groups
+                    if group.change.kind != "effect" and (claim := competing_change(group.change)) is not None]
+    for (first, (left_scope, left_value)), (second, (right_scope, right_value)) in combinations(alternatives, 2):
+        if left_scope == right_scope and left_value != right_value:
             first.conflict_with.append(second.id)
             second.conflict_with.append(first.id)
+    by_effect = defaultdict(list)
+    for group in groups:
+        change = group.change
+        if change.kind == "effect":
+            by_effect[effect_identity(change.step_key, normalized(change.label), change.operation,
+                                      change.field, change.condition)].append(group)
+    for matches in by_effect.values():
+        by_value = defaultdict(list)
+        for position, group in enumerate(matches):
+            change = group.change
+            signature = tuple(effect_value(getattr(change, field), field, change) for field in EFFECT_VALUES)
+            by_value[signature].append(position)
+        conflicts = defaultdict(list)
+        for (left, first), (right, second) in combinations(by_value.items(), 2):
+            if any(a and b and a != b for a, b in zip(left, right, strict=True)):
+                for position in first:
+                    conflicts[position].extend(second)
+                for position in second:
+                    conflicts[position].extend(first)
+        for position, others in conflicts.items():
+            matches[position].conflict_with.extend(matches[other].id for other in sorted(others))
 
 
 def add_once(values, item):
@@ -288,10 +460,14 @@ def put_impact(data, group, source):
 
 def project(graph, groups, *, seed=None):
     data = graph.model_dump(mode="json") if graph is not None else seed
+    object_index = EffectIndex(graph) if graph is not None and any(group.change.kind == "effect" for group in groups) else None
     steps = {row["key"]: row for row in data["steps"]}
     scenes = {row["key"]: row for row in data["scenarios"]}
     edges = {row["key"]: row for row in data["transitions"]}
-    effects = {row["key"]: row for row in data["effects"]}
+    effects = {}
+    for row in data["effects"]:
+        identity = effect_identity(row["step_key"], row["object_key"], row["operation"], row.get("field"), row["condition"])
+        effects.setdefault(identity, []).append(row)
     objects = {row["key"]: row for row in data["data_objects"]}
     sources = {row["key"]: row for row in data["evidence"]}
 
@@ -321,24 +497,41 @@ def project(graph, groups, *, seed=None):
         add_once(step["evidence_keys"], source)
         if change.kind == "rule":
             rule = rule_text(change)
-            if not contains_statement(step["action"], rule):
+            knowledge = step.get("knowledge", [])
+            relevant = [item["text"] for item in knowledge
+                        if normalized(item["condition"] or "") == normalized(change.condition or "")]
+            if published_rule_conflicts("\n".join([step["action"], *relevant]), rule):
+                raise DomainError("VKS_STATE_CONFLICT", PUBLISHED_RULE_CONFLICT, 409)
+            if change.knowledge_kind:
+                add_once(step.setdefault("knowledge", []), {
+                    "kind": change.knowledge_kind, "text": change.source.quote,
+                    "condition": change.condition, "evidence_key": source,
+                })
+            elif not contains_statement(step["action"], rule):
                 step["action"] += "\n" + rule
         elif change.kind == "effect":
-            key = select_data_object(graph, change)
+            key = object_index.object_key(change)
             if key not in objects:
                 objects[key] = {"key": key, "label": change.label, "correlation_keys": [], "evidence_keys": []}
                 data["data_objects"].append(objects[key])
             add_once(objects[key]["evidence_keys"], source)
-            effect_key = "effect-" + sha(canonical([change.step_key, key, change.operation, change.condition]))
-            if effect_key not in effects:
-                effects[effect_key] = {
-                    "key": effect_key, "step_key": change.step_key, "object_key": key,
-                    "operation": change.operation, "condition": change.condition or "原文未明确触发条件",
-                    "timing": "原文未明确时点", "before": "原文未说明此前状态",
-                    "after": "原文未说明具体状态值", "evidence_keys": [],
-                }
-                data["effects"].append(effects[effect_key])
-            add_once(effects[effect_key]["evidence_keys"], source)
+            identity = effect_identity(change.step_key, key, change.operation, change.field, change.condition)
+            existing = effects.get(identity, [])
+            if any(effect_disagrees(row.get, change) for row in existing):
+                raise DomainError("VKS_STATE_CONFLICT", EFFECT_CONFLICT, 409)
+            if existing:
+                effect = next((row for row in existing if source in row["evidence_keys"]), None)
+                if effect is None:
+                    effect = max(existing, key=lambda row: sum(bool(effect_value(row[name], name)) for name in EFFECT_VALUES))
+            else:
+                effect = new_effect(change, key, source)
+                effects[identity] = [effect]
+                data["effects"].append(effect)
+            for field in EFFECT_VALUES:
+                value = getattr(change, field)
+                if value and not effect_value(effect[field], field):
+                    effect[field] = value
+            add_once(effect["evidence_keys"], source)
         elif change.kind == "branch":
             scene = scenes[change.scenario_key]
             existing = next((edges[key] for key in scene["transition_keys"]
@@ -378,6 +571,7 @@ def project(graph, groups, *, seed=None):
 def fact_targets(graph, groups):
     """Track actual published fields using the V1 projection's evidence links."""
     targets = {}
+    effects = EffectIndex(graph) if any(group.fact and group.change.kind == "effect" for group in groups) else None
     for group in groups:
         if group.fact is None:
             continue
@@ -390,12 +584,11 @@ def fact_targets(graph, groups):
         elif change.kind == "impact":
             members = [("impact", impact_key(change), "target_scenario_key")]
         else:
-            members = [("step", change.step_key, "action" if change.kind == "rule" else "evidence_keys")]
+            members = [("step", change.step_key, "knowledge" if change.knowledge_kind else "action" if change.kind == "rule" else "evidence_keys")]
         if change.kind == "effect":
-            effects = [row for row in graph.effects if row.step_key == change.step_key and source in row.evidence_keys
-                       and row.operation == change.operation and row.condition == (change.condition or "原文未明确触发条件")]
-            members.extend(("effect", row.key, "evidence_keys") for row in effects)
-            members.extend(("data_object", row.object_key, "evidence_keys") for row in effects)
+            matching = [row for row in effects.matching(change) if source in row.evidence_keys]
+            members.extend(("effect", row.key, "evidence_keys") for row in matching)
+            members.extend(("data_object", row.object_key, "evidence_keys") for row in matching)
         elif change.kind == "branch":
             scene = next(row for row in graph.scenarios if row.key == change.scenario_key)
             members.extend(("transition", row.key, "evidence_keys") for row in graph.transitions

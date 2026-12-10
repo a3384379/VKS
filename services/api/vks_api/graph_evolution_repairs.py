@@ -230,6 +230,16 @@ def apply_repairs(base, groups, alignments, rules):
                     retained.append(row)
                     continue
                 separate_rule = name == "steps" and revise_rule_text(rules, row, old, replacement)
+                if name == "steps" and row.get("knowledge"):
+                    attached = [item for item in row["knowledge"] if item["evidence_key"] == old.key]
+                    if replacement:
+                        for item in attached:
+                            item["text"] = replacement.claim
+                            if item["condition"] and item["condition"] not in replacement.claim:
+                                item["condition"] = None
+                    elif attached:
+                        row["knowledge"] = [item for item in row["knowledge"] if item["evidence_key"] != old.key]
+                        separate_rule = True
                 if replacement:
                     if name == "impacts" and row["basis"] == old.claim:
                         row["basis"] = replacement.claim
@@ -270,7 +280,7 @@ def rules_after(base, groups, bindings):
     result = {(row.step_key, row.evidence_key, row.statement): row for row in bindings
               if row.step_key in steps and row.evidence_key in steps[row.step_key].evidence_keys}
     for group in groups:
-        if group.change.kind != "rule":
+        if group.change.kind != "rule" or group.change.knowledge_kind:
             continue
         change = group.change
         statement = rule_text(change)

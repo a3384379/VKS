@@ -5,6 +5,8 @@ from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import cache, partial
 
+from sqlalchemy import select
+
 from .business_graph_contracts import (
     GraphGapLocation,
     GraphGapOverview,
@@ -23,10 +25,14 @@ from .business_graphs import (
     load_saved_graph,
     missing,
 )
+from .graph_progress_evidence import live_revisions, project_evidence
+from .interactive_targets import package_root_ids, selected_roots
 from .materials import StudioWorkspace
 from .models import Release, Revision
+from .object_store import ObjectCatalog
 from .prototype_menu import menu_position_lookup
 from .prototype_previews import PreviewTarget
+from .reading import chunks
 
 
 @dataclass(frozen=True)
@@ -83,8 +89,13 @@ def targets_for_scene(title, graph_key, scene):
     }
 
 
-def project_gaps(projection, resolve_impact=None):
+def project_gaps(projection, resolve_impact=None, *, summary=False):
     graph = projection.graph
+    if not graph.gaps:
+        return []
+    if summary:
+        return list({gap.key: gap for scenario in projection.scenarios()
+                     for gap in projection.scenario(scenario, lambda ref: None, resolve_impact, gaps_only=True)}.values())
     sources = projection.gap_evidence()
     gaps = {}
     locations = defaultdict(set)
@@ -109,9 +120,8 @@ def project_gaps(projection, resolve_impact=None):
     return list(gaps.values())
 
 
-def gap_overview(
-    graphs, actor, pid, release_id, aid, *, include_supplement_status=True, construction=False, session=None,
-):
+def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_status=True, construction=False,
+                 summary=False, session=None, graph_keys=None):
     with nullcontext(session) if session is not None else graphs.reading.db() as s:
         analysis, release = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=release_id, graph=True)
         if aid:
@@ -125,39 +135,89 @@ def gap_overview(
         tree = StateTree(graphs.links.service.objects, s)
         root = graph_read_root(s, pid, release_id, aid)
         managed = graph_workspace(tree, pid, root)
-        pinned = dict(tree.records(pid, root, "graphs")) if managed else {}
+        pinned = {}
+        if managed:
+            if graph_keys is None:
+                pinned = dict(tree.records(pid, root, "graphs"))
+            else:
+                refs = {key: ref for key, ref in tree.find_many(pid, root, "graphs", graph_keys).items() if ref}
+                values = tree.record_values(refs.values())
+                pinned = {key: values[ref] for key, ref in refs.items()}
+        payloads = {record["payload_hash"] for record in pinned.values()}
+        outlines = {}
+        index = s.info.get("vks_graph_read_facts") if summary and construction else None
+        full_source_access = index and all(graphs.links.service._can(s, actor, pid, scope)
+                                           for scope in ("source:read", "trace:read"))
+        if index:
+            from .graph_progress_outline import batch as outline_batch
 
+            outlines = outline_batch(s, payloads)
+        archived_graphs = {
+            row.hash: row
+            for batch in chunks(payloads)
+            for row in s.scalars(select(ObjectCatalog).where(ObjectCatalog.hash.in_(batch)))
+        }
 
         @cache
         def current_choices():
             return choices if aid else graphs._active_choices(s, actor, pid)
 
         @cache
-        def saved_scope(rid):
+        def saved_baseline(rid):
             if rid == release_id:
-                return release, choices
-            selected, saved = graphs.reading.baseline(s, actor, pid, release_id=rid, graph=True)
-            saved_choices, _ = graphs.reading.selections(s, selected, saved)
-            return saved, saved_choices
+                return analysis, release
+            return graphs.reading.baseline(s, actor, pid, release_id=rid, graph=True)
+
+        @cache
+        def saved_choices(rid):
+            if rid == release_id:
+                return choices
+            return graphs.reading.selections(s, *saved_baseline(rid))[0]
+
+        def snapshot_choices(rid, saved, entity_ids):
+            if rid != release_id and getattr(saved, "graph_read", False):
+                return saved.selections_for(tree, entity_ids)
+            facts = s.info.get("vks_graph_read_facts")
+            if facts and saved and saved.storage_format == "legacy_manifest":
+                return facts.manifest_selections(s, saved, entity_ids, lambda: saved_choices(rid))
+            return saved_choices(rid)
+
+        @cache
+        def page_choices(rid):
+            _, saved = saved_baseline(rid)
+            if rid != release_id and (getattr(saved, "graph_read", False) or s.info.get("vks_graph_read_facts")):
+                service = graphs.links.service
+                scoped = snapshot_choices(rid, saved, package_root_ids(service, s, pid))
+                if selected_roots(service, s, pid, scoped):
+                    return scoped
+                # Legacy packages discover their pages from selected artifacts.
+            return saved_choices(rid)
 
         @cache
         def pages(rid, package_key):
-            selected = saved_scope(rid)[1] if rid else current_choices()
-            return {
-                row.page["page_ref"]: row for row in graphs.previews._html_pages(
-                    s, actor, pid, selected, package_key=package_key,
-                )
-            }
+            selected = page_choices(rid) if rid else current_choices()
+            rows = list(graphs.previews._html_pages(s, actor, pid, selected, package_key=package_key))
+            if not rows and rid and rid != release_id and s.info.get("vks_graph_read_facts"):
+                _, saved = saved_baseline(rid)
+                if saved and not getattr(saved, "graph_read", False):
+                    # Older packages may only be discoverable through their
+                    # selected artifacts without a registered package root.
+                    rows = list(graphs.previews._html_pages(
+                        s, actor, pid, saved_choices(rid), package_key=package_key,
+                    ))
+            return {row.page["page_ref"]: row for row in rows}
 
         @cache
         def files(rid, key):
             if managed:
                 record = pinned.get(key)
                 return (
-                    graph_revision(graphs.links.service, s, pid, record)
+                    graph_revision(graphs.links.service, s, pid, record,
+                                   catalog_row=archived_graphs.get(record["payload_hash"]),
+                                   outline=outlines.get(record["payload_hash"]))
                     if record and record["release_id"] == rid else None, None,
                 )
-            saved, _ = saved_scope(rid)
+            _, saved = saved_baseline(rid)
             return (
                 load_generated_graph(graphs.directory, pid, saved, key, session=s, objects=graphs.links.service.objects),
                 load_saved_graph(graphs.directory, pid, saved, key),
@@ -167,7 +227,7 @@ def gap_overview(
         def impact_file(rid, key):
             if managed:
                 return None
-            saved, _ = saved_scope(rid)
+            _, saved = saved_baseline(rid)
             return load_impact_sidecar(graphs.directory, pid, saved, key)
 
         def known_graph(row):
@@ -195,7 +255,7 @@ def gap_overview(
                 plans.append(OverviewMenu(key, menu, page, [rid]))
         registry = graphs._registry(pid) if not managed or aid else ()
         for row in registry:
-            if row.graph_key in pinned:
+            if row.graph_key in pinned or graph_keys is not None and row.graph_key not in graph_keys:
                 continue
             package_key = str(row.menu.package_key)
             selected_pages = pages(release_id, package_key)
@@ -211,12 +271,14 @@ def gap_overview(
                 plans.append(OverviewMenu(row.graph_key, menu, selected_pages[menu.page_ref], candidates))
         if release and not managed:
             legacy = load_saved_graph(graphs.directory, pid, release)
-            if legacy and all(row.key != legacy.graph_key for row in plans):
+            if (legacy and (graph_keys is None or legacy.graph_key in graph_keys)
+                    and all(row.key != legacy.graph_key for row in plans)):
                 page = pages(release_id, str(legacy.menu.package_key)).get(legacy.menu.page_ref)
                 if page:
                     plans.append(OverviewMenu(legacy.graph_key, legacy.menu, page, releases, implicit=True))
 
         references = defaultdict(dict)
+        resolved = []
         for plan in plans:
             for rid in plan.releases:
                 automatic, manual = files(rid, plan.key)
@@ -229,16 +291,77 @@ def gap_overview(
                 if sidecar and any(sidecar.source_graph_sha256 == graph_source_sha256(graph) for graph in candidates):
                     references[rid].update((evidence_identity(ref), ref) for ref in sidecar.evidence)
 
+        def verify_evidence(rid, refs):
+            refs = tuple(refs)
+            _, saved = saved_baseline(rid)
+            if rid != release_id and getattr(saved, "graph_read", False):
+                revisions = graphs.reading.revision_rows(
+                    s, (str(key) for ref in refs for key in (ref.document_revision_id, ref.section_revision_id)),
+                    metadata_only=True,
+                )
+                selected = saved.selections_for(tree, (row.entity_id for row in revisions if row.project_id == pid))
+            else:
+                selected = saved_choices(rid)
+            return graphs._evidence(s, actor, pid, selected, refs)
+
         @cache
-        def verified_evidence(rid):
+        def source_revisions():
+            return graphs.reading.revision_rows(
+                s, (str(key) for doc, section, _ in unique_references for key in (doc, section)),
+                metadata_only=True,
+            )
+
+        unique_references = {}
+        for refs in references.values():
+            unique_references.update(refs)
+
+        @cache
+        def source_ids():
+            return {str(key) for doc, section, _ in unique_references for key in (doc, section)}
+
+        @cache
+        def current_sources():
+            return live_revisions(s, pid, source_ids())
+
+        @cache
+        def evidence_facts():
+            # Batch immutable document membership and actor visibility. Each
+            # source snapshot must still select both exact revisions.
             normalized = {
                 identity: ref.model_copy(update={"key": f"overview-{index}"})
-                for index, (identity, ref) in enumerate(references[rid].items(), start=1)
+                for index, (identity, ref) in enumerate(unique_references.items(), start=1)
             }
-            if not normalized:
+            if full_source_access:
+                return project_evidence(graphs, s, actor, pid, normalized, current_sources(), index)
+            revisions = source_revisions()
+            candidates = graphs.links._visible_rows(
+                s, actor, pid, ((row.entity_id, row.id) for row in revisions),
+                types={"document", "section"}, metadata_only=True,
+            )
+            verified = graphs._project_evidence(s, candidates, normalized.values())
+            entities = {row.id: entity.id for entity, row in candidates}
+            return {
+                identity: (entities[str(ref.document_revision_id)], entities[str(ref.section_revision_id)], verified[ref.key])
+                for identity, ref in normalized.items() if ref.key in verified
+            }
+
+        @cache
+        def verified_evidence(rid):
+            if not references[rid]:
                 return {}
-            verified = graphs._evidence(s, actor, pid, saved_scope(rid)[1], normalized.values())
-            return {identity: verified[ref.key] for identity, ref in normalized.items() if ref.key in verified}
+            facts = evidence_facts()
+            matching = {identity: facts[identity] for identity in references[rid] if identity in facts}
+            if not matching:
+                return {}
+            _, saved = saved_baseline(rid)
+            selected = snapshot_choices(
+                rid, saved, (eid for doc, section, _ in matching.values() for eid in (doc, section)),
+            )
+            return {
+                identity: evidence for identity, (doc, section, evidence) in matching.items()
+                if selected.get(doc) == str(evidence.document_revision_id)
+                and selected.get(section) == str(evidence.section_revision_id)
+            }
 
         def projected_evidence(rid, refs):
             verified = verified_evidence(rid)
@@ -250,30 +373,57 @@ def gap_overview(
             # the current registry. Vet only its unbatched evidence on demand.
             missing_refs = [ref for ref in refs if evidence_identity(ref) not in references[rid]]
             if missing_refs:
-                known.update(graphs._evidence(s, actor, pid, saved_scope(rid)[1], missing_refs))
+                known.update(verify_evidence(rid, missing_refs))
             return known
 
-        def dependency_status(rid, plan, projection):
+        @cache
+        def changed_sources():
+            return live_revisions(s, pid, {
+                candidate for row in current_sources().values()
+                if (candidate := choices.get(row.entity_id)) and candidate != row.id
+            })
+
+        @cache
+        def source_status(source_id):
+            if full_source_access and (original := current_sources().get(source_id)):
+                candidate_id = choices.get(original.entity_id)
+                if candidate_id == source_id:
+                    return "current"
+                if candidate_id is None:
+                    return "unknown"
+                if candidate := changed_sources().get(candidate_id):
+                    return "unknown" if candidate.status == "removed" else "changed"
+            original = s.get(Revision, source_id)
+            candidate_id = choices.get(original.entity_id) if original else None
+            if candidate_id == source_id:
+                return "current"
+            candidate = s.get(Revision, candidate_id) if candidate_id else None
+            if (candidate and candidate.metadata_json.get("status") != "removed"
+                    and graphs.links.service._visible_revision(s, actor, pid, candidate, aid)):
+                return "changed"
+            return "unknown"
+
+        def dependency_status(plan, projection):
             if not construction or projection is None:
                 return None
             refs = projection.graph.evidence
-            if not refs or len(projected_evidence(rid, refs)) != len(refs):
+            if not refs or len(projection.evidence) != len(refs):
                 return "unknown"
-            changed = plan.menu.page_ref != projection.graph.menu.page_ref
-            source_ids = {str(ref.document_revision_id) for ref in refs} | {str(ref.section_revision_id) for ref in refs}
-            for source_id in source_ids:
-                original = s.get(Revision, source_id)
-                candidate_id = choices.get(original.entity_id) if original else None
-                if not candidate_id:
-                    return "unknown"
-                if candidate_id != source_id:
-                    candidate = s.get(Revision, candidate_id)
-                    if not candidate or candidate.metadata_json.get("status") == "removed" or not (
-                        graphs.links.service._visible_revision(s, actor, pid, candidate, aid)
-                    ):
-                        return "unknown"
-                    changed = True
+            statuses = {
+                source_status(str(identifier)) for ref in refs
+                for identifier in (ref.document_revision_id, ref.section_revision_id)
+            }
+            if "unknown" in statuses:
+                return "unknown"
+            changed = "changed" in statuses or plan.menu.page_ref != projection.graph.menu.page_ref
             return "changed" if changed else "current"
+
+        if construction and not full_source_access:
+            changed_ids = {
+                candidate for row in source_revisions()
+                if (candidate := choices.get(row.entity_id)) and candidate != row.id
+            }
+            graphs.reading.revision_rows(s, changed_ids, metadata_only=True)
 
         def resolve_page(rid, plan, menu):
             page = pages(rid, str(menu.package_key)).get(menu.page_ref)
@@ -300,6 +450,7 @@ def gap_overview(
         from .business_graph_supplements import GraphSupplements, GraphSupplementTarget
 
         modules = []
+        module_gaps = {}
         menu_position = menu_position_lookup(graphs.previews.service, s)
         targets = []
         named = s.get(Release, release_id) if managed and release_id else None
@@ -315,18 +466,23 @@ def gap_overview(
                     partial(impact_file, rid, plan.key),
                 )
                 if linked:
-                    saved = saved_scope(rid)[0]
+                    _, saved = saved_baseline(rid)
                     break
             if not linked and plan.implicit:
                 continue
             projection = linked[1] if linked else None
-            gaps = project_gaps(projection, partial(visible_impact, saved.id)) if projection else []
+            gaps = project_gaps(projection, partial(visible_impact, saved.id), summary=summary) if projection else []
+            module_gaps[plan.key] = gaps
+            if managed and projection:
+                proofs = pinned[plan.key].get("auto_resolved_gaps", {})
+                resolved.extend(gap for gap in gaps if proofs.get(gap.key) in projection.evidence)
             if managed and release_id:
                 for gap in gaps:
                     gap.status = pinned[plan.key].get("gap_statuses", {}).get(gap.key, gap.status)
             elif include_supplement_status and gaps:
                 targets.append(GraphSupplementTarget(
-                    saved, plan.key, projection.graph.menu.page_ref, gaps, {gap.key: gap.evidence for gap in gaps},
+                    saved, plan.key, projection.graph.menu.page_ref, gaps,
+                    projection.gap_evidence() if summary else {gap.key: gap.evidence for gap in gaps},
                 ))
             modules.append(GraphGapOverviewModule(
                 graph_key=plan.key, module_label=plan.menu.label,
@@ -340,16 +496,28 @@ def gap_overview(
                     GraphScenarioSummary(key=scene.key, label=scene.label)
                     for scene in projection.scenarios()
                 ] if projection else [],
-                gaps=gaps,
-                dependency_status=dependency_status(saved.id, plan, projection) if saved else None,
+                gaps=[] if summary else gaps,
+                dependency_status=dependency_status(plan, projection) if saved else None,
                 **menu_position(plan.page),
             ))
         if targets:
             from .knowledge_assessments import project_assessment_states
 
             GraphSupplements(graphs).apply_statuses(s, actor, pid, targets)
-            project_assessment_states(graphs.previews.service, s, actor, pid, targets)
-        closed = sum(gap.status == "已核实" for row in modules for gap in row.gaps)
+            if not summary:
+                project_assessment_states(graphs.previews.service, s, actor, pid, targets)
+        for gap in resolved:
+            gap.status = "已核实"
+            if not summary:
+                gap.auto_updated = True
+        open_count = closed = 0
+        for module in modules:
+            gaps = module_gaps[module.graph_key]
+            active = sum(gap.status != "已核实" for gap in gaps)
+            if summary:
+                module.open_gap_count = active
+            open_count += active
+            closed += len(gaps) - active
         can_analyze = bool(aid and graphs.links.service._can(s, actor, pid, "knowledge:edit"))
         can_replay = can_analyze and all(graphs.links.service._can(s, actor, pid, scope)
                                          for scope in ("source:read", "trace:read"))
@@ -359,5 +527,5 @@ def gap_overview(
             analysis_set_id=aid, release_id=release_id,
             release_no=named_label if named else (release.release_no if release else None),
             module_count=len(modules), available_count=sum(row.has_graph for row in modules),
-            gap_count=sum(len(row.gaps) for row in modules) - closed, closed_gap_count=closed, modules=modules,
+            gap_count=open_count, closed_gap_count=closed, modules=modules,
         )

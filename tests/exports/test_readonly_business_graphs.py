@@ -103,7 +103,7 @@ def test_offline_graph_contains_only_exported_prototypes_evidence_and_impacts(pi
     assert "business_graphs" not in docs_only
 
 
-def test_linked_current_export_requires_unchanged_exact_prototype_and_evidence(pilot, materials):
+def test_linked_current_export_keeps_historical_evidence_and_requires_exact_prototype(pilot, materials):
     graph = pilot["raw"]
     register(pilot, graph)
     _, service, owner, manager, _ = materials
@@ -134,7 +134,20 @@ def test_linked_current_export_requires_unchanged_exact_prototype_and_evidence(p
     )
     test_materials.activate(service, owner, manager, pid, aid, [different_document])
     after_edit = manager.checkpoint(owner, pid, aid, "Current edited evidence", uid())
-    assert "business_graphs" not in projected(pilot, release=after_edit["id"], linked=True)[0]
+    after_edit_payload, deps, _ = projected(pilot, release=after_edit["id"], linked=True)
+    [after_edit_graph] = after_edit_payload["business_graphs"]
+    assert after_edit_graph["graph_key"] == visible["graph_key"]
+    assert after_edit_graph["title"] == visible["title"]
+    assert after_edit_graph["menu"] == visible["menu"]
+    [archived] = after_edit_payload["graph_evidence_sections"]
+    original = graph["evidence"][0]
+    assert archived["document_revision_id"] == original["document_revision_id"]
+    assert archived["section_revision_id"] == original["section_revision_id"]
+    assert archived["source_release"] == visible["release_no"]
+    assert "The example." in archived["content"]
+    assert any("Changed material." in doc["markdown"] for doc in after_edit_payload["documents"])
+    assert original["document_revision_id"] not in {doc["id"] for doc in after_edit_payload["documents"]}
+    assert {original["document_revision_id"], original["section_revision_id"]} <= set(deps["_export_revision_ids"])
 
     # Restore the exact earlier documents, then replace the prototype with a
     # distinct artifact using the same package and root route.
@@ -189,7 +202,13 @@ def test_linked_export_retargets_only_unchanged_document_evidence(pilot, materia
         source["document_revision_id"]
     )
     if change_document_body:
-        assert "business_graphs" not in payload
+        [visible] = payload["business_graphs"]
+        [archived] = payload["graph_evidence_sections"]
+        evidence = next(ref for ref in visible["scenarios"][0]["evidence"] if ref["key"] == "public")
+        assert evidence["document_revision_id"] == archived["document_revision_id"] == source["document_revision_id"]
+        assert evidence["section_revision_id"] == archived["section_revision_id"] == source["section_revision_id"]
+        assert "The example." in archived["content"]
+        assert any(doc["id"] == new_id and "Edited document body." in doc["markdown"] for doc in payload["documents"])
         return
 
     [visible] = payload["business_graphs"]

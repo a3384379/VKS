@@ -238,12 +238,13 @@ class Service:
 
                 migrate_sqlite_releases(connection)
                 connection.exec_driver_sql("BEGIN IMMEDIATE")
-                from .query_indexes import ensure_sqlite_query_indexes
+                from .query_indexes import ensure_sqlite_query_indexes, install_sqlite_build_revisions
 
                 # Existing SQLite tables need additive indexes before create_all
                 # (which only creates indexes for newly created tables).
                 ensure_sqlite_query_indexes(connection)
                 Base.metadata.create_all(connection)
+                install_sqlite_build_revisions(connection)
                 from .versioning.migration import add_external_text_columns, migrate_sqlite_restore_receipts
 
                 add_external_text_columns(connection)
@@ -255,6 +256,15 @@ class Service:
                 from .input_versions import install_sqlite
 
                 install_sqlite(connection)
+                from .graph_read_facts import install_sqlite as install_graph_read_facts
+
+                install_graph_read_facts(connection)
+                from .graph_progress_outline import install_sqlite as install_graph_progress_outline
+
+                install_graph_progress_outline(connection)
+                from .graph_progress_evidence import install_sqlite as install_graph_progress_evidence
+
+                install_graph_progress_evidence(connection)
                 if "metadata_json" not in {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(relation)")}:
                     connection.exec_driver_sql(
                         "ALTER TABLE relation ADD COLUMN metadata_json JSON NOT NULL DEFAULT '{}'"
@@ -921,6 +931,8 @@ class Service:
         a = s.get(Artifact, e.artifact_id)
         if not a or a.project_id != pid:
             return False
+        if self._can(s, actor, pid, "source:read") and self._can(s, actor, pid, "trace:read"):
+            return True
         policy = artifact_policy(s, a)
         return (
             ((a.kind != "source" and not policy.get("requires_source_read")) or self._can(s, actor, pid, "source:read"))
@@ -1221,7 +1233,7 @@ class Service:
             "capabilities": ["readonly_import", "explicit_bindings", "java_spring_mybatis_ast"],
         }
 
-    def _new_job(self, s, actor, pid, kind, payload, *, dispatch=True):
+    def _new_job(self, s, actor, pid, kind, payload, *, dispatch=True, linked_to_sync=True):
         # Reserved server context: callers cannot inject or widen this ceiling.
         authorization = {
             "version": 1,
@@ -1233,7 +1245,7 @@ class Service:
         job_input = dict(payload, _authorization=authorization)
         job_input.pop("_integration_sync_id", None)
         job_input.pop("_integration_optional", None)
-        if (receipt := s.info.get("vks_sync_receipt")) and receipt[0].project_id == pid:
+        if linked_to_sync and (receipt := s.info.get("vks_sync_receipt")) and receipt[0].project_id == pid:
             job_input["_integration_sync_id"] = receipt[0].id
             operation = s.info.get("vks_sync_operation")
             if operation is not None and not operation.required:
@@ -1257,7 +1269,8 @@ class Service:
         self.audit(s, actor, pid, "job.create", j.id, metadata={"kind": kind})
         from .integration_sync import record
 
-        record(s, pid, "job", j.id)
+        if linked_to_sync:
+            record(s, pid, "job", j.id)
         return j
 
     def import_bundle(self, actor, pid, payload, key):
@@ -1433,7 +1446,7 @@ class Service:
             from .versioning.library_exports import FIXED, validate
 
             fixed_export = j.kind == "export" and FIXED in j.input_json
-            if fixed_export:
+            if fixed_export or j.kind == "graph_generation_preview":
                 s.scalar(select(Project.id).where(Project.id == j.project_id).with_for_update())
             if j.kind == "prototype_preview":
                 from .prototype_previews import require_idle_preview
@@ -1449,8 +1462,10 @@ class Service:
             if j.state not in ("cancelled", "failed"):
                 raise DomainError("VKS_STATE_CONFLICT", "只有失败或取消的任务可重试", 409)
             if j.kind == "graph_generation_preview":
-                from .graph_preview_jobs import model_submission_unknown
+                from .graph_preview_jobs import model_submission_unknown, recover
 
+                if recover(self, s, actor, j):
+                    return self.job_dto(j)
                 if model_submission_unknown(s, j):
                     raise DomainError("VKS_STATE_CONFLICT", "模型请求已发出，请核对结果后创建新的生成任务", 409)
                 j.input_json = dict(j.input_json, _graph_sent=False)

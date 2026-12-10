@@ -74,9 +74,11 @@ def test_scan_scope_requires_renewed_preview_after_a_visible_document_changes(no
     renewed = preview(form)
     headers["If-Match"] = f'"{renewed["fingerprint"]}"'
     response = web.post(route, json=form, headers=headers)
-    receipt = data(response)
-    assert response.status_code == 202 and receipt["coverage"]["total"] == renewed["chapters"]
-    assert data(web.post(route, json=form, headers=headers))["id"] == receipt["id"]
+    assert response.status_code == 202, response.text
+    receipt = response.json()["data"]
+    assert receipt["coverage"]["total"] == renewed["chapters"]
+    replay = web.post(route, json=form, headers=headers)
+    assert replay.status_code == 202 and replay.json()["data"]["id"] == receipt["id"]
 
 
 def test_event_delivery_pins_input_and_coalesces_workspace_and_saved_version_events(notification):
@@ -294,7 +296,7 @@ def test_studio_enables_shadow_scan_and_opens_the_result(notification, tmp_path,
         playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
     ):
         page = browser.new_page(viewport={"width": 390, "height": 844})
-        page.goto(url + f"/#project={case['pid']}&analysis={case['aid']}&view=business-graphs")
+        page.goto(url + f"/#project={case['pid']}&analysis={case['aid']}&view=business-graphs&graph_diagnostic=1")
         page.get_by_label("密码", exact=True).fill("owner")
         page.get_by_role("button", name="打开交互工作台", exact=True).click()
         page.get_by_role("button", name="项目发现", exact=True).click()
@@ -470,7 +472,7 @@ def test_studio_closes_shared_original_when_reviewer_loses_access(notification, 
         playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
     ):
         page = browser.new_page(viewport={"width": 390, "height": 844})
-        page.goto(url + f"/#project={case['pid']}&analysis={case['aid']}&view=business-graphs")
+        page.goto(url + f"/#project={case['pid']}&analysis={case['aid']}&view=business-graphs&graph_diagnostic=1")
         page.get_by_label("登录名", exact=True).fill("browser-reviewer")
         page.get_by_label("密码", exact=True).fill(REVIEWER_PASSWORD)
         with page.expect_response(lambda response: response.url.endswith("/api/v1/auth/login")) as signed_in:

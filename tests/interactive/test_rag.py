@@ -149,6 +149,52 @@ def test_dense_vectors_recall_without_keyword_match_and_persist(assistant, monke
     assert denied.status_code == 403
 
 
+@pytest.mark.parametrize("fail_first", [False, True])
+def test_concurrent_semantic_requests_share_a_committed_query_vector(assistant, monkeypatch, fail_first):
+    (web, service, owner, pid, _, grant, _, _, _), body, _ = assistant
+    rag = service._search_assistant.rag
+    all_waiting = threading.Event()
+    attempts = []
+
+    def embeddings(config, payload):
+        if "cold-query" in payload["input"][0]:
+            attempts.append(payload["input"][0])
+            assert all_waiting.wait(timeout=10)
+            if fail_first and len(attempts) == 1:
+                return {"data": [], "usage": {"total_tokens": 1}}
+        return {
+            "data": [{"index": i, "embedding": [1.0] + [0.0] * 63} for i in range(len(payload["input"]))],
+            "usage": {"total_tokens": len(payload["input"])},
+        }
+
+    monkeypatch.setattr(ai_gateway, "request_model", embeddings)
+    rag.save(owner, pid, RagSettings(enabled=True, dimensions=64))
+    rag._build(owner, pid, AssistanceInput.model_validate(body))
+    form = {**body, "target": {**body["target"], "label": "cold-query"}}
+    get_lock = rag.query_locks.setdefault
+    callers = 0
+
+    def track_waiters(key, lock):
+        nonlocal callers
+        callers += 1
+        if callers == 4:
+            all_waiting.set()
+        return get_lock(key, lock)
+
+    monkeypatch.setattr(rag.query_locks, "setdefault", track_waiters)
+
+    def request(index):
+        return web.post(root(pid) + "/semantic", json=form, headers=_headers(grant, 0, f"semantic-{index}"))
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        responses = list(pool.map(request, range(4)))
+    successful = [r.json()["data"] for r in responses if r.status_code == 200]
+    assert sorted(r.status_code for r in responses) == ([200, 200, 200, 422] if fail_first else [200] * 4)
+    assert all(row["retrieval"] == "hybrid" and row["sections"] == successful[0]["sections"] for row in successful)
+    assert request(4).status_code == 200
+    assert len(attempts) == (2 if fail_first else 1)
+
+
 def test_distinct_targets_do_not_queue_behind_one_model_lock(assistant, monkeypatch):
     (web, _, _, pid, aid, grant, _, _, _), body, _ = assistant
     barrier = threading.Barrier(2)

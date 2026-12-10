@@ -13,11 +13,13 @@ export function BindingModulePicker({
   selected,
   onSelect,
   onOpen,
+  label: pickerLabel = "筛选关联模块",
 }: {
   roots: BindingModuleNode[];
   selected?: BindingModuleNode;
   onSelect: (id: string) => void;
-  onOpen: () => void;
+  onOpen?: () => void;
+  label?: string;
 }) {
   const [open, setOpen] = useState(false),
     [query, setQuery] = useState("");
@@ -46,7 +48,7 @@ export function BindingModulePicker({
   }
   function toggleOpen() {
     if (!open) {
-      onOpen();
+      onOpen?.();
       setQuery("");
       if (selected)
         setExpanded((previous) => {
@@ -222,7 +224,7 @@ export function BindingModulePicker({
         type="button"
         ref={trigger}
         className="binding-module-trigger"
-        aria-label="筛选关联模块"
+        aria-label={pickerLabel}
         aria-haspopup="tree"
         aria-expanded={open}
         aria-controls={treeId}

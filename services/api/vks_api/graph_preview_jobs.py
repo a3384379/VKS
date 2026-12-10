@@ -44,6 +44,9 @@ def view(job):
 
 
 def queue(generator, actor, pid, key, form, request_key):
+    from .integration_sync import bind_write_target
+
+    bind_write_target(form.release_id or form.analysis_set_id)
     service = generator.service
     payload = {"graph_key": key, "form": form.model_dump(mode="json")}
 
@@ -164,12 +167,13 @@ def load_checkpoint(generator, s, actor, pid, key, preview_id, *, require_succes
     if (not job or job.project_id != pid or job.kind != KIND or job.created_by != actor.id
             or job.input_json["graph_key"] != key):
         raise missing()
-    if require_success and job.state != "succeeded" and not legacy_stale_preview(job):
+    if require_success and job.state != "succeeded" and not recoverable_preview(s, job):
         raise missing()
     generator.service.require(s, actor, pid, "knowledge:edit")
     proposal = StoredGraphProposal.model_validate(checkpoint.proposal)
     if (
-        str(proposal.preview_id) != job.id or str(proposal.graph.project_id) != pid or proposal.graph.graph_key != key
+        str(proposal.preview_id) != job.id or str(proposal.created_by) != job.created_by
+        or str(proposal.graph.project_id) != pid or proposal.graph.graph_key != key
         or str(proposal.graph.release_id) != job.input_json["source_release_id"]
     ):
         raise DomainError("VKS_OBJECT_CORRUPT", "图谱预览记录不一致", 409)
@@ -183,20 +187,7 @@ def finish(service, s, actor, job):
     if checkpoint is None:
         raise missing()
     _, proposal = checkpoint
-    form = GraphGenerationRequest.model_validate(job.input_json["form"])
-    stale = False
-    try:
-        target = generator._read(s, actor, pid, key, form)
-        generator._verify_current(s, actor, pid, key, target, proposal.input_fingerprint, proposal.existing_version)
-    except DomainError as error:
-        if error.code != "VKS_VERSION_CONFLICT":
-            raise
-        from .business_graph_generation import GraphGenerationScope
-
-        target = generator._read(s, actor, pid, key, GraphGenerationScope(release_id=proposal.graph.release_id))
-        if len(generator.graphs._evidence(s, actor, pid, target.choices, proposal.inputs)) != len(proposal.inputs):
-            raise DomainError("VKS_FORBIDDEN", "当前授权无法读取生成所用的资料", 403)
-        stale = True
+    _, stale = generator._saved_preview_target(s, actor, pid, key, job, proposal)
     return dict(preview_result(job), preview_stale=stale)
 
 
@@ -209,8 +200,35 @@ def preview_result(job):
     }
 
 
-def legacy_stale_preview(job):
-    return job.state == "failed" and job.error_json.get("code") == "VKS_VERSION_CONFLICT"
+def recoverable_preview(s, job):
+    if job.state != "failed" or job.cancel_requested:
+        return False
+    error = job.error_json.get("code")
+    if error == "VKS_VERSION_CONFLICT":
+        return True
+    if error == "VKS_MODEL_NOT_CONFIGURED":
+        from .ai_gateway import ModelUsage
+
+        usage_id = job.input_json.get("_graph_usage_id")
+        usage = s.get(ModelUsage, usage_id) if usage_id else None
+        return bool(usage and usage.state == "succeeded" and usage.project_id == job.project_id)
+    return False
+
+
+def recover(service, s, actor, job):
+    if not recoverable_preview(s, job) or not s.get(GraphPreviewCheckpoint, job.id):
+        return False
+    result = finish(service, s, actor, job)
+    original_error = job.error_json["code"]
+    job.result_json = result
+    job.state, job.stage, job.progress = "succeeded", "COMPLETE", 100
+    job.completeness = "complete"
+    job.lease_until = None
+    job.error_json = {}
+    job.updated_at = now()
+    service.audit(s, actor, job.project_id, "job.graph_preview_recovered", job.id,
+                  metadata={"original_error": original_error})
+    return True
 
 
 def model_submission_unknown(s, job):

@@ -24,9 +24,14 @@ def ensure_sqlite_query_indexes(connection):
     from .models import Base
 
     tables = set(inspect(connection).get_table_names())
+    if "integration_sync_operation" in tables and "write_target" not in {
+        column["name"] for column in inspect(connection).get_columns("integration_sync_operation")
+    }:
+        connection.exec_driver_sql("ALTER TABLE integration_sync_operation ADD COLUMN write_target JSON")
     if "job" in tables:
-        task_index = next(index for index in Base.metadata.tables["job"].indexes if index.name == "ix_job_project_creator_time")
-        task_index.create(connection, checkfirst=True)
+        for index in Base.metadata.tables["job"].indexes:
+            if index.name in {"ix_job_project_creator_time", "ix_job_project_creator_state"}:
+                index.create(connection, checkfirst=True)
     if "integration_request" in tables:
         retention = next(index for index in Base.metadata.tables["integration_request"].indexes
                          if index.name == "ix_integration_request_retention")
@@ -46,3 +51,28 @@ def ensure_sqlite_query_indexes(connection):
         for table in INDEXES:
             if table in tables:
                 connection.exec_driver_sql(f'ANALYZE "{table}"')
+
+
+def install_sqlite_build_revisions(connection):
+    connection.exec_driver_sql("""CREATE TABLE IF NOT EXISTS graph_build_revision (
+        project TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+        creator TEXT NOT NULL, scope TEXT NOT NULL, revision TEXT NOT NULL,
+        PRIMARY KEY (project, creator, scope)
+    ) WITHOUT ROWID""")
+    fields = ("project_id", "created_by", "kind", "state", "created_at", "input_json", "result_json", "error_json")
+    watched = ", ".join(fields)
+    changed = " OR ".join(f"NEW.{field} IS NOT OLD.{field}" for field in fields)
+    for operation, records in (("INSERT", ("NEW",)), ("DELETE", ("OLD",)), ("UPDATE", ("OLD", "NEW"))):
+        writes = []
+        for record in records:
+            for kind, path in (("analysis", "$.form.analysis_set_id"), ("release", "$.source_release_id")):
+                scope = f"json_extract({record}.input_json, '{path}')"
+                writes.append(f"""INSERT INTO graph_build_revision(project, creator, scope, revision)
+                    SELECT {record}.project_id, {record}.created_by, '{kind}:' || {scope}, hex(randomblob(16))
+                    WHERE {record}.kind = 'graph_generation_preview' AND {scope} IS NOT NULL
+                      AND EXISTS (SELECT 1 FROM project WHERE id = {record}.project_id)
+                    ON CONFLICT(project, creator, scope) DO UPDATE SET revision = excluded.revision;""")
+        update = f" OF {watched}" if operation == "UPDATE" else ""
+        condition = f" WHEN {changed}" if operation == "UPDATE" else ""
+        connection.exec_driver_sql(f"""CREATE TRIGGER IF NOT EXISTS graph_build_revision_{operation.lower()}
+            AFTER {operation}{update} ON job{condition} BEGIN {" ".join(writes)} END""")

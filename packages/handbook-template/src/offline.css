@@ -66,21 +66,6 @@
 .vks-handbook.hb-portable .document-reader > .doc-meta {
   display: none;
 }
-.vks-handbook.hb-portable .document-reader > h1 {
-  margin: 0 0 22px;
-}
-.vks-handbook.hb-portable .hb-pagination .document-page-direction {
-  font-size: 10px;
-  color: #8ca0a8;
-}
-.vks-handbook.hb-portable .hb-pagination .document-page-previous {
-  grid-column: 1;
-  text-align: left;
-  align-items: flex-start;
-}
-.vks-handbook.hb-portable .hb-pagination .document-page-next {
-  grid-column: 2;
-}
 @media (max-width: 760px) {
   .vks-handbook.hb-portable .hb-main {
     padding: 0 18px 28px;

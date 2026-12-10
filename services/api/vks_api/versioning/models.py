@@ -18,6 +18,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from ..models import Base, Identified
 
+GRAPH_SOURCE_RELEASE_PREFIX = "graph-source-"
+
 
 class ObjectEdge(Base):
     __tablename__ = "v5_object_edge"

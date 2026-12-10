@@ -76,7 +76,9 @@ def reader_file(tmp_path, request):
         },
         "ai": {"model": "example-model"},
     }
-    if getattr(request, "param", False):
+    if getattr(request, "param", None) == "long":
+        payload["documents"][0]["sections"][0]["content"] += "\n\n## 附录\n\n" + "长文段落。\n\n" * 90
+    elif getattr(request, "param", False):
         payload["bindings"][0]["summary"] += (
             f"\n\n## 核对依据\n\n[1]《创建任务》（revision ID：`{SOURCE_REVISION}`）\n\n"
             f"[1]《适用条件》 (revision ID: {SOURCE_REVISION})\n\n"
@@ -90,6 +92,32 @@ def reader_file(tmp_path, request):
     path = tmp_path / "library.html"
     path.write_bytes(html_library(payload))
     return path
+
+
+@pytest.mark.parametrize("reader_file", ["long"], indirect=True)
+def test_exported_article_uses_studio_typography_and_returns_to_top(reader_file):
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 1280, "height": 740}, reduced_motion="reduce", offline=True)
+            page.goto(reader_file.as_uri() + "#doc=d1")
+            body = page.locator(".document .markdown")
+            pane = page.locator(".doc-scroll")
+            top = page.get_by_role("button", name="回到顶部", exact=True)
+            expect(body).to_be_visible()
+            expect(body).to_have_css("color", "rgb(40, 61, 51)")
+            expect(body).to_have_css("font-size", "15px")
+            for width in (1280, 390):
+                page.set_viewport_size({"width": width, "height": 740})
+                expect(body).to_have_css("font-size", "15px" if width > 750 else "14px")
+                pane.evaluate("el => el.scrollTo({top: el.scrollHeight, behavior: 'instant'})")
+                assert pane.evaluate("el => el.scrollTop") > 300
+                top.focus()
+                page.keyboard.press("Enter")
+                expect(pane).to_be_focused()
+                expect(pane).to_have_js_property("scrollTop", 0)
+        finally:
+            browser.close()
 
 
 def test_file_reader_offline_links_isolation_and_ephemeral_prototype(reader_file, tmp_path):
@@ -529,7 +557,7 @@ def test_rich_markdown_full_document_math_diagrams_images_and_reference_definiti
             expect(page.get_by_role("dialog", name="本地流程截图", exact=True)).to_be_visible()
             page.get_by_role("button", name="关闭大图", exact=True).click()
             page.get_by_text("展开原文说明", exact=True).click()
-            expect(page.locator(".document b")).to_have_text("HTML 加粗")
+            expect(page.locator(".document .markdown b")).to_have_text("HTML 加粗")
             expect(page.locator(".document img[alt='HTML 本地图片']")).to_be_visible()
             expect(page.locator(".document .math-inline .katex")).to_have_count(1)
             expect(page.locator(".document .math-display .katex")).to_have_count(1)

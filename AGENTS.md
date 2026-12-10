@@ -14,3 +14,4 @@
 - 在这台 Mac 上，VKS 工作树、实例数据、依赖、缓存、构建产物、测试数据、日志和备份都放在雷电盘。仓库外的 VKS 文件优先放在 `/Volumes/雷电/Developer/Codex/`。运行会写缓存的命令前，把 `UV_CACHE_DIR`、`npm_config_cache` 以及新增的浏览器或模型缓存指向雷电盘。
 - 需要读写私有文件的回归走 `/Volumes/VKS-TestFast/scratch/` 下独立的任务目录。这个挂载卷对应雷电盘上的 `/Volumes/雷电/Developer/Codex/test-storage/VKS-Tests-Fast.sparsebundle`。先用 `diskutil info /Volumes/VKS-TestFast` 确认 `Owners: Enabled`，再把 `TMPDIR`、pytest 的 `--basetemp` 和隔离实例数据目录都指向该任务目录。
 - 测试卷未挂载时，先用 `hdiutil attach` 挂载上述镜像并复查所有权。雷电原卷启用「忽略此宗卷的所有权」时，私有文件用例会被拒绝。外置盘不可用时先报告阻塞，回退到系统盘前须得到用户确认。
+- 日常 Studio 使用 `/Volumes/VKS-Daily/data`。该卷来自雷电盘的 `/Volumes/雷电/Developer/Codex/vks-data/VKS-Daily.sparsebundle`，须以 `hdiutil attach -owners on -nobrowse` 挂载。启动时显式传 `--data-dir /Volumes/VKS-Daily/data`，SQLite 的 `VKS_DATABASE_URL` 同样指向该目录。日常运行日志、模型、网关凭据和快照放在 `/Volumes/VKS-Daily/`，`TMPDIR` 使用其 `tmp/` 目录。

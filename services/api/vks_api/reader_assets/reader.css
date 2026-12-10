@@ -275,6 +275,49 @@ a {
   min-height: 0;
   flex: 1;
 }
+.offline-document-directory {
+  display: none;
+}
+.docs-view:not(.vks-handbook) .doc-sidebar {
+  width: 290px;
+}
+.docs-view:not(.vks-handbook, .native-document-mode) .doc-scroll {
+  padding-inline: clamp(25px, 4vw, 75px);
+  min-width: 0;
+}
+@media (max-width: 1000px) {
+  .docs-view:not(.vks-handbook) .doc-sidebar {
+    width: 245px;
+  }
+}
+@media (max-width: 750px) {
+  .docs-view:not(.vks-handbook, .native-document-mode) .doc-scroll {
+    padding-inline: 20px;
+  }
+}
+@media (max-width: 700px) {
+  .docs-view:not(.vks-handbook, .native-document-mode) .offline-document-directory {
+    display: inline-flex;
+    margin-inline-start: auto;
+    min-height: 44px;
+    flex-shrink: 0;
+  }
+  .docs-view:not(.vks-handbook, .native-document-mode) .document-layout {
+    position: relative;
+  }
+  .docs-view:not(.vks-handbook, .native-document-mode) .doc-sidebar {
+    display: none;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+  }
+  .docs-view[data-mobile-directory-open] .doc-scroll {
+    visibility: hidden;
+  }
+  .docs-view:not(.vks-handbook, .native-document-mode)[data-mobile-directory-open] .doc-sidebar {
+    display: flex;
+  }
+}
 .doc-sidebar {
   width: 270px;
   flex-shrink: 0;
@@ -438,76 +481,11 @@ a {
   scroll-behavior: smooth;
 }
 .document {
-  max-width: 880px;
+  max-width: 1040px;
   margin: 0 auto;
   line-height: 1.85;
   font-size: 14px;
   overflow-wrap: anywhere;
-}
-.document-pagination {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-  max-width: 880px;
-  margin: 38px auto 0;
-}
-.document-page-link {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  min-width: 0;
-  padding: 16px 18px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: #fff;
-  text-align: left;
-  overflow-wrap: anywhere;
-}
-.document-page-link strong {
-  font-size: 14px;
-  line-height: 1.6;
-  color: var(--green);
-}
-.document-page-direction {
-  font-size: 12px;
-  color: var(--muted);
-}
-.document-page-next {
-  grid-column: 2;
-  align-items: flex-end;
-  text-align: right;
-}
-.reader-toc {
-  margin: 16px 0 28px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: #f7faf7;
-}
-.reader-toc summary {
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 650;
-  padding: 12px 15px;
-}
-.reader-toc nav {
-  max-height: 270px;
-  overflow: auto;
-  padding: 4px 10px 12px;
-}
-.reader-toc-link {
-  display: block;
-  width: 100%;
-  border: 0;
-  text-align: left;
-  padding: 6px 12px;
-  background: transparent;
-  color: #577260;
-  font-size: 13px;
-}
-.reader-toc-link:hover {
-  color: #215f46;
-  background: #e9f2eb;
 }
 .library-info-dialog {
   border: 1px solid var(--border);
@@ -540,10 +518,12 @@ a {
   margin-bottom: 14px;
 }
 .document > h1 {
-  font-size: 30px;
-  line-height: 1.4;
-  letter-spacing: -0.02em;
-  margin: 0 0 28px;
+  font-size: clamp(25px, 2.1vw, 34px);
+  line-height: 1.5;
+  font-weight: 650;
+  color: #172d25;
+  letter-spacing: -0.5px;
+  margin: 0 0 22px;
 }
 .document section {
   scroll-margin-top: 22px;
@@ -937,9 +917,18 @@ a {
   font-size: 14px;
   margin: 14px 0 7px;
 }
-.document .rich-markdown table {
-  display: table;
-  font-size: 14px;
+.document .rich-markdown.markdown .md-table-scroll {
+  margin: 20px 0;
+  border: 0;
+}
+.document .rich-markdown.markdown .md-table-scroll table {
+  margin: 0;
+}
+.document .rich-markdown.markdown .task-list-item input {
+  margin-inline-start: 0;
+}
+.document-reading-top {
+  font-size: 22px;
 }
 .knowledge-card .citation {
   display: block;
@@ -1430,23 +1419,6 @@ a {
   }
   .document {
     font-size: 13px;
-  }
-  .document-pagination {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-    margin-top: 28px;
-  }
-  .document-page-link {
-    padding: 13px 12px;
-  }
-  .document-page-link strong {
-    font-size: 12px;
-  }
-  .document-page-next {
-    grid-column: auto;
-  }
-  .document > h1 {
-    font-size: 23px;
   }
   .document h2 {
     font-size: 18px;

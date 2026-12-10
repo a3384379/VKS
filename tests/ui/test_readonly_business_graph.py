@@ -33,7 +33,18 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
     pilot, impact_sidecar, document_mode, linked, width, engine, tmp_path, monkeypatch,
 ):
     monkeypatch.delenv("VKS_BUSINESS_GRAPH_DIR", raising=False)
-    source, target, target_path, _, _ = impact_sidecar
+    source, target, target_path, sidecar, sidecar_path = impact_sidecar
+    from vks_api.business_graph_contracts import BusinessGraphInput
+    from vks_api.business_graphs import graph_source_sha256
+
+    source["effects"].extend([
+        {**source["effects"][0], "key": "read-effect", "operation": "read", "field": "读状态"},
+        {**source["effects"][0], "key": "pending-effect", "field": "待测字段",
+         "before": "原文未说明此前状态", "after": "原文未说明具体状态值"},
+    ])
+    graph_fixtures.private_json(pilot["path"], source)
+    sidecar["source_graph_sha256"] = graph_source_sha256(BusinessGraphInput.model_validate(source))
+    graph_fixtures.private_json(sidecar_path, sidecar)
     project = source["project_id"]
     fixed_release = pilot["other_release"]["id"] if linked else source["release_id"]
     target["title"] = "Downstream report graph"
@@ -110,12 +121,62 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
             expect(graph.get_by_role("heading", name="Downstream report graph", exact=True)).to_be_visible()
             page.go_back()
             expect(graph.get_by_role("heading", name="Example graph", exact=True)).to_be_visible()
-            page.get_by_role("button", name="数据变化", exact=True).click()
-            changes = graph.get_by_role("region", name="数据变化")
-            changes.get_by_role("button", name=re.compile("Example amount")).first.click()
+            page.get_by_role("button", name="查看全部数据变化", exact=True).click()
+            changes = graph.get_by_role("region", name="数据变化", exact=True)
+            table = changes.get_by_role("region", name="数据变化表", exact=True)
+            expect(table.get_by_role("columnheader", name="核对依据", exact=True)).to_be_visible()
+            row = table.get_by_role("row").filter(has_text="变化后 · known")
+            row.get_by_role("button", name="Example amount", exact=True).click()
             expect(details.get_by_text("unknown", exact=True)).to_be_visible()
-            page.get_by_role("button", name="业务流程", exact=True).click()
+            expect(changes.get_by_role("region", name="读取资料表", exact=True)).not_to_be_visible()
+            changes.get_by_text("读取资料（1）", exact=True).click()
+            expect(changes.get_by_role("region", name="读取资料表", exact=True)).to_contain_text("读状态")
+            changes.get_by_text("待核对的数据变化（1）", exact=True).click()
+            pending = changes.get_by_role("region", name="待核对的数据变化表", exact=True)
+            expect(pending).to_contain_text("具体结果待补")
+            expect(pending).not_to_contain_text("原文未说明此前状态")
+            table_link = row.get_by_role("button", name=re.compile("Public sample")).first
+            table_link.click()
+            preview_from_table = page.get_by_role("dialog", name="关联文档预览", exact=True)
+            expect(preview_from_table.get_by_text("The example.", exact=True)).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(table_link).to_be_focused()
+            assert "panel=data" in page.url
+            page.reload()
+            expect(changes.get_by_role("region", name="数据变化表", exact=True)).to_be_visible()
+            expect(details.get_by_text("unknown", exact=True)).to_be_visible()
+            page.get_by_role("button", name="返回业务流程", exact=True).click()
             graph.get_by_role("button", name=re.compile(r"^step start")).first.click()
+            if width <= 650:
+                graph.get_by_role("button", name="切换为画布", exact=True).click()
+            fullscreen = page.get_by_role("dialog", name=re.compile("图谱全屏"))
+            maximize = graph.get_by_role("button", name="全屏查看", exact=True)
+            maximize.click()
+            expect(fullscreen.get_by_role("button", name="退出全屏", exact=True)).to_be_visible()
+            assert fullscreen.evaluate("frame => frame.clientWidth === innerWidth && frame.clientHeight === innerHeight")
+            expect(fullscreen.get_by_role("button", name=re.compile(r"^step start")).first).to_have_attribute("aria-pressed", "true")
+            floating = fullscreen.get_by_role("region", name="节点详情浮窗", exact=True)
+            expect(floating.get_by_role("complementary", name="选中项详情")).to_be_visible()
+            original = floating.bounding_box()
+            assert original and original["x"] + original["width"] >= width - 20
+            grip = floating.get_by_role("button", name=re.compile("移动节点详情"))
+            grip.press("ArrowLeft")
+            moved = floating.bounding_box()
+            assert moved and moved["x"] < original["x"]
+            resize = floating.get_by_role("button", name=re.compile("调整节点详情大小.*右下"))
+            resize.press("ArrowDown")
+            larger = floating.bounding_box()
+            assert larger and larger["height"] > original["height"]
+            fullscreen_evidence = floating.get_by_role("button", name=re.compile("Public sample")).first
+            fullscreen_evidence.click()
+            expect(page.get_by_role("dialog", name="关联文档预览", exact=True)).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(fullscreen_evidence).to_be_focused()
+            page.keyboard.press("Escape")
+            expect(fullscreen).to_have_count(0)
+            expect(maximize).to_be_focused()
+            if width <= 650:
+                graph.get_by_role("button", name="切换为列表", exact=True).click()
             if width > 650:
                 graph.get_by_role("button", name="定位选中项", exact=True).click()
                 viewport = graph.locator(".react-flow__viewport")

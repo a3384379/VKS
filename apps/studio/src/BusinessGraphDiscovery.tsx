@@ -11,10 +11,20 @@ const scheduleStates = { off: "已关闭", pending: "等待核对", queued: "任
   access_changed: "执行权限已变化", needs_attention: "需要核对设置或任务" };
 const stages = { queued: "排队中", extracting: "提取资料", matching: "整理事实", ready: "分析完成",
   partial: "部分完成", cancelled: "已取消", failed: "分析失败" };
+const stopReasons = {
+  cancelled: "分析已取消。已处理的章节仍可核对。",
+  job_failed: "分析任务失败。可在项目任务查看故障详情。",
+  no_readable_chapters: "当前范围没有可分析资料。",
+  window_required: "还有章节待处理。请在原 Studio 窗口继续分析。",
+  batch_remaining: "已达到本批章节上限。可继续处理下一批。",
+  model_outcome_unknown: "有已发送的模型请求未收到结果。可续跑其他章节。",
+  chapters_limited: "有章节因资料范围、模型授权或处理上限未完整分析。",
+  chapters_failed: "有章节分析失败。可核对已处理部分的发现。",
+};
 const coverageLabels = { total: "可读章节", analyzed: "已分析", reused: "复用", queued: "待处理", limited: "受限",
   failed: "失败", outcome_unknown: "模型结果待核对", removed: "已移出范围" };
 const classifications = { unassigned: "未归属", suggested: "有候选步骤", ambiguous: "需人工定位", mapped: "已定位",
-  ignored: "已忽略", evidence_changed: "依据待复查", verification_needed: "现状待核实" };
+  ignored: "已忽略", evidence_changed: "依据待复查", verification_needed: "现状待核实", conflict: "冲突待核对" };
 
 type Mode = keyof typeof modes;
 type Engine = keyof typeof engines;
@@ -38,6 +48,8 @@ type Run = {
   coverage: Record<keyof typeof coverageLabels, number>;
   cursor: string | null;
   created_at: string;
+  completed_at?: string;
+  stop_reason?: keyof typeof stopReasons;
   automatic?: boolean;
   shared?: boolean;
   execution_mode?: "background" | "window";
@@ -53,17 +65,22 @@ export type DiscoveryTarget = {
   step_key: string;
   step_label: string;
 };
-type Discovery = {
-  id: string;
+type DiscoveryEvidence = {
   section_id: string;
   fact_digest: string;
   document_label: string;
   section_label: string;
   release_id: string | null;
   passage: Passage;
+};
+type ApplicableScope = { condition?: string | null; applicable_time?: string | null };
+type Discovery = DiscoveryEvidence & {
+  id: string;
+  assertion: ApplicableScope;
   state: DiscoveryState;
   targets: DiscoveryTarget[];
   reason?: string;
+  conflicting_sources?: (DiscoveryEvidence & ApplicableScope)[];
 };
 type DiscoveryPage = { items: Discovery[]; next_cursor?: string };
 type ScanPreview = {
@@ -80,6 +97,42 @@ function isRunning(run: Run) {
 
 function targetKey(target: DiscoveryTarget) {
   return `${target.graph_key}/${target.scenario_key}/${target.step_key}`;
+}
+
+function ConflictDetail({ item, releases, busy, canReview, onOpenSource, onOpenTarget, onIgnore }: {
+  item: Discovery;
+  releases: Release[];
+  busy: boolean;
+  canReview: boolean;
+  onOpenSource: (source: DiscoveryEvidence) => void;
+  onOpenTarget: (target: DiscoveryTarget) => void;
+  onIgnore: (reason: string) => void;
+}) {
+  const [reason, setReason] = useState("");
+  const sources = [{ ...item, ...item.assertion }, ...(item.conflicting_sources || [])];
+  return <article className="graph-evolution-detail">
+    <h3>冲突依据</h3>
+    <div className="graph-conflicting-evidence">
+      {sources.map((source) => <section key={`${source.section_id}:${source.fact_digest}`}>
+        <h4>{source.document_label} · {source.section_label}</h4>
+        <p>{releases.find((release) => release.id === source.release_id)?.release_no || "分析时固定的资料"}
+          {source.condition && ` · ${source.condition}`}
+          {source.applicable_time && ` · ${source.applicable_time}`}</p>
+        <blockquote>{source.passage.quote}</blockquote>
+        <button type="button" onClick={() => onOpenSource(source)}>查看发现原文</button>
+      </section>)}
+    </div>
+    {item.targets.map((target) => <button key={targetKey(target)} type="button" onClick={() => onOpenTarget(target)}>
+      核对图谱步骤 · {target.step_label}
+    </button>)}
+    {canReview && <form className="graph-evolution-form" onSubmit={(event) => {
+      event.preventDefault();
+      onIgnore(reason.trim());
+    }}>
+      <label>忽略当前依据的理由<textarea maxLength={300} value={reason} onChange={(event) => setReason(event.target.value)} /></label>
+      <button type="submit" disabled={busy || !reason.trim()}>忽略当前依据</button>
+    </form>}
+  </article>;
 }
 
 const modelWindows = new Map<string, Promise<string>>();
@@ -436,9 +489,11 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
   const [shownDocuments, setShownDocuments] = useState(30);
   const [run, setRun] = useState<Run>();
   const [page, setPage] = useState<DiscoveryPage>();
+  const [discoveryRefresh, setDiscoveryRefresh] = useState(0);
   const [after, setAfter] = useState("");
   const [state, setState] = useState<DiscoveryState | "">("");
   const [selected, setSelected] = useState<Discovery>();
+  const firstDiscovery = useRef("");
   const [source, setSource] = useState<{
     document_label: string; section_label: string; release_id: string | null; commit_id: string | null;
     passage: Passage; text: string; offset: number;
@@ -464,6 +519,7 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
   const path = `${base}/runs/${runId}`;
   const discoveryPath = path + "/discoveries";
   const reviewScope = canReview ? `${path}:${runVisibility}` : "";
+  const latestSuccess = [...history, ...(run ? [run] : [])].map((item) => item.completed_at || "").sort().at(-1);
   const activeReviewScope = useRef("");
   activeReviewScope.current = reviewScope;
   const schedulePath = `${base}/schedule?${options}`;
@@ -552,18 +608,21 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
     if (state) parameters.set("state", state);
     void api<DiscoveryPage>(`${discoveryPath}?${parameters}`, { signal: controller.signal }).then((result) => {
       if (controller.signal.aborted) return;
+      const first = !state && !after && result.items.length > 0 && firstDiscovery.current !== runId;
+      if (first) firstDiscovery.current = runId;
       setPage(result);
-      setSelected((current) => current ? result.items.find((item) => item.id === current.id) : undefined);
+      setSelected((current) => current ? result.items.find((item) => item.id === current.id) :
+        first ? result.items[0] : undefined);
     }).catch(report);
     return () => controller.abort();
-  }, [discoveryPath, runId, runState, runVisibility, resultCounts, after, state]);
+  }, [discoveryPath, runId, runState, runVisibility, resultCounts, after, state, discoveryRefresh]);
 
   useEffect(() => {
     setSource(undefined);
     return () => sourceRequest.current?.abort();
   }, [runId, runVisibility, selected?.id]);
 
-  async function openSource(item: Discovery) {
+  async function openSource(item: Pick<Discovery, "section_id" | "fact_digest">) {
     sourceRequest.current?.abort();
     const controller = new AbortController();
     sourceRequest.current = controller;
@@ -645,6 +704,7 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
 
   function openRun(item: Run) {
     stopWindow();
+    if (item.id !== runId) firstDiscovery.current = "";
     setRun(item);
     setAfter("");
     setState("");
@@ -769,6 +829,7 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
         {item.shared ? "项目共享扫描" : item.automatic ? "自动扫描" : modes[item.mode]} · {new Date(item.created_at).toLocaleString("zh-CN")}
       </option>)}
     </select></label>}
+    {latestSuccess && <p>最近完成 <time dateTime={latestSuccess}>{new Date(latestSuccess).toLocaleString("zh-CN")}</time></p>}
     {error && <p role="alert">{error}</p>}
     {run && <>
       <div className="graph-evolution-scope">
@@ -779,6 +840,7 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
         {!run.shared && (isRunning(run) || windowRunning ? <button type="button" disabled={busy} onClick={() => void control("cancel")}>取消分析</button> :
           run.cursor && <button type="button" disabled={busy} onClick={() => void control("resume")}>继续分析</button>)}
       </div>
+      {!windowRunning && run.stop_reason && <p>{stopReasons[run.stop_reason]}</p>}
       {run.execution_mode === "window" && run.cursor && <p>
         模型分析需要保持当前 Studio 窗口打开。关闭面板后，可在同一窗口继续已保存的分析记录。
       </p>}
@@ -799,7 +861,8 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
       </select></label>}
       <div className="graph-evolution-grid">
         <section className="graph-evolution-catalog" aria-label="项目发现列表">
-          {page && !page.items.length && <p>当前范围没有符合筛选条件的发现。</p>}
+          {page && !page.items.length && run.coverage.total > 0 && <p>{state ? "当前筛选条件没有发现。" :
+            run.state === "ready" ? "这次分析没有发现新事实。" : "已处理的章节没有发现。"}</p>}
           {page?.items.map((item) => <button type="button" key={item.id} aria-pressed={selected?.id === item.id}
             onClick={() => setSelected(item)}>
             <strong>{item.section_label}</strong><span>{classifications[item.state]} · {item.passage.quote.slice(0, 72)}</span>
@@ -809,7 +872,14 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
             {page?.next_cursor && <button type="button" onClick={() => setAfter(page.next_cursor!)}>下一页</button>}
           </div>
         </section>
-        {selected && run.review_allowed === false && <article className="graph-evolution-detail">
+        {selected?.state === "conflict" && <ConflictDetail key={selected.id} item={selected} releases={releases}
+          busy={busy} canReview={canReview} onOpenSource={(source) => void openSource(source)} onOpenTarget={onOpenTarget}
+          onIgnore={(reason) => {
+            void work<Discovery>(discoveryPath + "/decisions", "PATCH", {
+              section_id: selected.section_id, fact_digest: selected.fact_digest, action: "ignore", reason,
+            }).then((result) => { if (result) setDiscoveryRefresh((key) => key + 1); });
+          }} />}
+        {selected && selected.state !== "conflict" && run.review_allowed === false && <article className="graph-evolution-detail">
           <h3>{selected.document_label} · {selected.section_label}</h3>
           <p>{classifications[selected.state]}</p>
           <blockquote>{selected.passage.quote}</blockquote>
@@ -819,7 +889,7 @@ export default function BusinessGraphDiscovery({ project, analysis, modules, ini
               {target.graph_title} · {target.scenario_label} · {target.step_label}
             </button>)}
         </article>}
-        {selected && run.review_allowed !== false && <DiscoveryDetail key={selected.id} item={selected} path={discoveryPath}
+        {selected && selected.state !== "conflict" && run.review_allowed !== false && <DiscoveryDetail key={selected.id} item={selected} path={discoveryPath}
           project={project} analysis={analysis} releases={releases} modules={available} onOpenTarget={onOpenTarget}
           onReview={(value) => {
             if (activeReviewScope.current && activeReviewScope.current === reviewScope) setReview(value);

@@ -8,29 +8,29 @@ from uuid import UUID
 
 from fastapi import Depends, Header, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, func, or_, select, tuple_
 
 from .integration_catalog import PREFIX
 from .integration_identity import observe_binding
 from .integration_models import ClientBinding, OperationLink, SyncEvent, SyncOperation, SyncSession
 from .integration_requests import REQUEST, SITE_CALL, binding, code_or_none, iso_before
-from .models import Entity, Job, Project, Revision, now, uid
+from .models import Entity, Job, Project, Revision, Selection, now, uid
 from .object_store import ContentUnavailable, CorruptObject
 from .prototype_contracts import PrototypeEnvelope
 from .reading import ReadingService
 from .service import DomainError
 
 SYNC_PATHS = {
-    ("POST", "/api/v3/projects/{pid}/interactive/tools/document/save"),
-    ("POST", "/api/v3/projects/{pid}/materials/versions"),
-    ("POST", "/api/v5/projects/{pid}/versions"),
-    ("POST", "/api/v5/projects/{pid}/graph-evolution/proposals/{proposal_id}/apply"),
-    ("POST", "/api/v5/projects/{pid}/graph-evolution/offline-replays"),
-    ("POST", "/api/v5/projects/{pid}/graph-evolution/offline-replays/{operation_id}/retry"),
-    ("PUT", "/api/v3/projects/{pid}/business-graphs/{graph_key}/authoring"),
-    ("POST", "/api/v3/projects/{pid}/business-graphs/supplements/inline"),
-    ("POST", "/api/v3/projects/{pid}/business-graphs/{graph_key}/generation/jobs"),
-    ("POST", "/api/v3/projects/{pid}/business-graphs/{graph_key}/generation/confirm"),
+    ("POST", "/api/v3/projects/{pid}/interactive/tools/document/save"): "document",
+    ("POST", "/api/v3/projects/{pid}/materials/versions"): "release",
+    ("POST", "/api/v5/projects/{pid}/versions"): "release",
+    ("PUT", "/api/v3/projects/{pid}/business-graphs/{graph_key}/authoring"): "graph",
+    ("POST", "/api/v3/projects/{pid}/business-graphs/supplements/inline"): "graph_supplement",
+    ("POST", "/api/v3/projects/{pid}/business-graphs/{graph_key}/generation/jobs"): "graph_preview",
+    ("POST", "/api/v3/projects/{pid}/business-graphs/{graph_key}/generation/confirm"): "graph_confirm",
+    ("POST", "/api/v5/projects/{pid}/graph-evolution/proposals/{proposal_id}/apply"): "graph_evolution",
+    ("POST", "/api/v5/projects/{pid}/graph-evolution/offline-replays"): "graph_replay",
+    ("POST", "/api/v5/projects/{pid}/graph-evolution/offline-replays/{operation_id}/retry"): "graph_replay",
 }
 JobPending = {"queued", "running", "retry_wait", "paused", "cancelling", "waiting"}
 ProgressNumber = Annotated[int, Field(ge=0, le=1_000_000)]
@@ -89,7 +89,17 @@ class ChangeView(BaseModel):
     request_id: str
     call_id: str
     title: str | None = None
+    original_sync_id: str | None = None
     created_at: str
+
+
+class FailedOperationView(BaseModel):
+    id: str
+    action: str | None = None
+    target_ids: list[str] = Field(default_factory=list)
+    graph_key: str | None = None
+    error_code: str
+    updated_at: str
 
 
 class SyncView(BaseModel):
@@ -106,10 +116,8 @@ class SyncView(BaseModel):
     changes: list[ChangeView] = Field(default_factory=list)
     events_more: bool = False
     changes_more: bool = False
-
-
-def accepts_context(method, path):
-    return (method, path) in SYNC_PATHS
+    failures: list[FailedOperationView] = Field(default_factory=list)
+    failures_more: bool = False
 
 
 def enabled():
@@ -192,7 +200,15 @@ def touched(row):
 def bind_write_target(*identities):
     context = REQUEST.get()
     if context and context.write_scope:
-        context.write_scope = repr((context.write_scope, *map(str, identities)))
+        context.write_targets = tuple(map(str, identities))
+
+
+def operation_key(scope, key):
+    return sha256(repr((scope, key)).encode()).hexdigest()
+
+
+def unbound_graph_failure(operation, old_scope):
+    return operation.state == "failed" and operation.scope == old_scope and operation.write_target is None
 
 
 def attach_transaction(service, session):
@@ -213,19 +229,34 @@ def attach_transaction(service, session):
     touched(row)
     if context.write_key is None:
         return None
-    scope = sha256(context.write_scope.encode()).hexdigest()
-    operation_id = sha256(repr((
-        "explicit" if context.explicit_operation else scope, context.write_key,
-    )).encode()).hexdigest()
+    old_scope = sha256(context.write_scope.encode()).hexdigest()
+    scoped_path = repr((context.write_scope, *context.write_targets)) if context.write_targets else context.write_scope
+    scope = sha256(scoped_path.encode()).hexdigest()
+    operation_id = operation_key("explicit" if context.explicit_operation else scope, context.write_key)
     operation = session.get(SyncOperation, (row.id, operation_id))
+    # These graph routes previously recorded the path but no version. An old failed
+    # attempt has no committed target to reuse. Pin its first accepted retry under
+    # the same session lock and keep its receipt identity.
+    has_old_graph_scope = bool(context.write_targets and context.write_action in {
+        "graph", "graph_supplement", "graph_preview", "graph_confirm",
+    })
+    if operation is None and has_old_graph_scope and not context.explicit_operation:
+        previous = session.get(SyncOperation, (row.id, operation_key(old_scope, context.write_key)))
+        if previous and (previous.scope == scope or unbound_graph_failure(previous, old_scope)):
+            operation = previous
     required = not context.optional
-    if operation and (operation.scope != scope or operation.required != required):
+    if operation and (
+        operation.required != required
+        or (operation.scope != scope and not (has_old_graph_scope and unbound_graph_failure(operation, old_scope)))
+    ):
         raise conflict("同步操作标识已用于其他写入或必要性设置")
     if operation is None:
         operation = SyncOperation(
             project_id=row.project_id, sync_id=row.id, operation_id=operation_id,
             scope=scope, required=required,
         )
+    else:
+        operation.scope = scope
     session.info["vks_sync_operation"] = operation
     return operation
 
@@ -236,6 +267,8 @@ def finish_operation(session, operation, failure):
         # A later rejection cannot undo a previously committed write or replay.
         return
     _, operation.request_id, operation.call_id = session.info["vks_sync_receipt"]
+    context = REQUEST.get()
+    operation.write_target = {"action": context.write_action, "ids": context.write_targets, "graph": context.write_graph}
     operation.error_code = (
         (code_or_none(getattr(failure, "code", None)) or "VKS_INTERNAL_ERROR") if failure is not None else deferred
     )
@@ -381,7 +414,24 @@ def visible_link(service, session, actor, link):
         return False
 
 
-def change_view(session, link):
+def original_sync(service, session, actor, link):
+    if link.role != "replayed":
+        return None
+    query = select(OperationLink.sync_id).join(SyncSession, SyncSession.id == OperationLink.sync_id).where(
+        OperationLink.project_id == link.project_id, OperationLink.target_kind == link.target_kind,
+        OperationLink.target_id == link.target_id, OperationLink.scope_id == link.scope_id,
+        OperationLink.role.in_(("created", "named", "legacy_graph_saved")),
+        OperationLink.created_at <= link.created_at, OperationLink.sync_id != link.sync_id,
+    )
+    if not service._can(session, actor, link.project_id, "audit:read"):
+        assigned = binding(session, link.project_id, actor)
+        if not assigned or assigned.inactive:
+            return None
+        query = query.where(SyncSession.client_id == assigned.client_id, SyncSession.identity_ref == actor.credential_id)
+    return session.scalar(query.order_by(OperationLink.created_at, OperationLink.id).limit(1))
+
+
+def change_view(service, session, actor, link):
     title = None
     if link.target_kind == "document":
         title = session.get(Revision, link.target_id).name
@@ -390,11 +440,32 @@ def change_view(session, link):
     return ChangeView(
         kind=link.target_kind, target_id=link.target_id, role=link.role, stable_id=link.stable_id,
         scope_id=link.scope_id, digest=link.digest, request_id=link.request_id, call_id=link.call_id,
-        title=title, created_at=link.created_at,
+        title=title, original_sync_id=original_sync(service, session, actor, link), created_at=link.created_at,
     )
 
 
-def sync_view(service, session, actor, row, *, detail=False, events_offset=0, changes_offset=0):
+def visible_failure_target(service, session, actor, pid, target):
+    action, ids, key = target.get("action"), target.get("ids", []), target.get("graph")
+    if action == "document" and len(ids) == 2 and service._can(session, actor, pid, "knowledge:read"):
+        selection = session.get(Selection, tuple(ids))
+        revision = session.get(Revision, selection.entity_revision_id) if selection else None
+        entity = session.get(Entity, ids[1]) if revision else None
+        if entity and entity.type == "document" and service._visible_revision(session, actor, pid, revision, ids[0]):
+            return ids, None
+    if action == "graph" and len(ids) == 1 and key:
+        from .business_graph_authoring import GraphAuthoring
+        from .business_graphs import BusinessGraphService
+
+        try:
+            GraphAuthoring(BusinessGraphService(service))._read(session, actor, pid, key, ids[0])
+        except (DomainError, ContentUnavailable, CorruptObject):
+            pass
+        else:
+            return ids, key
+    return [], None
+
+
+def sync_view(service, session, actor, row, *, detail=False, events_offset=0, changes_offset=0, failures_offset=0):
     state = "interrupted" if expired(session, row) else row.state
     # A closing or finished outcome can disclose hidden work. Users without the
     # whole-project scope see the lifecycle and the independently visible links.
@@ -409,6 +480,24 @@ def sync_view(service, session, actor, row, *, detail=False, events_offset=0, ch
         closed_at=row.closed_at,
     )
     if detail:
+        own_operation = actor.credential_id == row.identity_ref and service._can(
+            session, actor, row.project_id, "knowledge:edit",
+        )
+        full_audit = all(service._can(session, actor, row.project_id, scope)
+                         for scope in ("audit:read", "source:read", "trace:read"))
+        if own_operation or full_audit:
+            failures = list(session.scalars(select(SyncOperation).where(
+                SyncOperation.sync_id == row.id, SyncOperation.required.is_(True), SyncOperation.state == "failed",
+            ).order_by(SyncOperation.updated_at.desc(), SyncOperation.operation_id.desc())
+             .offset(failures_offset).limit(31)))
+            for operation in failures[:30]:
+                target = operation.write_target or {}
+                ids, graph_key = visible_failure_target(service, session, actor, row.project_id, target)
+                result.failures.append(FailedOperationView(
+                    id=operation.operation_id, action=target.get("action"), target_ids=ids, graph_key=graph_key,
+                    error_code=operation.error_code or "VKS_INTERNAL_ERROR", updated_at=operation.updated_at,
+                ))
+            result.failures_more = len(failures) > 30
         events = list(session.scalars(select(SyncEvent).where(SyncEvent.sync_id == row.id)
                      .order_by(SyncEvent.sequence).offset(events_offset).limit(31)))
         result.events = [event_view(event) for event in events[:30]]
@@ -429,7 +518,7 @@ def sync_view(service, session, actor, row, *, detail=False, events_offset=0, ch
             if len(result.changes) == 30:
                 result.changes_more = True
                 break
-            result.changes.append(change_view(session, link))
+            result.changes.append(change_view(service, session, actor, link))
     return result
 
 
@@ -437,16 +526,16 @@ def cursor_scope(*fields):
     return sha256(repr(fields).encode()).hexdigest()[:20]
 
 
-def bounded_page(query, model, cursor, limit, scope):
+def bounded_page(query, model, cursor, limit, scope, *, ascending=False):
     if cursor:
         fingerprint, separator, marker = cursor.partition(":")
         created, slash, row_id = marker.partition("/")
         if fingerprint != scope or not separator or not slash or len(created) > 40 or len(row_id) != 36:
             raise DomainError("VKS_INVALID_INPUT", "分页游标与当前范围不一致", 422)
-        query = query.where(or_(
-            model.created_at < created, and_(model.created_at == created, model.id < row_id),
-        ))
-    return query.order_by(model.created_at.desc(), model.id.desc()).limit(limit + 1)
+        position, boundary = tuple_(model.created_at, model.id), tuple_(created, row_id)
+        query = query.where(position > boundary if ascending else position < boundary)
+    ordering = (model.created_at, model.id) if ascending else (model.created_at.desc(), model.id.desc())
+    return query.order_by(*ordering).limit(None if limit is None else limit + 1)
 
 
 def next_cursor(rows, limit, scope):
@@ -566,10 +655,12 @@ def install_sync_routes(app, service, actor, envelope):
     @app.get(path + "/{sid}", response_model=PrototypeEnvelope[SyncView])
     def detail(pid: str, sid: UUID, request: Request, offset: int = Query(0, ge=0, le=10000),
                events_offset: int | None = Query(None, ge=0, le=10000),
-               changes_offset: int | None = Query(None, ge=0, le=10000), a=actor_dependency):
+               changes_offset: int | None = Query(None, ge=0, le=10000),
+               failures_offset: int = Query(0, ge=0, le=10000), a=actor_dependency):
         paging = {
             "events_offset": offset if events_offset is None else events_offset,
             "changes_offset": offset if changes_offset is None else changes_offset,
+            "failures_offset": failures_offset,
         }
         with reading.db() as session:
             row = detail_row(session, a, pid, sid)

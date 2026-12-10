@@ -367,6 +367,18 @@ class Restic:
     def environment():
         return {key: value for key, value in os.environ.items() if not key.startswith("RESTIC_")}
 
+    def verify_manifest(self, snapshot_id, expected_sha256):
+        if not HASH.fullmatch(snapshot_id) or not HASH.fullmatch(expected_sha256):
+            raise _error("备份记录的快照 ID 或清单摘要无效")
+        with tempfile.TemporaryFile(dir=self.cache) as manifest:
+            subprocess.run(
+                self.command(["dump", snapshot_id, "/" + MANIFEST], structured=False),
+                env=self.environment(), stdout=manifest, stderr=subprocess.DEVNULL, timeout=30, check=True,
+            )
+            manifest.seek(0)
+            if hashlib.file_digest(manifest, "sha256").hexdigest() != expected_sha256:
+                raise _error("备份清单摘要不匹配")
+
     def run(self, args, *, checkpoint=lambda: None, cwd=None, timeout=2400):
         command = self.command(args)
         reports = queue.Queue(maxsize=32)
@@ -688,6 +700,27 @@ def restore_new(restic, snapshot_id, target, expected_sha256, *, database_url=No
         else:
             raise _error("恢复此备份需要明确指定空 PostgreSQL 实例")
         return {"destination": str(destination), "snapshot_id": snapshot_id, "database_kind": kind}
+
+
+def latest_backup_manifest_status(service, actor):
+    if not actor.human or actor.id != service.owner_id:
+        return {"status": "owner_only"}
+    from ..reading import ReadingService
+
+    with ReadingService(service).db() as s:
+        row = s.execute(
+            select(BackupRecord.snapshot_id, BackupRecord.manifest_sha256, BackupRecord.created_at)
+            .where(BackupRecord.instance_id == service.owner_id)
+            .order_by(BackupRecord.created_at.desc(), BackupRecord.id.desc())
+            .limit(1)
+        ).first()
+    if row is None:
+        return {"status": "no_backup"}
+    try:
+        Restic.from_service(service).verify_manifest(row.snapshot_id, row.manifest_sha256)
+    except (DomainError, OSError, subprocess.SubprocessError):
+        return {"status": "failed", "created_at": row.created_at}
+    return {"status": "verified", "created_at": row.created_at}
 
 
 def newest_records(service, actor):

@@ -12,8 +12,8 @@ const KNOWLEDGE_PREFIX = /^\/api\/v4\/projects\/[A-Za-z0-9_-]+\/knowledge\/(.+)$
 const V4_MAP = /^\/api\/v4\/projects\/[A-Za-z0-9_-]+\/map-(?:context|entities)$/;
 const V5_PROJECT = /^\/api\/v5\/projects\/[A-Za-z0-9_-]+\/(.+)$/;
 const V5_PROJECT_ROUTES = new Map([
-  ["GET", /^(?:versioning\/context|history|versions\/trash|commits\/[A-Za-z0-9_-]+(?:\/changes)?|comparisons\/[A-Za-z0-9_-]+|objects\/[A-Za-z0-9_.-]+\/history|documents(?:\/[A-Za-z0-9_-]+(?:\/(?:excerpt|attachments|links))?)?|prototypes(?:\/[A-Za-z0-9_-]+\/(?:content|files|file))?|search|vector-index|graphs(?:\/adoption)?|exports(?:\/(?:context|readonly))?|storage\/summary|tasks)$/],
-  ["POST", /^(?:versions(?:\/workspace|\/[A-Za-z0-9_-]+\/trash)?|exports|graphs\/adoption|comparisons|restore-plans(?:\/[A-Za-z0-9_-]+\/apply)?|answer|vector-index|retention-plans(?:\/[A-Za-z0-9_-]+\/apply)?)$/],
+  ["GET", /^(?:versioning\/context|history|versions\/trash|commits\/[A-Za-z0-9_-]+(?:\/changes)?|comparisons\/[A-Za-z0-9_-]+|objects\/[A-Za-z0-9_.-]+\/history|documents(?:\/[A-Za-z0-9_-]+(?:\/(?:excerpt|attachments|links))?)?|prototypes(?:\/[A-Za-z0-9_-]+\/(?:content|files|file))?|search|vector-index|graphs(?:\/adoption|\/automatic(?:\/[A-Za-z0-9_-]+(?:\/findings|\/previews\/[A-Za-z0-9_-]+)?)?)?|exports(?:\/(?:context|readonly))?|storage\/summary|tasks)$/],
+  ["POST", /^(?:versions(?:\/workspace|\/[A-Za-z0-9_-]+\/trash)?|exports(?:\/preview)?|graphs\/(?:adoption|automatic(?:\/[A-Za-z0-9_-]+\/(?:resolve|previews(?:\/save)?))?)|comparisons|restore-plans(?:\/[A-Za-z0-9_-]+\/apply)?|answer|vector-index|retention-plans(?:\/[A-Za-z0-9_-]+\/apply)?)$/],
   ["DELETE", /^exports\/[A-Za-z0-9_-]+$/],
   ["PUT", /^(?:versioning\/default|documents\/[A-Za-z0-9_-]+\/draft)$/],
 ]);

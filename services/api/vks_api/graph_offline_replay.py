@@ -7,13 +7,13 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends, Query, Request
-from pydantic import Field, ValidationError
+from pydantic import Field
 from sqlalchemy import select
 
 from .business_graph_contracts import GraphDigest, GraphKey, GraphRecord
 from .business_graph_generation import StoredGraphProposal
-from .business_graphs import MAX_GRAPH_BYTES
-from .graph_evolution_contracts import GraphEvolutionSnapshot
+from .business_graphs import MAX_GRAPH_ARCHIVE_BYTES
+from .graph_evolution import MAX_EVOLUTION_SNAPSHOT_BYTES, _decode_snapshot
 from .graph_evolution_models import GraphEvolutionFactTarget, GraphOfflineReplay
 from .graph_evolution_projection import claim_passages
 from .graph_evolution_repairs import affected_fields
@@ -37,7 +37,7 @@ from .versioning.service import VersionService
 from .versioning.state_tree import StateTree, encode
 from .versioning.storage import write_fence
 
-MAX_SNAPSHOT_BYTES = 1_048_576
+MAX_SNAPSHOT_BYTES = MAX_EVOLUTION_SNAPSHOT_BYTES
 ReplayDependency = Literal["workspace", "source_version", "previous_revision", "history_revision",
                            "history_commit", "linked_graph", "prototype_menu"]
 
@@ -61,20 +61,20 @@ class GraphReplayPacket(GraphRecord):
     versions: list[GraphReplayVersion] = Field(default_factory=list, max_length=64)
     graph_sha256: GraphDigest
     facts_sha256: GraphDigest
-    graph_archive: str = Field(min_length=1, max_length=MAX_GRAPH_BYTES)
+    graph_archive: str = Field(min_length=1, max_length=MAX_GRAPH_ARCHIVE_BYTES)
     facts_archive: str = Field(min_length=1, max_length=MAX_SNAPSHOT_BYTES)
 
     def decode(self):
         try:
             graph = self.graph_archive.encode("utf-8")
             facts = self.facts_archive.encode("utf-8")
-            if len(graph) > MAX_GRAPH_BYTES or len(facts) > MAX_SNAPSHOT_BYTES:
+            if len(graph) > MAX_GRAPH_ARCHIVE_BYTES or len(facts) > MAX_SNAPSHOT_BYTES:
                 raise DomainError("VKS_LIMIT_EXCEEDED", "离线图谱修订内容超过上限", 413)
             if (sha(graph), sha(facts)) != (self.graph_sha256, self.facts_sha256):
                 raise invalid("离线图谱修订内容与摘要不一致")
             archive = StoredGraphProposal.model_validate_json(graph)
-            snapshot = GraphEvolutionSnapshot.model_validate_json(facts)
-        except (UnicodeError, ValidationError):
+            snapshot = _decode_snapshot(facts)
+        except (ValueError, TypeError, KeyError, RecursionError):
             raise invalid("离线图谱修订格式无效") from None
         if (archive.preview_id, archive.graph.project_id, archive.graph.graph_key, archive.graph.release_id) != (
             self.operation_id, self.project_id, self.graph_key, self.release_id,
@@ -204,7 +204,7 @@ class GraphReplay:
                 selection_sha256=ref, previous_graph_ref=selected.get("previous_graph_ref"),
                 history_graph_refs=selected.get("history_graph_refs", []), versions=versions,
                 graph_sha256=selected["payload_hash"], facts_sha256=selected["evolution_hash"],
-                graph_archive=_revision_bytes(self.service, s, selected["payload_hash"], MAX_GRAPH_BYTES),
+                graph_archive=_revision_bytes(self.service, s, selected["payload_hash"], MAX_GRAPH_ARCHIVE_BYTES),
                 facts_archive=_revision_bytes(self.service, s, selected["evolution_hash"], MAX_SNAPSHOT_BYTES),
             )
 
@@ -451,6 +451,11 @@ class GraphReplay:
                 fact_id=link.fact.id, fact_digest=link.fact.digest, element_kind=link.element_kind,
                 element_key=link.element_key, field_path=link.field_path,
             ))
+        from .graph_progress_outline import record_published
+        from .graph_read_facts import prime_inputs
+
+        record_published(s, packet.graph_sha256, archive)
+        prime_inputs(self.service, s, release, [archive])
         receipt = update_graph_workspace(
             self.service, s, pid, actor.id, [selected], kind="graph.offline_replay", operation_id=row.operation_id,
         )

@@ -15216,6 +15216,18 @@
                             "title": "Status",
                             "type": "string"
                           },
+                          "auto_updated": {
+                            "anyOf": [
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Auto Updated"
+                          },
                           "target_kind": {
                             "enum": [
                               "graph",
@@ -15445,6 +15457,19 @@
                       },
                       "title": "Gaps",
                       "type": "array"
+                    },
+                    "open_gap_count": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Open Gap Count"
                     },
                     "menu_group": {
                       "anyOf": [
@@ -15694,7 +15719,6 @@
                           "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                           "type": "string"
                         },
-                        "maxItems": 12,
                         "minItems": 1,
                         "title": "Evidence Keys",
                         "type": "array"
@@ -15893,7 +15917,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -15949,9 +15972,63 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
+                              "type": "array"
+                            },
+                            "knowledge": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "kind": {
+                                    "enum": [
+                                      "purpose",
+                                      "precondition",
+                                      "rule",
+                                      "input",
+                                      "output",
+                                      "exception",
+                                      "permission",
+                                      "idempotency"
+                                    ],
+                                    "title": "Kind",
+                                    "type": "string"
+                                  },
+                                  "text": {
+                                    "maxLength": 2000,
+                                    "minLength": 1,
+                                    "title": "Text",
+                                    "type": "string"
+                                  },
+                                  "condition": {
+                                    "anyOf": [
+                                      {
+                                        "maxLength": 2000,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Condition"
+                                  },
+                                  "evidence_key": {
+                                    "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                    "title": "Evidence Key",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "text",
+                                  "evidence_key"
+                                ],
+                                "title": "GraphKnowledgeEntry",
+                                "type": "object"
+                              },
+                              "title": "Knowledge",
                               "type": "array"
                             }
                           },
@@ -16017,7 +16094,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -16069,7 +16145,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "title": "Evidence Keys",
                               "type": "array"
                             }
@@ -16109,7 +16184,8 @@
                                 "read",
                                 "create",
                                 "update",
-                                "derive"
+                                "derive",
+                                "delete"
                               ],
                               "title": "Operation",
                               "type": "string"
@@ -16138,12 +16214,25 @@
                               "title": "After",
                               "type": "string"
                             },
+                            "field": {
+                              "anyOf": [
+                                {
+                                  "maxLength": 200,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null,
+                              "title": "Field"
+                            },
                             "evidence_keys": {
                               "items": {
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -16208,7 +16297,6 @@
                           "title": "GraphEvidenceInput",
                           "type": "object"
                         },
-                        "maxItems": 120,
                         "minItems": 1,
                         "title": "Evidence",
                         "type": "array"
@@ -16239,7 +16327,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -16347,7 +16434,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -16495,7 +16581,6 @@
                   "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                   "type": "string"
                 },
-                "maxItems": 12,
                 "minItems": 1,
                 "title": "Evidence Keys",
                 "type": "array"
@@ -16694,7 +16779,6 @@
                         "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                         "type": "string"
                       },
-                      "maxItems": 12,
                       "minItems": 1,
                       "title": "Evidence Keys",
                       "type": "array"
@@ -16750,9 +16834,63 @@
                         "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                         "type": "string"
                       },
-                      "maxItems": 12,
                       "minItems": 1,
                       "title": "Evidence Keys",
+                      "type": "array"
+                    },
+                    "knowledge": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "kind": {
+                            "enum": [
+                              "purpose",
+                              "precondition",
+                              "rule",
+                              "input",
+                              "output",
+                              "exception",
+                              "permission",
+                              "idempotency"
+                            ],
+                            "title": "Kind",
+                            "type": "string"
+                          },
+                          "text": {
+                            "maxLength": 2000,
+                            "minLength": 1,
+                            "title": "Text",
+                            "type": "string"
+                          },
+                          "condition": {
+                            "anyOf": [
+                              {
+                                "maxLength": 2000,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Condition"
+                          },
+                          "evidence_key": {
+                            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                            "title": "Evidence Key",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "kind",
+                          "text",
+                          "evidence_key"
+                        ],
+                        "title": "GraphKnowledgeEntry",
+                        "type": "object"
+                      },
+                      "title": "Knowledge",
                       "type": "array"
                     }
                   },
@@ -16818,7 +16956,6 @@
                         "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                         "type": "string"
                       },
-                      "maxItems": 12,
                       "minItems": 1,
                       "title": "Evidence Keys",
                       "type": "array"
@@ -16870,7 +17007,6 @@
                         "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                         "type": "string"
                       },
-                      "maxItems": 12,
                       "title": "Evidence Keys",
                       "type": "array"
                     }
@@ -16910,7 +17046,8 @@
                         "read",
                         "create",
                         "update",
-                        "derive"
+                        "derive",
+                        "delete"
                       ],
                       "title": "Operation",
                       "type": "string"
@@ -16939,12 +17076,25 @@
                       "title": "After",
                       "type": "string"
                     },
+                    "field": {
+                      "anyOf": [
+                        {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Field"
+                    },
                     "evidence_keys": {
                       "items": {
                         "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                         "type": "string"
                       },
-                      "maxItems": 12,
                       "minItems": 1,
                       "title": "Evidence Keys",
                       "type": "array"
@@ -17009,7 +17159,6 @@
                   "title": "GraphEvidenceInput",
                   "type": "object"
                 },
-                "maxItems": 120,
                 "minItems": 1,
                 "title": "Evidence",
                 "type": "array"
@@ -17040,7 +17189,6 @@
                         "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                         "type": "string"
                       },
-                      "maxItems": 12,
                       "minItems": 1,
                       "title": "Evidence Keys",
                       "type": "array"
@@ -17148,7 +17296,6 @@
                         "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                         "type": "string"
                       },
-                      "maxItems": 12,
                       "minItems": 1,
                       "title": "Evidence Keys",
                       "type": "array"
@@ -17348,7 +17495,6 @@
                           "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                           "type": "string"
                         },
-                        "maxItems": 12,
                         "minItems": 1,
                         "title": "Evidence Keys",
                         "type": "array"
@@ -17547,7 +17693,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -17603,9 +17748,63 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
+                              "type": "array"
+                            },
+                            "knowledge": {
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "kind": {
+                                    "enum": [
+                                      "purpose",
+                                      "precondition",
+                                      "rule",
+                                      "input",
+                                      "output",
+                                      "exception",
+                                      "permission",
+                                      "idempotency"
+                                    ],
+                                    "title": "Kind",
+                                    "type": "string"
+                                  },
+                                  "text": {
+                                    "maxLength": 2000,
+                                    "minLength": 1,
+                                    "title": "Text",
+                                    "type": "string"
+                                  },
+                                  "condition": {
+                                    "anyOf": [
+                                      {
+                                        "maxLength": 2000,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Condition"
+                                  },
+                                  "evidence_key": {
+                                    "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                    "title": "Evidence Key",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "kind",
+                                  "text",
+                                  "evidence_key"
+                                ],
+                                "title": "GraphKnowledgeEntry",
+                                "type": "object"
+                              },
+                              "title": "Knowledge",
                               "type": "array"
                             }
                           },
@@ -17671,7 +17870,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -17723,7 +17921,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "title": "Evidence Keys",
                               "type": "array"
                             }
@@ -17763,7 +17960,8 @@
                                 "read",
                                 "create",
                                 "update",
-                                "derive"
+                                "derive",
+                                "delete"
                               ],
                               "title": "Operation",
                               "type": "string"
@@ -17792,12 +17990,25 @@
                               "title": "After",
                               "type": "string"
                             },
+                            "field": {
+                              "anyOf": [
+                                {
+                                  "maxLength": 200,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null,
+                              "title": "Field"
+                            },
                             "evidence_keys": {
                               "items": {
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -17862,7 +18073,6 @@
                           "title": "GraphEvidenceInput",
                           "type": "object"
                         },
-                        "maxItems": 120,
                         "minItems": 1,
                         "title": "Evidence",
                         "type": "array"
@@ -17893,7 +18103,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -18001,7 +18210,6 @@
                                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                 "type": "string"
                               },
-                              "maxItems": 12,
                               "minItems": 1,
                               "title": "Evidence Keys",
                               "type": "array"
@@ -36267,6 +36475,18 @@
                       "default": null,
                       "title": "Title"
                     },
+                    "original_sync_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Original Sync Id"
+                    },
                     "created_at": {
                       "title": "Created At",
                       "type": "string"
@@ -36297,6 +36517,69 @@
               "changes_more": {
                 "default": false,
                 "title": "Changes More",
+                "type": "boolean"
+              },
+              "failures": {
+                "items": {
+                  "properties": {
+                    "id": {
+                      "title": "Id",
+                      "type": "string"
+                    },
+                    "action": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Action"
+                    },
+                    "target_ids": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Target Ids",
+                      "type": "array"
+                    },
+                    "graph_key": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Graph Key"
+                    },
+                    "error_code": {
+                      "title": "Error Code",
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "title": "Updated At",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "error_code",
+                    "updated_at"
+                  ],
+                  "title": "FailedOperationView",
+                  "type": "object"
+                },
+                "title": "Failures",
+                "type": "array"
+              },
+              "failures_more": {
+                "default": false,
+                "title": "Failures More",
                 "type": "boolean"
               }
             },
@@ -36700,6 +36983,18 @@
                       "default": null,
                       "title": "Title"
                     },
+                    "original_sync_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Original Sync Id"
+                    },
                     "created_at": {
                       "title": "Created At",
                       "type": "string"
@@ -36730,6 +37025,69 @@
               "changes_more": {
                 "default": false,
                 "title": "Changes More",
+                "type": "boolean"
+              },
+              "failures": {
+                "items": {
+                  "properties": {
+                    "id": {
+                      "title": "Id",
+                      "type": "string"
+                    },
+                    "action": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Action"
+                    },
+                    "target_ids": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Target Ids",
+                      "type": "array"
+                    },
+                    "graph_key": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Graph Key"
+                    },
+                    "error_code": {
+                      "title": "Error Code",
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "title": "Updated At",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "error_code",
+                    "updated_at"
+                  ],
+                  "title": "FailedOperationView",
+                  "type": "object"
+                },
+                "title": "Failures",
+                "type": "array"
+              },
+              "failures_more": {
+                "default": false,
+                "title": "Failures More",
                 "type": "boolean"
               }
             },
@@ -36814,6 +37172,20 @@
             ],
             "default": null,
             "title": "Changes Offset"
+          },
+          "failures_offset": {
+            "anyOf": [
+              {
+                "maximum": 10000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Failures Offset"
           },
           "project_id": {
             "type": "string",
@@ -37004,6 +37376,18 @@
                       "default": null,
                       "title": "Title"
                     },
+                    "original_sync_id": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Original Sync Id"
+                    },
                     "created_at": {
                       "title": "Created At",
                       "type": "string"
@@ -37034,6 +37418,69 @@
               "changes_more": {
                 "default": false,
                 "title": "Changes More",
+                "type": "boolean"
+              },
+              "failures": {
+                "items": {
+                  "properties": {
+                    "id": {
+                      "title": "Id",
+                      "type": "string"
+                    },
+                    "action": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Action"
+                    },
+                    "target_ids": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Target Ids",
+                      "type": "array"
+                    },
+                    "graph_key": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Graph Key"
+                    },
+                    "error_code": {
+                      "title": "Error Code",
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "title": "Updated At",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "error_code",
+                    "updated_at"
+                  ],
+                  "title": "FailedOperationView",
+                  "type": "object"
+                },
+                "title": "Failures",
+                "type": "array"
+              },
+              "failures_more": {
+                "default": false,
+                "title": "Failures More",
                 "type": "boolean"
               }
             },

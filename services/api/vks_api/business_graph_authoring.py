@@ -141,6 +141,9 @@ class GraphAuthoring:
             self.generator._save_file(history, proposal, create_only=True)
 
     def save(self, actor, pid, key, form):
+        from .integration_sync import bind_write_target
+
+        bind_write_target(form.release_id)
         with self.generator._write_session(pid) as s:
             target, current = self._read(s, actor, pid, key, form.release_id)
             graph = form.graph

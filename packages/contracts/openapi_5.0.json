@@ -5,6 +5,558 @@
     "version": "5.0-dev"
   },
   "paths": {
+    "/api/v5/projects/{pid}/graphs/automatic": {
+      "post": {
+        "summary": "Start Auto Graph",
+        "operationId": "start_auto_graph_api_v5_projects__pid__graphs_automatic_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 90,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_AutoStatus_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "Latest Auto Graph",
+        "operationId": "latest_auto_graph_api_v5_projects__pid__graphs_automatic_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Analysis Set Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_Union_AutoStatus__NoneType__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v5/projects/{pid}/graphs/automatic/findings": {
+      "get": {
+        "summary": "Latest Module Findings",
+        "operationId": "latest_module_findings_api_v5_projects__pid__graphs_automatic_findings_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Analysis Set Id"
+            }
+          },
+          {
+            "name": "graph_key",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+              "title": "Graph Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_list_AutoGapFindings__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v5/projects/{pid}/graphs/automatic/{identity}": {
+      "get": {
+        "summary": "Read Auto Graph",
+        "operationId": "read_auto_graph_api_v5_projects__pid__graphs_automatic__identity__get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "identity",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identity"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_AutoStatus_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v5/projects/{pid}/graphs/automatic/{identity}/findings": {
+      "get": {
+        "summary": "Read Gap Findings",
+        "operationId": "read_gap_findings_api_v5_projects__pid__graphs_automatic__identity__findings_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "identity",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identity"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_list_AutoGapFindings__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v5/projects/{pid}/graphs/automatic/{identity}/previews": {
+      "post": {
+        "summary": "Generate Gap Previews",
+        "operationId": "generate_gap_previews_api_v5_projects__pid__graphs_automatic__identity__previews_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "identity",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identity"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 90,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoGeneratePreviews"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_AutoStatus_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v5/projects/{pid}/graphs/automatic/{identity}/previews/{preview_id}": {
+      "get": {
+        "summary": "Read Graph Preview",
+        "operationId": "read_graph_preview_api_v5_projects__pid__graphs_automatic__identity__previews__preview_id__get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "identity",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identity"
+            }
+          },
+          {
+            "name": "preview_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Preview Id"
+            }
+          },
+          {
+            "name": "summary",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Summary"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_Union_AutoGraphPreviewDetail__AutoGraphPreviewSummary__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v5/projects/{pid}/graphs/automatic/{identity}/previews/save": {
+      "post": {
+        "summary": "Save Graph Previews",
+        "operationId": "save_graph_previews_api_v5_projects__pid__graphs_automatic__identity__previews_save_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "identity",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identity"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 90,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoSavePreviews"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_AutoStatus_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v5/projects/{pid}/graphs/automatic/{identity}/resolve": {
+      "post": {
+        "summary": "Resolve Auto Graph",
+        "operationId": "resolve_auto_graph_api_v5_projects__pid__graphs_automatic__identity__resolve_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "identity",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identity"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 90,
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoDecision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_AutoStatus_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v5/projects/{pid}/integrations/catalog": {
       "get": {
         "summary": "Catalog",
@@ -568,6 +1120,28 @@
               "format": "uuid",
               "title": "Rid"
             }
+          },
+          {
+            "name": "children_cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 110,
+              "default": "",
+              "title": "Children Cursor"
+            }
+          },
+          {
+            "name": "changes_cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 110,
+              "default": "",
+              "title": "Changes Cursor"
+            }
           }
         ],
         "responses": {
@@ -975,6 +1549,18 @@
               ],
               "title": "Changes Offset"
             }
+          },
+          {
+            "name": "failures_offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 10000,
+              "minimum": 0,
+              "default": 0,
+              "title": "Failures Offset"
+            }
           }
         ],
         "responses": {
@@ -1157,6 +1743,16 @@
               "type": "boolean",
               "default": false,
               "title": "Build Summary"
+            }
+          },
+          {
+            "name": "include_latest_builds",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": true,
+              "title": "Include Latest Builds"
             }
           },
           {
@@ -3622,6 +4218,18 @@
               "type": "string",
               "title": "Pid"
             }
+          },
+          {
+            "name": "verify_backup",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "为实例所有者核对最近一次备份的清单摘要",
+              "default": false,
+              "title": "Verify Backup"
+            },
+            "description": "为实例所有者核对最近一次备份的清单摘要"
           }
         ],
         "responses": {
@@ -3843,6 +4451,55 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PrototypeEnvelope_LibraryExportContext_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v5/projects/{pid}/exports/preview": {
+      "post": {
+        "summary": "Preview Library Export",
+        "operationId": "preview_library_export_api_v5_projects__pid__exports_preview_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LibraryExportInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_LibraryExportPreview_"
                 }
               }
             }
@@ -6049,6 +6706,23 @@
               ],
               "title": "X-Vks-Graph-Window"
             }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^\"[0-9a-f]{64}\"$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
           }
         ],
         "requestBody": {
@@ -6068,6 +6742,56 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PrototypeEnvelope_GraphRunView_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v5/projects/{pid}/graph-evolution/runs/preview": {
+      "post": {
+        "summary": "Preview Graph Run",
+        "operationId": "preview_graph_run_api_v5_projects__pid__graph_evolution_runs_preview_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GraphRunInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_GraphRunScopePreview_"
                 }
               }
             }
@@ -6331,7 +7055,8 @@
                     "mapped",
                     "ignored",
                     "evidence_changed",
-                    "verification_needed"
+                    "verification_needed",
+                    "conflict"
                   ],
                   "type": "string"
                 },
@@ -7043,6 +7768,735 @@
   },
   "components": {
     "schemas": {
+      "AutoDecision": {
+        "properties": {
+          "choice_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Choice Id"
+          },
+          "option": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Option"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "choice_id",
+          "option"
+        ],
+        "title": "AutoDecision"
+      },
+      "AutoGapFinding": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "scenario_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Scenario Key"
+          },
+          "step_label": {
+            "type": "string",
+            "title": "Step Label"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/Passage"
+          },
+          "document_label": {
+            "type": "string",
+            "title": "Document Label"
+          },
+          "section_label": {
+            "type": "string",
+            "title": "Section Label"
+          },
+          "gap_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "type": "array",
+            "title": "Gap Keys"
+          },
+          "depends_on": {
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "type": "array",
+            "title": "Depends On"
+          },
+          "review_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "scenario_key",
+          "step_label",
+          "summary",
+          "evidence",
+          "document_label",
+          "section_label",
+          "gap_keys",
+          "depends_on",
+          "review_reason"
+        ],
+        "title": "AutoGapFinding"
+      },
+      "AutoGapFindings": {
+        "properties": {
+          "graph_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Graph Key"
+          },
+          "release_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Release Id"
+          },
+          "can_generate": {
+            "type": "boolean",
+            "title": "Can Generate"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/AutoGapFinding"
+            },
+            "type": "array",
+            "title": "Findings"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "graph_key",
+          "release_id",
+          "can_generate",
+          "findings"
+        ],
+        "title": "AutoGapFindings"
+      },
+      "AutoGapSelection": {
+        "properties": {
+          "graph_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Graph Key"
+          },
+          "finding_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "type": "array",
+            "maxItems": 10000,
+            "minItems": 1,
+            "title": "Finding Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "graph_key",
+          "finding_ids"
+        ],
+        "title": "AutoGapSelection"
+      },
+      "AutoGeneratePreviews": {
+        "properties": {
+          "selections": {
+            "items": {
+              "$ref": "#/components/schemas/AutoGapSelection"
+            },
+            "type": "array",
+            "maxItems": 512,
+            "minItems": 1,
+            "title": "Selections"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "selections"
+        ],
+        "title": "AutoGeneratePreviews"
+      },
+      "AutoGraphPreview": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "graph_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Graph Key"
+          },
+          "change_count": {
+            "type": "integer",
+            "title": "Change Count"
+          },
+          "can_save": {
+            "type": "boolean",
+            "title": "Can Save"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "graph_key",
+          "change_count",
+          "can_save"
+        ],
+        "title": "AutoGraphPreview"
+      },
+      "AutoGraphPreviewDetail": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "release_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Release Id"
+          },
+          "scenes": {
+            "items": {
+              "$ref": "#/components/schemas/GraphScenarioResult"
+            },
+            "type": "array",
+            "title": "Scenes"
+          },
+          "resolved_gaps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Resolved Gaps"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/GraphChangeGroup"
+            },
+            "type": "array",
+            "title": "Groups"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "release_id",
+          "scenes",
+          "resolved_gaps",
+          "groups"
+        ],
+        "title": "AutoGraphPreviewDetail"
+      },
+      "AutoGraphPreviewSummary": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "release_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Release Id"
+          },
+          "scenes": {
+            "items": {
+              "$ref": "#/components/schemas/GraphScenarioResult"
+            },
+            "type": "array",
+            "title": "Scenes"
+          },
+          "resolved_gaps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Resolved Gaps"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewChangeSummary"
+            },
+            "type": "array",
+            "title": "Groups"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "title",
+          "release_id",
+          "scenes",
+          "resolved_gaps",
+          "groups"
+        ],
+        "title": "AutoGraphPreviewSummary"
+      },
+      "AutoInput": {
+        "properties": {
+          "analysis_set_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Analysis Set Id"
+          },
+          "graph_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "maxItems": 128,
+            "title": "Graph Keys"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "reassess",
+              "supplement"
+            ],
+            "title": "Source",
+            "default": "reassess"
+          },
+          "source_release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Release Id"
+          },
+          "preview": {
+            "type": "boolean",
+            "title": "Preview",
+            "default": false
+          },
+          "analyze_only": {
+            "type": "boolean",
+            "title": "Analyze Only",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id"
+        ],
+        "title": "AutoInput"
+      },
+      "AutoProgress": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total"
+          },
+          "processed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Processed"
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Failed"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "total",
+          "processed",
+          "failed"
+        ],
+        "title": "AutoProgress"
+      },
+      "AutoReview": {
+        "properties": {
+          "graph_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Graph Key"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "conflict",
+              "unmatched",
+              "risk",
+              "evidence",
+              "limit",
+              "failed"
+            ],
+            "title": "Kind"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "quotes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Quotes"
+          },
+          "choice_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Choice Id"
+          },
+          "choices": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Choices"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "message"
+        ],
+        "title": "AutoReview"
+      },
+      "AutoSavePreviews": {
+        "properties": {
+          "preview_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 512,
+            "minItems": 1,
+            "title": "Preview Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "preview_ids"
+        ],
+        "title": "AutoSavePreviews"
+      },
+      "AutoStatus": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "analyzing",
+              "updating",
+              "analysis_ready",
+              "preview_ready",
+              "applied",
+              "partial",
+              "no_change",
+              "needs_attention",
+              "failed",
+              "cancelled"
+            ],
+            "title": "State"
+          },
+          "updates": {
+            "items": {
+              "$ref": "#/components/schemas/AutoUpdate"
+            },
+            "type": "array",
+            "title": "Updates"
+          },
+          "previews": {
+            "items": {
+              "$ref": "#/components/schemas/AutoGraphPreview"
+            },
+            "type": "array",
+            "title": "Previews"
+          },
+          "preview": {
+            "type": "boolean",
+            "title": "Preview",
+            "default": false
+          },
+          "analyze_only": {
+            "type": "boolean",
+            "title": "Analyze Only",
+            "default": false
+          },
+          "review": {
+            "items": {
+              "$ref": "#/components/schemas/AutoReview"
+            },
+            "type": "array",
+            "title": "Review"
+          },
+          "graph_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "title": "Graph Keys"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "write_progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoWriteProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "timing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoTiming"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "state"
+        ],
+        "title": "AutoStatus"
+      },
+      "AutoTiming": {
+        "properties": {
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          },
+          "baseline": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Baseline"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "updated_at",
+          "baseline"
+        ],
+        "title": "AutoTiming"
+      },
+      "AutoUpdate": {
+        "properties": {
+          "graph_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Graph Key"
+          },
+          "scene_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scene Key"
+          },
+          "step_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Key"
+          },
+          "revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Revision Id"
+          },
+          "commit_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Commit Id"
+          },
+          "steps": {
+            "type": "integer",
+            "title": "Steps"
+          },
+          "new_steps": {
+            "type": "integer",
+            "title": "New Steps"
+          },
+          "branches": {
+            "type": "integer",
+            "title": "Branches"
+          },
+          "rules": {
+            "type": "integer",
+            "title": "Rules"
+          },
+          "effects": {
+            "type": "integer",
+            "title": "Effects"
+          },
+          "relations": {
+            "type": "integer",
+            "title": "Relations"
+          },
+          "resolved_gaps": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Resolved Gaps"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "graph_key",
+          "revision_id",
+          "commit_id",
+          "steps",
+          "new_steps",
+          "branches",
+          "rules",
+          "effects",
+          "relations",
+          "resolved_gaps"
+        ],
+        "title": "AutoUpdate"
+      },
+      "AutoWriteProgress": {
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Total"
+          },
+          "processed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Processed"
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Failed"
+          },
+          "timing": {
+            "$ref": "#/components/schemas/AutoTiming"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "total",
+          "processed",
+          "failed",
+          "timing"
+        ],
+        "title": "AutoWriteProgress"
+      },
       "BackupInput": {
         "properties": {
           "project_id": {
@@ -7161,6 +8615,17 @@
               }
             ],
             "title": "Title"
+          },
+          "original_sync_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Sync Id"
           },
           "created_at": {
             "type": "string",
@@ -8306,6 +9771,58 @@
         ],
         "title": "FactRevisionRef"
       },
+      "FailedOperationView": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
+          "target_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Target Ids"
+          },
+          "graph_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Graph Key"
+          },
+          "error_code": {
+            "type": "string",
+            "title": "Error Code"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "error_code",
+          "updated_at"
+        ],
+        "title": "FailedOperationView"
+      },
       "GraphAdoptionInput": {
         "properties": {
           "fingerprint": {
@@ -8504,7 +10021,8 @@
                   "read",
                   "create",
                   "update",
-                  "derive"
+                  "derive",
+                  "delete"
                 ]
               },
               {
@@ -8512,6 +10030,79 @@
               }
             ],
             "title": "Operation"
+          },
+          "knowledge_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "purpose",
+                  "precondition",
+                  "rule",
+                  "input",
+                  "output",
+                  "exception",
+                  "permission",
+                  "idempotency"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Knowledge Kind"
+          },
+          "timing": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Timing"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before"
+          },
+          "after": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After"
           },
           "requires_rule": {
             "type": "boolean",
@@ -8724,6 +10315,38 @@
         ],
         "title": "GraphChangeGroup"
       },
+      "GraphDataObject": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "correlation_keys": {
+            "items": {
+              "type": "string",
+              "maxLength": 200,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 12,
+            "title": "Correlation Keys"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "label"
+        ],
+        "title": "GraphDataObject"
+      },
       "GraphDiscovery": {
         "properties": {
           "id": {
@@ -8781,7 +10404,8 @@
               "mapped",
               "ignored",
               "evidence_changed",
-              "verification_needed"
+              "verification_needed",
+              "conflict"
             ],
             "title": "State"
           },
@@ -8802,6 +10426,13 @@
               }
             ],
             "title": "Reason"
+          },
+          "conflicting_sources": {
+            "items": {
+              "$ref": "#/components/schemas/GraphDiscoveryConflictSource"
+            },
+            "type": "array",
+            "title": "Conflicting Sources"
           }
         },
         "additionalProperties": false,
@@ -8819,6 +10450,80 @@
           "state"
         ],
         "title": "GraphDiscovery"
+      },
+      "GraphDiscoveryConflictSource": {
+        "properties": {
+          "section_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Section Id"
+          },
+          "fact_digest": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Fact Digest"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "document_label": {
+            "type": "string",
+            "title": "Document Label"
+          },
+          "section_label": {
+            "type": "string",
+            "title": "Section Label"
+          },
+          "passage": {
+            "$ref": "#/components/schemas/Passage"
+          },
+          "condition": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Condition"
+          },
+          "applicable_time": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applicable Time"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "section_id",
+          "fact_digest",
+          "release_id",
+          "document_label",
+          "section_label",
+          "passage"
+        ],
+        "title": "GraphDiscoveryConflictSource"
       },
       "GraphDiscoveryImpactProposal": {
         "properties": {
@@ -9106,6 +10811,144 @@
         ],
         "title": "GraphDiscoverySource"
       },
+      "GraphEffect": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Key"
+          },
+          "step_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Step Key"
+          },
+          "object_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Object Key"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "read",
+              "create",
+              "update",
+              "derive",
+              "delete"
+            ],
+            "title": "Operation"
+          },
+          "timing": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Timing"
+          },
+          "condition": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Condition"
+          },
+          "before": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Before"
+          },
+          "after": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "After"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field"
+          },
+          "evidence_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Evidence Keys"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "step_key",
+          "object_key",
+          "operation",
+          "timing",
+          "condition",
+          "before",
+          "after",
+          "evidence_keys"
+        ],
+        "title": "GraphEffect"
+      },
+      "GraphEvidence": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "document_label": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Document Label"
+          },
+          "claim": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Claim"
+          },
+          "document_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Section Revision Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "document_label",
+          "claim",
+          "document_revision_id",
+          "section_revision_id"
+        ],
+        "title": "GraphEvidence"
+      },
       "GraphEvidenceInput": {
         "properties": {
           "key": {
@@ -9188,7 +11031,6 @@
               "pattern": "^[a-z][a-z0-9_-]{0,95}$"
             },
             "type": "array",
-            "maxItems": 12,
             "title": "Independent Evidence Keys"
           }
         },
@@ -9520,6 +11362,163 @@
         ],
         "title": "GraphEvolutionSnapshot"
       },
+      "GraphGapState": {
+        "properties": {
+          "target_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Target Key"
+          },
+          "question": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Question"
+          },
+          "missing_evidence": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Missing Evidence"
+          },
+          "key": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Key"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "未补资料",
+              "待验证",
+              "待补资料",
+              "已核实"
+            ],
+            "title": "Status",
+            "default": "未补资料"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_key",
+          "question",
+          "missing_evidence",
+          "key"
+        ],
+        "title": "GraphGapState"
+      },
+      "GraphImpact": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Key"
+          },
+          "scenario_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Scenario Key"
+          },
+          "source_step_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Source Step Key"
+          },
+          "source_effect_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Source Effect Keys"
+          },
+          "target_graph_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Target Graph Key"
+          },
+          "target_scenario_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Target Scenario Key"
+          },
+          "target_label": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Target Label"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "handoff",
+              "report_metric"
+            ],
+            "title": "Kind"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "condition": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Condition"
+          },
+          "basis": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Basis"
+          },
+          "timing": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Timing"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "documented",
+              "needs_confirmation"
+            ],
+            "title": "Status"
+          },
+          "evidence_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Evidence Keys"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "scenario_key",
+          "source_step_key",
+          "target_graph_key",
+          "target_scenario_key",
+          "target_label",
+          "kind",
+          "label",
+          "condition",
+          "basis",
+          "timing",
+          "status",
+          "evidence_keys"
+        ],
+        "title": "GraphImpact"
+      },
       "GraphImpactChange": {
         "properties": {
           "kind": {
@@ -9785,6 +11784,56 @@
         ],
         "title": "GraphIssueView"
       },
+      "GraphKnowledgeEntry": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "purpose",
+              "precondition",
+              "rule",
+              "input",
+              "output",
+              "exception",
+              "permission",
+              "idempotency"
+            ],
+            "title": "Kind"
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Text"
+          },
+          "condition": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Condition"
+          },
+          "evidence_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Evidence Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "text",
+          "evidence_key"
+        ],
+        "title": "GraphKnowledgeEntry"
+      },
       "GraphMatchTarget": {
         "properties": {
           "graph_key": {
@@ -9832,6 +11881,92 @@
           "step_label"
         ],
         "title": "GraphMatchTarget"
+      },
+      "GraphModule": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "menu",
+              "service",
+              "external"
+            ],
+            "title": "Kind"
+          },
+          "prototype_refs": {
+            "items": {
+              "$ref": "#/components/schemas/GraphPrototypeRef"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Prototype Refs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "kind"
+        ],
+        "title": "GraphModule"
+      },
+      "GraphPrototypeRef": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "package_key": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Package Key"
+          },
+          "page_ref": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page Ref"
+          },
+          "binding_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Binding Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "package_key"
+        ],
+        "title": "GraphPrototypeRef"
       },
       "GraphRebaseInput": {
         "properties": {
@@ -10017,13 +12152,13 @@
           },
           "graph_archive": {
             "type": "string",
-            "maxLength": 1048576,
+            "maxLength": 4198400,
             "minLength": 1,
             "title": "Graph Archive"
           },
           "facts_archive": {
             "type": "string",
-            "maxLength": 1048576,
+            "maxLength": 4198400,
             "minLength": 1,
             "title": "Facts Archive"
           }
@@ -10382,7 +12517,7 @@
               "pattern": "^[a-z][a-z0-9_-]{0,95}$"
             },
             "type": "array",
-            "maxItems": 24,
+            "maxItems": 128,
             "title": "Graph Keys"
           },
           "document_revision_ids": {
@@ -10408,6 +12543,74 @@
           "analysis_set_id"
         ],
         "title": "GraphRunInput"
+      },
+      "GraphRunScopePreview": {
+        "properties": {
+          "target_release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Release Id"
+          },
+          "fingerprint": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Fingerprint"
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/GraphRunSourceDocument"
+            },
+            "type": "array",
+            "title": "Documents"
+          },
+          "chapters": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Chapters"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_release_id",
+          "fingerprint",
+          "documents",
+          "chapters"
+        ],
+        "title": "GraphRunScopePreview"
+      },
+      "GraphRunSourceDocument": {
+        "properties": {
+          "document_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Revision Id"
+          },
+          "document_label": {
+            "type": "string",
+            "title": "Document Label"
+          },
+          "chapters": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Chapters"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_revision_id",
+          "document_label",
+          "chapters"
+        ],
+        "title": "GraphRunSourceDocument"
       },
       "GraphRunView": {
         "properties": {
@@ -10453,7 +12656,7 @@
               "pattern": "^[a-z][a-z0-9_-]{0,95}$"
             },
             "type": "array",
-            "maxItems": 24,
+            "maxItems": 128,
             "title": "Graph Keys"
           },
           "document_revision_ids": {
@@ -10531,6 +12734,38 @@
             "type": "string",
             "title": "Created At"
           },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "stop_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "cancelled",
+                  "job_failed",
+                  "no_readable_chapters",
+                  "window_required",
+                  "batch_remaining",
+                  "model_outcome_unknown",
+                  "chapters_limited",
+                  "chapters_failed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Reason"
+          },
           "automatic": {
             "type": "boolean",
             "title": "Automatic",
@@ -10601,6 +12836,125 @@
           "scene"
         ],
         "title": "GraphScenarioChange"
+      },
+      "GraphScenarioResult": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "applicability": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Applicability"
+          },
+          "start_step": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Start Step"
+          },
+          "terminal_steps": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "maxItems": 40,
+            "title": "Terminal Steps"
+          },
+          "main_path": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "maxItems": 40,
+            "minItems": 1,
+            "title": "Main Path"
+          },
+          "modules": {
+            "items": {
+              "$ref": "#/components/schemas/GraphModule"
+            },
+            "type": "array",
+            "title": "Modules"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/GraphStep"
+            },
+            "type": "array",
+            "title": "Steps"
+          },
+          "transitions": {
+            "items": {
+              "$ref": "#/components/schemas/GraphTransition"
+            },
+            "type": "array",
+            "title": "Transitions"
+          },
+          "data_objects": {
+            "items": {
+              "$ref": "#/components/schemas/GraphDataObject"
+            },
+            "type": "array",
+            "title": "Data Objects"
+          },
+          "effects": {
+            "items": {
+              "$ref": "#/components/schemas/GraphEffect"
+            },
+            "type": "array",
+            "title": "Effects"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/GraphEvidence"
+            },
+            "type": "array",
+            "title": "Evidence"
+          },
+          "gaps": {
+            "items": {
+              "$ref": "#/components/schemas/GraphGapState"
+            },
+            "type": "array",
+            "title": "Gaps"
+          },
+          "impacts": {
+            "items": {
+              "$ref": "#/components/schemas/GraphImpact"
+            },
+            "type": "array",
+            "title": "Impacts"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "applicability",
+          "start_step",
+          "terminal_steps",
+          "main_path",
+          "modules",
+          "steps",
+          "transitions",
+          "data_objects",
+          "effects",
+          "evidence",
+          "gaps"
+        ],
+        "title": "GraphScenarioResult"
       },
       "GraphScheduleInput": {
         "properties": {
@@ -10680,6 +13034,121 @@
           "status"
         ],
         "title": "GraphScheduleView"
+      },
+      "GraphStep": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Key"
+          },
+          "module_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Module Key"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "action": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Action"
+          },
+          "evidence_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Evidence Keys"
+          },
+          "knowledge": {
+            "items": {
+              "$ref": "#/components/schemas/GraphKnowledgeEntry"
+            },
+            "type": "array",
+            "title": "Knowledge"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "module_key",
+          "label",
+          "action",
+          "evidence_keys"
+        ],
+        "title": "GraphStep"
+      },
+      "GraphTransition": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Key"
+          },
+          "from_step": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "From Step"
+          },
+          "to_step": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "To Step"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "next",
+              "conditional",
+              "async",
+              "check",
+              "retry"
+            ],
+            "title": "Kind"
+          },
+          "condition": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Condition"
+          },
+          "outcome": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Outcome"
+          },
+          "evidence_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Evidence Keys"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "from_step",
+          "to_step",
+          "kind",
+          "condition",
+          "outcome",
+          "evidence_keys"
+        ],
+        "title": "GraphTransition"
       },
       "HTTPValidationError": {
         "properties": {
@@ -10935,6 +13404,42 @@
         ],
         "title": "IssueEvidenceInput"
       },
+      "LibraryDocumentPreview": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "standard",
+              "handbook",
+              "original"
+            ],
+            "title": "Mode"
+          },
+          "original_documents": {
+            "type": "integer",
+            "title": "Original Documents"
+          },
+          "fallback_documents": {
+            "type": "integer",
+            "title": "Fallback Documents"
+          },
+          "fallback_titles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Fallback Titles"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "original_documents",
+          "fallback_documents",
+          "fallback_titles"
+        ],
+        "title": "LibraryDocumentPreview"
+      },
       "LibraryExportContext": {
         "properties": {
           "commit_id": {
@@ -11007,6 +13512,16 @@
           "can_include_source": {
             "type": "boolean",
             "title": "Can Include Source"
+          },
+          "document_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "standard",
+              "handbook",
+              "original"
+            ],
+            "title": "Document Mode"
           }
         },
         "type": "object",
@@ -11015,7 +13530,8 @@
           "name",
           "created_at",
           "current",
-          "can_include_source"
+          "can_include_source",
+          "document_mode"
         ],
         "title": "LibraryExportContext"
       },
@@ -11076,7 +13592,12 @@
           },
           "document_mode": {
             "type": "string",
-            "pattern": "^(project|original)$",
+            "enum": [
+              "project",
+              "standard",
+              "handbook",
+              "original"
+            ],
             "title": "Document Mode",
             "default": "project"
           },
@@ -11140,6 +13661,49 @@
           "source"
         ],
         "title": "LibraryExportJob"
+      },
+      "LibraryExportPreview": {
+        "properties": {
+          "graphs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Graphs"
+          },
+          "historical_sections": {
+            "type": "integer",
+            "title": "Historical Sections"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          },
+          "documents": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LibraryDocumentPreview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "graphs",
+          "historical_sections",
+          "warnings"
+        ],
+        "title": "LibraryExportPreview"
       },
       "LibraryExportReceipt": {
         "properties": {
@@ -11392,6 +13956,112 @@
           "created_at"
         ],
         "title": "PinnedLibrarySource"
+      },
+      "PreviewChangeSummary": {
+        "properties": {
+          "step_label": {
+            "type": "string",
+            "title": "Step Label"
+          },
+          "document_label": {
+            "type": "string",
+            "title": "Document Label"
+          },
+          "section_label": {
+            "type": "string",
+            "title": "Section Label"
+          },
+          "change": {
+            "$ref": "#/components/schemas/PreviewChangeTarget"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before"
+          },
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "step_label",
+          "document_label",
+          "section_label",
+          "change"
+        ],
+        "title": "PreviewChangeSummary"
+      },
+      "PreviewChangeTarget": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "scenario_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scenario Key"
+          },
+          "step_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "PreviewChangeTarget"
+      },
+      "PrototypeEnvelope_AutoStatus_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/AutoStatus"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[AutoStatus]"
       },
       "PrototypeEnvelope_DocumentSnippet_": {
         "properties": {
@@ -11717,6 +14387,24 @@
         ],
         "title": "PrototypeEnvelope[GraphReplayReceipt]"
       },
+      "PrototypeEnvelope_GraphRunScopePreview_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/GraphRunScopePreview"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[GraphRunScopePreview]"
+      },
       "PrototypeEnvelope_GraphRunView_": {
         "properties": {
           "data": {
@@ -11806,6 +14494,24 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[LibraryExportJob]"
+      },
+      "PrototypeEnvelope_LibraryExportPreview_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/LibraryExportPreview"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[LibraryExportPreview]"
       },
       "PrototypeEnvelope_LibraryExportRemoval_": {
         "properties": {
@@ -11950,6 +14656,57 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[SyncView]"
+      },
+      "PrototypeEnvelope_Union_AutoGraphPreviewDetail__AutoGraphPreviewSummary__": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoGraphPreviewDetail"
+              },
+              {
+                "$ref": "#/components/schemas/AutoGraphPreviewSummary"
+              }
+            ],
+            "title": "Data"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[Union[AutoGraphPreviewDetail, AutoGraphPreviewSummary]]"
+      },
+      "PrototypeEnvelope_Union_AutoStatus__NoneType__": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutoStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[Union[AutoStatus, NoneType]]"
       },
       "PrototypeEnvelope_Union_GraphEvolutionSnapshot__NoneType__": {
         "properties": {
@@ -12129,6 +14886,28 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[dict]"
+      },
+      "PrototypeEnvelope_list_AutoGapFindings__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/AutoGapFindings"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[list[AutoGapFindings]]"
       },
       "PrototypeEnvelope_list_GraphEvolutionPreview__": {
         "properties": {
@@ -14294,6 +17073,18 @@
           "changes_more": {
             "type": "boolean",
             "title": "Changes More",
+            "default": false
+          },
+          "failures": {
+            "items": {
+              "$ref": "#/components/schemas/FailedOperationView"
+            },
+            "type": "array",
+            "title": "Failures"
+          },
+          "failures_more": {
+            "type": "boolean",
+            "title": "Failures More",
             "default": false
           }
         },

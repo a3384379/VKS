@@ -2,10 +2,11 @@
 
 import json
 import socket
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Event, Thread
+from threading import Barrier, Event, Thread
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -115,6 +116,33 @@ def test_keyword_and_shared_studio_returns_real_end_of_section_and_locator(corpu
     assert len({row["locator"]["document_revision_id"] for row in matching}) == 1
 
 
+def test_keyword_candidates_preserve_results_without_reading_unrelated_bodies(corpus, monkeypatch):
+    from vks_api.reading import ReadingService
+
+    _, api, service, _, pid, _, release, token = corpus
+    original = ReadingService._search_rows
+    reads = []
+
+    def observe(self, *args, **kwargs):
+        for row in original(self, *args, **kwargs):
+            reads.append(len(row[3].encode()))
+            yield row
+
+    monkeypatch.setattr(ReadingService, "_search_rows", observe)
+    options = {"retrieval_mode": "keyword", "kinds": ["document", "section"]}
+    for query in ("海岛例外", "通用条款", "登记过程先保存", r"| $F = P \times R$ |"):
+        service._search_assistant.keyword_indexes.clear()
+        reads.clear()
+        cold = search(api, pid, release, token, query, **options).json()
+        cold_rows, cold_bytes = len(reads), sum(reads)
+        reads.clear()
+        warm = search(api, pid, release, token, query, **options).json()
+        assert (cold["data"], cold["retrieval"], cold["scope"]) == (warm["data"], warm["retrieval"], warm["scope"])
+        assert cold["data"]
+        if query == "海岛例外":
+            assert len(reads) == 1 < cold_rows and 0 < sum(reads) <= cold_bytes
+
+
 def test_keyword_excerpt_finds_the_dense_rule_after_earlier_isolated_terms(workspace):
     _, api, service, owner, pid, aid, _, _ = workspace
     original = service.workspace(owner, pid, aid)["documents"][0]
@@ -141,6 +169,66 @@ def test_keyword_excerpt_finds_the_dense_rule_after_earlier_isolated_terms(works
     hit = response.json()["data"][0]
     assert rule in hit["excerpt"]
     assert hit["excerpt"] in content and hit["excerpt_truncated"]
+
+
+def test_long_keyword_corpus_reuses_one_cold_index_and_reads_only_returned_bodies(workspace, monkeypatch):
+    from vks_api import knowledge_search
+    from vks_api.reading import ReadingService
+
+    _, api, service, owner, pid, aid, _, _ = workspace
+    doc = service.workspace(owner, pid, aid)["documents"][0]
+    service.save_document(owner, doc["entity_id"], {
+        "analysis_set_id": aid, "base_revision_id": doc["entity_revision_id"],
+        "markdown": "# 账单手册\n\n## 长文核对\n\n" + "普通账单流程。\n" * 10_000 + "\n海岛减免核销。\n",
+    }, service.get_document(owner, doc["entity_id"], doc["entity_revision_id"])["row_version"])
+    release = service.save_snapshot(owner, pid, {"analysis_set_id": aid}, uid())
+    token = service.create_token(owner, pid, {"name": "Audit reader", "scopes": ["knowledge:read"]})
+    options = {"retrieval_mode": "keyword", "kinds": ["document", "section"], "limit": 1}
+    queries = ("xyzNoSuchInvoice536", "海岛减免核销", "普通账单", "岛减")
+
+    def result(query):
+        response = search(api, pid, release, token, query, **options)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    with monkeypatch.context() as baseline:
+        baseline.setattr(knowledge_search, "_keyword_collect", lambda *args, **kwargs: None)
+        expected = [result(query) for query in queries]
+
+    index = knowledge_search.ChapterIndex
+    builds = []
+
+    def counted(*args, **kwargs):
+        builds.append(1)
+        return index(*args, **kwargs)
+
+    monkeypatch.setattr(knowledge_search, "ChapterIndex", counted)
+    start = Barrier(len(queries))
+
+    def concurrent(query):
+        start.wait(timeout=10)
+        return result(query)
+
+    with ThreadPoolExecutor(max_workers=len(queries)) as pool:
+        cold = list(pool.map(concurrent, queries))
+    assert builds == [1]
+    original = ReadingService._search_rows
+    reads = []
+
+    def observe(*args, **kwargs):
+        for row in original(*args, **kwargs):
+            reads.append(len(row[3]))
+            yield row
+
+    monkeypatch.setattr(ReadingService, "_search_rows", observe)
+    for query, base, first in zip(queries, expected, cold, strict=True):
+        reads.clear()
+        warm = result(query)
+        for key in ("data", "retrieval", "scope"):
+            assert warm[key] == first[key] == base[key]
+        assert len(reads) == len(warm["data"])
+    assert not expected[0]["data"]
+    assert all(expected[i]["data"] for i in (1, 2, 3))
 
 
 def test_keyword_caps_budgets_and_filters_before_ranking(corpus):

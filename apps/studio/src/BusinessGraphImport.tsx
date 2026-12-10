@@ -103,16 +103,17 @@ function asError(cause: unknown) {
 }
 
 export default function BusinessGraphImport({
-  project, scope, analysis, initialMode = "graphs", onClose, onImported, onMaterialsImported, onSupplementLinked, onOpenMaterials,
+  project, scope, analysis, initialMode = "graphs", diagnostic = false, onClose, onImported, onMaterialsImported, onSupplementLinked, onOpenMaterials,
 }: {
   project: string;
   scope: GraphScope;
   analysis?: string;
   initialMode?: Format;
+  diagnostic?: boolean;
   onClose: () => void;
   onImported: (result?: GraphImportResult) => void;
   onMaterialsImported?: (result: { analysis_set_id: string; selection_version: number }) => void;
-  onSupplementLinked?: (sourceReleaseId: string) => void;
+  onSupplementLinked?: (sourceReleaseId?: string) => void;
   onOpenMaterials?: () => void;
 }) {
   const title = useId();
@@ -314,6 +315,7 @@ export default function BusinessGraphImport({
           revision_ids: [preview.revision_id],
           auto_migrate: false,
           prepared: !preview.unchanged,
+          ...(supplementOnly && { defer_graph_update: true }),
         }, preview.selection_version),
       });
     });
@@ -329,6 +331,13 @@ export default function BusinessGraphImport({
           : await api<WorkspaceState>(`${materialEndpoint}/activate`, { ...activate, signal })
       );
       signal.throwIfAborted();
+      if (initialMode === "materials" && !diagnostic) {
+        onMaterialsImported?.(activation);
+        onImported();
+        onSupplementLinked?.();
+        onClose();
+        return;
+      }
       const checkpoint = next.checkpoint ?? mutation("POST", {
         analysis_set_id: activation.analysis_set_id,
         expected_selection_version: activation.selection_version,
@@ -378,6 +387,7 @@ export default function BusinessGraphImport({
     });
   }
 
+  const supplementOnly = initialMode === "materials" && !diagnostic;
   const headersReady = !loading && !contextError && canEdit;
   const mayLeave = !committing || !!resultShown;
   const selectionLocked = !!busy || !!resultShown || !!documentImport?.activation;
@@ -391,13 +401,13 @@ export default function BusinessGraphImport({
       onCancel={(event) => { event.preventDefault(); if (mayLeave) close(); }}
       onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}>
       <header className="business-graph-import-header">
-        <h2 id={title}>导入图谱</h2>
-        <button type="button" className="icon" aria-label="关闭导入图谱" onClick={close} disabled={!mayLeave}>
+        <h2 id={title}>{supplementOnly ? "导入补充资料" : "导入图谱"}</h2>
+        <button type="button" className="icon" aria-label={supplementOnly ? "关闭导入补充资料" : "关闭导入图谱"} onClick={close} disabled={!mayLeave}>
           <X size={19} aria-hidden="true" />
         </button>
       </header>
       <div className="business-graph-import-body" aria-busy={!!busy}>
-        <div className="business-graph-import-modes" role="group" aria-label="导入类型">
+        {diagnostic && <div className="business-graph-import-modes" role="group" aria-label="导入类型">
           <button type="button" aria-pressed={format === "graphs"} disabled={selectionLocked} onClick={() => chooseFormat("graphs")}>
             <FileJson size={19} aria-hidden="true" />
             <span><b>图谱文件</b><small>JSON</small></span>
@@ -406,10 +416,10 @@ export default function BusinessGraphImport({
             <FileText size={19} aria-hidden="true" />
             <span><b>缺口补充资料</b><small>Markdown</small></span>
           </button>
-        </div>
+        </div>}
         <p className="business-graph-import-note">{format === "graphs"
           ? "将已有图谱导入它对应的保存版本。预览会校验菜单、依据章节和图谱之间的关联。"
-          : "选择缺口提示词生成的 Markdown 文件。导入后，Studio AI 会分析补充资料。资料足够回答的问题会从缺口清单移除。"
+          : "选择 Markdown 补充资料。启用后会自动分析，可在「关联管理 → 图谱管理 → 资料缺口」查看结果。"
         }</p>
         {loading && <p role="status">正在读取可用的保存版本…</p>}
         {contextError && <p role="alert" className="error">{contextError}</p>}
@@ -509,7 +519,7 @@ export default function BusinessGraphImport({
               确认导入
             </button>}
             {format === "materials" && documentImport && <button type="button" className="primary" disabled={!!busy}
-              onClick={applyDocuments}>{documentImport.activation ? "继续导入" : "导入并关联"}</button>}
+              onClick={applyDocuments}>{supplementOnly ? "导入并分析" : documentImport.activation ? "继续导入" : "导入并关联"}</button>}
           </>
         )}
       </footer>
