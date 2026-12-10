@@ -580,7 +580,17 @@ sys.meta_path.insert(0, FullServerGuard())
                 initialize = await client.initialize()
                 tools = await client.list_tools()
                 resources = await client.list_resources()
-                resource = await client.read_resource(resources.resources[0].uri)
+                [entry] = resources.resources
+                version = initialize.serverInfo.version
+                assert str(entry.uri) == f"ui://vks/workspace-{version}.html"
+                sidebar = next(tool for tool in tools.tools if tool.name == "open_vks_workspace")
+                assert sidebar.meta["ui"]["resourceUri"] == str(entry.uri)
+                resource = await client.read_resource(entry.uri)
+                [current_ui] = resource.contents
+                assert f'const pluginVersion = "{version}";' in current_ui.text
+                for legacy_uri in ("ui://vks/workspace.html", "ui://vks/workspace-5.2.0.html"):
+                    [legacy_ui] = (await client.read_resource(legacy_uri)).contents
+                    assert str(legacy_ui.uri) == legacy_uri and legacy_ui.text == current_ui.text
                 context = await client.call_tool(
                     library_mcp.CONTEXT, {}, progress_callback=progress, meta={"threadId": "codex-fixture"},
                 )

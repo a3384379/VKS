@@ -12,7 +12,7 @@ from mcp.server.lowlevel.helper_types import ReadResourceContents
 
 from .config import validate_url
 from .sidebar_contract import (
-    MIME_TYPE, SIDEBAR_TOOL, SIDEBAR_URI, UI_EXTENSION, markdown_assets, sidebar_action_data, sidebar_page,
+    MIME_TYPE, SIDEBAR_TOOL, SIDEBAR_URI, UI_EXTENSION, is_sidebar_uri, markdown_assets, sidebar_action_data, sidebar_page,
     sidebar_resource, sidebar_resource_meta, sidebar_tool_data,
     supports_ui_extensions,
 )
@@ -99,7 +99,7 @@ def register_sidebar(server, *, host="codex", available=lambda: True):
 
     @server.read_resource()
     async def read_resource(uri):
-        if not available() or str(uri) != SIDEBAR_URI:
+        if not available() or not is_sidebar_uri(str(uri)):
             raise ValueError("VKS_NOT_FOUND")
         return [
             ReadResourceContents(

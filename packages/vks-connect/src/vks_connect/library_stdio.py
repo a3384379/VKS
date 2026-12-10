@@ -11,7 +11,7 @@ from .library_query_cache import ProjectionFallback
 from .library_query_route import QueryRoute
 from .library_tool_contract import CONTEXT, INSTRUCTIONS, SEARCH, SERVER_NAME, library_tool_data
 from .sidebar_contract import (
-    MIME_TYPE, SIDEBAR_TOOL, SIDEBAR_URI, sidebar_page, sidebar_resource, sidebar_resource_meta, supports_ui_extensions,
+    MIME_TYPE, SIDEBAR_TOOL, is_sidebar_uri, sidebar_page, sidebar_resource, sidebar_resource_meta, supports_ui_extensions,
 )
 
 # Negotiate the versions exercised by the connector's stdio clients. The SDK
@@ -173,8 +173,9 @@ def result(method, params, route, host, has_resources, app_ui, checkpoint):
             return {"tools": library_tool_data(host, qoder_ui=app_ui)}
         if method == "resources/list" and has_resources:
             return {"resources": [sidebar_resource()] if host != "qoder" or app_ui else []}
-    if method == "resources/read" and (host in ("legacy", "codex") or app_ui) and params == {"uri": SIDEBAR_URI}:
-        return {"contents": [{"uri": SIDEBAR_URI, "mimeType": MIME_TYPE, "text": sidebar_page(),
+    if (method == "resources/read" and (host in ("legacy", "codex") or app_ui)
+            and params.keys() == {"uri"} and is_sidebar_uri(params["uri"])):
+        return {"contents": [{"uri": params["uri"], "mimeType": MIME_TYPE, "text": sidebar_page(),
                               "_meta": sidebar_resource_meta(host)}]}
     if method == "tools/call" and not params.keys() - {"name", "arguments"}:
         name, arguments = params.get("name"), params.get("arguments", {})

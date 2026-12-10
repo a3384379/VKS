@@ -5,6 +5,7 @@ import sys
 from .library_graph_contracts import DESCRIPTIONS, INPUTS, OUTPUTS
 from .library_reference_contracts import CHECK_PROPERTIES, ID_PROPERTY, READ_PROPERTIES, REFERENCE_DIRECTIONS
 from .sidebar_contract import SIDEBAR_TOOL, sidebar_action_data, sidebar_tool_data
+from .version import CONNECTOR_VERSION as CONNECTOR_VERSION
 
 CONTEXT = "get_vks_library_context"
 SEARCH = "search_vks_library"
@@ -56,7 +57,6 @@ OPEN_FIELDS = {
     "graph_ref": {"type": "string", "minLength": 1, "maxLength": 160},
     "scenario_key": ID_PROPERTY, "evidence_key": ID_PROPERTY,
 }
-CONNECTOR_VERSION = "5.2.1-rc.7"
 LIBRARY_HOSTS = ("generic", "codex", "trae", "qoder")
 
 
