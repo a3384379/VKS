@@ -34,6 +34,10 @@ def digest(raw):
 def allow_artifact(art, capabilities, session=None):
     if art is None:
         return True
+    # Provenance can only require source or trace access. A caller with all
+    # export permissions already satisfies any such requirement.
+    if capabilities.get("allowed_source") and capabilities.get("allowed_confidential") and capabilities.get("allowed_trace"):
+        return True
     from .reading import artifact_policy
 
     meta = artifact_policy(session, art) if session is not None else art.metadata_json or {}
