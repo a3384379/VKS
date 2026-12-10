@@ -758,6 +758,7 @@ export default function BusinessGraphView({
   const [evolutionGraph, setEvolutionGraph] = useState("");
   const [factsGraph, setFactsGraph] = useState("");
   const [readingMode, setReadingMode] = useState(restorePosition?.readingMode ?? "canvas");
+  const [compactCanvas, setCompactCanvas] = useState(false);
   const compact = useSyncExternalStore(subscribeToCompactGraph, isCompactGraph, () => false);
   const panel = graphPanel(route);
   const showImpacts = panel === "impact";
@@ -835,7 +836,7 @@ export default function BusinessGraphView({
   const viewportKey = `${graphPath}:${encodeURIComponent(scenarioKey)}:${showImpacts}`;
   const panelPosition = `${viewportKey}:${panel}`;
   const exportStatus = exportResult?.target === panelPosition ? exportResult.status : undefined;
-  const listMode = compact || readingMode === "list";
+  const listMode = compact ? !compactCanvas : readingMode === "list";
   const loadingSummary = summaryRequest.phase === "loading";
   const loadingScene = scenarioKnown && scenarioRequest.phase === "loading";
   const hasScenarioTabs = !!summary?.scenarios.length;
@@ -1106,8 +1107,12 @@ export default function BusinessGraphView({
                     {panel === "data" ? "返回业务流程" : "查看全部数据变化"}
                   </button>
                 )}
-                {panel !== "data" && !compact && (
+                {panel !== "data" && (
                   <button type="button" onClick={() => {
+                    if (compact) {
+                      setCompactCanvas(listMode);
+                      return;
+                    }
                     const next = listMode ? "canvas" : "list";
                     setReadingMode(next);
                     onRememberPosition({ ...readingPosition(), readingMode: next });
