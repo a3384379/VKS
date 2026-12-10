@@ -1,5 +1,19 @@
 # 成品库插件验证记录
 
+## 5.2.1-rc.6
+
+macOS arm64 标准包和 Qoder ZIP 从干净的 `fd516d3` 工作树构建。两份归档的 SHA-256 与解包后程序的 ad hoc 签名均已校验。
+
+| 候选包 | SHA-256 |
+| --- | --- |
+| `vks-plugin-5.2.1-rc.6-macos-arm64.tar.gz` | `f2ab80ca82ee3111dda2d29f40a31125dd77cd02ac2bc62ebd132ea1c05cb3e3` |
+| `vks-qoder-5.2.1-rc.6-macos-arm64.zip` | `828e963afcf1c704a26a20d3aea69ae5b88c28e3fced75dba8320c362e65f811` |
+
+- Chromium 在 375 像素视口验证成品库信息默认折叠。展开后显示项目、保存版、文件路径、指纹、库格式版本和插件版本。验证了 Codex 面板元数据缺失、旧元数据仍声称可分析和宿主拒绝三种场景，均保留 Codex 交接的复制路径。
+- 在隔离档案中，用真实 Codex CLI 更新本地 VKS 市场。注入启动故障时自动恢复 rc.5，并随后成功升级至 rc.6。JSON MCP 配置使用真实签名程序执行同样的故障和成功路径。失败后配置文件字节恢复，成功后保留原有的自定义选库档案，两条路径都保留其他设置和选库文件。
+- 最终标准包通过真实 Codex App Server 的安装、18 个工具枚举、两次重启、真实库检索、章节回读及卸载，并继续读取 rc.5 查询索引。Qoder ZIP 通过原生 Node 启动器及 MCP Apps/headless 冒烟。
+- 连接器和离线工作台专项 167 项通过、2 项按环境跳过，98 项前端测试和两套构建通过。最后一批面板和升级调整后重新运行相关两组测试，23 项通过。冻结 MCP 契约无差异。实测范围为 macOS arm64 的隔离档案和浏览器；Windows、Intel Mac 和桌面客户端完整验收尚待执行。
+
 ## 5.2.1-rc.5
 
 Apple Silicon macOS 候选包从干净的 `e62b607` 工作树构建。标准包和 Qoder ZIP 均通过 SHA-256 与 ad hoc 原生签名校验。冻结程序移除了构建期 setuptools 的运行时加载。
