@@ -1,6 +1,6 @@
 # VKS 1.0 候选版验证记录
 
-成品库插件 5.2.1-rc.3 的 Codex 本地安装、原生包、MCP 回归与性能结果见[验证记录](upgrades/library-plugin-next/VERIFICATION.md)。
+成品库插件 5.2.1-rc.4 的整文件核验、引用缓存、原生包及性能结果见[验证记录](upgrades/library-plugin-next/VERIFICATION.md)。
 
 2026-12-07，关联图谱 5.3.1 方案的隔离自测、浏览器用例与性能采样见 [关联图谱自动演进](upgrades/v5.2/GRAPH_AUTO_EVOLUTION.md#自测用例)。
 
