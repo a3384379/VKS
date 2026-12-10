@@ -147,6 +147,36 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
             expect(details.get_by_text("unknown", exact=True)).to_be_visible()
             page.get_by_role("button", name="返回业务流程", exact=True).click()
             graph.get_by_role("button", name=re.compile(r"^step start")).first.click()
+            if width <= 650:
+                graph.get_by_role("button", name="切换为画布", exact=True).click()
+            fullscreen = page.get_by_role("dialog", name=re.compile("图谱全屏"))
+            maximize = graph.get_by_role("button", name="全屏查看", exact=True)
+            maximize.click()
+            expect(fullscreen.get_by_role("button", name="退出全屏", exact=True)).to_be_visible()
+            assert fullscreen.evaluate("frame => frame.clientWidth === innerWidth && frame.clientHeight === innerHeight")
+            expect(fullscreen.get_by_role("button", name=re.compile(r"^step start")).first).to_have_attribute("aria-pressed", "true")
+            floating = fullscreen.get_by_role("region", name="节点详情浮窗", exact=True)
+            expect(floating.get_by_role("complementary", name="选中项详情")).to_be_visible()
+            original = floating.bounding_box()
+            assert original and original["x"] + original["width"] >= width - 20
+            grip = floating.get_by_role("button", name=re.compile("移动节点详情"))
+            grip.press("ArrowLeft")
+            moved = floating.bounding_box()
+            assert moved and moved["x"] < original["x"]
+            resize = floating.get_by_role("button", name=re.compile("调整节点详情大小.*右下"))
+            resize.press("ArrowDown")
+            larger = floating.bounding_box()
+            assert larger and larger["height"] > original["height"]
+            fullscreen_evidence = floating.get_by_role("button", name=re.compile("Public sample")).first
+            fullscreen_evidence.click()
+            expect(page.get_by_role("dialog", name="关联文档预览", exact=True)).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(fullscreen_evidence).to_be_focused()
+            page.keyboard.press("Escape")
+            expect(fullscreen).to_have_count(0)
+            expect(maximize).to_be_focused()
+            if width <= 650:
+                graph.get_by_role("button", name="切换为列表", exact=True).click()
             if width > 650:
                 graph.get_by_role("button", name="定位选中项", exact=True).click()
                 viewport = graph.locator(".react-flow__viewport")

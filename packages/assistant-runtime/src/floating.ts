@@ -16,10 +16,11 @@ const defaults = { width: 360, height: 280 };
 export function clampWindowBox(
   box: FloatingBox,
   minimum: Minimum = defaults,
-  viewport = { width: innerWidth, height: innerHeight },
+  viewport: { width: number; height: number; top?: number } = { width: innerWidth, height: innerHeight },
 ): FloatingBox {
+  const top = viewport.top ?? 0;
   const availableW = Math.max(1, viewport.width - 16),
-    availableH = Math.max(1, viewport.height - 16);
+    availableH = Math.max(1, viewport.height - top - 16);
   const width = Math.min(
       Math.max(Math.min(minimum.width, availableW), box.width),
       availableW,
@@ -32,7 +33,7 @@ export function clampWindowBox(
     width,
     height,
     left: Math.max(8, Math.min(viewport.width - width - 8, box.left)),
-    top: Math.max(8, Math.min(viewport.height - height - 8, box.top)),
+    top: Math.max(top + 8, Math.min(viewport.height - height - 8, box.top)),
   };
 }
 
@@ -45,6 +46,8 @@ export function startFloatingGesture(
     onCommit,
     onEnd,
     minimum = defaults,
+    topInset = 0,
+    shieldParent = node.ownerDocument.body,
     shieldClass = "assistant-drag-shield",
     activeClass = "resizing",
     threshold = 3,
@@ -55,6 +58,8 @@ export function startFloatingGesture(
     onCommit: (box: FloatingBox) => void;
     onEnd?: (moved: boolean) => void;
     minimum?: Minimum;
+    topInset?: number;
+    shieldParent?: HTMLElement;
     shieldClass?: string;
     activeClass?: string;
     threshold?: number;
@@ -76,7 +81,7 @@ export function startFloatingGesture(
   const shield = node.ownerDocument.createElement("div");
   shield.className = shieldClass;
   shield.setAttribute("aria-hidden", "true");
-  node.ownerDocument.body.append(shield);
+  shieldParent.append(shield);
   const applyBox = () => {
     Object.assign(node.style, {
       left: next.left + "px",
@@ -105,6 +110,7 @@ export function startFloatingGesture(
       moved = true;
       node.classList.add(activeClass);
     }
+    const viewport = { width: innerWidth, height: innerHeight, top: topInset };
     if (direction === "move")
       next = clampWindowBox(
         {
@@ -114,10 +120,11 @@ export function startFloatingGesture(
           height: start.height,
         },
         minimum,
+        viewport,
       );
     else {
       const minW = Math.min(minimum.width, Math.max(1, innerWidth - 16)),
-        minH = Math.min(minimum.height, Math.max(1, innerHeight - 16));
+        minH = Math.min(minimum.height, Math.max(1, innerHeight - topInset - 16));
       let left = start.left,
         top = start.top,
         right = start.right,
@@ -130,7 +137,7 @@ export function startFloatingGesture(
           Math.max(left + minW, start.right + dx),
         );
       if (direction.includes("n"))
-        top = Math.max(8, Math.min(bottom - minH, start.top + dy));
+        top = Math.max(topInset + 8, Math.min(bottom - minH, start.top + dy));
       if (direction.includes("s"))
         bottom = Math.min(
           innerHeight - 8,
@@ -139,6 +146,7 @@ export function startFloatingGesture(
       next = clampWindowBox(
         { left, top, width: right - left, height: bottom - top },
         minimum,
+        viewport,
       );
     }
     if (!frame) frame = requestAnimationFrame(paint);
