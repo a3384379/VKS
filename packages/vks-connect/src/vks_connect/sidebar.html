@@ -59,7 +59,7 @@
     #status { min-height: 1.6em; }
     #results { display: grid; gap: 10px; }
     article h2 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
-    #offline-search { background: var(--surface); color: var(--accent); }
+    #submit:not([hidden]) + #offline-search { background: var(--surface); color: var(--accent); }
     #retrieval-options { margin-top: .7rem; }
     #library-info { margin: -.4rem 0 .8rem; color: var(--muted); font-size: .9rem; }
     #library-info summary { cursor: pointer; }
@@ -79,8 +79,8 @@
     #retrieval-options label { min-width: 0; }
     #retrieval-options select { display: block; }
     #retrieval-notice { color: var(--muted); }
-    #codex-fallback { margin-top: .7rem; }
-    #codex-prompt { width: 100%; margin-top: .45rem; font: inherit; }
+    #qoder-fallback { margin-top: .7rem; }
+    #qoder-prompt { width: 100%; margin-top: .45rem; font: inherit; }
     #plan-settings { margin-top: .7rem; }
     #plan-settings summary, .references summary { cursor: pointer; }
     #plan-settings .search { align-items: center; }
@@ -201,10 +201,10 @@
       <p id="retrieval-notice" role="status" hidden></p>
     </div>
     </details>
-    <div id="codex-fallback" hidden>
+    <div id="qoder-fallback" hidden>
       <button id="copy-question" type="button">复制提问</button>
-      <label id="codex-prompt-label" for="codex-prompt" hidden>在 Codex 对话中粘贴这段提问</label>
-      <textarea id="codex-prompt" rows="5" readonly hidden></textarea>
+      <label id="qoder-prompt-label" for="qoder-prompt" hidden>在 Qoder 对话中粘贴这段提问</label>
+      <textarea id="qoder-prompt" rows="5" readonly hidden></textarea>
     </div>
     <details id="plan-settings" hidden>
       <summary>在面板内分析 · ChatGPT 订阅</summary>
@@ -266,7 +266,7 @@
 <!-- markdown-js -->
 <script>
   "use strict";
-  const pluginVersion = "5.2.1-rc.6";
+  const pluginVersion = "5.2.1-rc.7";
   const byId = (id) => document.getElementById(id);
   const project = byId("project");
   const query = byId("query");
@@ -287,8 +287,8 @@
   const referenceDirection = byId("reference-direction");
   const directionLabels = {outgoing: "顺着引用", incoming: "查找引用方", both: "双向"};
   const libraryViews = new Map();
-  const codexFallback = byId("codex-fallback");
-  const codexPrompt = byId("codex-prompt");
+  const qoderFallback = byId("qoder-fallback");
+  const qoderPrompt = byId("qoder-prompt");
   const planSettings = byId("plan-settings");
   const planModel = byId("plan-model");
   const planConsent = byId("plan-consent");
@@ -465,12 +465,13 @@
 
   function useLibrary(data, {confirmed = true} = {}) {
     libraryMode = true;
+    const qoder = appHost === "qoder";
     byId("saved-version-label").hidden = byId("saved-version-controls").hidden = true;
     ++request;
     chapterPreview.close();
     results.replaceChildren();
     status.textContent = "";
-    hideCodexFallback();
+    hideQoderFallback();
     navigation.hidden = true;
     scope = data.library;
     panelAnalysisAvailable = confirmed && scope?.host_capabilities?.external_analysis === true;
@@ -496,25 +497,24 @@
     byId("embedding-index").textContent = index ? `${index.model} · ${index.dimensions} 维` : "";
     byId("embedding-status").textContent = "";
     byId("project-label").hidden = project.hidden = true;
-    document.querySelector('label[for="query"]').textContent = "向成品库提问";
-    query.placeholder = "输入要分析的问题";
+    document.querySelector('label[for="query"]').textContent = qoder ? "向成品库提问" : "检索成品库";
+    query.placeholder = qoder ? "输入要分析的问题" : "输入关键词或问题";
     byId("navigation").setAttribute("aria-label", "成品库链接");
     document.querySelector('label[for="studio-address"]').textContent = "成品库地址";
     pickLibrary.textContent = scope ? "更换成品库" : "选择成品库";
-    pickLibrary.hidden = appHost === "qoder" && (data.native_picker ?? scope?.host_capabilities?.native_picker) === false;
-    const hostLabel = appHost === "qoder" ? "Qoder" : "Codex";
-    byId("codex-prompt-label").textContent = `在 ${hostLabel} 对话中粘贴这段提问`;
+    pickLibrary.hidden = qoder && (data.native_picker ?? scope?.host_capabilities?.native_picker) === false;
     scopeLabel.textContent = scope
       ? `${scope.project_name} · ${scope.version} · ${scope.file_name}${localIndex ? " · 本地向量" : ""}`
       : data.message || "请选择本机 VKS 只读成品库 HTML。";
     query.disabled = !scope;
-    submit.textContent = appHost === "qoder" ? "交给 Qoder 分析" : "交给 Codex 分析";
+    submit.hidden = !qoder;
+    submit.textContent = "交给 Qoder 分析";
     offlineSearch.hidden = false;
     offlineSearch.textContent = "本地检索";
     resetPlan();
     setBusy(false);
     if (!modern && scope?.can_analyze === false) {
-      status.textContent = "此成品库未启用面板内订阅分析，可本地检索或交给 Codex 分析。";
+      status.textContent = "此成品库未启用面板内订阅分析，可使用本地检索。";
     }
     studio.textContent = "打开成品库";
     studio.hidden = !scope || !navigationLink(studio, scope.file_url, {library_ref: scope.library_ref});
@@ -818,7 +818,7 @@
     if (!libraryView.value) byId("library-dependency").checked = false;
   });
   for (const field of [libraryView, referenceDepth, referenceDirection, byId("library-dependency"), byId("include-references")]) {
-    field.addEventListener("change", hideCodexFallback);
+    field.addEventListener("change", hideQoderFallback);
   }
 
   function resetPlan() {
@@ -971,7 +971,7 @@
     graphPanel.hidden = byId("reading-options").hidden = true;
     ++referenceRequest;
     byId("library-check").hidden = byId("retrieval-options").hidden = true;
-    hideCodexFallback();
+    hideQoderFallback();
     byId("library-check-results").replaceChildren();
     ++planRevision;
     planSettings.hidden = offlineSearch.hidden = true;
@@ -979,6 +979,7 @@
     byId("project-label").hidden = project.hidden = false;
     byId("saved-version-label").hidden = byId("saved-version-controls").hidden = false;
     byId("saved-version").value = "";
+    submit.hidden = false;
     submit.textContent = "搜索";
     document.querySelector('label[for="query"]').textContent = "搜索保存版本";
     query.placeholder = "输入关键词或完整问题";
@@ -1436,10 +1437,10 @@
     planAnalyze.disabled = busy || !panelAnalysisAvailable || !scope?.can_analyze;
   }
 
-  function hideCodexFallback() {
-    codexFallback.hidden = true;
-    codexPrompt.hidden = byId("codex-prompt-label").hidden = true;
-    codexPrompt.value = "";
+  function hideQoderFallback() {
+    qoderFallback.hidden = true;
+    qoderPrompt.hidden = byId("qoder-prompt-label").hidden = true;
+    qoderPrompt.value = "";
   }
 
   function libraryQuestion(libraryRef, question) {
@@ -1454,28 +1455,24 @@
     ].join("\n");
   }
 
-  async function handoffQuestion() {
+  async function handoffToQoder() {
     const question = query.value.trim();
     if (!question || submit.disabled) return;
-    hideCodexFallback();
+    hideQoderFallback();
     const current = scope;
     const prompt = libraryQuestion(current.library_ref, question);
-    const qoder = appHost === "qoder";
-    const hostLabel = qoder ? "Qoder" : "Codex";
-    const canHandoff = qoder ? !!hostCapabilities.message
-      : Object.hasOwn(hostCapabilities.experimental ?? {}, "openai/message");
     let handoffUnconfirmed = false;
-    if (canHandoff) {
+    if (hostCapabilities.message) {
       setBusy(true);
-      status.textContent = `正在打开 ${hostLabel} 对话…`;
+      status.textContent = "正在打开 Qoder 对话…";
       try {
         const response = await rpc("ui/message", {
           role: "user",
           content: [{type: "text", text: prompt}],
-          _meta: {[qoder ? "qoder/message" : "openai/message"]: {target: "new", send: !qoder}},
+          _meta: {"qoder/message": {target: "new", send: false}},
         });
         if (response?.isError) throw new Error();
-        if (scope === current) status.textContent = qoder ? "已在 Qoder 打开提问草稿。" : "已发送到 Codex 对话。";
+        if (scope === current) status.textContent = "已在 Qoder 打开提问草稿。";
         return;
       } catch {
         if (scope !== current) return;
@@ -1488,32 +1485,32 @@
       status.textContent = "未能确认发送，请重新提交当前问题。";
       return;
     }
-    codexPrompt.value = prompt;
-    codexFallback.hidden = false;
-    status.textContent = handoffUnconfirmed ? `未能确认交接，请先查看 ${hostLabel} 对话。也可复制提问。`
-      : `可复制提问并粘贴到 ${hostLabel} 对话。`;
+    qoderPrompt.value = prompt;
+    qoderFallback.hidden = false;
+    status.textContent = handoffUnconfirmed ? "未能确认交接，请先查看 Qoder 对话。也可复制提问。"
+      : "可复制提问并粘贴到 Qoder 对话。";
   }
 
-  query.addEventListener("input", hideCodexFallback);
+  query.addEventListener("input", hideQoderFallback);
   byId("copy-question").addEventListener("click", async (event) => {
-    if (!event.isTrusted || !codexPrompt.value) return;
-    const prompt = codexPrompt.value;
+    if (!event.isTrusted || !qoderPrompt.value) return;
+    const prompt = qoderPrompt.value;
     try {
       await navigator.clipboard.writeText(prompt);
-      if (codexPrompt.value === prompt) status.textContent = `提问已复制，请粘贴到 ${appHost === "qoder" ? "Qoder" : "Codex"} 对话。`;
+      if (qoderPrompt.value === prompt) status.textContent = "提问已复制，请粘贴到 Qoder 对话。";
     } catch {
-      if (codexPrompt.value !== prompt) return;
-      codexPrompt.hidden = byId("codex-prompt-label").hidden = false;
-      codexPrompt.focus();
-      codexPrompt.select();
-      status.textContent = "已选中提问，请复制后粘贴到 Codex 对话。";
+      if (qoderPrompt.value !== prompt) return;
+      qoderPrompt.hidden = byId("qoder-prompt-label").hidden = false;
+      qoderPrompt.focus();
+      qoderPrompt.select();
+      status.textContent = "已选中提问，请复制后粘贴到 Qoder 对话。";
     }
   });
 
   async function analyze() {
     const question = query.value.trim();
     if (!panelAnalysisAvailable || !question || planAnalyze.disabled) return;
-    hideCodexFallback();
+    hideQoderFallback();
     if (!planState?.can_ask || !planState.connected || !planModel.value || !planConsent.checked) {
       planSettings.open = true;
       status.textContent = planState?.can_ask === false ? "当前成品库可使用本地检索。"
@@ -1536,7 +1533,7 @@
       if (ticket !== request) return;
       if (error.code === "VKS_READONLY_PROFILE") {
         hideUnavailableAnalysis();
-        status.textContent = "可使用「交给 Codex 分析」。";
+        status.textContent = "可使用本地检索。";
       } else {
         status.textContent = error.message;
       }
@@ -1576,7 +1573,7 @@
   async function search() {
     const term = query.value.trim();
     if (!scope || !term || (libraryMode ? offlineSearch.disabled : submit.disabled)) return;
-    hideCodexFallback();
+    hideQoderFallback();
     const ticket = ++request;
     setBusy(true);
     status.textContent = "正在检索…";
@@ -1665,7 +1662,7 @@
     }
   }
   function submitQuery(event) {
-    if (event.isTrusted) void (libraryMode ? handoffQuestion() : search());
+    if (event.isTrusted) void (libraryMode && appHost === "qoder" ? handoffToQoder() : search());
   }
   submit.addEventListener("click", submitQuery);
   planAnalyze.addEventListener("click", (event) => { if (event.isTrusted) void analyze(); });

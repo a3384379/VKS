@@ -60,7 +60,7 @@ flowchart LR
 
 
 @pytest.mark.parametrize("host_support", [True, False])
-def test_library_sidebar_keeps_selected_view_and_direction_in_analysis_handoff(host_support):
+def test_codex_sidebar_retrieves_locally_without_opening_a_conversation(host_support):
     library_ref = "f" * 64
     file_url = "file:///tmp/library.html"
     with (
@@ -97,7 +97,7 @@ def test_library_sidebar_keeps_selected_view_and_direction_in_analysis_handoff(h
                 } else if (method === "ui/notifications/initialized") {
                   send({method:"ui/notifications/tool-result", params:{_meta:{"vks/library":{library}}}});
                 } else if (method === "ui/message") {
-                  send({id, result:{}});
+                  send({id, error:{code:-32603, message:"Projectless thread directory must be a real directory"}});
                 } else if (method === "tools/call") {
                   switch (params.name) {
                     case "get_vks_library_context":
@@ -141,8 +141,9 @@ def test_library_sidebar_keeps_selected_view_and_direction_in_analysis_handoff(h
         app.get_by_label("仅沿视图内的引用").check()
         app.get_by_label("引用深度").select_option("2")
         app.get_by_label("引用方向").select_option("both")
-        app.get_by_label("向成品库提问").fill("哪些条款依赖这个规则？")
-        app.get_by_role("button", name="本地检索").click()
+        query = app.get_by_label("检索成品库")
+        query.fill("哪些条款依赖这个规则？")
+        query.press("Enter")
         expect(app.get_by_text("反向引用 · 1 跳")).to_be_visible()
         app.get_by_role("button", name="引用方章节").click()
         chapter = app.get_by_role("dialog", name="引用方章节")
@@ -172,17 +173,8 @@ def test_library_sidebar_keeps_selected_view_and_direction_in_analysis_handoff(h
         }
         search_args = page.evaluate("window.messages.find(m => m.params?.name === 'search_vks_library').params.arguments")
         assert {key: search_args[key] for key in options} == options
-        app.get_by_role("button", name="交给 Codex 分析").click()
-        if host_support:
-            expect(app.locator("#status")).to_have_text("已发送到 Codex 对话。")
-            prompt = page.evaluate("window.messages.find(m => m.method === 'ui/message').params.content[0].text")
-        else:
-            expect(app.get_by_role("button", name="复制提问")).to_be_visible()
-            prompt = app.locator("#codex-prompt").input_value()
-            assert not page.evaluate("window.messages.some(m => m.method === 'ui/message')")
-        assert "哪些条款依赖这个规则？" in prompt and library_ref in prompt
-        assert '"view_row_version":3' in prompt and '"reference_direction":"both"' in prompt
-        assert "原文引用句" not in prompt
+        expect(app.get_by_role("button", name="交给 Codex 分析")).to_be_hidden()
+        expect(app.get_by_role("button", name="复制提问")).to_be_hidden()
         app.get_by_text("在面板内分析 · ChatGPT 订阅", exact=True).click()
         app.get_by_label("订阅模型").select_option("mock")
         analyze = app.get_by_role("button", name="在面板内分析", exact=True)
@@ -205,16 +197,7 @@ def test_library_sidebar_keeps_selected_view_and_direction_in_analysis_handoff(h
             "window.messages.filter(m => m.params?.name === 'search_vks_library').at(-1).params.arguments",
         ) == {"library_ref": "e" * 64, "query": "哪些条款依赖这个规则？", "limit": 8, "retrieval_mode": "auto"}
         expect(app.locator("#plan-analyze")).to_be_disabled()
-        app.get_by_role("button", name="交给 Codex 分析").click()
-        if host_support:
-            expect(app.locator("#status")).to_have_text("已发送到 Codex 对话。")
-            current_prompt = page.evaluate(
-                "window.messages.filter(m => m.method === 'ui/message').at(-1).params.content[0].text",
-            )
-        else:
-            expect(app.get_by_role("button", name="复制提问")).to_be_visible()
-            current_prompt = app.locator("#codex-prompt").input_value()
-        assert "e" * 64 in current_prompt and library_ref not in current_prompt
+        assert not page.evaluate("window.messages.some(m => m.method === 'ui/message')")
 
 
 def assert_readable_text(locator):
@@ -533,7 +516,7 @@ def test_library_sidebar_shows_analysis_and_loads_chapters_only_for_preview():
                 },
             )
             app = page.frame_locator('iframe[title="VKS"]')
-            query = app.get_by_label("向成品库提问")
+            query = app.get_by_label("检索成品库")
             query.fill("收费标准如何计算？")
             app.get_by_text("在面板内分析 · ChatGPT 订阅", exact=True).click()
             analyze = app.get_by_role("button", name="在面板内分析", exact=True)
@@ -729,7 +712,7 @@ def test_qoder_sidebar_prefills_draft_or_preserves_copy_fallback(message_support
             expect(app.locator("#status")).to_have_text("已在 Qoder 打开提问草稿。")
         else:
             expect(app.get_by_role("button", name="复制提问")).to_be_visible()
-            assert "核对保存的办理流程" in app.locator("#codex-prompt").input_value()
+            assert "核对保存的办理流程" in app.locator("#qoder-prompt").input_value()
         drafts = page.evaluate("window.drafts")
         if message_support == "missing":
             assert drafts == []
@@ -799,7 +782,6 @@ def test_codex_sidebar_shows_verified_library_info_and_removes_unavailable_analy
         assert page.evaluate("window.calls") == ["get_vks_library_context"] + (
             ["vks_library_chatgpt_plan"] if starting_capability == "denied_after_init" else []
         )
-        app.get_by_label("向成品库提问").fill("确认开通规则")
-        app.get_by_role("button", name="交给 Codex 分析").click()
-        expect(app.get_by_role("button", name="复制提问")).to_be_visible()
-        assert "f" * 64 in app.locator("#codex-prompt").input_value()
+        expect(app.get_by_role("button", name="交给 Codex 分析")).to_be_hidden()
+        expect(app.get_by_role("button", name="复制提问")).to_be_hidden()
+        expect(app.get_by_role("button", name="本地检索")).to_be_visible()
