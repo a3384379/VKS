@@ -783,7 +783,9 @@ def test_codex_sidebar_shows_verified_library_info_and_removes_unavailable_analy
         info = app.locator("#library-info")
         expect(info.locator("#info-schema")).to_have_text("2")  # Updated through the live context call.
         expect(info.locator("#info-path")).to_be_hidden()
+        expect(app.get_by_role("button", name="检查成品库引用")).to_be_hidden()
         info.get_by_text("成品库信息", exact=True).click()
+        expect(info.get_by_role("button", name="检查成品库引用")).to_be_visible()
         expect(info.locator("#info-project")).to_have_text("收费资料")
         expect(info.locator("#info-release")).to_have_text("v33")
         expect(info.locator("#info-path")).to_have_text(r"C:\VKS\成品 &.html")

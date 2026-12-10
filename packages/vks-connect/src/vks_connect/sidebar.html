@@ -66,6 +66,7 @@
     #library-info dl { margin: .5rem 0 0; display: grid; grid-template-columns: max-content minmax(0, 1fr);
       gap: .2rem .65rem; }
     #library-info dd { margin: 0; overflow-wrap: anywhere; }
+    #library-info button { margin-top: .6rem; background: var(--surface); color: var(--accent); }
     #reading-options, #graph-panel { margin-top: .7rem; }
     #reading-options summary, #graph-panel summary { cursor: pointer; }
     #graph-detail { min-width: 0; overflow-wrap: anywhere; }
@@ -178,6 +179,8 @@
         <dt>库格式版本</dt><dd id="info-schema"></dd>
         <dt>插件版本</dt><dd id="info-plugin"></dd>
       </dl>
+      <button id="library-check" type="button" hidden>检查成品库引用</button>
+      <div id="library-check-results" role="status"></div>
     </details>
     <label for="query">搜索保存版本</label>
     <div class="search">
@@ -203,8 +206,6 @@
       <label id="codex-prompt-label" for="codex-prompt" hidden>在 Codex 对话中粘贴这段提问</label>
       <textarea id="codex-prompt" rows="5" readonly hidden></textarea>
     </div>
-    <button id="library-check" type="button" hidden>检查成品库引用</button>
-    <div id="library-check-results" role="status"></div>
     <details id="plan-settings" hidden>
       <summary>在面板内分析 · ChatGPT 订阅</summary>
       <p id="plan-status" role="status"></p>

@@ -153,10 +153,20 @@ def print_library_config(args, root):
         if args.apply:
             from .library_upgrade import verify_library_entry
 
-            preference = library_preference(root, args)
+            def verify(applied):
+                try:
+                    settings = build_parser().parse_args(applied["args"])
+                except SystemExit as error:
+                    raise ValueError("VKS 的已登记启动参数无效。") from error
+                if (settings.action != "mcp" or not settings.library
+                        or settings.host != args.host):
+                    raise ValueError("VKS 的已登记启动参数与当前宿主不匹配。")
+                config_dir = settings.config_dir or applied.get("env", {}).get("VKS_CONNECT_CONFIG_DIR") or root
+                verify_library_entry(applied, library_preference(config_dir, settings), cwd=applied.get("cwd"))
+
             status = update_config(
-                args.apply.resolve(), args.host, entry,
-                verify=lambda applied: verify_library_entry(applied, preference, cwd=applied.get("cwd")),
+                args.apply.resolve(), args.host, entry, verify=verify,
+                preserve_args=not (args.config_dir or args.library_profile or os.getenv("VKS_CONNECT_CONFIG_DIR")),
             )
             print(json.dumps({"vks_library": status}))
         else:

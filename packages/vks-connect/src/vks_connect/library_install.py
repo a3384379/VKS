@@ -75,12 +75,12 @@ def _rollback_config(path, original, staged, restored_entry, failed_entry):
     _replace_config(path, raw, encode_private_json(current))
 
 
-def update_config(path, host, entry=None, *, remove=False, verify=None):
+def update_config(path, host, entry=None, *, remove=False, verify=None, preserve_args=False):
     with upgrade_lock(path):
-        return _update_config(path, host, entry, remove, verify)
+        return _update_config(path, host, entry, remove, verify, preserve_args)
 
 
-def _update_config(path, host, entry, remove, verify):
+def _update_config(path, host, entry, remove, verify, preserve_args):
     with_config, original = _read_config(path)
     servers = with_config.setdefault("mcpServers", {})
     previous = servers.get(SERVER_NAME)
@@ -97,6 +97,8 @@ def _update_config(path, host, entry, remove, verify):
         _replace_config(path, original, encode_private_json(with_config))
         return "removed"
 
+    if preserve_args and previous and "args" in previous:
+        entry = {**entry, "args": previous["args"]}
     managed = {**entry, "env": {**(previous or {}).get("env", {}), OWNER_FIELD: marker}}
     existing = {**(previous or {}), **managed}
     if previous == existing:
