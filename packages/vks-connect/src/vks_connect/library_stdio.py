@@ -185,7 +185,9 @@ def result(method, params, route, host, has_resources, app_ui, checkpoint):
         if name == SIDEBAR_TOOL and not arguments and (host in ("legacy", "codex") or app_ui):
             data = {"library": route.call(name, {}, host, app_ui, checkpoint)["data"]}
             if app_ui:
-                return tool_reply({"view": "library", "host": host, "native_picker": sys.platform == "darwin", **data})
+                return tool_reply({"data": {
+                    "view": "library", "host": host, "native_picker": sys.platform == "darwin", **data,
+                }})
             return {"content": [{"type": "text", "text": "打开 VKS 成品库工作台"}],
                     "_meta": {"vks/library": data}, "isError": False}
     raise ProjectionFallback

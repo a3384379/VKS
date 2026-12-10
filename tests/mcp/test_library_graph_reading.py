@@ -520,12 +520,13 @@ def projected_library(tmp_path, graph_payload, monkeypatch):
     return preference, selected, entry
 
 
-def projected_stdio(preference, enabled, prelude=""):
+def projected_stdio(preference, enabled, prelude="", *, host="codex"):
     return StdioServerParameters(
         command=sys.executable,
         args=[
             "-c", prelude + "\nfrom vks_connect.cli import main; raise SystemExit(main())",
-            "--config-dir", str(preference.parent), "mcp", "--library", "--host", "codex",
+            "--config-dir", str(preference.parent), "mcp", "--library", "--host", host,
+            "--library-profile", preference.name.removesuffix(".library.json"),
         ],
         env={
             "PYTHONPATH": os.pathsep.join((str(ROOT / "packages/vks-connect/src"), str(ROOT))),
@@ -675,3 +676,23 @@ QueryRoute._verified = pause_once
             request.cancel()
             await asyncio.gather(request, return_exceptions=True)
         assert not (await client.call_tool(library_mcp.SEARCH, query)).isError
+
+
+@pytest.mark.asyncio
+async def test_projected_qoder_app_preserves_sidebar_reply(projected_library):
+    from scripts.smoke_vks_connector import initialize_mcp_app
+
+    preference, selected, _ = projected_library
+    params = projected_stdio(preference, True, host="qoder")
+    async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
+        await initialize_mcp_app(client)
+        sidebar = await client.call_tool("open_vks_workspace", {})
+        assert not sidebar.isError
+        data = sidebar.structuredContent["data"]
+        assert data["library"]["library_ref"] == selected.ref
+        assert data["host"] == "qoder" and data["library"]["host_capabilities"]["ui"]
+        readback = await client.call_tool(library_mcp.SECTION, {
+            "library_ref": selected.ref, "section_id": "rules",
+        })
+        assert not readback.isError
+        assert await client.call_tool("open_vks_workspace", {}) == sidebar
