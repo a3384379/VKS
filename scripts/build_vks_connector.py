@@ -154,6 +154,10 @@ def bundle(uv, work, out, source, python, installer, platform_name, model_dir):
         "--name",
         "vks-connect",
         "--clean",
+        # Setuptools builds the wheel. Its PyInstaller runtime hook imports
+        # the whole build toolchain before the connector can answer MCP.
+        "--exclude-module",
+        "setuptools",
         "--collect-data",
         "vks_connect",
         "--collect-data",
