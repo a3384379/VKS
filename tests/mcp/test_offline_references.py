@@ -565,7 +565,7 @@ def test_connector_checks_exact_source_links_once_per_document(tmp_path, indexed
 
 
 def test_reference_syntax_cache_requires_a_valid_tag_for_same_html(tmp_path, indexed_library, monkeypatch):
-    from vks_connect import library_references
+    from vks_connect import library_cache, library_references
     from vks_connect.library import read_library
 
     monkeypatch.setattr(library_references, "MIN_SECTIONS", 1)
@@ -603,6 +603,12 @@ def test_reference_syntax_cache_requires_a_valid_tag_for_same_html(tmp_path, ind
     rejected, _ = read_library(moved, cache_root=cache)
     assert rejected.references.error == "VKS_REFERENCE_INDEX_INVALID" and len(parsed) == 3
     assert proof.read_bytes() == valid_proof
+
+    original_version = library_cache.version
+    monkeypatch.setattr(library_cache, "version", lambda package: original_version(package) + ".1")
+    rebuilt, _ = read_library(source, cache_root=cache)
+    assert rebuilt.references.rows == first.references.rows and len(parsed) == 4
+    assert proof.read_bytes() != valid_proof
 
 
 def test_partial_export_hides_removed_reference_definition_and_sidecar_destination(tmp_path, indexed_library):

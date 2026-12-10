@@ -7,6 +7,7 @@ import tempfile
 import unicodedata
 from hashlib import sha256
 from hmac import compare_digest, digest
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from secrets import token_bytes
 
@@ -18,6 +19,7 @@ ENTRY_BYTES = 64 * 1024 * 1024
 DISK_BYTES = 512 * 1024 * 1024
 # Bump whenever exact Markdown reference-source validation changes.
 REFERENCE_SYNTAX_VERSION = b"vks-reference-syntax-v1"
+REFERENCE_SYNTAX_PACKAGES = ("markdown-it-py", "mdit-py-plugins", "beautifulsoup4")
 
 
 class ReferenceValidationCache:
@@ -31,8 +33,11 @@ class ReferenceValidationCache:
             if self._private(root.stat(follow_symlinks=False), stat.S_ISDIR):
                 key = self._key(root)
                 if key is not None:
-                    self.tag = digest(key, REFERENCE_SYNTAX_VERSION + bytes.fromhex(source_hash), "sha256").hex()
-        except (OSError, ValueError):
+                    parser_versions = [version(package).encode("ascii") for package in REFERENCE_SYNTAX_PACKAGES]
+                    facts = [REFERENCE_SYNTAX_VERSION, unicodedata.unidata_version.encode("ascii"),
+                             *parser_versions, bytes.fromhex(source_hash)]
+                    self.tag = digest(key, b"\0".join(facts), "sha256").hex()
+        except (OSError, ValueError, PackageNotFoundError):
             pass
 
     @staticmethod
