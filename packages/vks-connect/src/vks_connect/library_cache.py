@@ -54,11 +54,17 @@ def private_cache_key(root, name):
     return None
 
 
+def version(package):
+    from importlib.metadata import version as installed_version
+
+    return installed_version(package)
+
+
 class ReferenceValidationCache:
     """Remember the last successful source-syntax check for exact HTML bytes."""
 
     def __init__(self, root, source_hash):
-        from importlib.metadata import PackageNotFoundError, version
+        from importlib.metadata import PackageNotFoundError
 
         self.path = root / "reference-syntax.json"
         self.tag = None
