@@ -61,6 +61,11 @@
     article h2 { margin: 0; font-size: 17px; overflow-wrap: anywhere; }
     #offline-search { background: var(--surface); color: var(--accent); }
     #retrieval-options { margin-top: .7rem; }
+    #library-info { margin: -.4rem 0 .8rem; color: var(--muted); font-size: .9rem; }
+    #library-info summary { cursor: pointer; }
+    #library-info dl { margin: .5rem 0 0; display: grid; grid-template-columns: max-content minmax(0, 1fr);
+      gap: .2rem .65rem; }
+    #library-info dd { margin: 0; overflow-wrap: anywhere; }
     #reading-options, #graph-panel { margin-top: .7rem; }
     #reading-options summary, #graph-panel summary { cursor: pointer; }
     #graph-detail { min-width: 0; overflow-wrap: anywhere; }
@@ -163,6 +168,17 @@
       <button id="choose-version" type="button">选择版本</button>
     </div>
     <p id="scope">正在读取可访问项目…</p>
+    <details id="library-info" hidden>
+      <summary>成品库信息</summary>
+      <dl>
+        <dt>项目</dt><dd id="info-project"></dd>
+        <dt>保存版本</dt><dd id="info-release"></dd>
+        <dt>文件路径</dt><dd id="info-path"></dd>
+        <dt>文件指纹（SHA-256）</dt><dd id="info-fingerprint"></dd>
+        <dt>库格式版本</dt><dd id="info-schema"></dd>
+        <dt>插件版本</dt><dd id="info-plugin"></dd>
+      </dl>
+    </details>
     <label for="query">搜索保存版本</label>
     <div class="search">
       <input id="query" maxlength="1000" placeholder="输入关键词或完整问题" disabled>
@@ -249,6 +265,7 @@
 <!-- markdown-js -->
 <script>
   "use strict";
+  const pluginVersion = "5.2.1-rc.6";
   const byId = (id) => document.getElementById(id);
   const project = byId("project");
   const query = byId("query");
@@ -284,6 +301,7 @@
   let libraryMode = false;
   let activeChapter, priorChapter, referenceRequest = 0;
   let navigationRequest = 0;
+  let panelAnalysisAvailable = false;
   let planState;
   let planRevision = 0;
   let appHost = "codex";
@@ -415,7 +433,36 @@
     }
   }
 
-  function useLibrary(data) {
+  function displayLibraryPath(value) {
+    try {
+      const url = new URL(value);
+      if (url.protocol !== "file:") return "未提供本机路径";
+      const path = decodeURIComponent(url.pathname);
+      if (url.hostname) return "\\\\" + url.hostname + path.replaceAll("/", "\\");
+      return /^\/[A-Za-z]:\//.test(path) ? path.slice(1).replaceAll("/", "\\") : path;
+    } catch {
+      return "未提供本机路径";
+    }
+  }
+
+  function showLibraryInfo() {
+    const info = byId("library-info");
+    info.open = false;
+    info.hidden = !scope;
+    const fields = {
+      project: scope?.project_name,
+      release: scope?.version,
+      path: scope && displayLibraryPath(scope.file_url),
+      fingerprint: scope?.library_ref,
+      schema: scope?.schema_version,
+      plugin: pluginVersion,
+    };
+    for (const [key, value] of Object.entries(fields)) {
+      byId("info-" + key).textContent = value ?? "未提供";
+    }
+  }
+
+  function useLibrary(data, {confirmed = true} = {}) {
     libraryMode = true;
     byId("saved-version-label").hidden = byId("saved-version-controls").hidden = true;
     ++request;
@@ -425,6 +472,8 @@
     hideCodexFallback();
     navigation.hidden = true;
     scope = data.library;
+    panelAnalysisAvailable = confirmed && scope?.host_capabilities?.external_analysis === true;
+    showLibraryInfo();
     ++graphRequest;
     ++graphDetailRequest;
     graphPanel.open = false;
@@ -432,7 +481,7 @@
     graphList.replaceChildren();
     graphDetail.replaceChildren();
     graphStatus.textContent = "";
-    const modern = scope?.host_capabilities?.external_analysis === false;
+    const modern = !panelAnalysisAvailable;
     byId("reading-options").hidden = !scope;
     byId("reading-options").open = !modern;
     ++referenceRequest;
@@ -774,7 +823,7 @@
   function resetPlan() {
     ++planRevision;
     planState = undefined;
-    planSettings.hidden = !scope || scope.host_capabilities?.external_analysis === false;
+    planSettings.hidden = !panelAnalysisAvailable;
     planSettings.open = false;
     byId("plan-status").textContent = "正在检查 ChatGPT 连接…";
     for (const id of ["plan-connect", "plan-disconnect", "plan-model-label", "plan-consent-label"]) {
@@ -784,8 +833,16 @@
     planConsent.checked = false;
   }
 
+  function hideUnavailableAnalysis() {
+    panelAnalysisAvailable = false;
+    resetPlan();
+    byId("embedding-settings").hidden = true;
+    byId("cloud-search").checked = false;
+    planAnalyze.disabled = true;
+  }
+
   async function updatePlan(action = "status") {
-    if (!libraryMode || !scope || scope.host_capabilities?.external_analysis === false) return;
+    if (!libraryMode || !panelAnalysisAvailable) return;
     const ticket = ++planRevision;
     const library_ref = scope.library_ref;
     const connect = byId("plan-connect");
@@ -819,14 +876,19 @@
         void updatePlan("models");
       }
     } catch (error) {
-      if (ticket === planRevision) byId("plan-status").textContent = error.message;
+      if (ticket !== planRevision) return;
+      if (error.code === "VKS_READONLY_PROFILE") {
+        hideUnavailableAnalysis();
+        return;
+      }
+      byId("plan-status").textContent = error.message;
     } finally {
       if (ticket === planRevision) connect.disabled = disconnect.disabled = false;
     }
   }
 
   planSettings.addEventListener("toggle", () => {
-    if (!planSettings.open) return;
+    if (!planSettings.open || !panelAnalysisAvailable) return;
     if (!planState) void updatePlan();
     else if (planState.connected && planState.can_ask && !planModel.options.length) void updatePlan("models");
   });
@@ -841,7 +903,7 @@
   });
 
   byId("embedding-save").addEventListener("click", async (event) => {
-    if (!event.isTrusted || !scope?.vector_index) return;
+    if (!event.isTrusted || !panelAnalysisAvailable || !scope?.vector_index) return;
     const libraryRef = scope.library_ref;
     const display = byId("embedding-status");
     const control = event.currentTarget;
@@ -874,6 +936,15 @@
     }
   });
 
+  async function refreshLibraryContext(staleScope, ticket) {
+    try {
+      const library = await callTool("get_vks_library_context", {});
+      if (scope === staleScope && request === ticket) useLibrary({library});
+    } catch {
+      // Stale metadata never enables in-panel analysis when the host cannot confirm it.
+    }
+  }
+
   function begin(result) {
     const snapshot = result?.structuredContent?.data;
     if (!result?.isError && snapshot?.view === "library" && snapshot.host === "qoder") {
@@ -882,7 +953,10 @@
       return;
     }
     if (result?._meta?.["vks/library"]) {
-      useLibrary(result._meta["vks/library"]);
+      const startup = result._meta["vks/library"];
+      const refresh = startup.library && startup.library.host_capabilities?.external_analysis !== false;
+      useLibrary(startup, {confirmed: !refresh});
+      if (refresh) void refreshLibraryContext(scope, request);
       return;
     }
     const data = result?._meta?.["vks/workspace"];
@@ -891,6 +965,8 @@
       return;
     }
     libraryMode = false;
+    panelAnalysisAvailable = false;
+    byId("library-info").hidden = true;
     graphPanel.hidden = byId("reading-options").hidden = true;
     ++referenceRequest;
     byId("library-check").hidden = byId("retrieval-options").hidden = true;
@@ -1099,7 +1175,7 @@
     const source = byId("chapter-source");
     const fullDocument = byId("chapter-full-document");
     const localDocument = libraryMode && !row.locator.reference_id && row.document_revision_id
-      && scope.host_capabilities?.external_analysis === false;
+      && !panelAnalysisAvailable;
     fullDocument.hidden = !localDocument && (!row.locator.versioned || !row.locator.section_revision_id);
     fullDocument.textContent = localDocument ? "文档目录" : "读取整篇文档";
     fullDocument.onclick = fullDocument.hidden ? null : () => {
@@ -1356,7 +1432,7 @@
   function setBusy(busy) {
     offlineSearch.disabled = busy || !scope || scope.section_count === 0;
     submit.disabled = busy || !scope || libraryMode && scope.section_count === 0;
-    planAnalyze.disabled = busy || !scope?.can_analyze;
+    planAnalyze.disabled = busy || !panelAnalysisAvailable || !scope?.can_analyze;
   }
 
   function hideCodexFallback() {
@@ -1435,7 +1511,7 @@
 
   async function analyze() {
     const question = query.value.trim();
-    if (!scope || !question || planAnalyze.disabled) return;
+    if (!panelAnalysisAvailable || !question || planAnalyze.disabled) return;
     hideCodexFallback();
     if (!planState?.can_ask || !planState.connected || !planModel.value || !planConsent.checked) {
       planSettings.open = true;
@@ -1456,7 +1532,13 @@
       renderAnalysis(data, ticket, library_ref);
       status.textContent = data.used_model === false ? "没有找到可用于分析的章节" : "分析完成 · 使用 ChatGPT 额度";
     } catch (error) {
-      if (ticket === request) status.textContent = error.message;
+      if (ticket !== request) return;
+      if (error.code === "VKS_READONLY_PROFILE") {
+        hideUnavailableAnalysis();
+        status.textContent = "可使用「交给 Codex 分析」。";
+      } else {
+        status.textContent = error.message;
+      }
     } finally {
       if (ticket === request) setBusy(false);
     }
@@ -1593,7 +1675,7 @@
 
   rpc("ui/initialize", {
     protocolVersion: "2026-01-26",
-    appInfo: {name: "VKS", version: "5.2.1-rc.5"},
+    appInfo: {name: "VKS", version: pluginVersion},
     appCapabilities: {},
   }).then((response) => {
     hostCapabilities = response.hostCapabilities ?? {};

@@ -219,6 +219,8 @@ def _prune(root, target, incoming):
 class QueryProjection:
     def __init__(self, db, context, segments):
         self.db = db
+        # v1 projections already distinguish the two accepted envelope formats.
+        context.setdefault("schema_version", 2 if context.get("storage_format") == "state_root" else 1)
         self.context_data = context
         self.segments = segments
         self.ref = context["library_ref"]

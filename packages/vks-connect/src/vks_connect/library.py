@@ -94,6 +94,7 @@ class Library:
         if payload["schema_version"] not in (1, 2):
             raise ValueError("schema_version")
         self.path = path
+        self.schema_version = int(payload["schema_version"])
         self.ref = digest
         self.segments = segments
         project, snapshot = payload["project"], payload["snapshot"]
@@ -242,6 +243,7 @@ class Library:
             "local_vector_index": self.local_vectors.info() if self.local_vectors else None,
             "capabilities": {**self.references.capabilities(), **self.workbench.capabilities(),
                              **self.graphs.capabilities()},
+            "schema_version": self.schema_version,
         }
 
     def section(self, section_id):

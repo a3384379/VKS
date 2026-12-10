@@ -4,6 +4,7 @@ import httpx
 import pytest
 from playwright.sync_api import expect, sync_playwright
 from vks_api.mcp_gateway import APIBridge, GatewayError
+from vks_connect.library_mcp import CONNECTOR_VERSION
 from vks_connect.sidebar import open_studio, sidebar_page
 
 from tests.ui.test_frontend_browser import chromium_path
@@ -83,7 +84,8 @@ def test_library_sidebar_keeps_selected_view_and_direction_in_analysis_handoff(h
                 traversal:{depth:1, steps:[{direction:"outgoing", edge_kind:"embed",
                   reference_id:"pin", source_document_revision_id:"host"}]}};
               const library = {library_ref, file_url, file_name:"成品库.html", project_name:"收费", version:"v24",
-                can_analyze:true, capabilities:{saved_views:"ready", document_references:true,
+                can_analyze:true, host_capabilities:{external_analysis:true},
+                capabilities:{saved_views:"ready", document_references:true,
                   reference_directions:["outgoing","incoming","both"], reference_depth_max:3}};
               window.messages = [];
               window.addEventListener("message", ({source, data}) => {
@@ -98,6 +100,9 @@ def test_library_sidebar_keeps_selected_view_and_direction_in_analysis_handoff(h
                   send({id, result:{}});
                 } else if (method === "tools/call") {
                   switch (params.name) {
+                    case "get_vks_library_context":
+                      tool(id, library);
+                      break;
                     case "list_vks_library_views":
                       tool(id, {items:[{name:"收费规则", view_id:"billing", row_version:3, compatible:true}], next_offset:null});
                       break;
@@ -494,6 +499,9 @@ def test_library_sidebar_shows_analysis_and_loads_chapters_only_for_preview():
                       window.calls.push(params);
                       let result;
                       switch (params.name) {
+                        case "get_vks_library_context":
+                          result = library;
+                          break;
                         case "vks_library_chatgpt_plan":
                           result = {can_ask:true, connected:true, account:"测试账号", pending:false,
                             models:params.arguments.action === "models" ? [{id:"test-model",name:"测试模型"}] : []};
@@ -519,7 +527,8 @@ def test_library_sidebar_shows_analysis_and_loads_chapters_only_for_preview():
                 {
                     "html": sidebar_page(),
                     "library": {"library_ref": library_ref, "file_url": file, "project_name": "云收费",
-                                "version": "v24", "file_name": "v24.html", "can_analyze": True},
+                                "version": "v24", "file_name": "v24.html", "can_analyze": True,
+                                "host_capabilities": {"external_analysis": True}},
                     "section": section,
                 },
             )
@@ -729,3 +738,66 @@ def test_qoder_sidebar_prefills_draft_or_preserves_copy_fallback(message_support
             assert drafts[0]["_meta"] == {"qoder/message": {"target": "new", "send": False}}
             assert "a" * 64 in drafts[0]["content"][0]["text"]
         browser.close()
+
+
+@pytest.mark.parametrize("starting_capability", ["absent", "stale_legacy", "denied_after_init"])
+def test_codex_sidebar_shows_verified_library_info_and_removes_unavailable_analysis(starting_capability):
+    with (
+        sync_playwright() as playwright,
+        playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 375, "height": 900}, offline=True)
+        page.set_content('<iframe title="VKS" sandbox="allow-scripts" style="width:100%;height:95vh"></iframe>')
+        page.evaluate(
+            """({html, startingCapability}) => {
+              const frame = document.querySelector("iframe");
+              const send = (payload) => frame.contentWindow.postMessage({jsonrpc:"2.0", ...payload}, "*");
+              const verified = {library_ref:"f".repeat(64), file_url:"file:///C:/VKS/%E6%88%90%E5%93%81%20%26.html",
+                file_name:"成品 &.html", project_name:"收费资料", version:"v33", schema_version:2,
+                can_analyze:true, capabilities:{}, host_capabilities:{host:"codex", external_analysis:
+                    startingCapability === "denied_after_init"}};
+              const initial = {...verified, schema_version:undefined, host_capabilities:
+                startingCapability === "absent" ? undefined : {external_analysis:true}};
+              window.calls = [];
+              window.addEventListener("message", ({source, data}) => {
+                if (source !== frame.contentWindow) return;
+                const {id, method, params} = data;
+                if (method === "ui/initialize") send({id, result:{hostCapabilities:{}}});
+                else if (method === "ui/notifications/initialized") {
+                  send({method:"ui/notifications/tool-result", params:{_meta:{"vks/library":{library:initial}}}});
+                } else if (method === "tools/call") {
+                  window.calls.push(params.name);
+                  if (params.name === "get_vks_library_context") {
+                    send({id,result:{structuredContent:{data:verified}}});
+                  } else if (params.name === "vks_library_chatgpt_plan") {
+                    send({id,result:{isError:true,structuredContent:{error:{code:"VKS_READONLY_PROFILE",
+                        message:"该工具不在当前成品库入口的范围。"}}}});
+                  }
+                }
+              });
+              frame.srcdoc = html;
+            }""",
+            {"html": sidebar_page(), "startingCapability": starting_capability},
+        )
+        app = page.frame_locator('iframe[title="VKS"]')
+        info = app.locator("#library-info")
+        expect(info.locator("#info-schema")).to_have_text("2")  # Updated through the live context call.
+        expect(info.locator("#info-path")).to_be_hidden()
+        info.get_by_text("成品库信息", exact=True).click()
+        expect(info.locator("#info-project")).to_have_text("收费资料")
+        expect(info.locator("#info-release")).to_have_text("v33")
+        expect(info.locator("#info-path")).to_have_text(r"C:\VKS\成品 &.html")
+        expect(info.locator("#info-fingerprint")).to_have_text("f" * 64)
+        expect(info.locator("#info-plugin")).to_have_text(CONNECTOR_VERSION)
+        analysis = app.get_by_text("在面板内分析 · ChatGPT 订阅", exact=True)
+        if starting_capability == "denied_after_init":
+            analysis.click()
+        expect(analysis).to_be_hidden()
+        expect(app.get_by_text("该工具不在当前成品库入口的范围。")).to_be_hidden()
+        assert page.evaluate("window.calls") == ["get_vks_library_context"] + (
+            ["vks_library_chatgpt_plan"] if starting_capability == "denied_after_init" else []
+        )
+        app.get_by_label("向成品库提问").fill("确认开通规则")
+        app.get_by_role("button", name="交给 Codex 分析").click()
+        expect(app.get_by_role("button", name="复制提问")).to_be_visible()
+        assert "f" * 64 in app.locator("#codex-prompt").input_value()

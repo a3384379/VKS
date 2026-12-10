@@ -119,18 +119,25 @@ def save_connection(path: Path, connection: Connection):
     save_private_json(path, asdict(connection))
 
 
-def save_private_json(path: Path, data):
+def encode_private_json(data):
+    return (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+def save_private_bytes(path: Path, data):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+        with tempfile.NamedTemporaryFile(mode="wb", dir=path.parent, delete=False) as stream:
             temporary = Path(stream.name)
-            json.dump(data, stream, ensure_ascii=False, indent=2)
-            stream.write("\n")
+            stream.write(data)
         temporary.replace(path)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def save_private_json(path: Path, data):
+    save_private_bytes(path, encode_private_json(data))
 
 
 def read_library_selection(path):

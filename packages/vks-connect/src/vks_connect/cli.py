@@ -151,7 +151,14 @@ def print_library_config(args, root):
         if args.host == "generic":
             entry["type"] = "stdio"
         if args.apply:
-            print(json.dumps({"vks_library": update_config(args.apply.resolve(), args.host, entry)}))
+            from .library_upgrade import verify_library_entry
+
+            preference = library_preference(root, args)
+            status = update_config(
+                args.apply.resolve(), args.host, entry,
+                verify=lambda applied: verify_library_entry(applied, preference, cwd=applied.get("cwd")),
+            )
+            print(json.dumps({"vks_library": status}))
         else:
             print(json.dumps({"mcpServers": {SERVER_NAME: entry}}, ensure_ascii=False, indent=2))
 
@@ -210,6 +217,10 @@ def build_parser():
     changes.add_argument("--uninstall", type=Path, metavar="MCP_JSON", help="仅移除此 JSON 中本程序登记的 VKS 条目")
     library_arguments(library_config, default_host="generic")
 
+    upgrade = commands.add_parser("library-upgrade", help="升级 Codex 本地 VKS 插件并在自检失败时回退")
+    upgrade.add_argument("--codex-marketplace", type=Path, required=True, metavar="DIRECTORY")
+    upgrade.add_argument("--codex-command", type=Path, metavar="CODEX")
+
     embedding = commands.add_parser("embedding", help="管理成品库的查询嵌入连接")
     embedding.add_argument("operation", choices=("set", "status", "remove"))
     embedding.add_argument("--endpoint", default=DEFAULT_ENDPOINT)
@@ -253,6 +264,14 @@ def main(argv=None):
     try:
         if args.action == "library-config":
             print_library_config(args, root)
+            return 0
+        if args.action == "library-upgrade":
+            from .library_upgrade import upgrade_codex_marketplace
+
+            codex = args.codex_command or shutil.which("codex")
+            if not codex:
+                raise ValueError("未找到 Codex CLI。请使用 --codex-command 指定程序路径。")
+            print(json.dumps(upgrade_codex_marketplace(args.codex_marketplace, str(Path(codex).resolve()))))
             return 0
         path = connection_path(Path(root), args.connection)
         if args.action == "mcp" and not (args.library or args.codex_library) and (args.host or args.library_profile):
