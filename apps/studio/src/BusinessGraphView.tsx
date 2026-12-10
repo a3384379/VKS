@@ -1,5 +1,6 @@
 import BusinessGraphEvolution, { evolutionPath, type EvolutionFacts } from "./BusinessGraphEvolution";
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowLeft,
   ArrowRight,
@@ -17,6 +18,7 @@ import {
   Workflow,
 } from "lucide-react";
 import BusinessGraphGeneration from "./BusinessGraphGeneration";
+import { useGraphDetailsSlot } from "./GraphFullscreenDetails";
 import { DataOverview, documentedWrite, effectText, operationNames } from "./GraphDataChanges";
 import { GraphExcerpt, hasGraphMarkdown, isGraphTable } from "./GraphExcerpt";
 import {
@@ -834,6 +836,7 @@ export default function BusinessGraphView({
       : undefined;
   const openGaps = scene?.gaps.filter(({ status }) => status !== "已核实") ?? [];
   const viewportKey = `${graphPath}:${encodeURIComponent(scenarioKey)}:${showImpacts}`;
+  const detailSlot = useGraphDetailsSlot();
   const panelPosition = `${viewportKey}:${panel}`;
   const exportStatus = exportResult?.target === panelPosition ? exportResult.status : undefined;
   const listMode = compact ? !compactCanvas : readingMode === "list";
@@ -870,8 +873,8 @@ export default function BusinessGraphView({
   function select(target: Partial<Pick<Route, "panel" | "step" | "edge" | "effect" | "impact">>) {
     onNavigate({ scenario: scenarioKey, ...target }, readingPosition());
     const detailPanel = details.current;
-    if (detailPanel?.parentElement &&
-      !getComputedStyle(detailPanel.parentElement).gridTemplateColumns.trim().includes(" ")) {
+    if (detailPanel && sceneLayout.current && !detailPanel.closest(".business-graph-canvas-surface[open]") &&
+      !getComputedStyle(sceneLayout.current).gridTemplateColumns.trim().includes(" ")) {
       detailPanel.focus();
     }
   }
@@ -1156,6 +1159,7 @@ export default function BusinessGraphView({
                       restoreViewport={selectedViewport}
                       onViewportChange={rememberViewport}
                       onViewportChangeEnd={() => onRememberPosition(readingPosition())}
+                      detailsContent={detailSlot.content}
                     />
                   </Suspense>
                 )}
@@ -1180,7 +1184,8 @@ export default function BusinessGraphView({
               </>
             )}
           </section>
-          <aside
+          <div className="business-graph-details-slot" ref={detailSlot.attach} />
+          {createPortal(<aside
             className="business-graph-details"
             aria-label="选中项详情"
             ref={details}
@@ -1246,7 +1251,7 @@ export default function BusinessGraphView({
                 })()}
               </details>
             )}
-          </aside>
+          </aside>, detailSlot.content)}
         </div>
         {canEvolve && evolutionGraph === graphPath && scene && (
           <BusinessGraphEvolution key={`${graphPath}:${scene.key}`} project={route.project} analysis={route.analysis}

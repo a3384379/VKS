@@ -251,20 +251,24 @@ def _graph_commit_projection(service, tree, commit, identity, label, created_at)
     )
 
 
-def dependency_scope(service, s, pid, root, relation_ids):
+def dependency_scope(service, s, pid, root, relation_ids, evidence_ids):
     from .state_tree import StateTree
 
     tree = StateTree(service.objects, s)
-    rows = {}
-    for rid in relation_ids:
-        ref = tree.find(pid, root, "relations", rid)
-        if ref is None:
-            raise DomainError("VKS_OBJECT_CORRUPT", "关联记录缺少固定版本出处", 409)
-        rows[rid] = tree.record(ref)
-    return SimpleNamespace(project_id=pid, state_tree=tree, state_root_hash=root, frozen_relations=rows)
+    relations = tree.find_many(pid, root, "relations", relation_ids)
+    if None in relations.values():
+        raise DomainError("VKS_OBJECT_CORRUPT", "关联记录缺少固定版本出处", 409)
+    evidence = tree.find_many(pid, root, "evidence", evidence_ids)
+    values = tree.record_values(ref for ref in (*relations.values(), *evidence.values()) if ref)
+    return SimpleNamespace(
+        frozen_relations={rid: values[ref] for rid, ref in relations.items()},
+        frozen_evidence={eid: SimpleNamespace(**values[ref]) for eid, ref in evidence.items() if ref},
+    )
 
 
 def export_evidence(s, release, eid):
+    if (rows := getattr(release, "frozen_evidence", None)) is not None:
+        return rows.get(eid)
     tree = getattr(release, "state_tree", None)
     if tree is None:
         return s.get(Evidence, eid)

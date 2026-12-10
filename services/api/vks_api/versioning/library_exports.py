@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select, tuple_
+from sqlalchemy.orm import defer
 
 from ..models import Job, Project, Release, now
 from ..service import DomainError
@@ -302,7 +303,7 @@ def validate_dependencies(service, s, actor, pid, request, deps, source):
     from ..exports import allow_artifact
     from ..materials import MaterialTrash
     from ..models import Artifact, Relation, Revision
-    from ..reading import chunks
+    from ..reading import ReadingService, chunks
     from .export import dependency_scope, export_evidence, export_relation, release_projection
 
     artifact_ids = set(deps.get("_export_artifact_ids", ()))
@@ -326,18 +327,23 @@ def validate_dependencies(service, s, actor, pid, request, deps, source):
             raise DomainError("VKS_FORBIDDEN", "导出图谱的来源版本已变化，请重新导出", 403)
     revisions = {
         row.id: row for batch in chunks(revision_ids) for row in s.scalars(
-            select(Revision).where(Revision.project_id == pid, Revision.id.in_(batch))
+            select(Revision).where(
+                Revision.project_id == pid, Revision.id.in_(batch)
+            ).options(defer(Revision.inline_content))
         )
     }
     relation_ids = deps.get("_export_relation_ids", ())
+    evidence_ids = deps.get("_export_evidence_ids", ())
     fixed = None
-    if relation_ids or deps.get("_export_evidence_ids"):
+    if relation_ids or evidence_ids:
         if source and source["storage_format"] == "state_root":
-            fixed = dependency_scope(service, s, pid, source["root_hash"], relation_ids)
+            fixed = dependency_scope(service, s, pid, source["root_hash"], relation_ids, evidence_ids)
         else:
             saved = s.get(Release, request["release_id"])
             if saved and saved.project_id == pid and saved.storage_format == "state_root":
                 fixed = release_projection(service, s, actor, pid, saved, include_graphs=False)[0]
+    evidence = [export_evidence(s, fixed, eid) for eid in evidence_ids]
+    ReadingService(service).preload(s, revisions.values(), (row for row in evidence if row is not None))
 
     def relation_denied(rid):
         row = export_relation(fixed, {"id": rid}) if fixed else s.get(Relation, rid)
@@ -348,10 +354,7 @@ def validate_dependencies(service, s, actor, pid, request, deps, source):
             not service._visible_revision(s, actor, pid, row) for row in revisions.values()
         )
         or any(relation_denied(rid) for rid in relation_ids)
-        or any(
-            not service._visible_evidence(s, actor, pid, export_evidence(s, fixed, eid))
-            for eid in deps.get("_export_evidence_ids", ())
-        )
+        or any(not service._visible_evidence(s, actor, pid, row) for row in evidence)
     ):
         raise DomainError("VKS_FORBIDDEN", "导出内容的当前来源权限已变化，请重新导出", 403)
 

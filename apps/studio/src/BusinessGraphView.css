@@ -366,6 +366,10 @@
   display: none;
 }
 
+.business-graph-details-slot {
+  min-width: 0;
+}
+
 .business-graph-loading {
   display: grid;
   place-items: center;
