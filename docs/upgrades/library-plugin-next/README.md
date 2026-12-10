@@ -38,6 +38,8 @@ vks-connect library doctor --host trae
 
 本机缓存默认关闭。选库和启动宿主 MCP 时均设置 `VKS_CONNECT_LIBRARY_CACHE=on`，可在符合大小条件的成品库上复用词频与引用语法校验记录。有私有文件权限检查的 POSIX 系统还可使用只读查询索引，使普通关键词和无本机向量索引时的 `auto` 查询直接返回准确的原文摘录。首次选库或读取后生成索引，后续进程启动可复用。索引保存在连接器配置根下的 `library-cache/query/`，包含检索用章节正文和倒排数据。HTML 文件仍是来源，查询前后继续核验文件身份。
 
+宿主过滤继承的环境变量时，在 MCP 服务器的 `env` 中设置 `VKS_CONNECT_LIBRARY_CACHE` 和 `VKS_CONNECT_CONFIG_DIR`。后者使用选库命令使用的同一配置根目录。
+
 关闭所有使用同一档案的连接器进程后，可删除 `library-cache/` 下的派生缓存来释放空间。下次读取时可重新生成。设置 `VKS_CONNECT_LIBRARY_CACHE=off` 可关闭缓存。
 
 ## 更新、回退与卸载

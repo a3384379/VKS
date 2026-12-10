@@ -7,7 +7,6 @@ import tempfile
 import unicodedata
 from hashlib import sha256
 from hmac import compare_digest, digest
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from secrets import token_bytes
 
@@ -59,6 +58,8 @@ class ReferenceValidationCache:
     """Remember the last successful source-syntax check for exact HTML bytes."""
 
     def __init__(self, root, source_hash):
+        from importlib.metadata import PackageNotFoundError, version
+
         self.path = root / "reference-syntax.json"
         self.tag = None
         try:

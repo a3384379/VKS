@@ -547,19 +547,56 @@ async def test_query_projection_preserves_sdk_discovery_results_and_handoff(proj
     ]
 
     async def read_session(enabled):
-        async with stdio_client(projected_stdio(preference, enabled)) as (read, write), ClientSession(read, write) as client:
-            initialize = await client.initialize()
-            tools = await client.list_tools()
-            resources = await client.list_resources()
-            resource = await client.read_resource(resources.resources[0].uri)
-            context = await client.call_tool(library_mcp.CONTEXT, {})
-            results = [
-                await client.call_tool(library_mcp.SEARCH, {"library_ref": selected.ref, **query}) for query in queries
-            ]
-            section = await client.call_tool(library_mcp.SECTION, {"library_ref": selected.ref, "section_id": "rules"})
-            assert not section.isError
-            assert await client.list_tools() == tools
-            assert await client.call_tool(library_mcp.CONTEXT, {}) == context
+        from mcp import types
+        from mcp.shared.message import SessionMessage
+
+        sdk_ready = preference.parent / "allow-full-sdk"
+        guard = f"""
+import sys
+from pathlib import Path
+class FullServerGuard:
+    def find_spec(self, name, *args):
+        if name == "mcp" and not Path({str(sdk_ready)!r}).exists():
+            raise RuntimeError("Fast discovery/search unexpectedly loaded the full SDK")
+sys.meta_path.insert(0, FullServerGuard())
+"""
+        async with stdio_client(projected_stdio(preference, enabled, guard if enabled else "")) as (read, write):
+            if enabled:
+                # Cover the real Codex probe before its legacy initialize handshake.
+                discover = types.JSONRPCMessage(types.JSONRPCRequest(
+                    jsonrpc="2.0", id="discover", method="server/discover",
+                    params={"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}},
+                ))
+                await write.send(SessionMessage(discover))
+                async with asyncio.timeout(3):
+                    message = (await read.receive()).message.root
+                assert message.id == "discover" and message.error.code == -32602
+
+            async def progress(*_):
+                pass
+
+            async with ClientSession(read, write) as client:
+                initialize = await client.initialize()
+                tools = await client.list_tools()
+                resources = await client.list_resources()
+                resource = await client.read_resource(resources.resources[0].uri)
+                context = await client.call_tool(
+                    library_mcp.CONTEXT, {}, progress_callback=progress, meta={"threadId": "codex-fixture"},
+                )
+                results = [
+                    await client.call_tool(
+                        library_mcp.SEARCH, {"library_ref": selected.ref, **query},
+                        progress_callback=progress, meta={"threadId": "codex-fixture"},
+                    )
+                    for query in queries
+                ]
+                sdk_ready.touch()
+                section = await client.call_tool(
+                    library_mcp.SECTION, {"library_ref": selected.ref, "section_id": "rules"},
+                )
+                assert not section.isError
+                assert await client.list_tools() == tools
+                assert await client.call_tool(library_mcp.CONTEXT, {}) == context
         assert all(not reply.isError for reply in [context, *results])
         return initialize, tools, resources, resource, context, results, section
 

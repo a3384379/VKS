@@ -2,7 +2,6 @@
 
 from base64 import b64encode
 from functools import cache
-from importlib.resources import files
 from pathlib import Path
 
 SIDEBAR_TOOL = "open_vks_workspace"
@@ -51,6 +50,8 @@ def sidebar_resource():
 
 @cache
 def markdown_assets():
+    from importlib.resources import files
+
     package = files("vks_connect")
     assets = package
     if not assets.joinpath(MARKDOWN_ASSETS[0]).is_file():
@@ -61,6 +62,8 @@ def markdown_assets():
 
 @cache
 def sidebar_page():
+    from importlib.resources import files
+
     page = files("vks_connect").joinpath("sidebar.html").read_text(encoding="utf-8")
     js, css = markdown_assets()
     return page.replace("<!-- markdown-css -->", f"<style>{css}</style>").replace(

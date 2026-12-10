@@ -3,20 +3,17 @@
 from __future__ import annotations
 
 import argparse
-import getpass
 import json
 import os
 import shutil
 import sys
 import tomllib
-import warnings
 from pathlib import Path
 
 from .config import (
     DEFAULT_ENDPOINT, REQUIREMENTS_READONLY, Connection, connection_path, default_directory, load_connection,
     save_connection,
 )
-from .library_install import SERVER_NAME, update_config
 from .library_tool_contract import CONNECTOR_VERSION, LIBRARY_HOSTS
 
 
@@ -130,6 +127,8 @@ def library_store(root, args):
 
 
 def print_library_config(args, root):
+    from .library_install import SERVER_NAME, update_config
+
     if args.host == "codex" and (args.apply or args.uninstall):
         raise ValueError("Codex 使用已有插件安装流程，或合并生成的 TOML 配置片段。")
     if args.uninstall:
@@ -229,6 +228,9 @@ def build_parser():
 
 
 def _read_secret(prompt="VKS bearer token: "):
+    import getpass
+    import warnings
+
     from .credentials import validate_token
 
     if not sys.stdin.isatty():

@@ -88,8 +88,12 @@ class QueryRoute:
             raise ProjectionFallback
         queries = ((query,) if mode == "keyword" and not subqueries else
                    query_plan(query, library=projection, subqueries=subqueries))
-        rows = planned_search(projection, queries, limit, primary=None if subqueries else query,
-                              checkpoint=checkpoint)
+        projection.prepare_matches(queries, checkpoint)
+        try:
+            rows = planned_search(projection, queries, limit, primary=None if subqueries else query,
+                                  checkpoint=checkpoint)
+        finally:
+            projection.exact_matches.clear()
         if read_library_selection(self.preference) != selection or not self._verified(path, signature, checkpoint):
             raise ProjectionFallback
         if read_library_selection(self.preference) != selection:

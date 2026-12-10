@@ -222,6 +222,7 @@ class QueryProjection:
         self.context_data = context
         self.segments = segments
         self.ref = context["library_ref"]
+        self.exact_matches = {}
 
     def close(self):
         self.db.close()
@@ -235,6 +236,23 @@ class QueryProjection:
         return {position: (sid, length) for position, sid, length in self.db.execute(
             "SELECT position, sid, text_length FROM section",
         )}
+
+    def prepare_matches(self, queries, checkpoint):
+        if len(queries) <= 1:
+            return
+        # Several facets share a single scan. Each comparison uses the same
+        # normalized text and substring semantics as the full scorer.
+        matches = {text: {} for query in queries if (text := normalized(query).strip())}
+        for index, (position, title, body) in enumerate(self.db.execute(
+            "SELECT position, indexed_title, indexed_body FROM section",
+        )):
+            if index % 256 == 0:
+                checkpoint()
+            for text, hits in matches.items():
+                in_title, in_body = text in title, text in body
+                if in_title or in_body:
+                    hits[position] = in_title, in_body
+        self.exact_matches = matches
 
     def search_candidates(self, query, limit, *, semantic=(), eligible=None, checkpoint):
         query = normalized(query).strip()
@@ -251,12 +269,14 @@ class QueryProjection:
                 "SELECT position, frequency, in_title FROM posting WHERE token=?", (token,),
             ):
                 postings.setdefault(position, []).append((count, in_title))
-        exact = {
-            pos: (title, body) for pos, title, body in self.db.execute(
-                "SELECT position, instr(indexed_title,:q), instr(indexed_body,:q) FROM section "
-                "WHERE instr(indexed_title,:q) OR instr(indexed_body,:q)", {"q": query},
-            )
-        }
+        exact = self.exact_matches.get(query)
+        if exact is None:
+            exact = {
+                pos: (title, body) for pos, title, body in self.db.execute(
+                    "SELECT position, instr(indexed_title,:q), instr(indexed_body,:q) FROM section "
+                    "WHERE instr(indexed_title,:q) OR instr(indexed_body,:q)", {"q": query},
+                )
+            }
         facts = self.section_facts
         ranked = []
         for index, pos in enumerate(postings.keys() | exact.keys()):

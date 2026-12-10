@@ -147,6 +147,24 @@ def initializer(message, version, has_resources):
     }
 
 
+def read_params(params):
+    """Read discovery and tool arguments with optional host metadata."""
+    if not isinstance(params, dict):
+        raise ProjectionFallback
+    if "_meta" not in params:
+        return params
+    metadata = params["_meta"]
+    if metadata is None:
+        return {key: value for key, value in params.items() if key != "_meta"}
+    if not isinstance(metadata, dict) or metadata.keys() - {"progressToken", "threadId"}:
+        raise ProjectionFallback
+    if "progressToken" in metadata and not valid_id(metadata["progressToken"]):
+        raise ProjectionFallback
+    if "threadId" in metadata and not isinstance(metadata["threadId"], str):
+        raise ProjectionFallback
+    return {key: value for key, value in params.items() if key != "_meta"}
+
+
 def result(method, params, route, host, has_resources, app_ui, checkpoint):
     if not params:
         if method == "ping":
@@ -202,25 +220,29 @@ def serve_cached(preference, root, version, *, host):
                         raise Cancelled
 
                 checkpoint()
-                if initialize is None and method == "initialize":
+                if method == "server/discover" and initialize is None:
+                    # This connector uses the SDK's initialize handshake. Codex
+                    # probes stateless discovery first and retries with initialize.
+                    response = {"error": {"code": -32602, "message": "Invalid request parameters", "data": ""}}
+                elif initialize is None and method == "initialize":
                     data = initializer(message, version, has_resources)
                     initialize = message
                     app_ui = host == "qoder" and supports_ui_extensions(params["capabilities"].get("extensions"))
-                elif initialize is not None and not params and (
-                    method in ("prompts/list", "resources/templates/list")
-                    or (method == "resources/list" and not has_resources)
-                ):
-                    raise NotImplementedError
+                    response = {"result": data}
                 elif initialize is not None or method == "ping":
-                    data = result(method, params, route, host, has_resources, app_ui, checkpoint)
+                    params = read_params(params)
+                    if not params and (
+                        method in ("prompts/list", "resources/templates/list")
+                        or (method == "resources/list" and not has_resources)
+                    ):
+                        response = {"error": {"code": -32601, "message": "Method not found"}}
+                    else:
+                        response = {"result": result(method, params, route, host, has_resources, app_ui, checkpoint)}
                 else:
                     raise ProjectionFallback
                 checkpoint()
-                response = {"result": data}
             except Cancelled:
                 response = {"error": {"code": 0, "message": "Request cancelled"}}
-            except NotImplementedError:
-                response = {"error": {"code": -32601, "message": "Method not found"}}
             except (ProjectionFallback, OSError, ValueError, TypeError, KeyError, sqlite3.Error):
                 if frame.cancelled is not None and frame.cancelled.is_set():
                     response = {"error": {"code": 0, "message": "Request cancelled"}}
