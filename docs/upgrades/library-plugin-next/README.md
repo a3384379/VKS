@@ -6,11 +6,16 @@
 
 解压对应操作系统和处理器架构的候选包。保留 `bin/`、`models/` 和 `skills/` 的相对位置。下面命令中的 `vks-connect` 使用包内程序的完整路径。Windows 使用 `bin/vks-connect.exe`。
 
-- **Codex** 使用包内插件注册。打开 VKS 面板并选取原有成品库，已选库也可从默认档案恢复。旧启动参数 `mcp --codex-library` 继续读取旧档案。
+- **Codex** 使用标准包内的本地插件市场。把下面的路径换成解压目录，注册后打开 VKS 面板选库，或从默认档案恢复。旧启动参数 `mcp --codex-library` 继续读取旧档案。[Codex 插件说明](https://learn.chatgpt.com/docs/plugins)
 - **TRAE** 在 MCP 设置中选择本地运行，合并下文生成的 `mcpServers.vks-library` 项。可通过「技能与命令」导入包内 `skills/vks-requirements/SKILL.md`。TRAE 官方说明要求 `command` 路径中没有空格。[MCP 设置](https://docs.trae.cn/ide_add-mcp-servers) · [技能设置](https://docs.trae.cn/ide_skills)
 - **Qoder Desktop** 在支持 MCP Apps 的版本中进入「扩展 → 插件 → 添加插件」，导入对应平台的 `vks-qoder-…zip`。启用后，从侧栏「更多」打开 VKS，选择成品库并查看流程。「交给 Qoder 分析」打开带当前库和检索范围的草稿。缺少消息能力时可复制提问。[Qoder Desktop 本地导入与调试](https://docs.qoder.com/developers/app-plugins/quickstart#package-and-import-locally)
 
 - **Qoder IDE** 在 MCP 设置中添加 STDIO，合并下文生成的 `mcpServers.vks-library` 项。复制同一 Skill 到 `.qoder/skills/vks-requirements/`。Qoder CLI 可运行 `qoder mcp add vks-library -- /absolute/path/vks-connect mcp --library --host qoder`。[IDE MCP](https://docs.qoder.com/user-guide/chat/model-context-protocol) · [CLI MCP](https://docs.qoder.com/cli/mcp-servers) · [技能设置](https://docs.qoder.com/extensions/skills)
+
+```sh
+codex plugin marketplace add "/absolute/path/VKS"
+codex plugin add vks@vks-local
+```
 
 以 TRAE 为例，其他宿主将 `trae` 换成 `qoder` 或 `generic`。使用 `codex` 可生成 Codex 独立 MCP 的 TOML 片段。同一客户端选用插件或独立 MCP 中的一种注册方式。
 
@@ -38,6 +43,7 @@ vks-connect library doctor --host trae
 TRAE、Qoder IDE 和通用客户端的 JSON 配置可由 `library-config --host trae --command <程序路径> --apply <配置路径>` 安装或更新。省略 `--apply` 时只预览配置。已有同名但归属不同的项目会提示冲突。卸载时可用同一宿主参数和 `--uninstall <配置路径>` 移除由连接器登记的项目。
 
 - 将新包解压到并列的版本目录。保存旧目录，切换本插件的程序路径后运行 `library doctor`，再确认宿主列出了四个读取工具并能回读一个现有章节。
+- 使用本地插件市场时，可先运行 `codex plugin remove vks@vks-local` 和 `codex plugin marketplace remove vks-local`，再按安装命令登记目标版本目录。
 - 候选程序异常时，恢复原有插件目录或原有 `command/args`。随后重启对应 MCP。档案可继续使用原来选择的 HTML。
 - 卸载时移除宿主中的 VKS 注册项及专用于该实例的 Skill，再移除程序目录。成品库原文件和档案按用户需要保留。
 

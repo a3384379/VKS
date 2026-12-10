@@ -171,6 +171,9 @@ def bundle(uv, work, out, source, python, installer, platform_name, model_dir):
     root = work / "plugin"
     shutil.copytree(PLUGIN / "skills", root / "skills")
     shutil.copyfile(PLUGIN / "plugin.json", root / "plugin.json")
+    marketplace = Path(".agents/plugins/marketplace.json")
+    (root / marketplace).parent.mkdir(parents=True)
+    shutil.copyfile(PLUGIN / marketplace, root / marketplace)
     shutil.copytree(work / "licenses", root / "licenses")
     shutil.copyfile(PACKAGE / "licenses/CPython-LICENSE.txt", root / "licenses/CPython-LICENSE.txt")
     shutil.copyfile(PACKAGE / "requirements.lock.txt", root / "licenses/requirements.lock.txt")
@@ -264,7 +267,7 @@ def bundle(uv, work, out, source, python, installer, platform_name, model_dir):
 def bundle_qoder(work, root, out, python, version, platform_name):
     plugin = work / "qoder" / "vks"
     shutil.copytree(root, plugin, ignore=shutil.ignore_patterns(
-        "mcp.json", "plugin.json", "windows-codex.md", "chatgpt-plan.md", "Open VKS Library.*",
+        ".agents", "mcp.json", "plugin.json", "windows-codex.md", "chatgpt-plan.md", "Open VKS Library.*",
     ))
     metadata = plugin / ".qoder-plugin"
     metadata.mkdir()
