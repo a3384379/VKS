@@ -3,6 +3,7 @@
 import re
 from collections import defaultdict
 from functools import cache
+from hashlib import sha256
 
 from sqlalchemy import select
 
@@ -337,6 +338,7 @@ def project_business_graphs(
     menu_position = menu_position_lookup(service, s)
     for saved, source_page, graph, scenarios, gaps in rendered:
         rendered_scenes = []
+        original_by_key = {ref.key: ref for ref in graph.evidence}
         for scene in scenarios:
             rendered = scene.model_dump(mode="json")
             rendered["gaps"] = [
@@ -347,10 +349,22 @@ def project_business_graphs(
                 for field in ("steps", "transitions", "effects", "impacts"):
                     for item in rendered[field]:
                         item["evidence_keys"] = []
-            elif historical_section is not None:
+            else:
                 for source in rendered["evidence"]:
+                    original = original_by_key[source["key"]]
+                    original_pair = str(original.document_revision_id), str(original.section_revision_id)
                     pair = source["document_revision_id"], source["section_revision_id"]
-                    if pair not in document_sections:
+                    section = s.get(Revision, original_pair[1])
+                    if section.content_sha256 == original.content_sha256:
+                        source["origin"] = {
+                            "source_release_id": str(saved.id),
+                            "document_revision_id": original_pair[0],
+                            "section_revision_id": original_pair[1],
+                            "revision_fingerprint": original.content_sha256,
+                            "body_sha256": sha256(section.content.encode("utf-8")).hexdigest(),
+                            "relation_to_readable": "same_revision" if original_pair == pair else "verified_equivalent",
+                        }
+                    if historical_section is not None and pair not in document_sections:
                         historical_section(saved, source_scope(saved.id)[1], *pair)
             for module in rendered["modules"]:
                 refs = []
@@ -374,6 +388,7 @@ def project_business_graphs(
             "graph_key": graph.graph_key,
             "title": graph.title,
             "release_no": saved.release_no,
+            "source_release_id": str(saved.id),
             "default_scenario_key": graph.default_scenario_key if graph.default_scenario_key in scene_keys
             else scenarios[0].key,
             "menu": _offline_page(graph.menu.label, source_page) if include_prototype else {"label": graph.menu.label},

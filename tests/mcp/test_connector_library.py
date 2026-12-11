@@ -109,7 +109,14 @@ def test_library_selection_reads_saved_sections_and_associations(tmp_path):
     (0, 0, True), (123_000_000, 457_000_000, True), (123_000_000, 457_000_001, True),
     (123_456_700, 457_234_600, False),  # Preserved NTFS mtime and unchanged creation time
 ])
-def test_library_same_stat_rewrite_checks_bytes_without_reindexing(tmp_path, monkeypatch, mtime, ctime, change_clock):
+@pytest.mark.parametrize("parallel", [False, True])
+def test_library_same_stat_rewrite_checks_bytes_without_reindexing(tmp_path, monkeypatch, mtime, ctime, change_clock,
+                                                                   parallel):
+    from vks_connect import library_integrity
+
+    if parallel:
+        monkeypatch.setattr(library_integrity, "PARALLEL_MIN_BYTES", 1)
+        monkeypatch.setattr(library_integrity.os, "cpu_count", lambda: 4)
     monkeypatch.setattr(library, "CTIME_TRACKS_CHANGES", change_clock)
     path = tmp_path / "export.html"
     write_library(path, "v19")
@@ -124,12 +131,13 @@ def test_library_same_stat_rewrite_checks_bytes_without_reindexing(tmp_path, mon
     decoded = []
     decode = library.decode_envelope
 
-    def count_decode(raw):
+    def count_decode(raw, **options):
         decoded.append(len(raw))
-        return decode(raw)
+        return decode(raw, **options)
 
     monkeypatch.setattr(library, "decode_envelope", count_decode)
     first = store.select(path)
+    assert bool(first.segments) == parallel
     assert store.current() is store.current(first.ref) is first
     assert len(decoded) == 1
 
@@ -157,6 +165,89 @@ def test_library_precise_unchanged_stat_skips_content_reads(tmp_path, monkeypatc
     selected = store.select(path)
     monkeypatch.setattr(library, "read_source", lambda *_: pytest.fail("unchanged high-precision signature"))
     assert store.current(selected.ref) is selected
+
+
+def test_concurrent_cold_library_readers_share_full_buffer_and_allow_cancellation(tmp_path, monkeypatch):
+    from concurrent.futures import CancelledError, ThreadPoolExecutor
+    from threading import Event, Lock, get_ident
+
+    source = tmp_path / "export.html"
+    write_library(source, "v19")
+    store = library.LibraryStore(tmp_path / "default.library.json")
+    library.save_private_json(store.preference_path, {"path": str(source.resolve()), "selection_generation": "test"})
+    monkeypatch.setattr(library, "CTIME_TRACKS_CHANGES", False)
+    full_reads, decodes = [], []
+    original_read, original_decode = library.read_source, library.decode_envelope
+
+    def read(*args, **options):
+        full_reads.append(1)
+        return original_read(*args, **options)
+
+    def decode(*args, **options):
+        decodes.append(1)
+        return original_decode(*args, **options)
+
+    monkeypatch.setattr(library, "read_source", read)
+    monkeypatch.setattr(library, "decode_envelope", decode)
+    held = store.build_lock
+    attempts, entered, guard, cancel = set(), Event(), Lock(), Event()
+
+    class ObservedLock:
+        def acquire(self, *, timeout):
+            with guard:
+                attempts.add(get_ident())
+                if len(attempts) == 4:
+                    entered.set()
+            return held.acquire(timeout=timeout)
+
+        def release(self):
+            held.release()
+
+    def check_cancelled():
+        if cancel.is_set():
+            raise CancelledError()
+
+    store.build_lock = ObservedLock()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        with held:
+            cancelled = pool.submit(store.begin, checkpoint=check_cancelled)
+            readers = [pool.submit(store.begin) for _ in range(3)]
+            assert entered.wait(5)
+            assert not full_reads and not decodes
+            cancel.set()
+            with pytest.raises(CancelledError):
+                cancelled.result(timeout=5)
+        results = [reader.result(timeout=5) for reader in readers]
+    assert full_reads == decodes == [1]
+    assert all(result.library is results[0].library for result in results)
+    assert store.current(results[0].library.ref) is results[0].library
+
+
+def test_cancelled_cold_selection_preserves_previous_library_and_can_retry(tmp_path):
+    from asyncio import CancelledError
+
+    previous_path, new_path = tmp_path / "previous.html", tmp_path / "new.html"
+    write_library(previous_path, "v19")
+    write_library(new_path, "v20")
+    with new_path.open("ab") as stream:
+        stream.write(b" " * (2 * library.READ_CHUNK_BYTES))
+    store = library.LibraryStore(tmp_path / "current.library.json")
+    previous = store.select(previous_path)
+    selection = store.selection()
+    checkpoints = 0
+
+    def cancel_second_chunk():
+        nonlocal checkpoints
+        checkpoints += 1
+        if checkpoints == 3:
+            raise CancelledError
+
+    with pytest.raises(CancelledError):
+        store.select(new_path, checkpoint=cancel_second_chunk)
+    assert store.selection() == selection
+    assert store.current() is previous
+    current = store.select(new_path)
+    assert current.version == "v20" and store.selection() != selection
 
 
 def test_library_rejects_out_of_budget_and_missing_targets(tmp_path, monkeypatch):

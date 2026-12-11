@@ -8,6 +8,8 @@ from datetime import datetime
 from hashlib import sha256
 
 from .library import IDENTITY, SHA256, LibraryError
+from .library_cache import MIN_SECTIONS, ReferenceValidationCache
+from .library_reference_contracts import CONTENT_STATES, RESOLUTIONS
 from .reference_traversal import direct_reference_path
 
 try:
@@ -19,10 +21,6 @@ except ModuleNotFoundError as error:
     from packages.analyzers.document_references import SourceOccurrences
 
 
-RESOLUTIONS = (
-    "resolved", "missing_document", "missing_section", "ambiguous", "out_of_scope", "unavailable", "unsupported"
-)
-CONTENT_STATES = ("unchanged", "changed", "unknown")
 WARNING_CODES = ("REFERENCE_INDEX_PARTIAL", "REFERENCE_LIMIT_REACHED", "SOURCE_LOCATOR_UNAVAILABLE")
 RESOLVER_VERSION = "document-references-v1"
 RANGE_BASIS = "document_markdown_unicode_codepoints"
@@ -31,29 +29,6 @@ CHANGED_NOTICE = "目标内容已变化，引用含义待复核。"
 NO_INDEX_NOTICE = "当前成品库未包含文档引用索引。"
 UNSUPPORTED = "VKS_REFERENCE_INDEX_UNSUPPORTED"
 INVALID = "VKS_REFERENCE_INDEX_INVALID"
-
-ID_PROPERTY = {"type": "string", "pattern": f"^{IDENTITY.pattern}$"}
-FILTER_PROPERTIES = {
-    "resolution_status": {"type": "array", "items": {"enum": list(RESOLUTIONS)}, "minItems": 1, "uniqueItems": True},
-    "content_status": {"type": "array", "items": {"enum": list(CONTENT_STATES)}, "minItems": 1, "uniqueItems": True},
-    "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
-    "cursor": {"type": "string", "minLength": 1, "maxLength": 256},
-}
-READ_PROPERTIES = {
-    **FILTER_PROPERTIES,
-    "document_revision_id": ID_PROPERTY,
-    "section_id": ID_PROPERTY,
-    "direction": {"enum": ["outgoing", "incoming", "both"], "default": "both"},
-    "include_excluded": {"type": "boolean", "default": False},
-}
-CHECK_PROPERTIES = {
-    **FILTER_PROPERTIES,
-    "include_excluded": {"type": "boolean", "default": False},
-    "document_revision_ids": {
-        "type": "array", "items": ID_PROPERTY, "minItems": 1, "maxItems": 100, "uniqueItems": True,
-    },
-}
-
 
 def _digest(text):
     return sha256(text.encode("utf-8")).hexdigest()
@@ -73,7 +48,7 @@ def _matches(pattern, value):
 
 
 class ReferenceIndex:
-    def __init__(self, library, payload, *, exact_documents):
+    def __init__(self, library, payload, *, exact_documents, cache_root=None, checkpoint=lambda: None):
         self.library = library
         self.scope = {
             "library_ref": library.ref,
@@ -98,13 +73,21 @@ class ReferenceIndex:
                 type(extension["source_parser_version"]) is not int or extension["source_parser_version"] != 3
             ):
                 raise LibraryError("此成品库的引用语法版本不受支持，请更新连接器。", UNSUPPORTED)
-            self._load(extension)
+            cache = (
+                ReferenceValidationCache(cache_root, library.ref)
+                if cache_root is not None and len(library.sections) >= MIN_SECTIONS else None
+            )
+            hit = cache is not None and cache.hit()
+            self._load(extension, checkpoint=checkpoint, source_syntax_checked=hit)
+            if cache is not None and not hit:
+                checkpoint()
+                cache.remember()
         except LibraryError as error:
             self.state, self.reason, self.error = "error", str(error), error.code
         except (ValueError, TypeError, KeyError, OverflowError):
             self.state, self.reason, self.error = "error", "成品库文档引用索引损坏，请重新导出。", INVALID
 
-    def _load(self, extension):
+    def _load(self, extension, *, checkpoint, source_syntax_checked=False):
         _shape(extension, "version scope generation index_state generated_at resolver_version references warnings",
                optional=("source_parser_version",))
         expected_scope = {
@@ -138,12 +121,15 @@ class ReferenceIndex:
             if warning["code"] == "SOURCE_LOCATOR_UNAVAILABLE":
                 missing_positions.add(did)
 
-        identities, occurrences, digests, source_links = set(), set(), {}, {}
+        identities, occurrences, digests = set(), set(), {}
+        source_links = None if source_syntax_checked else {}
         outgoing, incoming = defaultdict(list), defaultdict(list)
         strict_source = "source_parser_version" in extension
         previous_candidates = set()
-        for row in rows:
-            self._validate(row, digests, missing_positions, source_links, previous_candidates, strict_source)
+        for index, row in enumerate(rows):
+            if index % 128 == 0:
+                checkpoint()
+            self._validate(row, digests, missing_positions, source_links, previous_candidates, strict_source, checkpoint)
             source, target = row["source"], row["target"]
             occurrence = (source["document_revision_id"], row["occurrence_key"])
             if row["id"] in identities or occurrence in occurrences:
@@ -159,6 +145,7 @@ class ReferenceIndex:
                     incoming[("section", target["section_revision_id"])].append(row)
 
         for did in previous_candidates:
+            checkpoint()
             document = self.library.documents[did]
             if strict_source or not source_links[did].matches_previous_document(
                 document.markdown, document.path, outgoing[("document", did)]
@@ -199,7 +186,7 @@ class ReferenceIndex:
         ):
             raise ValueError("section membership")
 
-    def _validate(self, row, digests, missing_positions, source_links, previous_candidates, strict_source):
+    def _validate(self, row, digests, missing_positions, source_links, previous_candidates, strict_source, checkpoint):
         _shape(row, "id kind origin source target target_kind raw_href source_range resolution_status "
                     "content_status excluded basis_target_content_sha256 occurrence_key declaration_sha256 role",
                optional=("href", "presentation"))
@@ -236,11 +223,13 @@ class ReferenceIndex:
                 or not 0 <= start < end <= len(self.library.documents[did].markdown)
             ):
                 raise ValueError("source range")
-            if did not in source_links:
-                document = self.library.documents[did]
-                source_links[did] = SourceOccurrences(document.markdown, document.path)
-            if not source_links[did].take(row, position, strict_raw=strict_source):
-                previous_candidates.add(did)
+            if source_links is not None:
+                if did not in source_links:
+                    checkpoint()
+                    document = self.library.documents[did]
+                    source_links[did] = SourceOccurrences(document.markdown, document.path)
+                if not source_links[did].take(row, position, strict_raw=strict_source):
+                    previous_candidates.add(did)
         target_doc, target_sec, target_hash = (
             target["document_revision_id"], target["section_revision_id"], target["content_sha256"]
         )

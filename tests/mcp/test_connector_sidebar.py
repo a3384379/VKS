@@ -4,6 +4,7 @@ import httpx
 import pytest
 from playwright.sync_api import expect, sync_playwright
 from vks_api.mcp_gateway import APIBridge, GatewayError
+from vks_connect.library_mcp import CONNECTOR_VERSION
 from vks_connect.sidebar import open_studio, sidebar_page
 
 from tests.ui.test_frontend_browser import chromium_path
@@ -59,7 +60,7 @@ flowchart LR
 
 
 @pytest.mark.parametrize("host_support", [True, False])
-def test_library_sidebar_keeps_selected_view_and_direction_in_analysis_handoff(host_support):
+def test_codex_sidebar_retrieves_locally_without_opening_a_conversation(host_support):
     library_ref = "f" * 64
     file_url = "file:///tmp/library.html"
     with (
@@ -83,7 +84,8 @@ def test_library_sidebar_keeps_selected_view_and_direction_in_analysis_handoff(h
                 traversal:{depth:1, steps:[{direction:"outgoing", edge_kind:"embed",
                   reference_id:"pin", source_document_revision_id:"host"}]}};
               const library = {library_ref, file_url, file_name:"成品库.html", project_name:"收费", version:"v24",
-                can_analyze:true, capabilities:{saved_views:"ready", document_references:true,
+                can_analyze:true, host_capabilities:{external_analysis:true},
+                capabilities:{saved_views:"ready", document_references:true,
                   reference_directions:["outgoing","incoming","both"], reference_depth_max:3}};
               window.messages = [];
               window.addEventListener("message", ({source, data}) => {
@@ -95,9 +97,12 @@ def test_library_sidebar_keeps_selected_view_and_direction_in_analysis_handoff(h
                 } else if (method === "ui/notifications/initialized") {
                   send({method:"ui/notifications/tool-result", params:{_meta:{"vks/library":{library}}}});
                 } else if (method === "ui/message") {
-                  send({id, result:{}});
+                  send({id, error:{code:-32603, message:"Projectless thread directory must be a real directory"}});
                 } else if (method === "tools/call") {
                   switch (params.name) {
+                    case "get_vks_library_context":
+                      tool(id, library);
+                      break;
                     case "list_vks_library_views":
                       tool(id, {items:[{name:"收费规则", view_id:"billing", row_version:3, compatible:true}], next_offset:null});
                       break;
@@ -136,8 +141,9 @@ def test_library_sidebar_keeps_selected_view_and_direction_in_analysis_handoff(h
         app.get_by_label("仅沿视图内的引用").check()
         app.get_by_label("引用深度").select_option("2")
         app.get_by_label("引用方向").select_option("both")
-        app.get_by_label("向成品库提问").fill("哪些条款依赖这个规则？")
-        app.get_by_role("button", name="本地检索").click()
+        query = app.get_by_label("检索成品库")
+        query.fill("哪些条款依赖这个规则？")
+        query.press("Enter")
         expect(app.get_by_text("反向引用 · 1 跳")).to_be_visible()
         app.get_by_role("button", name="引用方章节").click()
         chapter = app.get_by_role("dialog", name="引用方章节")
@@ -167,17 +173,8 @@ def test_library_sidebar_keeps_selected_view_and_direction_in_analysis_handoff(h
         }
         search_args = page.evaluate("window.messages.find(m => m.params?.name === 'search_vks_library').params.arguments")
         assert {key: search_args[key] for key in options} == options
-        app.get_by_role("button", name="交给 Codex 分析").click()
-        if host_support:
-            expect(app.locator("#status")).to_have_text("已发送到 Codex 对话。")
-            prompt = page.evaluate("window.messages.find(m => m.method === 'ui/message').params.content[0].text")
-        else:
-            expect(app.get_by_role("button", name="复制提问")).to_be_visible()
-            prompt = app.locator("#codex-prompt").input_value()
-            assert not page.evaluate("window.messages.some(m => m.method === 'ui/message')")
-        assert "哪些条款依赖这个规则？" in prompt and library_ref in prompt
-        assert '"view_row_version":3' in prompt and '"reference_direction":"both"' in prompt
-        assert "原文引用句" not in prompt
+        expect(app.get_by_role("button", name="交给 Codex 分析")).to_be_hidden()
+        expect(app.get_by_role("button", name="复制提问")).to_be_hidden()
         app.get_by_text("在面板内分析 · ChatGPT 订阅", exact=True).click()
         app.get_by_label("订阅模型").select_option("mock")
         analyze = app.get_by_role("button", name="在面板内分析", exact=True)
@@ -200,16 +197,126 @@ def test_library_sidebar_keeps_selected_view_and_direction_in_analysis_handoff(h
             "window.messages.filter(m => m.params?.name === 'search_vks_library').at(-1).params.arguments",
         ) == {"library_ref": "e" * 64, "query": "哪些条款依赖这个规则？", "limit": 8, "retrieval_mode": "auto"}
         expect(app.locator("#plan-analyze")).to_be_disabled()
-        app.get_by_role("button", name="交给 Codex 分析").click()
-        if host_support:
-            expect(app.locator("#status")).to_have_text("已发送到 Codex 对话。")
-            current_prompt = page.evaluate(
-                "window.messages.filter(m => m.method === 'ui/message').at(-1).params.content[0].text",
-            )
-        else:
-            expect(app.get_by_role("button", name="复制提问")).to_be_visible()
-            current_prompt = app.locator("#codex-prompt").input_value()
-        assert "e" * 64 in current_prompt and library_ref not in current_prompt
+        assert not page.evaluate("window.messages.some(m => m.method === 'ui/message')")
+
+
+def test_codex_preview_renders_saved_definitions_and_reads_beyond_the_window():
+    with (
+        sync_playwright() as playwright,
+        playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 440, "height": 900}, offline=True)
+        page.set_content('<iframe title="VKS" sandbox="allow-scripts" style="width:100%;height:95vh"></iframe>')
+        page.evaluate(
+            """(html) => {
+              const frame = document.querySelector("iframe");
+              const send = (payload) => frame.contentWindow.postMessage({jsonrpc:"2.0", ...payload}, "*");
+              const library_ref = "f".repeat(64), file_url = "file:///tmp/export.html";
+              const library = {library_ref, file_url, file_name:"导出.html", project_name:"收费", version:"v24",
+                section_count:2, capabilities:{business_graphs:"ready"}, host_capabilities:{external_analysis:false}};
+              const origin = {release_no:"v12"};
+              const evidenceStart = "应遵守限额[^limit]，详见[办理规则][rules]。\\n\\n";
+              const evidence = Array.from(evidenceStart + "资".repeat(32000 - Array.from(evidenceStart).length)
+                + "\\n\\n**后段证据**");
+              const doc = Array.from("🧾".repeat(32000) + "\\n\\n**后段全文**");
+              const visiblePage = (value, offset) => ({
+                offset, total_chars:value.length, content:value.slice(offset, offset + 4000).join(""),
+              });
+              window.requested = [];
+              window.addEventListener("message", ({source, data}) => {
+                if (source !== frame.contentWindow) return;
+                const {id, method, params} = data;
+                if (method === "ui/initialize") send({id, result:{hostCapabilities:{}}});
+                if (method === "ui/notifications/initialized") {
+                  send({method:"ui/notifications/tool-result", params:{_meta:{"vks/library":{library}}}});
+                }
+                if (method !== "tools/call") return;
+                const args = params.arguments;
+                window.requested.push(params);
+                let result;
+                switch (params.name) {
+                  case "list_vks_library_graphs":
+                    result = {items:[{title:"办理流程",graph_ref:"graph",source_scope:origin}]};
+                    break;
+                  case "read_vks_library_graph":
+                    if (args.operation === "overview") {
+                      result = {title:"办理流程",source_scope:origin,origin_exact:true,
+                        default_scenario_key:"path",scenarios:[{label:"办理",key:"path"}]};
+                    } else if (args.operation === "scene") {
+                      result = args.part === "evidence"
+                        ? {items:[{label:"历史证据",key:"limit"},{label:"无定位证据",key:"unlinked"}]}
+                        : {scene:{applicability:"适用业务",start_step:"start"}};
+                    } else {
+                      const offset = args.cursor ? Number(args.cursor) : 0;
+                      const linked = args.evidence_key === "limit";
+                      result = {...visiblePage(evidence, offset), source_scope:origin, source_relation:"historical",
+                        reference_source:"[^limit]: 单次上限 5000 元。\\n\\n[rules]: https://example.com/rule",
+                        reference_source_truncated:true, has_images:true,
+                        file_url:linked ? file_url + "#graphEvidence=evidence" : null,
+                        next_cursor:offset + 4000 < evidence.length ? String(offset + 4000) : null};
+                    }
+                    break;
+                  case "trace_vks_library_flow":
+                    result = {nodes:[],edges:[],impacts:[]};
+                    break;
+                  case "search_vks_library":
+                    result = [{title:"计费章节",document_title:"收费文档",section_id:"rules",
+                      document_revision_id:"doc",file_url:file_url + "#section=rules"}];
+                    break;
+                  case "read_vks_library_section":
+                    result = {section_id:"rules",offset:0,next_offset:null,content:"章节内容"};
+                    break;
+                  case "read_vks_library_document":
+                    result = args.operation === "toc"
+                      ? {title:"收费文档",items:[],has_full_markdown:true,next_offset:null}
+                      : {...visiblePage(doc, args.offset),title:"收费文档",file_url:file_url + "#doc=doc",
+                        next_offset:args.offset + 4000 < doc.length ? args.offset + 4000 : null};
+                    break;
+                }
+                send({id,result:{structuredContent:{data:result}}});
+              });
+              frame.srcdoc = html;
+            }""",
+            sidebar_page(),
+        )
+        app = page.frame_locator('iframe[title="VKS"]')
+        app.get_by_text("业务流程", exact=True).click()
+        app.get_by_role("button", name="办理流程", exact=True).click()
+        app.get_by_text("场景证据", exact=True).click()
+        app.get_by_text("历史证据", exact=True).click()
+        evidence = app.locator("details").filter(has=app.get_by_text("历史证据", exact=True))
+        evidence = evidence.last
+        expect(evidence.get_by_text("单次上限 5000 元。")).to_be_visible()
+        expect(evidence.locator("a").filter(has_text="办理规则")).to_have_text("办理规则")
+        expect(evidence.get_by_text("脚注和链接定义因长度限制仅显示部分。", exact=False)).to_be_visible()
+        expect(evidence.get_by_text("原文含图片，预览省略图片。", exact=False)).to_be_visible()
+        expect(evidence.get_by_role("link", name="在成品库打开原文")).to_have_attribute(
+            "href", "file:///tmp/export.html#graphEvidence=evidence",
+        )
+        for _ in range(8):
+            evidence.get_by_role("button", name="继续读取").click()
+        expect(evidence.get_by_text("后段证据", exact=True)).to_be_visible()
+        expect(evidence.get_by_text("显示第 32001–", exact=False)).to_be_visible()
+        expect(evidence.get_by_text("应遵守限额", exact=False)).to_have_count(0)
+        app.get_by_text("无定位证据", exact=True).press("Enter")
+        expect(app.get_by_text("此证据缺少可定位的原文入口。", exact=False)).to_be_visible()
+
+        app.get_by_label("检索成品库").fill("计费")
+        app.get_by_role("button", name="本地检索").click()
+        app.get_by_role("button", name="计费章节").click()
+        dialog = app.get_by_role("dialog")
+        dialog.get_by_role("button", name="文档目录").click()
+        dialog.get_by_role("button", name="读取已导出的全文").click()
+        for _ in range(8):
+            dialog.get_by_role("button", name="继续阅读").click()
+        expect(dialog.get_by_text("后段全文", exact=True)).to_be_visible()
+        expect(dialog.get_by_text("显示第 32001–", exact=False)).to_be_visible()
+        expect(dialog.get_by_role("link", name="在成品库打开全文")).to_have_attribute("href", "file:///tmp/export.html#doc=doc")
+        assert page.evaluate("window.requested.filter(p => p.name === 'read_vks_library_image').length") == 0
+        assert page.evaluate(
+            "window.requested.filter(p => p.name === 'read_vks_library_document' && p.arguments.operation === 'read')"
+            ".map(p => p.arguments.offset)",
+        ) == list(range(0, 32001, 4000))
 
 
 def assert_readable_text(locator):
@@ -494,6 +601,9 @@ def test_library_sidebar_shows_analysis_and_loads_chapters_only_for_preview():
                       window.calls.push(params);
                       let result;
                       switch (params.name) {
+                        case "get_vks_library_context":
+                          result = library;
+                          break;
                         case "vks_library_chatgpt_plan":
                           result = {can_ask:true, connected:true, account:"测试账号", pending:false,
                             models:params.arguments.action === "models" ? [{id:"test-model",name:"测试模型"}] : []};
@@ -519,12 +629,13 @@ def test_library_sidebar_shows_analysis_and_loads_chapters_only_for_preview():
                 {
                     "html": sidebar_page(),
                     "library": {"library_ref": library_ref, "file_url": file, "project_name": "云收费",
-                                "version": "v24", "file_name": "v24.html", "can_analyze": True},
+                                "version": "v24", "file_name": "v24.html", "can_analyze": True,
+                                "host_capabilities": {"external_analysis": True}},
                     "section": section,
                 },
             )
             app = page.frame_locator('iframe[title="VKS"]')
-            query = app.get_by_label("向成品库提问")
+            query = app.get_by_label("检索成品库")
             query.fill("收费标准如何计算？")
             app.get_by_text("在面板内分析 · ChatGPT 订阅", exact=True).click()
             analyze = app.get_by_role("button", name="在面板内分析", exact=True)
@@ -677,3 +788,119 @@ def test_online_sidebar_search_preview_and_studio_share_the_resolved_version():
         assert image["project_id"] == PROJECT and image["release_id"] == latest and image["document_revision_id"] == REVISION
         for name in ("get_project_context", "search_knowledge", "get_workspace_document"):
             assert by_name[name]["project_id"] == PROJECT and by_name[name]["release_id"] == RELEASE
+
+
+@pytest.mark.parametrize("message_support", ["available", "rejected", "missing"])
+def test_qoder_sidebar_prefills_draft_or_preserves_copy_fallback(message_support):
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
+        page = browser.new_page(viewport={"width": 440, "height": 900}, offline=True)
+        page.set_content('<iframe title="VKS" sandbox="allow-scripts" style="width:100%;height:95vh"></iframe>')
+        page.evaluate(
+            """({html, messageSupport}) => {
+              const frame = document.querySelector("iframe");
+              const send = (payload) => frame.contentWindow.postMessage({jsonrpc:"2.0", ...payload}, "*");
+              window.drafts = [];
+              window.addEventListener("message", ({source, data}) => {
+                if (source !== frame.contentWindow) return;
+                const {id, method, params} = data;
+                if (method === "ui/initialize") {
+                  send({id, result:{hostCapabilities:messageSupport === "missing" ? {} : {message:{}}}});
+                } else if (method === "ui/notifications/initialized") {
+                  send({method:"ui/notifications/tool-result", params:{structuredContent:{data:{
+                    view:"library", host:"qoder", native_picker:true, library:{section_count:2,
+                      library_ref:"a".repeat(64), file_url:"file:///tmp/sample.html", file_name:"样本.html",
+                      project_name:"本机项目", version:"v1", capabilities:{},
+                      host_capabilities:{external_analysis:false, native_picker:true}}}}}});
+                } else if (method === "ui/message") {
+                  window.drafts.push(params);
+                  if (messageSupport === "rejected") send({id, error:{code:-32603, message:"mock failure"}});
+                  else send({id, result:{}});
+                }
+              });
+              frame.srcdoc = html;
+            }""",
+            {"html": sidebar_page(), "messageSupport": message_support},
+        )
+        app = page.frame_locator('iframe[title="VKS"]')
+        expect(app.get_by_text("本机项目 · v1 · 样本.html")).to_be_visible()
+        expect(app.get_by_text("在面板内分析 · ChatGPT 订阅")).to_be_hidden()
+        app.get_by_label("向成品库提问").fill("核对保存的办理流程")
+        app.get_by_role("button", name="交给 Qoder 分析").click()
+        if message_support == "available":
+            expect(app.locator("#status")).to_have_text("已在 Qoder 打开提问草稿。")
+        else:
+            expect(app.get_by_role("button", name="复制提问")).to_be_visible()
+            assert "核对保存的办理流程" in app.locator("#qoder-prompt").input_value()
+        drafts = page.evaluate("window.drafts")
+        if message_support == "missing":
+            assert drafts == []
+        else:
+            assert len(drafts) == 1
+            assert drafts[0]["_meta"] == {"qoder/message": {"target": "new", "send": False}}
+            assert "a" * 64 in drafts[0]["content"][0]["text"]
+        browser.close()
+
+
+@pytest.mark.parametrize("starting_capability", ["absent", "stale_legacy", "denied_after_init"])
+def test_codex_sidebar_shows_verified_library_info_and_removes_unavailable_analysis(starting_capability):
+    with (
+        sync_playwright() as playwright,
+        playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 375, "height": 900}, offline=True)
+        page.set_content('<iframe title="VKS" sandbox="allow-scripts" style="width:100%;height:95vh"></iframe>')
+        page.evaluate(
+            """({html, startingCapability}) => {
+              const frame = document.querySelector("iframe");
+              const send = (payload) => frame.contentWindow.postMessage({jsonrpc:"2.0", ...payload}, "*");
+              const verified = {library_ref:"f".repeat(64), file_url:"file:///C:/VKS/%E6%88%90%E5%93%81%20%26.html",
+                file_name:"成品 &.html", project_name:"收费资料", version:"v33", schema_version:2,
+                can_analyze:true, capabilities:{}, host_capabilities:{host:"codex", external_analysis:
+                    startingCapability === "denied_after_init"}};
+              const initial = {...verified, schema_version:undefined, host_capabilities:
+                startingCapability === "absent" ? undefined : {external_analysis:true}};
+              window.calls = [];
+              window.addEventListener("message", ({source, data}) => {
+                if (source !== frame.contentWindow) return;
+                const {id, method, params} = data;
+                if (method === "ui/initialize") send({id, result:{hostCapabilities:{}}});
+                else if (method === "ui/notifications/initialized") {
+                  send({method:"ui/notifications/tool-result", params:{_meta:{"vks/library":{library:initial}}}});
+                } else if (method === "tools/call") {
+                  window.calls.push(params.name);
+                  if (params.name === "get_vks_library_context") {
+                    send({id,result:{structuredContent:{data:verified}}});
+                  } else if (params.name === "vks_library_chatgpt_plan") {
+                    send({id,result:{isError:true,structuredContent:{error:{code:"VKS_READONLY_PROFILE",
+                        message:"该工具不在当前成品库入口的范围。"}}}});
+                  }
+                }
+              });
+              frame.srcdoc = html;
+            }""",
+            {"html": sidebar_page(), "startingCapability": starting_capability},
+        )
+        app = page.frame_locator('iframe[title="VKS"]')
+        info = app.locator("#library-info")
+        expect(info.locator("#info-schema")).to_have_text("2")  # Updated through the live context call.
+        expect(info.locator("#info-path")).to_be_hidden()
+        expect(app.get_by_role("button", name="检查成品库引用")).to_be_hidden()
+        info.get_by_text("成品库信息", exact=True).click()
+        expect(info.get_by_role("button", name="检查成品库引用")).to_be_visible()
+        expect(info.locator("#info-project")).to_have_text("收费资料")
+        expect(info.locator("#info-release")).to_have_text("v33")
+        expect(info.locator("#info-path")).to_have_text(r"C:\VKS\成品 &.html")
+        expect(info.locator("#info-fingerprint")).to_have_text("f" * 64)
+        expect(info.locator("#info-plugin")).to_have_text(CONNECTOR_VERSION)
+        analysis = app.get_by_text("在面板内分析 · ChatGPT 订阅", exact=True)
+        if starting_capability == "denied_after_init":
+            analysis.click()
+        expect(analysis).to_be_hidden()
+        expect(app.get_by_text("该工具不在当前成品库入口的范围。")).to_be_hidden()
+        assert page.evaluate("window.calls") == ["get_vks_library_context"] + (
+            ["vks_library_chatgpt_plan"] if starting_capability == "denied_after_init" else []
+        )
+        expect(app.get_by_role("button", name="交给 Codex 分析")).to_be_hidden()
+        expect(app.get_by_role("button", name="复制提问")).to_be_hidden()
+        expect(app.get_by_role("button", name="本地检索")).to_be_visible()

@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from uuid import uuid4
 
-from mcp import ClientSession, StdioServerParameters
+from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
 
 TOKEN = "synthetic-vks-packaging-token"
@@ -57,16 +57,33 @@ class API(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
 
-async def smoke_library(command, cwd, env, settings):
+async def initialize_mcp_app(client):
+    """Expose the same capability the desktop host supplies at MCP initialize."""
+    await client.send_request(
+        types.ClientRequest(types.InitializeRequest(params=types.InitializeRequestParams(
+            protocolVersion=types.LATEST_PROTOCOL_VERSION,
+            capabilities=types.ClientCapabilities(extensions={
+                "io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]},
+            }),
+            clientInfo=types.Implementation(name="vks-mcp-app-smoke", version="1.0"),
+        ))),
+        types.InitializeResult,
+    )
+    await client.send_notification(types.ClientNotification(types.InitializedNotification()))
+
+
+async def smoke_library(command, cwd, env, settings, host="codex", *, launcher=None, qoder_ui=False):
     env = {k: v for k, v in env.items() if k != "VKS_CONNECT_TOKEN"}
-    env["VKS_CONNECT_CONFIG_DIR"] += "-library"
+    profile = "legacy-codex" if "--codex-library" in settings else host
+    env["VKS_CONNECT_CONFIG_DIR"] += "-library-" + profile + ("-app" if qoder_ui else "")
     library_file = cwd / "只读 成品库.html"
     payload = {
         "schema_version": 1,
         "project": {"id": "local-project", "name": "收费"},
         "snapshot": {"id": "saved", "name": "v7", "sha256": INSTANCE},
         "documents": [
-            {"title": "收费标准公式", "sections": [{"id": "section-7", "title": "收费标准", "content": "核对计费基数与单价"}]}
+            {"id": "doc-7", "title": "收费标准公式", "markdown": "核对计费基数与单价",
+             "sections": [{"id": "section-7", "title": "收费标准", "content": "核对计费基数与单价"}]}
         ],
         "bindings": [{"id": "binding-1", "title": "缴费关联", "summary": "原关联", "section_ids": ["section-7"]}],
     }
@@ -87,34 +104,64 @@ async def smoke_library(command, cwd, env, settings):
         '<script id="vks-payload" type="application/octet-stream" data-encoding="gzip-base64">' + encoded + "</script>",
         encoding="utf-8",
     )
-    params = StdioServerParameters(command=str(command), args=settings, cwd=cwd, env=env)
+    executable, argv = launcher if launcher else (command, settings)
+    params = StdioServerParameters(command=str(executable), args=list(map(str, argv)), cwd=cwd, env=env)
     async with (
         stdio_client(params) as (read, write),
         ClientSession(read, write, read_timeout_seconds=timedelta(seconds=60)) as client,
     ):
-        await client.initialize()
+        if qoder_ui:
+            await initialize_mcp_app(client)
+        else:
+            await client.initialize()
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-        panel = tools["open_vks_workspace"]
-        assert panel.meta["openai/ui"]["entrypoints"] == [{"type": "global"}]
-        assert tools["choose_vks_library"].meta["ui"]["visibility"] == ["app"]
-        assert tools["analyze_vks_library"].meta["ui"]["visibility"] == ["app"]
-        assert tools["vks_library_chatgpt_plan"].meta["ui"]["visibility"] == ["app"]
-        assert tools["search_vks_library"].meta["ui"]["visibility"] == ["app", "model"]
-        for name in ("read_vks_library_references", "check_vks_library_references"):
-            assert tools[name].meta["ui"]["visibility"] == ["app", "model"]
+        if host in {"generic", "trae", "qoder"} and not qoder_ui:
+            assert not {"open_vks_workspace", "choose_vks_library", "configure_vks_library_embedding",
+                        "analyze_vks_library", "save_workspace_document"} & set(tools)
+            panel = None
+        else:
+            panel = tools["open_vks_workspace"]
+        if panel:
+            namespace = "qoder/ui" if qoder_ui else "openai/ui"
+            assert panel.meta[namespace]["entrypoints"] == [{"type": "global"}]
+            assert tools["choose_vks_library"].meta["ui"]["visibility"] == ["app"]
+            assert tools["search_vks_library"].meta["ui"]["visibility"] == ["app", "model"]
+            assert ("analyze_vks_library" in tools) == ("--codex-library" in settings)
+            uri = panel.meta["ui"]["resourceUri"]
+            resource = (await client.read_resource(uri)).contents[0]
+            assert resource.mimeType == "text/html;profile=mcp-app" and "window.VksReaderMarkdown={" in resource.text
+            blank = await client.call_tool(panel.name, {})
+            if qoder_ui:
+                assert resource.meta[namespace]["preferredDisplayMode"] == "fullscreen"
+                assert blank.structuredContent["data"]["view"] == "library"
+                assert "message" in blank.structuredContent["data"]
+            else:
+                assert not blank.isError and "message" in blank.meta["vks/library"]
         assert "search_knowledge" not in tools and "open_vks_studio" not in tools
-        uri = panel.meta["ui"]["resourceUri"]
-        resource = (await client.read_resource(uri)).contents[0]
-        assert resource.mimeType == "text/html;profile=mcp-app" and "window.VksReaderMarkdown={" in resource.text
-        blank = await client.call_tool(panel.name, {})
-        assert not blank.isError and "message" in blank.meta["vks/library"]
+        use_args = [] if "--codex-library" in settings else ["--host", host]
         selected = await asyncio.to_thread(
-            subprocess.check_output, [str(command), "library", "use", str(library_file)], cwd=cwd, env=env
+            subprocess.check_output, [str(command), "library", "use", str(library_file), *use_args], cwd=cwd, env=env
         )
         context = json.loads(selected)
-        picked = await client.call_tool(panel.name, {})
-        assert picked.meta["vks/library"]["library"] == context and context["version"] == "v7"
+        picked = await client.call_tool("get_vks_library_context", {})
+        assert not picked.isError, (profile, picked.structuredContent)
+        data = picked.structuredContent["data"]
+        assert data["host_capabilities"]["host"] == host
+        if qoder_ui:
+            opened = await client.call_tool(panel.name, {})
+            assert opened.structuredContent["data"]["library"] == data
+            assert data["host_capabilities"]["ui"] is True
+        assert {name: data[name] for name in context} == context and context["version"] == "v7"
         scope = {"library_ref": context["library_ref"]}
+        assert all(tools[name].outputSchema for name in (
+            "list_vks_library_graphs", "read_vks_library_graph", "trace_vks_library_flow", "read_vks_library_document",
+        ))
+        directory = await client.call_tool("list_vks_library_graphs", scope)
+        assert not directory.isError and directory.structuredContent["data"]["items"] == []
+        document = await client.call_tool(
+            "read_vks_library_document", {**scope, "operation": "read", "document_revision_id": "doc-7"},
+        )
+        assert not document.isError and document.structuredContent["data"]["content"] == "核对计费基数与单价"
         references = await client.call_tool("check_vks_library_references", scope)
         assert not references.isError, references.structuredContent
         assert references.structuredContent["data"]["index_state"] == "not_available"
@@ -175,9 +222,12 @@ async def smoke(command: Path, cwd: Path, url: str, server_settings):
     )
     assert rejected.returncode == 1 and "保留一种注册方式" in rejected.stderr
     settings = server_settings["args"] if server_settings else []
-    if "--codex-library" in settings:
+    if "--codex-library" in settings or "--library" in settings:
         await smoke_library(command, cwd, env, settings)
         settings = []
+    for host in ("generic", "trae", "qoder"):
+        await smoke_library(command, cwd, env, ["mcp", "--library", "--host", host], host=host)
+    await smoke_library(command, cwd, env, ["mcp", "--codex-library"])
     args = settings or server["args"]
     params = StdioServerParameters(command=str(command), args=args, cwd=cwd, env=env)
     async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
@@ -215,12 +265,36 @@ async def smoke(command: Path, cwd: Path, url: str, server_settings):
     print("Installed connector configure, doctor, and MCP SDK smoke passed.")
 
 
+
+async def smoke_qoder(package, node, cwd):
+    entry = json.loads((package / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["vks"]
+    assert entry["command"] == "${QODER_NODE_RUNTIME}"
+    assert entry["args"] == ["${QODER_PLUGIN_ROOT}/launch.mjs"]
+    launcher = node, [arg.replace("${QODER_PLUGIN_ROOT}", str(package)) for arg in entry["args"]]
+    command = package / "bin" / ("vks-connect.exe" if os.name == "nt" else "vks-connect")
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("VKS_", "PYTHONPATH", "PYTHONHOME"))}
+    env["VKS_CONNECT_CONFIG_DIR"] = str(cwd / "qoder profile")
+    settings = ["mcp", "--library", "--host", "qoder"]
+    # Start once through the Node wrapper before directly invoking the binary,
+    # so the smoke test also covers executable bits lost by ZIP extraction.
+    await smoke_library(command, cwd, env, settings, "qoder", launcher=launcher, qoder_ui=True)
+    await smoke_library(command, cwd, env, settings, "qoder", launcher=launcher)
+    print("Qoder desktop and headless capability negotiation passed with the packaged launcher.")
+
 def main():
     parser = argparse.ArgumentParser()
     entry = parser.add_mutually_exclusive_group(required=True)
     entry.add_argument("--command", type=Path)
     entry.add_argument("--manifest", type=Path)
+    entry.add_argument("--qoder-package", type=Path)
+    parser.add_argument("--node", type=Path)
     args = parser.parse_args()
+    if args.qoder_package:
+        if not args.node:
+            parser.error("--qoder-package requires --node")
+        with TemporaryDirectory(prefix="vks Qoder 验证 ") as directory:
+            asyncio.run(smoke_qoder(args.qoder_package.resolve(), args.node.resolve(), Path(directory)))
+        return
     server_settings = None
     if args.manifest:
         bundle = args.manifest.resolve(strict=True).parent

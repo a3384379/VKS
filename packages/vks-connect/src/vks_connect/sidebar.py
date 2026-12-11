@@ -3,9 +3,6 @@
 import os
 import re
 import sys
-from base64 import b64encode
-from functools import cache
-from importlib.resources import files
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -14,13 +11,14 @@ from mcp import types
 from mcp.server.lowlevel.helper_types import ReadResourceContents
 
 from .config import validate_url
+from .sidebar_contract import (
+    MIME_TYPE, SIDEBAR_TOOL, SIDEBAR_URI, UI_EXTENSION, is_sidebar_uri, markdown_assets, sidebar_action_data, sidebar_page,
+    sidebar_resource, sidebar_resource_meta, sidebar_tool_data,
+    supports_ui_extensions,
+)
 
-SIDEBAR_TOOL = "open_vks_workspace"
 STUDIO_TOOL = "open_vks_studio"
 IMAGE_TOOL = "read_vks_document_image"
-SIDEBAR_URI = "ui://vks/workspace.html"
-MIME_TYPE = "text/html;profile=mcp-app"
-MARKDOWN_ASSETS = ("markdown-vendor.js", "markdown-vendor.css", "markdown-licenses.txt")
 RASTER_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 IMAGE_MAX_BYTES = 2 * 1024 * 1024
 ID_PATTERN = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
@@ -30,22 +28,8 @@ STUDIO_FRAGMENT = re.compile(
     rf"|project={ID_PATTERN}&view=versions&version_tab=history&version_read=yes"
     rf"&selected_release={ID_PATTERN}(?:&history_domain=documents&history_object={ID_PATTERN})?"
 )
-ICON = b"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#176b57"/><path d="m8 9 8 15 8-15" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>"""
-
-
-def sidebar_tool():
-    return types.Tool(
-        name=SIDEBAR_TOOL,
-        title="VKS",
-        description="在 Codex 左栏打开版本固定的 VKS 知识检索面板。",
-        inputSchema={"type": "object", "properties": {}, "additionalProperties": False},
-        annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False),
-        icons=[{"src": "data:image/svg+xml;base64," + b64encode(ICON).decode(), "mimeType": "image/svg+xml"}],
-        _meta={
-            "ui": {"resourceUri": SIDEBAR_URI, "visibility": ["app"]},
-            "openai/ui": {"entrypoints": [{"type": "global"}]},
-        },
-    )
+def sidebar_tool(host="codex"):
+    return types.Tool.model_validate(sidebar_tool_data(host))
 
 
 def sidebar_actions():
@@ -76,14 +60,8 @@ def sidebar_actions():
     }
 
 
-def sidebar_action(name, description, properties, required, *, model_visible=False, read_only=True, open_world=False):
-    return types.Tool(
-        name=name,
-        description=description,
-        inputSchema={"type": "object", "properties": properties, "required": required, "additionalProperties": False},
-        annotations=types.ToolAnnotations(readOnlyHint=read_only, destructiveHint=False, openWorldHint=open_world),
-        _meta={"ui": {"visibility": ["app", "model"] if model_visible else ["app"]}},
-    )
+def sidebar_action(name, description, properties, required, **options):
+    return types.Tool.model_validate(sidebar_action_data(name, description, properties, required, **options))
 
 
 async def open_browser_url(url):
@@ -108,45 +86,26 @@ async def open_studio(base_url, fragment):
     )
 
 
-@cache
-def markdown_assets():
-    package = files("vks_connect")
-    assets = package
-    if not assets.joinpath(MARKDOWN_ASSETS[0]).is_file():
-        # Editable development installs share the canonical checked-in reader assets.
-        assets = Path(__file__).resolve().parents[4] / "services/api/vks_api/reader_assets"
-    return tuple(assets.joinpath(name).read_text(encoding="utf-8") for name in MARKDOWN_ASSETS[:2])
+def supports_ui(capabilities):
+    return supports_ui_extensions(getattr(capabilities, "extensions", None))
 
 
-@cache
-def sidebar_page():
-    page = files("vks_connect").joinpath("sidebar.html").read_text(encoding="utf-8")
-    js, css = markdown_assets()
-    return page.replace("<!-- markdown-css -->", f"<style>{css}</style>").replace(
-        "<!-- markdown-js -->", f"<script>{js}</script>"
-    )
-
-
-def register_sidebar(server):
+def register_sidebar(server, *, host="codex", available=lambda: True):
     @server.list_resources()
     async def list_resources():
-        return [types.Resource(name="vks-workspace", title="VKS", uri=SIDEBAR_URI, mimeType=MIME_TYPE)]
+        if not available():
+            return []
+        return [types.Resource.model_validate(sidebar_resource())]
 
     @server.read_resource()
     async def read_resource(uri):
-        if str(uri) != SIDEBAR_URI:
+        if not available() or not is_sidebar_uri(str(uri)):
             raise ValueError("VKS_NOT_FOUND")
         return [
             ReadResourceContents(
                 sidebar_page(),
                 MIME_TYPE,
-                meta={
-                    "ui": {
-                        "prefersBorder": False,
-                        "csp": {"connectDomains": [], "resourceDomains": [], "frameDomains": []},
-                    },
-                    "openai/ui": {"preferredDisplayMode": "fullscreen", "availableDisplayModes": ["fullscreen"]},
-                },
+                meta=sidebar_resource_meta(host),
             )
         ]
 

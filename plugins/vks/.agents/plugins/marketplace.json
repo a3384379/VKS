@@ -1,0 +1,15 @@
+{
+  "name": "vks-local",
+  "interface": {
+    "displayName": "VKS 本机插件"
+  },
+  "plugins": [
+    {
+      "name": "vks",
+      "source": {
+        "source": "local",
+        "path": "./"
+      }
+    }
+  ]
+}

@@ -3,8 +3,7 @@
 import re
 from collections import Counter, defaultdict, deque
 
-from .library import CJK_TERMS, normalized
-from .local_embeddings import LocalModelError, local_query
+from .library_search_text import CJK_TERMS, normalized
 
 CLAUSES = re.compile(
     r"[，,。；;！？?!\n]+|如果|假如|也就是|以及|或者|然后|同时|另外|\b(?:and|or|also)\s+(?=how|what|whether)"
@@ -109,7 +108,9 @@ def planned_search(library, queries, limit, *, vectors=(), index=None, eligible=
     results = {}
     for query, ranked in zip(queries, semantic, strict=True):
         checkpoint()
-        candidates = library.search_candidates(query, pool, semantic=ranked, eligible=eligible)
+        candidates = library.search_candidates(
+            query, pool, semantic=ranked, eligible=eligible, checkpoint=checkpoint,
+        )
         if query == primary and len(queries) > 1:
             # Preserve the strongest direct hits before allocating room to the facets.
             for sid, match in candidates[:limit // 3]:
@@ -133,6 +134,8 @@ def local_search(library, question, limit=8, *, eligible=None, retrieval_mode="a
     index = library.local_vectors if retrieval_mode == "auto" else None
     vectors = []
     if index:
+        from .local_embeddings import LocalModelError, local_query
+
         try:
             for query in queries:
                 checkpoint()

@@ -433,6 +433,7 @@ async def test_codex_reads_the_selected_export_without_a_subscription(tmp_path):
         assert model_tools == {
             mcp.CONTEXT, mcp.SEARCH, mcp.SECTION, mcp.BINDINGS, mcp.REFERENCES, mcp.CHECK_REFERENCES,
             mcp.SCHEMA, mcp.VIEWS, mcp.EMBEDS, mcp.EVIDENCE,
+            mcp.LIST_GRAPHS, mcp.READ_GRAPH, mcp.TRACE_FLOW, mcp.READ_DOCUMENT,
         }
         assert all(tools[name].annotations.readOnlyHint for name in model_tools)
         context = (await client.call_tool(mcp.CONTEXT, {})).structuredContent["data"]

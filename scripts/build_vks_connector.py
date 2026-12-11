@@ -154,6 +154,10 @@ def bundle(uv, work, out, source, python, installer, platform_name, model_dir):
         "--name",
         "vks-connect",
         "--clean",
+        # Setuptools builds the wheel. Its PyInstaller runtime hook imports
+        # the whole build toolchain before the connector can answer MCP.
+        "--exclude-module",
+        "setuptools",
         "--collect-data",
         "vks_connect",
         "--collect-data",
@@ -171,13 +175,16 @@ def bundle(uv, work, out, source, python, installer, platform_name, model_dir):
     root = work / "plugin"
     shutil.copytree(PLUGIN / "skills", root / "skills")
     shutil.copyfile(PLUGIN / "plugin.json", root / "plugin.json")
+    marketplace = Path(".agents/plugins/marketplace.json")
+    (root / marketplace).parent.mkdir(parents=True)
+    shutil.copyfile(PLUGIN / marketplace, root / marketplace)
     shutil.copytree(work / "licenses", root / "licenses")
     shutil.copyfile(PACKAGE / "licenses/CPython-LICENSE.txt", root / "licenses/CPython-LICENSE.txt")
     shutil.copyfile(PACKAGE / "requirements.lock.txt", root / "licenses/requirements.lock.txt")
     shutil.copyfile(PACKAGE / "freeze.lock.txt", root / "licenses/freeze.lock.txt")
     shutil.copyfile(PACKAGE / "offline.lock.txt", root / "licenses/offline.lock.txt")
     shutil.copyfile(PACKAGE / "licenses/BGE-LICENSE.txt", root / "licenses/BGE-LICENSE.txt")
-    shutil.copyfile(REPO / "docs/upgrades/v3.1-plugin/连接器安装与诊断.md", root / "README.md")
+    shutil.copyfile(REPO / "docs/upgrades/library-plugin-next/README.md", root / "README.md")
     shutil.copyfile(REPO / "docs/upgrades/v3.1-plugin/windows-codex.md", root / "windows-codex.md")
     shutil.copyfile(REPO / "docs/upgrades/v3.1-plugin/chatgpt-plan.md", root / "chatgpt-plan.md")
     shutil.copytree(work / "frozen/vks-connect", root / "bin", symlinks=True)
@@ -203,11 +210,22 @@ def bundle(uv, work, out, source, python, installer, platform_name, model_dir):
             "vks": {
                 "type": "stdio",
                 "command": "./bin/" + exe,
-                "args": ["mcp", "--codex-library"],
+                "args": ["mcp", "--library", "--host", "codex"],
             }
         },
     }
     (root / "mcp.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    adapters = root / "hosts"
+    adapters.mkdir()
+    for host in ("generic", "trae", "qoder"):
+        entry = {"command": ("C:/VKS/bin/" if os.name == "nt" else "/absolute/path/to/VKS/bin/") + exe,
+                 "args": ["mcp", "--library", "--host", host]}
+        if host == "generic":
+            entry["type"] = "stdio"
+        (adapters / f"{host}.mcp.json").write_text(
+            json.dumps({"mcpServers": {"vks-library": entry}}, indent=2) + "\n", encoding="utf-8",
+        )
+    shutil.copyfile(REPO / "packages/contracts/vks-library-mcp.json", adapters / "vks-library-mcp.json")
     if sys.platform == "darwin":
         run("codesign", "--verify", "--strict", root / "bin" / exe, cwd=work)
     git = shutil.which("git")
@@ -219,6 +237,9 @@ def bundle(uv, work, out, source, python, installer, platform_name, model_dir):
                 "python": platform.python_version(),
                 "os": platform.platform(),
                 "contract_sha256": hashlib.sha256((source / CATALOG.name).read_bytes()).hexdigest(),
+                "library_contract_sha256": hashlib.sha256(
+                    (adapters / "vks-library-mcp.json").read_bytes()
+                ).hexdigest(),
                 "wheel_sha256": hashlib.sha256(installer.read_bytes()).hexdigest(),
                 "commit": run(git, "-C", REPO, "rev-parse", "HEAD", cwd=work, capture=True) if git else None,
                 "working_tree_clean": not bool(run(git, "-C", REPO, "status", "--porcelain", cwd=work, capture=True))
@@ -244,7 +265,35 @@ def bundle(uv, work, out, source, python, installer, platform_name, model_dir):
     shutil.unpack_archive(archive, unpack)
     run(python, REPO / "scripts/smoke_vks_connector.py", "--manifest", unpack / "mcp.json", cwd=work)
     print(publish_verified(archive, out))
+    bundle_qoder(work, root, out, python, version, platform_name)
 
+
+def bundle_qoder(work, root, out, python, version, platform_name):
+    plugin = work / "qoder" / "vks"
+    shutil.copytree(root, plugin, ignore=shutil.ignore_patterns(
+        ".agents", "mcp.json", "plugin.json", "windows-codex.md", "chatgpt-plan.md", "Open VKS Library.*",
+    ))
+    metadata = plugin / ".qoder-plugin"
+    metadata.mkdir()
+    manifest = {
+        "name": "vks", "displayName": "VKS 成品库", "version": version,
+        "description": "Read a saved local VKS library, trace business flows, and cite exact source revisions.",
+        "descriptionZh": "读取本机成品库、追踪保存的流程并引用准确原文。",
+    }
+    config = {"mcpServers": {"vks": {
+        "command": "${QODER_NODE_RUNTIME}", "args": ["${QODER_PLUGIN_ROOT}/launch.mjs"],
+    }}}
+    for path, data in ((metadata / "plugin.json", manifest), (plugin / ".mcp.json", config)):
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    shutil.copyfile(PLUGIN / "hosts/qoder/launch.mjs", plugin / "launch.mjs")
+    archive = Path(shutil.make_archive(str(work / f"vks-qoder-{version}-{platform_name}"), "zip", root_dir=plugin))
+    unpack = work / "已解压 Qoder 插件"
+    shutil.unpack_archive(archive, unpack)
+    node = shutil.which("node")
+    if not node:
+        raise ValueError("Qoder App packaging requires Node.js for the launcher smoke test")
+    run(python, REPO / "scripts/smoke_vks_connector.py", "--qoder-package", unpack, "--node", node, cwd=work)
+    print(publish_verified(archive, out))
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

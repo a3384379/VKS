@@ -15,6 +15,7 @@ import re
 import tempfile
 import zlib
 from collections import defaultdict
+from hashlib import sha256
 from html import escape
 from pathlib import Path
 
@@ -419,7 +420,7 @@ def projection(
         graph_dependencies.update(reference_dependencies)
         images, image_dependencies, absent = document_images(
             service, s, actor, pid, doc, (), caps, mounted_attachments(s, pid, doc, selected),
-            markdown="\n\n".join((section.content, reference_source)), historical=True,
+            markdown=f"{section.content}\n\n{reference_source}", historical=True,
         )
         artifacts.update(image_dependencies)
         missing_images += absent
@@ -427,6 +428,7 @@ def projection(
             "document_revision_id": did, "section_revision_id": sid,
             "document_title": doc.name, "title": section.name, "content": section.content,
             "source_release": saved.release_no, "images": images,
+            "body_sha256": sha256(section.content.encode("utf-8")).hexdigest(),
         }
         if reference_source:
             historical_sections[did, sid]["reference_source"] = reference_source
@@ -616,6 +618,7 @@ def projection(
 
     if graphs:
         payload["business_graphs"] = graphs
+        payload.setdefault("capabilities", {})["business_graphs_version"] = 1
         revisions.update(graph_dependencies)
         artifacts.update(row.artifact_id for rid in graph_dependencies
                          if (row := s.get(Revision, rid)) and row.artifact_id)

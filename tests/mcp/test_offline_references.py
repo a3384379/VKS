@@ -564,6 +564,53 @@ def test_connector_checks_exact_source_links_once_per_document(tmp_path, indexed
         assert rejected.read("section-0", 0, 500)["content"] == markdown
 
 
+def test_reference_syntax_cache_requires_a_valid_tag_for_same_html(tmp_path, indexed_library, monkeypatch):
+    from vks_connect import library_cache, library_references
+    from vks_connect.library import read_library
+
+    monkeypatch.setattr(library_references, "MIN_SECTIONS", 1)
+    cache = tmp_path / "shared-cache"
+    source = tmp_path / "first.html"
+    original = html_library(indexed_library)
+    source.write_bytes(original)
+    parsed = []
+    parser = library_references.SourceOccurrences
+
+    def observe(markdown, path):
+        parsed.append(path)
+        return parser(markdown, path)
+
+    monkeypatch.setattr(library_references, "SourceOccurrences", observe)
+    first, _ = read_library(source, cache_root=cache)
+    assert first.references.state == "ready" and len(parsed) == 1
+    proof = cache / "reference-syntax.json"
+    valid_proof = proof.read_bytes()
+
+    moved = tmp_path / "relocated.html"
+    moved.write_bytes(original)
+    repeat, _ = read_library(moved, cache_root=cache)
+    assert repeat.references.rows == first.references.rows and len(parsed) == 1
+    assert repeat.references.read(section_id="section-0")["items"][0]["source"]["file_url"].startswith(moved.as_uri())
+
+    proof.write_text(json.dumps({"tag": "00" * 32}), encoding="utf-8")
+    recovered, _ = read_library(moved, cache_root=cache)
+    assert recovered.references.rows == first.references.rows and len(parsed) == 2
+    assert proof.read_bytes() == valid_proof
+
+    bogus = indexed_library["document_references"]["references"][0]["source_range"]
+    bogus["end_offset"] -= 1
+    moved.write_bytes(html_library(indexed_library))
+    rejected, _ = read_library(moved, cache_root=cache)
+    assert rejected.references.error == "VKS_REFERENCE_INDEX_INVALID" and len(parsed) == 3
+    assert proof.read_bytes() == valid_proof
+
+    original_version = library_cache.version
+    monkeypatch.setattr(library_cache, "version", lambda package: original_version(package) + ".1")
+    rebuilt, _ = read_library(source, cache_root=cache)
+    assert rebuilt.references.rows == first.references.rows and len(parsed) == 4
+    assert proof.read_bytes() != valid_proof
+
+
 def test_partial_export_hides_removed_reference_definition_and_sidecar_destination(tmp_path, indexed_library):
     source = indexed_library["documents"][0]
     visible = "[正文引用][定义]"

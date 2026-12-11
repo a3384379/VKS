@@ -16,20 +16,11 @@ from .config import default_directory
 from .credentials import CredentialError
 from .library import LibraryError, LibraryStore
 from .library_analysis import analyze_library, string
-from .library_mcp import (
-    ANALYSIS_FIELDS,
-    EVIDENCE_FIELDS,
-    LOCAL_MODE_FIELD,
-    OPEN_FIELDS,
-    SCOPE_FIELDS,
-    VIEW_FIELDS,
-    choose_library_file,
-    open_library_section,
-    reference_options,
-)
-from .library_references import CHECK_PROPERTIES, ID_PROPERTY, READ_PROPERTIES
+from .library_mcp import choose_library_file, open_library_section, reference_options
+from .library_reference_contracts import CHECK_PROPERTIES, ID_PROPERTY, READ_PROPERTIES
 from .library_retrieval import local_search
-from .sidebar import markdown_assets
+from .library_tool_contract import ANALYSIS_FIELDS, EVIDENCE_FIELDS, LOCAL_MODE_FIELD, OPEN_FIELDS, SCOPE_FIELDS, VIEW_FIELDS
+from .sidebar_contract import markdown_assets
 
 SEARCH_PROPERTIES = {
     **SCOPE_FIELDS,
@@ -219,20 +210,20 @@ class ReaderHandler(BaseHTTPRequestHandler):
         self.reply(200, result)
 
 
-def open_reader(path, root=None):
+def open_reader(path, root=None, *, preference_path=None):
     import webbrowser
 
     root = root or default_directory()
     # Keep the Codex sidebar's selected file independent of standalone reading.
-    store = LibraryStore(root / "reader.library.json")
-    if path is None:
+    store = LibraryStore(preference_path or root / "reader.library.json")
+    if path is None and preference_path is None:
         from pathlib import Path
 
         selected = asyncio.run(choose_library_file())
         if not selected:
             return
         path = Path(selected)
-    library = store.select(path)
+    library = store.current() if path is None else store.select(path)
     with (ThreadingHTTPServer(("127.0.0.1", 0), ReaderHandler) as server,
           TemporaryDirectory(prefix="vks-reader-links-") as links):
         server.authority = f"127.0.0.1:{server.server_port}"
