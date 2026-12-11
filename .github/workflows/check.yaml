@@ -58,8 +58,8 @@ jobs:
           Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value 'Windows collector verification passed. Optional artifact archiving failed; no downloadable CI package is available for this run.'
   verify:
     runs-on: ubuntu-latest
-    # Core also runs the frontend tests, builds, and dependency audit.
-    timeout-minutes: ${{ matrix.pytest-shard == 'core' && 30 || 20 }}
+    # The core Python shard can take 30 minutes before frontend tests, builds, and dependency audit.
+    timeout-minutes: ${{ matrix.pytest-shard == 'core' && 45 || 20 }}
     strategy:
       fail-fast: false
       matrix:
