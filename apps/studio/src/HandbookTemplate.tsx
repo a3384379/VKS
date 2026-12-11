@@ -55,7 +55,7 @@ export type HandbookTemplateProps = {
   currentDocument: HandbookArticle | null;
   scopeKey: string;
   selectionVersion?: number;
-  loadOverview?: (signal: AbortSignal) => Promise<{ selection_version: number; diagram_count: number }>;
+  diagramCount?: number | null;
   loadDocument: (
     revision: string,
     signal: AbortSignal,
@@ -85,7 +85,7 @@ export function HandbookTemplate({
   currentDocument,
   scopeKey,
   selectionVersion,
-  loadOverview,
+  diagramCount,
   loadDocument,
   searchDocuments,
   onOpen,
@@ -131,7 +131,6 @@ export function HandbookTemplate({
   const [scanned, setScanned] = useState(0);
   const [searchError, setSearchError] = useState("");
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [overviewStats, setOverviewStats] = useState<{ generation: string; count: number }>();
   const dialog = useRef<HTMLDialogElement>(null),
     searchInput = useRef<HTMLInputElement>(null);
   const root = useRef<HTMLElement>(null);
@@ -144,16 +143,6 @@ export function HandbookTemplate({
   searcher.current = searchDocuments;
   const generation = scopeKey + ":" + selectionVersion;
   const generationRef = useRef(generation);
-  useEffect(() => {
-    if (hidden || selectedDocument || !documents.length || !loadOverview ||
-        selectionVersion === undefined || overviewStats?.generation === generation) return;
-    const controller = new AbortController();
-    void loadOverview(controller.signal).then((result) => {
-      if (!controller.signal.aborted && result.selection_version === selectionVersion)
-        setOverviewStats({ generation, count: result.diagram_count });
-    }).catch(() => {});
-    return () => controller.abort();
-  }, [hidden, selectedDocument, documents.length, loadOverview, selectionVersion, generation, overviewStats]);
   const inputId = useId();
   const visibleIds = useMemo(
     () => new Set(documents.map((doc) => doc.revision_id)),
@@ -566,7 +555,7 @@ export function HandbookTemplate({
       (count, item) => count + item.categories.length,
       0,
     ),
-    diagrams: !uniqueDocuments.length ? 0 : overviewStats?.generation === generation ? overviewStats.count : "—",
+    diagrams: diagramCount ?? (uniqueDocuments.length ? "—" : 0),
   };
   return (
     <section
@@ -729,20 +718,22 @@ export function HandbookTemplate({
                 <em>项目知识手册</em>
               </h1>
               <p className="hb-cover-lead">{settings.introduction}</p>
-              <div className="hb-stats">
-                <div>
-                  <strong>{counts.documents}</strong>
-                  <span>篇完整文档</span>
+              {selectionVersion !== undefined && (
+                <div className="hb-stats">
+                  <div>
+                    <strong>{counts.documents}</strong>
+                    <span>篇完整文档</span>
+                  </div>
+                  <div>
+                    <strong>{counts.categories}</strong>
+                    <span>个阅读分类</span>
+                  </div>
+                  <div>
+                    <strong>{counts.diagrams}</strong>
+                    <span>幅图表</span>
+                  </div>
                 </div>
-                <div>
-                  <strong>{counts.categories}</strong>
-                  <span>个阅读分类</span>
-                </div>
-                <div>
-                  <strong>{counts.diagrams}</strong>
-                  <span>幅图表</span>
-                </div>
-              </div>
+              )}
               {counts.documents ? (
                 <>
                   <div className="hb-reading-note">

@@ -13609,6 +13609,18 @@
             "type": "array",
             "title": "Documents"
           },
+          "diagram_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diagram Count"
+          },
           "graph_documents": {
             "items": {
               "$ref": "#/components/schemas/InteractiveDocumentInfo"

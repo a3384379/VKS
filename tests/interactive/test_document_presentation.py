@@ -5,7 +5,7 @@ import json
 import pytest
 from playwright.sync_api import expect, sync_playwright
 from sqlalchemy import select
-from vks_api import ai_gateway
+from vks_api import ai_gateway, diagram_statistics
 from vks_api.ai_gateway import ModelPolicy, PolicyInput
 from vks_api.document_presentation import PresentationInput, PresentationService
 from vks_api.interactive import InteractiveKnowledgeService
@@ -21,7 +21,7 @@ from tests.ui.test_frontend_browser import chromium_path
 materials = test_materials.materials
 
 
-def test_overview_counts_exact_visible_diagram_blocks_for_drafts_and_releases(materials):
+def test_overview_counts_exact_visible_diagram_blocks_for_drafts_and_releases(materials, monkeypatch):
     web, service, owner, manager, projects = materials
     pid, aid = projects[0]
     markdown = (
@@ -34,11 +34,31 @@ def test_overview_counts_exact_visible_diagram_blocks_for_drafts_and_releases(ma
     test_materials.activate(service, owner, manager, pid, aid, [package])
     overview = f"/api/v3/projects/{pid}/document-presentation/overview"
     assert web.post("/api/v1/auth/login", json={"username": "owner", "password": "owner"}).status_code == 200
+    catalog_url = f"/api/v3/projects/{pid}/interactive/catalog"
     full = web.get(overview, params={"analysis_set_id": aid}).json()["data"]
     assert full["diagram_count"] == 2
     frozen = manager.checkpoint(owner, pid, aid, "With both diagrams", uid())
     links = InteractiveKnowledgeService(service)
-    doc = links.catalog(owner, pid, aid)["documents"][0]
+    catalog = links.catalog(owner, pid, aid)
+    assert catalog["diagram_count"] == 2
+    doc = catalog["documents"][0]
+    revision_id = doc["revision_id"]
+    with service.db() as s:
+        derived = s.scalar(select(diagram_statistics.DocumentDiagramCount).where(
+            diagram_statistics.DocumentDiagramCount.revision_id == revision_id
+        ))
+        assert derived.diagram_count == 2
+        s.delete(derived)
+    # A revision created before the upgrade gets a derived row on first read.
+    assert web.get(catalog_url, params={"analysis_set_id": aid}).json()["data"]["diagram_count"] == 2
+
+    def unexpected_parse(_body):
+        pytest.fail("A complete cached revision was parsed again")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(diagram_statistics, "count_diagrams", unexpected_parse)
+        assert links.catalog(owner, pid, aid)["diagram_count"] == 2
+        assert links.catalog(owner, pid, release_id=frozen["id"])["diagram_count"] == 2
     section = links.document(owner, pid, doc["revision_id"], aid)["sections"][-1]
     with service.db() as s:
         s.delete(s.get(Selection, (aid, section["id"])))
@@ -47,12 +67,15 @@ def test_overview_counts_exact_visible_diagram_blocks_for_drafts_and_releases(ma
         "selection_version": full["selection_version"] + 1, "diagram_count": 1,
     }
     assert web.get(overview, params={"release_id": frozen["id"]}).json()["data"]["diagram_count"] == 2
+    assert links.catalog(owner, pid, aid)["diagram_count"] == 1
+    assert links.catalog(owner, pid, release_id=frozen["id"])["diagram_count"] == 2
     credential = service.create_token(owner, pid, {"name": "Reader", "scopes": ["knowledge:read"]})
     limited = service.authenticate(credential["token"], "token")
     with service.db() as s:
         revision = s.get(Revision, doc["revision_id"])
         s.get(Artifact, revision.artifact_id).sensitivity = "confidential"
     assert PresentationService(service).overview(limited, pid, release_id=frozen["id"])["diagram_count"] == 0
+    assert links.catalog(limited, pid, release_id=frozen["id"])["diagram_count"] == 0
 
 
 def test_studio_handbook_overview_reads_diagram_count_without_opening_documents(materials, tmp_path, monkeypatch):
@@ -66,13 +89,15 @@ def test_studio_handbook_overview_reads_diagram_count_without_opening_documents(
         p.chromium.launch(executable_path=chromium_path(p), headless=True) as browser,
     ):
         page = browser.new_page()
-        documents = []
-        page.on("request", lambda request: documents.append(request.url) if "/interactive/documents/" in request.url else None)
-        login(page, url, pid, aid, "&reader=handbook")
+        reads = []
+        page.on("request", lambda request: reads.append(request.url))
+        with page.expect_response(lambda response: "/interactive/catalog?" in response.url) as catalog:
+            login(page, url, pid, aid, "&reader=handbook")
+        assert catalog.value.json()["data"]["diagram_count"] == 1
         cover = page.get_by_role("region", name="手册阅读总览")
-        expect(cover.locator(".hb-stats > div").filter(has_text="幅图表").locator("strong")).to_have_text("1")
+        expect(cover.locator(".hb-stats strong")).to_have_text(["1", "1", "1"])
         expect(cover.get_by_text("个资料包", exact=True)).to_have_count(0)
-        assert not documents
+        assert not any("/interactive/documents/" in url or "/document-presentation/overview" in url for url in reads)
 
 
 def test_studio_previews_document_and_attachment_links_and_restores_reading_position(materials, tmp_path, monkeypatch):

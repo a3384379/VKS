@@ -18,6 +18,7 @@ from pydantic import Field
 from sqlalchemy import or_, select
 from sqlalchemy.orm import load_only
 
+from .diagram_statistics import document_diagram_total, remember_document_counts
 from .document_presentation import PresentationSettings, presentation_for_analysis, presentation_for_release
 from .documents import DocumentService
 from .knowledge import SourceSnapshot
@@ -132,6 +133,7 @@ class InteractiveCatalog(Input):
     editable: bool
     packages: list[RuntimePackage]
     documents: list[InteractiveDocumentInfo]
+    diagram_count: int | None = Field(default=None, ge=0)
     graph_documents: list[InteractiveDocumentInfo] = Field(default_factory=list)
     primary_package_id: str | None = None
     navigation: dict = Field(default_factory=lambda: {"packages": []})
@@ -455,8 +457,8 @@ class InteractiveKnowledgeService:
                     snapshots.add(snapshot)
         return composition, snapshots
 
-    def _source_fingerprint(self, s, actor, pid, choices, documents, packages):
-        """Hash selected chapter facts without reading chapter bodies."""
+    def _source_chapters(self, s, actor, pid, choices, documents):
+        """Collect visible, selected chapter facts without reading chapter bodies."""
 
         mapped = {}
         legacy = set()
@@ -468,7 +470,7 @@ class InteractiveKnowledgeService:
                         mapped.setdefault(rid, set()).add((revision.artifact_id, entity.stable_key))
             else:
                 legacy.add((revision.artifact_id, entity.stable_key))
-        chapters = []
+        chapters = {}
         source, trace = self.reader.reading.permissions(s, actor, pid)
         full_access = source and trace
         readable_artifacts = {None: True}
@@ -505,14 +507,19 @@ class InteractiveKnowledgeService:
                     and (membership in legacy or membership in mapped.get(rid, ()))
                     and (full_access or readable_artifacts[artifact])
                 ):
-                    chapters.append((rid, digest))
+                    chapters[rid] = (digest, artifact, document_key)
+        return chapters
+
+    def _source_fingerprint(self, s, actor, pid, choices, documents, packages, *, chapters=None):
+        if chapters is None:
+            chapters = self._source_chapters(s, actor, pid, choices, documents)
         return sha(
             canonical(
                 {
                     "documents": sorted(
                         (entity.id, revision.id, revision.content_sha256) for entity, revision in documents
                     ),
-                    "chapters": sorted(chapters),
+                    "chapters": sorted((rid, facts[0]) for rid, facts in chapters.items()),
                     "packages": sorted((p["id"], p["kind"], p.get("revision_id", ""), p["sha256"]) for p in packages),
                 }
             )
@@ -547,11 +554,13 @@ class InteractiveKnowledgeService:
                     "prototype_only": True, "entry_page": page, "entry_binding_id": entry_binding,
                     "entry_binding": bindings[0] if len(bindings) == 1 else None,
                 }
-            rows = self._rows(s, actor, pid, choices, types={"document"})
+            rows = self._rows(s, actor, pid, choices, types={"document"}, metadata_only=True)
             normal = [(entity, revision) for entity, revision in rows if not graph_evidence(revision)]
             evidence = [(entity, revision) for entity, revision in rows if graph_evidence(revision)]
             native_locations = catalog_locations(s, pid, choices, normal, packages)
-            modified = {e.id: index_modified(s, pid, r) for e, r in rows if e.id in native_locations}
+            native_rows = [(entity, row) for entity, row in rows if entity.id in native_locations]
+            self.reader.reading.preload_document_bodies(s, [row for _, row in native_rows])
+            modified = {e.id: index_modified(s, pid, r) for e, r in native_rows}
             for package in packages:
                 package["native_index_modified"] = any(
                     modified.get(entity_id, False)
@@ -578,7 +587,9 @@ class InteractiveKnowledgeService:
                     for e, r in selected if e.type == "document"
                 ], key=lambda item: item["name"])
 
-            return {
+            chapters = self._source_chapters(s, actor, pid, choices, rows)
+            diagram_count, backfill = document_diagram_total(s, normal, chapters)
+            result = {
                 "analysis_set_id": analysis.id,
                 "presentation": presentation_for_release(s, release)
                 if release
@@ -590,7 +601,9 @@ class InteractiveKnowledgeService:
                     release.sequence
                     if getattr(release, "graph_read", False) else analysis.selection_version
                 ),
-                "source_fingerprint": self._source_fingerprint(s, actor, pid, choices, rows, packages),
+                "source_fingerprint": self._source_fingerprint(
+                    s, actor, pid, choices, rows, packages, chapters=chapters
+                ),
                 "editable": not release
                 and analysis.state != "frozen"
                 and self.service._can(s, actor, pid, "knowledge:edit"),
@@ -599,8 +612,11 @@ class InteractiveKnowledgeService:
                     self.service, s, actor, pid, choices, [r.id for e, r in normal if e.type == "document"]
                 ),
                 "documents": documents(normal),
+                "diagram_count": diagram_count,
                 "graph_documents": documents(evidence),
             }
+        remember_document_counts(self.service, backfill)
+        return result
 
     def content(self, actor, pid, package_id, aid=None, release_id=None):
         raw, _ = self.verified_content(actor, pid, package_id, aid, release_id)

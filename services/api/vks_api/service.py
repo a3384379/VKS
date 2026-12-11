@@ -175,6 +175,7 @@ class Service:
             project_profile,
             materials,
             document_presentation,
+            diagram_statistics,
             bulk_association,
             prototype_scan,
             scan_pipeline,
