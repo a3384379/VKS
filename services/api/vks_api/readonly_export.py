@@ -21,7 +21,6 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
-from mdit_py_plugins.footnote import footnote_plugin
 from sqlalchemy import case, select
 
 from packages.analyzers.document_references import SOURCE_PARSER_VERSION, SourceOccurrences
@@ -39,51 +38,10 @@ from .service import DomainError, future
 from vks_connect.library import MAX_DATA_BYTES, MAX_FILE_BYTES, decode_envelope
 from vks_connect.library_vectors import LibraryVectors
 from vks_connect.local_embeddings import DIMENSIONS, MODEL, PROFILE, LocalModelError, build_local_index, encoder
+from vks_connect.reference_definitions import chapter_definitions, definition_context, definition_parser
 
 from .versioning.library_exports import DOWNLOAD_SECONDS, FIXED
 from .versioning.service import VersionService
-
-
-def _archive_markdown(*, move_notes=True):
-    return MarkdownIt("commonmark", {"store_labels": True, "inline_definitions": True}).use(
-        footnote_plugin, inline=False, move_to_end=move_notes,
-    )
-
-
-def _chapter_definitions(chapters):
-    parser = _archive_markdown(move_notes=False)
-    definitions = {}
-    for chapter in chapters:
-        lines = chapter.content.split("\n")
-        for token in parser.parse(chapter.content):
-            if token.level != 0:
-                continue
-            if token.type == "definition":
-                key = ("link", token.meta["id"])
-            elif token.type == "footnote_reference_open":
-                key = ("footnote", token.meta["label"])
-            else:
-                continue
-            start, end = token.map
-            definitions.setdefault(key, (chapter.id, "\n".join(lines[start:end]).rstrip()))
-    return definitions
-
-
-def _used_chapter_definitions(section, definitions):
-    external = {key: item for key, item in definitions.items() if item[0] != section.id}
-    if not external:
-        return "", set()
-    source = "\n\n".join([section.content, *(text for _, text in external.values())])
-    # Pin definitions from the same visible version, including links and images in used footnotes.
-    used = set()
-    for token in _archive_markdown().parse(source):
-        if token.type == "footnote_open":
-            used.add(("footnote", token.meta["label"]))
-        for child in token.children or ():
-            if child.type in {"link_open", "image"} and "label" in child.meta:
-                used.add(("link", child.meta["label"]))
-    bindings = [item for key, item in external.items() if key in used]
-    return "\n\n".join(text for _, text in bindings), {rid for rid, _ in bindings}
 
 
 def document_images(service, s, actor, pid, revision, sections, caps, mounted_attachments=None, markdown=None,
@@ -93,7 +51,7 @@ def document_images(service, s, actor, pid, revision, sections, caps, mounted_at
 
     refs = set()
     source = markdown if markdown is not None else "\n\n".join(c["content"] for c in sections)
-    parser = _archive_markdown() if historical else MarkdownIt("commonmark")
+    parser = definition_parser() if historical else MarkdownIt("commonmark")
     for token in parser.parse(source):
         for child in [token, *(token.children or [])]:
             if child.type == "image":
@@ -409,14 +367,16 @@ def projection(
                 saved.selections_for(saved.state_tree, [part.entity_id for part in chapters])
                 if getattr(saved, "graph_read", False) else selected
             )
-            historical_definitions[key] = _chapter_definitions(
-                part for part in chapters
+            historical_definitions[key] = chapter_definitions(
+                (part.id, part.content) for part in chapters
                 if chapter_choices.get(part.entity_id) == part.id
                 and part.metadata_json.get("status") != "removed"
                 and service._visible_revision(s, actor, pid, part)
                 and allow_artifact(s.get(Artifact, part.artifact_id), caps, s)
             )
-        reference_source, reference_dependencies = _used_chapter_definitions(section, historical_definitions[key])
+        reference_source, reference_dependencies, _ = definition_context(
+            section.id, section.content, historical_definitions[key],
+        )
         graph_dependencies.update(reference_dependencies)
         images, image_dependencies, absent = document_images(
             service, s, actor, pid, doc, (), caps, mounted_attachments(s, pid, doc, selected),

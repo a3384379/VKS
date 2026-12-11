@@ -732,7 +732,11 @@
       const link = graphText("a", "在成品库打开原文");
       const canOpen = data.file_url && navigationLink(link, data.file_url, target);
       const notices = [];
-      if (data.reference_source_truncated) notices.push("脚注和链接定义因长度限制仅显示部分。");
+      if (data.reference_source_truncated) {
+        notices.push(data.source_relation === "current"
+          ? "部分脚注或链接定义未随预览提供，可能超出阅读范围或长度限制。"
+          : "脚注和链接定义因长度限制仅显示部分。");
+      }
       if (data.has_images) notices.push("原文含图片，预览省略图片。");
       if (notices.length && !canOpen) notices.push("此证据缺少可定位的原文入口。");
       if (notices.length) footer.append(graphText("p", notices.join("")));

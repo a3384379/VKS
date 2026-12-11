@@ -7,9 +7,11 @@ from urllib.parse import urlencode
 from .library import SHA256, LibraryError, identity, items, normalized, string
 from .library_graph_contracts import PARTS, TRACE_LIMITS
 from .library_workbench import canonical
+from .reference_definitions import chapter_definitions, definition_context
 
 GRAPH_ERROR = "VKS_LIBRARY_GRAPH_UNAVAILABLE"
 INTEGRITY = "VKS_LIBRARY_GRAPH_INTEGRITY"
+EVIDENCE_REFERENCE_CHARS = 4000
 
 
 def digest_text(value):
@@ -353,6 +355,26 @@ class LibraryGraphs:
         if not current and origin and self.version == 1:
             url = self.evidence_url(record, scene, evidence)
         reference_source = archived.get("reference_source") if archived and not current else None
+        definition_fields = {}
+        if isinstance(reference_source, str):
+            definition_fields = {
+                "reference_source": reference_source[:EVIDENCE_REFERENCE_CHARS],
+                "reference_source_truncated": len(reference_source) > EVIDENCE_REFERENCE_CHARS,
+            }
+        if relation == "current" and "[" in body:
+            document = self.library.documents[pair[0]]
+            definitions = chapter_definitions(
+                (sid, self.library.sections[sid].content) for sid in document.section_ids
+            )
+            if allowed_sections is not None:
+                definitions = {key: item for key, item in definitions.items() if item[0] in allowed_sections}
+            reference_source, _, incomplete = definition_context(
+                pair[1], body, definitions, max_chars=EVIDENCE_REFERENCE_CHARS,
+            )
+            if reference_source:
+                definition_fields["reference_source"] = reference_source
+            if reference_source or incomplete:
+                definition_fields["reference_source_truncated"] = incomplete
         images = current.images if current else archived.get("images")
         return text_page({
             **data, "scope_applied": "within_view" if dependency_scope == "within_view" else "library_only",
@@ -362,8 +384,7 @@ class LibraryGraphs:
                                  "document_revision_id": pair[0], "section_revision_id": pair[1]},
             "file_url": url, "link_precision": ("section" if current else "graph_evidence") if url else "unavailable",
             "has_images": bool(images),
-            **({"reference_source": reference_source[:4000],
-                "reference_source_truncated": len(reference_source) > 4000} if isinstance(reference_source, str) else {}),
+            **definition_fields,
         }, body, offset, max_chars, cursor_scope=scope)
 
     def evidence_url(self, record, scene, evidence):

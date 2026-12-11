@@ -3,10 +3,11 @@
 import logging
 import re
 from functools import lru_cache
+from sqlite3 import SQLITE_BUSY, SQLITE_LOCKED
 
 from markdown_it import MarkdownIt
 from sqlalchemy import CheckConstraint, ForeignKey, select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .models import Base, Revision
@@ -50,34 +51,63 @@ def record_document_count(s, revision_id, markdown):
     ))
 
 
-def remember_document_counts(service, counts):
-    if not counts:
-        return
+def _insert_missing_counts(connection, counts):
     from .reading import chunks
+
+    postgres = connection.dialect.name == "postgresql"
+    if postgres:
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+
+    for batch in chunks(counts):
+        query = select(Revision.id).where(Revision.id.in_(batch))
+        live = list(connection.scalars(query.with_for_update(read=True, key_share=True) if postgres else query))
+        if live:
+            connection.execute(insert(DocumentDiagramCount).values([
+                {"revision_id": rid, "counter_version": _COUNTER_VERSION, "diagram_count": counts[rid]}
+                for rid in live
+            ]).on_conflict_do_nothing())
+
+
+def remember_document_counts(service, counts):
     from .service import DomainError
 
+    if not counts or not service.lock.acquire(blocking=False):
+        return
     try:
-        with service.db() as s:
-            postgres = s.bind.dialect.name == "postgresql"
-            if postgres:
-                from sqlalchemy.dialects.postgresql import insert
-            else:
-                from sqlalchemy.dialects.sqlite import insert
-            for batch in chunks(counts):
-                query = select(Revision.id).where(Revision.id.in_(batch))
-                live = list(s.scalars(query.with_for_update(read=True, key_share=True) if postgres else query))
-                if live:
-                    s.execute(insert(DocumentDiagramCount).values([
-                        {"revision_id": rid, "counter_version": _COUNTER_VERSION, "diagram_count": counts[rid]}
-                        for rid in live
-                    ]).on_conflict_do_nothing())
+        service._check_data_volume()
+        # These rows are derived from immutable revisions. Persist them in a
+        # separate optional transaction with its own lock wait policy.
+        with service.engine.connect() as connection:
+            busy_timeout = None
+            try:
+                with connection.begin():
+                    if connection.dialect.name == "sqlite":
+                        busy_timeout = connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one()
+                        connection.exec_driver_sql("PRAGMA busy_timeout = 0")
+                        connection.exec_driver_sql("BEGIN IMMEDIATE")
+                    else:
+                        connection.exec_driver_sql("SET LOCAL lock_timeout = '1ms'")
+                    _insert_missing_counts(connection, counts)
+            finally:
+                if busy_timeout is not None and not connection.invalidated:
+                    try:
+                        connection.exec_driver_sql(f"PRAGMA busy_timeout = {busy_timeout:d}")
+                    except SQLAlchemyError:
+                        connection.invalidate()
+                        raise
     except DomainError as error:
         if error.code not in {"VKS_STORAGE_FULL", "VKS_STORAGE_UNAVAILABLE", "VKS_STATE_CONFLICT"}:
             raise
         LOG.warning("Unable to persist document diagram counts", exc_info=True)
-    except SQLAlchemyError:
-        # A lost race, maintenance lock or unavailable cache must not block reading.
-        LOG.warning("Unable to persist document diagram counts", exc_info=True)
+    except SQLAlchemyError as error:
+        original = error.orig if isinstance(error, DBAPIError) else None
+        sqlite_code = getattr(original, "sqlite_errorcode", 0) or 0
+        if sqlite_code & 0xFF not in {SQLITE_BUSY, SQLITE_LOCKED} and getattr(original, "sqlstate", None) != "55P03":
+            LOG.warning("Unable to persist document diagram counts", exc_info=True)
+    finally:
+        service.lock.release()
 
 
 def document_diagram_total(s, documents, visible_chapters):

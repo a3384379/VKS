@@ -21,6 +21,8 @@ from vks_connect.library_graph_contracts import INPUTS, OUTPUTS
 from vks_connect.library_graphs import digest_text
 
 ROOT = Path(__file__).resolve().parents[2]
+CURRENT_REFERENCES = "应遵守限额[^limit]，详见[办理规则][rules]。"
+CURRENT_DEFINITIONS = "[^limit]: 单次金额上限 5000 元。\n\n[rules]: https://example.com/rules"
 
 
 def scene_fixture(body, *, historical=False):
@@ -55,7 +57,7 @@ def scene_fixture(body, *, historical=False):
 
 @pytest.fixture
 def graph_payload():
-    current = "现行正文 🧾\r\n|项目|规则|\r\n" + "详细条件。" * 100
+    current = f"现行正文 🧾\r\n{CURRENT_REFERENCES}\r\n" + "详细条件。" * 100
     previous = "历史原文 🏷️\narchive_only_fixture\n" + "历史规则。" * 100
     return {
         "schema_version": 1,
@@ -65,7 +67,8 @@ def graph_payload():
         "documents": [{
             "id": "doc", "title": "材料", "markdown": current, "partial": False,
             "sections": [{"id": "rules", "title": "规则", "content": current, "start_line": 1},
-                         {"id": "outside", "title": "范围外条款", "content": "禁止泄漏的范围外正文"}],
+                         {"id": "outside", "title": "范围外条款",
+                          "content": f"禁止泄漏的范围外正文\n\n{CURRENT_DEFINITIONS}\n\n[unused]: https://example.com/unused"}],
         }, {
             "id": "partial", "title": "仅部分", "partial": True, "markdown": "缺少其余原文。",
             "sections": [{"id": "part", "title": "已打包原文", "content": "严格按本章核对。"}],
@@ -156,6 +159,24 @@ async def test_stdio_graph_and_document_contracts(tmp_path, graph_payload):
                           cursor=ev["next_cursor"], max_chars=100)
         assert more["content"] == original[100:200] and more["reference_source"] == "辅助定义"
 
+        current_source = graph_payload["documents"][0]["sections"][0]["content"]
+        current_request = dict(scope, graph_ref=current["graph_ref"], scenario_key="normal",
+                               operation="evidence", evidence_key="policy", max_chars=100)
+        rebuilt = []
+        while True:
+            segment = await call("read_vks_library_graph", **current_request)
+            assert segment["source_relation"] == "current"
+            assert segment["body_sha256"] == digest_text(current_source)
+            assert segment["total_chars"] == len(current_source)
+            assert segment["offset"] == sum(map(len, rebuilt))
+            assert segment["reference_source"] == CURRENT_DEFINITIONS
+            assert segment["reference_source_truncated"] is False
+            rebuilt.append(segment["content"])
+            if segment["next_cursor"] is None:
+                break
+            current_request["cursor"] = segment["next_cursor"]
+        assert "".join(rebuilt) == current_source
+
         text = await call("read_vks_library_document", **scope, operation="read", document_revision_id="doc", max_chars=100)
         assert text["content"] == graph_payload["documents"][0]["markdown"][:100] and text["next_offset"] == 100
         for name, args, code in (
@@ -178,7 +199,9 @@ def test_view_scope_integrity_and_legacy_evidence(tmp_path, graph_payload, monke
     view = {"view_id": "rules-only", "view_row_version": 1, "dependency_scope": "within_view"}
     fixed.workbench.views = {("rules-only", 1): {"definition": {"object_kind": "section"}}}
     monkeypatch.setattr(fixed.workbench, "selection", lambda **_: ({"doc"}, {"rules"}))
-    assert fixed.graphs.read_graph(current, "evidence", "normal", evidence_key="policy", **view)["origin_exact"]
+    scoped = fixed.graphs.read_graph(current, "evidence", "normal", evidence_key="policy", **view)
+    assert scoped["origin_exact"] and "reference_source" not in scoped
+    assert scoped["reference_source_truncated"] is True
     with pytest.raises(library.LibraryError) as old:
         fixed.graphs.read_graph(previous, "evidence", "normal", evidence_key="policy", **view)
     assert old.value.code == "VKS_LIBRARY_SCOPE_UNSUPPORTED"
@@ -207,6 +230,38 @@ def test_view_scope_integrity_and_legacy_evidence(tmp_path, graph_payload, monke
     assert reply["content"] == graph_payload["graph_evidence_sections"][0]["content"]
     assert "previous-section" not in old_library.sections
     assert not old_library.search("archive_only_fixture", 20)
+
+
+def test_evidence_definitions_stay_with_the_exact_packed_revision(tmp_path, graph_payload):
+    document = graph_payload["documents"][0]
+    document["partial"] = True
+    document["markdown"] += f"\n\n{CURRENT_DEFINITIONS}"
+    document["sections"].pop()
+    equivalent = graph_payload["business_graphs"][1]["scenarios"][0]["evidence"][0]
+    current_body = document["sections"][0]["content"]
+    equivalent.update(document_revision_id="doc", section_revision_id="rules")
+    equivalent["origin"].update(
+        section_revision_id="rules", body_sha256=digest_text(current_body), relation_to_readable="verified_equivalent",
+    )
+    path = tmp_path / "library.html"
+    fixed = library.read_library(write_payload(path, graph_payload))[0]
+    current, previous = fixed.graphs.graphs
+    scoped = fixed.graphs.read_graph(current, "evidence", "normal", evidence_key="policy")
+    assert "reference_source" not in scoped and scoped["reference_source_truncated"]
+
+    document["sections"].append({
+        "id": "outside", "title": "Definitions",
+        "content": f"[^limit]: {'甲' * 4100}\n\n[rules]: https://example.com/rules",
+    })
+    fixed = library.read_library(write_payload(path, graph_payload))[0]
+    current, previous = fixed.graphs.graphs
+    current_result = fixed.graphs.read_graph(current, "evidence", "normal", evidence_key="policy")
+    assert current_result["reference_source"] == "[rules]: https://example.com/rules"
+    assert current_result["reference_source_truncated"]
+    equivalent_result = fixed.graphs.read_graph(previous, "evidence", "normal", evidence_key="policy")
+    assert equivalent_result["content"] == current_body
+    assert equivalent_result["source_relation"] == "verified_equivalent"
+    assert "reference_source" not in equivalent_result
 
 
 @pytest.mark.asyncio

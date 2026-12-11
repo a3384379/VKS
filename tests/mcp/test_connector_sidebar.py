@@ -4,10 +4,14 @@ import httpx
 import pytest
 from playwright.sync_api import expect, sync_playwright
 from vks_api.mcp_gateway import APIBridge, GatewayError
+from vks_connect.library import read_library
 from vks_connect.library_mcp import CONNECTOR_VERSION
 from vks_connect.sidebar import open_studio, sidebar_page
 
+from tests.mcp import test_library_graph_reading
 from tests.ui.test_frontend_browser import chromium_path
+
+graph_payload = test_library_graph_reading.graph_payload
 
 STUDIO = "http://127.0.0.1:5193"
 PROJECT = "10000000-0000-0000-0000-000000000001"
@@ -200,7 +204,10 @@ def test_codex_sidebar_retrieves_locally_without_opening_a_conversation(host_sup
         assert not page.evaluate("window.messages.some(m => m.method === 'ui/message')")
 
 
-def test_codex_preview_renders_saved_definitions_and_reads_beyond_the_window():
+def test_codex_preview_renders_saved_definitions_and_reads_beyond_the_window(tmp_path, graph_payload):
+    fixed, _ = read_library(test_library_graph_reading.write_payload(tmp_path / "library.html", graph_payload))
+    current_graph = next(iter(fixed.graphs.graphs))
+    current_evidence = fixed.graphs.read_graph(current_graph, "evidence", "normal", evidence_key="policy")
     with (
         sync_playwright() as playwright,
         playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
@@ -208,7 +215,7 @@ def test_codex_preview_renders_saved_definitions_and_reads_beyond_the_window():
         page = browser.new_page(viewport={"width": 440, "height": 900}, offline=True)
         page.set_content('<iframe title="VKS" sandbox="allow-scripts" style="width:100%;height:95vh"></iframe>')
         page.evaluate(
-            """(html) => {
+            """({html, currentEvidence}) => {
               const frame = document.querySelector("iframe");
               const send = (payload) => frame.contentWindow.postMessage({jsonrpc:"2.0", ...payload}, "*");
               const library_ref = "f".repeat(64), file_url = "file:///tmp/export.html";
@@ -244,8 +251,11 @@ def test_codex_preview_renders_saved_definitions_and_reads_beyond_the_window():
                         default_scenario_key:"path",scenarios:[{label:"办理",key:"path"}]};
                     } else if (args.operation === "scene") {
                       result = args.part === "evidence"
-                        ? {items:[{label:"历史证据",key:"limit"},{label:"无定位证据",key:"unlinked"}]}
+                        ? {items:[{label:"当前证据",key:"current"},{label:"历史证据",key:"limit"},
+                            {label:"无定位证据",key:"unlinked"}]}
                         : {scene:{applicability:"适用业务",start_step:"start"}};
+                    } else if (args.evidence_key === "current") {
+                      result = currentEvidence;
                     } else {
                       const offset = args.cursor ? Number(args.cursor) : 0;
                       const linked = args.evidence_key === "limit";
@@ -277,12 +287,27 @@ def test_codex_preview_renders_saved_definitions_and_reads_beyond_the_window():
               });
               frame.srcdoc = html;
             }""",
-            sidebar_page(),
+            {"html": sidebar_page(), "currentEvidence": current_evidence},
         )
         app = page.frame_locator('iframe[title="VKS"]')
         app.get_by_text("业务流程", exact=True).click()
         app.get_by_role("button", name="办理流程", exact=True).click()
         app.get_by_text("场景证据", exact=True).click()
+        app.get_by_text("当前证据", exact=True).click()
+        current = app.locator("details").filter(has=app.get_by_text("当前证据", exact=True)).last
+        expect(current.get_by_text("单次金额上限 5000 元。")).to_be_visible()
+        rule = current.locator("a").filter(has_text="办理规则")
+        expect(rule).to_have_text("办理规则")
+        assert rule.get_attribute("href") is None
+        assert current.evaluate("""(_, data) => {
+          const targets = [];
+          VksReaderMarkdown.render(data.content, {
+            referenceSource: data.reference_source,
+            link: (href) => { targets.push(href); },
+          });
+          return targets;
+        }""", current_evidence) == ["https://example.com/rules"]
+
         app.get_by_text("历史证据", exact=True).click()
         evidence = app.locator("details").filter(has=app.get_by_text("历史证据", exact=True))
         evidence = evidence.last

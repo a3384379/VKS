@@ -1,16 +1,17 @@
 """Reader choices follow immutable versions and share project authorization."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from playwright.sync_api import expect, sync_playwright
-from sqlalchemy import select
+from sqlalchemy import select, update
 from vks_api import ai_gateway, diagram_statistics
 from vks_api.ai_gateway import ModelPolicy, PolicyInput
 from vks_api.document_presentation import PresentationInput, PresentationService
 from vks_api.interactive import InteractiveKnowledgeService
 from vks_api.materials import RestoreMaterialVersion
-from vks_api.models import Analysis, Artifact, Revision, Selection, uid
+from vks_api.models import Analysis, Artifact, Project, Revision, Selection, uid
 from vks_api.service import DomainError
 
 from tests.interactive import test_assistant, test_materials
@@ -19,6 +20,44 @@ from tests.interactive.test_native_documents_browser import login, native_studio
 from tests.ui.test_frontend_browser import chromium_path
 
 materials = test_materials.materials
+
+
+@pytest.mark.parametrize("writer", ["service", "database"])
+def test_catalog_returns_legacy_diagram_count_during_another_write(materials, writer):
+    _, service, owner, manager, projects = materials
+    (pid, aid), (other_pid, _) = projects
+    package = test_materials.stage(
+        service, owner, manager, pid, aid, "documents", "# Guide\n\n```mermaid\nA --> B\n```",
+    )
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    links = InteractiveKnowledgeService(service)
+    revision_id = links.catalog(owner, pid, aid)["documents"][0]["revision_id"]
+    key = (revision_id, diagram_statistics._COUNTER_VERSION)
+    with service.db() as s:
+        s.delete(s.get(diagram_statistics.DocumentDiagramCount, key))
+
+    transaction = service.db if writer == "service" else service.engine.begin
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with transaction() as conn:
+            conn.execute(update(Project).where(Project.id == other_pid).values(name="Uncommitted project"))
+            read = pool.submit(links.catalog, owner, pid, aid)
+            assert read.result(timeout=2)["diagram_count"] == 1
+            assert conn.execute(
+                select(diagram_statistics.DocumentDiagramCount.diagram_count).where(
+                    diagram_statistics.DocumentDiagramCount.revision_id == revision_id
+                )
+            ).scalar_one_or_none() is None
+
+        reads = [pool.submit(links.catalog, owner, pid, aid) for _ in range(2)]
+        assert [read.result(timeout=2)["diagram_count"] for read in reads] == [1, 1]
+    with service.db() as s:
+        assert s.get(diagram_statistics.DocumentDiagramCount, key).diagram_count == 1
+        assert s.connection().exec_driver_sql("PRAGMA busy_timeout").scalar_one() == 30000
+    purged_revision = uid()
+    diagram_statistics.remember_document_counts(service, {revision_id: 9, purged_revision: 9})
+    with service.db() as s:
+        assert s.get(diagram_statistics.DocumentDiagramCount, key).diagram_count == 1
+        assert s.get(diagram_statistics.DocumentDiagramCount, (purged_revision, key[1])) is None
 
 
 def test_overview_counts_exact_visible_diagram_blocks_for_drafts_and_releases(materials, monkeypatch):
