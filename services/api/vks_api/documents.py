@@ -459,6 +459,8 @@ class DocumentService:
         return cls._legacy_sections(s, document, revision, candidates)
 
     def _revision(self, s, entity, artifact, name, content, locator, metadata):
+        from .diagram_statistics import record_document_count
+
         payload = {
             "artifact_id": artifact.id,
             "name": name,
@@ -498,6 +500,8 @@ class DocumentService:
             )
             created = s.scalar(statement)
             if created is not None:
+                if entity.type == "document":
+                    record_document_count(s, created.id, content)
                 s.info.setdefault("vks_prefetched", {})[(Revision, created.id)] = created
                 s.info.setdefault("vks_known_revisions", {})[(entity.id, fingerprint)] = created
                 return created
@@ -520,6 +524,8 @@ class DocumentService:
         )
         s.add(revision)
         s.flush()
+        if entity.type == "document":
+            record_document_count(s, revision.id, content)
         return revision
 
     def _artifact(

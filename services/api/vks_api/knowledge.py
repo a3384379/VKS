@@ -852,6 +852,10 @@ def persist_bundle(
             )
             s.add(revision)
             s.flush()
+            if entity.type == "document":
+                from .diagram_statistics import record_document_count
+
+                record_document_count(s, revision.id, content)
         if selection:
             if selection.entity_revision_id != revision.id:
                 replaced[selection.entity_revision_id] = revision.id

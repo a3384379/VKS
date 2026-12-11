@@ -16,8 +16,8 @@ from itertools import batched, chain, groupby, repeat
 from operator import itemgetter
 from threading import RLock
 
-from sqlalchemy import Text, case, cast, func, literal, or_, select
-from sqlalchemy.orm import defer, load_only
+from sqlalchemy import Text, case, cast, func, inspect, literal, or_, select
+from sqlalchemy.orm import defer, load_only, undefer
 
 from .models import Analysis, Artifact, Entity, Evidence, Relation, Release, Revision, Selection
 from .object_store import ObjectCatalog
@@ -960,6 +960,11 @@ class ReadingService:
         return visible
 
     def preload_document_bodies(self, s, revisions):
+        revisions = list(revisions)
+        deferred = (row.id for row in revisions if not row.external_content_hash and
+                    "inline_content" in inspect(row).unloaded)
+        for batch in chunks(deferred):
+            s.scalars(select(Revision).options(undefer(Revision.inline_content)).where(Revision.id.in_(batch))).all()
         retained = s.info.setdefault("vks_prefetched", {})
         keys = {
             row.external_content_hash for row in revisions

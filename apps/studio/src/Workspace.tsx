@@ -267,6 +267,7 @@ export type Catalog = {
   entry_binding_id?: string | null;
   entry_binding?: Binding | null;
   source_fingerprint?: string;
+  diagram_count?: number | null;
   presentation?: Presentation;
   navigation?: DocumentNavigation;
   analysis_set_id: string;
@@ -726,13 +727,6 @@ export default function Workspace({
     [accountId, route.project, scope, catalog?.selection_version],
   );
   useEffect(() => () => attachmentAvailability.dispose(), [attachmentAvailability]);
-  const loadHandbookOverview = useCallback(
-    (signal: AbortSignal) => api<{ selection_version: number; diagram_count: number }>(
-      `/api/v3/projects/${route.project}/document-presentation/overview?${scope}`,
-      { signal },
-    ),
-    [route.project, scope],
-  );
   useEffect(() => () => documentCache.dispose(), [documentCache]);
   const [notice, setNotice] = useTransientNotice(!!catalog);
   const [error, setError] = useState(""),
@@ -4347,7 +4341,7 @@ export default function Workspace({
             currentDocument={viewDoc}
             scopeKey={route.project + ":" + scope}
             selectionVersion={catalog?.selection_version}
-            loadOverview={loadHandbookOverview}
+            diagramCount={catalog?.diagram_count}
             loadDocument={(revision) => documentCache.load(revision)}
             searchDocuments={(query, signal) =>
               api<HandbookSearchResult[]>(

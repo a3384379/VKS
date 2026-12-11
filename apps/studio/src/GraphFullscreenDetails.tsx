@@ -1,5 +1,5 @@
-import { GripHorizontal } from "lucide-react";
-import { useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { GripHorizontal, Minus } from "lucide-react";
+import { useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from "react";
 import { clampWindowBox, startFloatingGesture, type FloatingBox } from "../../../packages/assistant-runtime/src/floating";
 
 const minimum = { width: 244, height: 156 };
@@ -19,10 +19,12 @@ export function useGraphDetailsSlot() {
   return { content, attach };
 }
 
-export function GraphFullscreenDetails({ content, id, hidden }: {
+export function GraphFullscreenDetails({ content, id, hidden, collapseRef, onCollapse }: {
   content: HTMLElement;
   id: string;
   hidden: boolean;
+  collapseRef: Ref<HTMLButtonElement>;
+  onCollapse: () => void;
 }) {
   const panel = useRef<HTMLElement>(null);
   const slot = useRef<HTMLDivElement>(null);
@@ -101,11 +103,17 @@ export function GraphFullscreenDetails({ content, id, hidden }: {
 
   return <section ref={panel} id={id} hidden={hidden} aria-label="节点详情浮窗"
     className="business-graph-fullscreen-details" style={layout}>
-    <button type="button" className="business-graph-details-grip"
-      aria-label="移动节点详情，使用方向键" title="拖动标题移动节点详情"
-      onPointerDown={(event) => begin(event, "move")} onKeyDown={(event) => onArrow(event, "move")}>
-      <GripHorizontal size={17} aria-hidden="true" />节点详情
-    </button>
+    <div className="business-graph-details-header">
+      <button type="button" className="business-graph-details-grip"
+        aria-label="移动节点详情，使用方向键" title="拖动标题移动节点详情"
+        onPointerDown={(event) => begin(event, "move")} onKeyDown={(event) => onArrow(event, "move")}>
+        <GripHorizontal size={17} aria-hidden="true" />节点详情
+      </button>
+      <button type="button" ref={collapseRef} className="business-graph-details-collapse"
+        aria-label="收起节点详情" title="收起节点详情" onClick={onCollapse}>
+        <Minus size={18} aria-hidden="true" />
+      </button>
+    </div>
     <div className="business-graph-details-scroll" ref={slot} tabIndex={0} aria-label="节点详情内容" />
     <div className="business-graph-details-resizers">
       {(["sw", "se"] as const).map((direction) => <button key={direction} type="button" data-direction={direction}

@@ -353,6 +353,8 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             fullscreen = page.get_by_role("dialog", name=re.compile("图谱全屏"))
             preview.get_by_role("button", name="全屏查看", exact=True).click()
             expect(fullscreen.get_by_role("checkbox", name="显示全部影响连线")).to_be_visible()
+            expect(fullscreen.get_by_role("region", name="预览选中项")).not_to_be_visible()
+            fullscreen.get_by_role("button", name="打开节点详情", exact=True).click()
             expect(fullscreen.get_by_role("region", name="预览选中项")).to_be_visible()
             page.keyboard.press("Escape")
             expect(fullscreen).to_have_count(0)
@@ -629,6 +631,16 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(fullscreen.get_by_role("button", name="退出全屏", exact=True)).to_be_focused()
             page.wait_for_function(all_nodes_fit)
             floating = fullscreen.get_by_role("region", name="节点详情浮窗", exact=True)
+            launcher = fullscreen.get_by_role("button", name="打开节点详情", exact=True)
+            expect(launcher).to_have_attribute("aria-expanded", "false")
+            expect(floating).not_to_be_visible()
+            icon = launcher.bounding_box()
+            pane_bounds = canvas.locator(".business-graph-canvas-pane").bounding_box()
+            assert icon and pane_bounds and icon["width"] == icon["height"] == 44
+            assert abs(icon["x"] + icon["width"] - pane_bounds["x"] - pane_bounds["width"] + 16) < 2
+            launcher.press("Enter")
+            collapse = floating.get_by_role("button", name="收起节点详情", exact=True)
+            expect(collapse).to_be_focused()
             expect(floating.get_by_role("heading", name="收款待确认", exact=True)).to_be_visible()
             original = floating.bounding_box()
             assert original and original["x"] + original["width"] >= page.viewport_size["width"] - 20
@@ -654,10 +666,10 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             assert resized and abs(resized["width"] - moved["width"] - 80) < 2
             assert abs(resized["height"] - moved["height"] - 60) < 2
             assert viewport.evaluate("element => element.style.transform") == fullscreen_transform
-            toggle = fullscreen.get_by_role("button", name="节点详情", exact=True)
-            toggle.click()
+            collapse.click()
             expect(floating).not_to_be_visible()
-            toggle.click()
+            expect(launcher).to_be_focused()
+            launcher.click()
             expect(floating).to_be_visible()
             assert floating.bounding_box() == resized
             fullscreen.get_by_role("button", name="放大画布", exact=True).click()
@@ -804,6 +816,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             document_source = documents.get_by_role("button", name="原单核对", exact=False)
             page.get_by_role("button", name="切换为画布", exact=True).click()
             canvas.get_by_role("button", name="全屏查看", exact=True).click()
+            fullscreen.get_by_role("button", name="打开节点详情", exact=True).click()
             expect(fullscreen.get_by_role("complementary", name="选中项详情")).to_be_visible()
             document_source.click()
             document_preview = page.get_by_role("dialog", name="关联文档预览", exact=True)

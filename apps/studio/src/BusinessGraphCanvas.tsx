@@ -8,6 +8,7 @@ import {
   Link2,
   LocateFixed,
   Maximize,
+  PanelRightOpen,
   PanelsTopLeft,
   Server,
   X,
@@ -703,13 +704,16 @@ export default function BusinessGraphCanvas({
   const [showAllConnections, setShowAllConnections] = useState(false);
   const [minimumZoom, setMinimumZoom] = useState(unfittedMinimumZoom);
   const [inlineHeight, setInlineHeight] = useState(0);
-  const [detailsHidden, setDetailsHidden] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const fullscreen = inlineHeight > 0;
   const [canvasContent] = useState(() => document.createElement("div"));
   const inlineHost = useRef<HTMLDivElement>(null);
   const fullscreenHost = useRef<HTMLDivElement>(null);
   const surface = useRef<HTMLDialogElement>(null);
   const closeFullscreenButton = useRef<HTMLButtonElement>(null);
+  const detailsLauncher = useRef<HTMLButtonElement>(null);
+  const detailsCollapse = useRef<HTMLButtonElement>(null);
+  const focusAfterDetailsChange = useRef(false);
   const pane = useRef<HTMLDivElement>(null);
   const flow = useRef<ReactFlowInstance<CanvasNode, CanvasEdge> | null>(null);
   const priorFit = useRef<Viewport | null>(null);
@@ -725,6 +729,11 @@ export default function BusinessGraphCanvas({
   useLayoutEffect(() => {
     handlers.current = { onSelectStep, onSelectEdge, onSelectImpact, onSelectEffect, onViewportChange, onViewportChangeEnd };
   });
+  useLayoutEffect(() => {
+    if (!fullscreen || !focusAfterDetailsChange.current) return;
+    focusAfterDetailsChange.current = false;
+    (detailsOpen ? detailsCollapse.current : detailsLauncher.current)?.focus({ preventScroll: true });
+  }, [detailsOpen, fullscreen]);
   useLayoutEffect(() => {
     const dialog = surface.current;
     if (!fullscreen || !dialog) return;
@@ -774,7 +783,7 @@ export default function BusinessGraphCanvas({
     const height = inlineHost.current?.offsetHeight;
     if (!dialog || !instance || !height || !fullscreenHost.current || fullscreen) return;
     inlineViewport.current = instance.getViewport();
-    setDetailsHidden(false);
+    setDetailsOpen(false);
     setInlineHeight(height);
     // Move the stable portal host so React Flow keeps one instance across both layouts.
     fullscreenHost.current.append(canvasContent);
@@ -786,6 +795,10 @@ export default function BusinessGraphCanvas({
     dialog.close();
     inlineHost.current?.append(canvasContent);
     setInlineHeight(0);
+  }
+  function showDetails(open: boolean) {
+    focusAfterDetailsChange.current = true;
+    setDetailsOpen(open);
   }
   function locateSelection() {
     const instance = flow.current;
@@ -873,19 +886,14 @@ export default function BusinessGraphCanvas({
       >
         <header className="business-graph-fullscreen-header">
           <h2 id={fullscreenTitle}>{scene.label} · 图谱全屏</h2>
-          <div className="business-graph-fullscreen-actions">
-            {fullscreen && detailsContent && <button type="button" aria-expanded={!detailsHidden}
-              aria-controls={fullscreenDetails} onClick={() => setDetailsHidden((current) => !current)}>
-              节点详情
-            </button>}
-            <button type="button" ref={closeFullscreenButton} onClick={closeFullscreen}>
-              <X size={16} aria-hidden="true" />退出全屏
-            </button>
-          </div>
+          <button type="button" ref={closeFullscreenButton} onClick={closeFullscreen}>
+            <X size={16} aria-hidden="true" />退出全屏
+          </button>
         </header>
         <div className="business-graph-fullscreen-body" ref={fullscreenHost} />
         {fullscreen && detailsContent && <GraphFullscreenDetails
-          id={fullscreenDetails} content={detailsContent} hidden={detailsHidden} />}
+          id={fullscreenDetails} content={detailsContent} hidden={!detailsOpen}
+          collapseRef={detailsCollapse} onCollapse={() => showDetails(false)} />}
       </dialog>
       {createPortal(<>
         <div className="business-graph-canvas-key" aria-label="连线图例">
@@ -994,6 +1002,13 @@ export default function BusinessGraphCanvas({
                   toolbar,
                 )}
             </ReactFlow>
+            {fullscreen && detailsContent && !detailsOpen && (
+              <button type="button" ref={detailsLauncher} className="business-graph-details-launcher"
+                aria-label="打开节点详情" title="打开节点详情"
+                aria-controls={fullscreenDetails} aria-expanded={false} onClick={() => showDetails(true)}>
+                <PanelRightOpen size={20} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            )}
           </div>
           <div className="business-graph-canvas-toolbar" ref={setToolbar} />
         </div>

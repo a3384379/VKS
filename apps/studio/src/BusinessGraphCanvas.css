@@ -46,14 +46,29 @@
   min-height: 44px;
 }
 
-.business-graph-fullscreen-actions {
-  display: flex;
-  flex: none;
-  gap: 8px;
+.business-graph-canvas-pane > .business-graph-details-launcher {
+  position: absolute;
+  z-index: 5;
+  top: 12px;
+  right: 16px;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid #ceded5;
+  border-radius: 14px;
+  background: #fff;
+  color: #225d49;
+  box-shadow: 0 3px 12px #183d2c18;
+  cursor: pointer;
 }
 
-.business-graph-fullscreen-actions button[aria-expanded="true"] {
-  background: #e5f0e9;
+.business-graph-canvas-pane > .business-graph-details-launcher:hover {
+  background: #f3f8f5;
+  border-color: #9ebfac;
+  box-shadow: 0 4px 14px #183d2c22;
 }
 
 .business-graph-fullscreen-details {
@@ -73,23 +88,46 @@
   display: none;
 }
 
+.business-graph-details-header {
+  display: flex;
+  align-items: stretch;
+  flex: none;
+  border-bottom: 1px solid var(--graph-line, #c7d8cd);
+  background: #f1f7f3;
+}
+
 .business-graph-fullscreen-details .business-graph-details-grip {
   display: flex;
   align-items: center;
-  flex: none;
+  flex: 1;
   gap: 8px;
-  min-height: 38px;
+  min-height: 44px;
   padding: 6px 12px;
   border: 0;
-  border-bottom: 1px solid var(--graph-line, #c7d8cd);
   border-radius: 0;
-  background: #f1f7f3;
+  background: transparent;
   color: inherit;
   font: inherit;
   font-weight: 650;
   cursor: grab;
   touch-action: none;
   user-select: none;
+}
+
+.business-graph-fullscreen-details .business-graph-details-collapse {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.business-graph-fullscreen-details .business-graph-details-collapse:hover {
+  background: #e5f0e9;
 }
 
 .business-graph-details-moving .business-graph-details-grip {
@@ -149,6 +187,8 @@
 }
 
 .business-graph-details-grip:focus-visible,
+.business-graph-details-collapse:focus-visible,
+.business-graph-canvas-pane > .business-graph-details-launcher:focus-visible,
 .business-graph-details-resizers button:focus-visible,
 .business-graph-details-scroll:focus-visible {
   outline: 2px solid var(--graph-accent, #176752);
@@ -248,6 +288,7 @@
 }
 
 .business-graph-canvas .business-graph-canvas-surface:modal .business-graph-canvas-pane {
+  position: relative;
   flex: 1;
   min-height: 0;
   height: auto;

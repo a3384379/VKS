@@ -156,6 +156,10 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
             assert fullscreen.evaluate("frame => frame.clientWidth === innerWidth && frame.clientHeight === innerHeight")
             expect(fullscreen.get_by_role("button", name=re.compile(r"^step start")).first).to_have_attribute("aria-pressed", "true")
             floating = fullscreen.get_by_role("region", name="节点详情浮窗", exact=True)
+            expect(floating).not_to_be_visible()
+            launcher = fullscreen.get_by_role("button", name="打开节点详情", exact=True)
+            expect(launcher).to_have_attribute("aria-expanded", "false")
+            launcher.click()
             expect(floating.get_by_role("complementary", name="选中项详情")).to_be_visible()
             original = floating.bounding_box()
             assert original and original["x"] + original["width"] >= width - 20
