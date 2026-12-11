@@ -167,6 +167,62 @@ def test_library_precise_unchanged_stat_skips_content_reads(tmp_path, monkeypatc
     assert store.current(selected.ref) is selected
 
 
+def test_concurrent_cold_library_readers_share_full_buffer_and_allow_cancellation(tmp_path, monkeypatch):
+    from concurrent.futures import CancelledError, ThreadPoolExecutor
+    from threading import Event, Lock, get_ident
+
+    source = tmp_path / "export.html"
+    write_library(source, "v19")
+    store = library.LibraryStore(tmp_path / "default.library.json")
+    library.save_private_json(store.preference_path, {"path": str(source.resolve()), "selection_generation": "test"})
+    monkeypatch.setattr(library, "CTIME_TRACKS_CHANGES", False)
+    full_reads, decodes = [], []
+    original_read, original_decode = library.read_source, library.decode_envelope
+
+    def read(*args, **options):
+        full_reads.append(1)
+        return original_read(*args, **options)
+
+    def decode(*args, **options):
+        decodes.append(1)
+        return original_decode(*args, **options)
+
+    monkeypatch.setattr(library, "read_source", read)
+    monkeypatch.setattr(library, "decode_envelope", decode)
+    held = store.build_lock
+    attempts, entered, guard, cancel = set(), Event(), Lock(), Event()
+
+    class ObservedLock:
+        def acquire(self, *, timeout):
+            with guard:
+                attempts.add(get_ident())
+                if len(attempts) == 4:
+                    entered.set()
+            return held.acquire(timeout=timeout)
+
+        def release(self):
+            held.release()
+
+    def check_cancelled():
+        if cancel.is_set():
+            raise CancelledError()
+
+    store.build_lock = ObservedLock()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        with held:
+            cancelled = pool.submit(store.begin, checkpoint=check_cancelled)
+            readers = [pool.submit(store.begin) for _ in range(3)]
+            assert entered.wait(5)
+            assert not full_reads and not decodes
+            cancel.set()
+            with pytest.raises(CancelledError):
+                cancelled.result(timeout=5)
+        results = [reader.result(timeout=5) for reader in readers]
+    assert full_reads == decodes == [1]
+    assert all(result.library is results[0].library for result in results)
+    assert store.current(results[0].library.ref) is results[0].library
+
+
 def test_cancelled_cold_selection_preserves_previous_library_and_can_retry(tmp_path):
     from asyncio import CancelledError
 

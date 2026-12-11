@@ -200,6 +200,125 @@ def test_codex_sidebar_retrieves_locally_without_opening_a_conversation(host_sup
         assert not page.evaluate("window.messages.some(m => m.method === 'ui/message')")
 
 
+def test_codex_preview_renders_saved_definitions_and_reads_beyond_the_window():
+    with (
+        sync_playwright() as playwright,
+        playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 440, "height": 900}, offline=True)
+        page.set_content('<iframe title="VKS" sandbox="allow-scripts" style="width:100%;height:95vh"></iframe>')
+        page.evaluate(
+            """(html) => {
+              const frame = document.querySelector("iframe");
+              const send = (payload) => frame.contentWindow.postMessage({jsonrpc:"2.0", ...payload}, "*");
+              const library_ref = "f".repeat(64), file_url = "file:///tmp/export.html";
+              const library = {library_ref, file_url, file_name:"导出.html", project_name:"收费", version:"v24",
+                section_count:2, capabilities:{business_graphs:"ready"}, host_capabilities:{external_analysis:false}};
+              const origin = {release_no:"v12"};
+              const evidenceStart = "应遵守限额[^limit]，详见[办理规则][rules]。\\n\\n";
+              const evidence = Array.from(evidenceStart + "资".repeat(32000 - Array.from(evidenceStart).length)
+                + "\\n\\n**后段证据**");
+              const doc = Array.from("🧾".repeat(32000) + "\\n\\n**后段全文**");
+              const visiblePage = (value, offset) => ({
+                offset, total_chars:value.length, content:value.slice(offset, offset + 4000).join(""),
+              });
+              window.requested = [];
+              window.addEventListener("message", ({source, data}) => {
+                if (source !== frame.contentWindow) return;
+                const {id, method, params} = data;
+                if (method === "ui/initialize") send({id, result:{hostCapabilities:{}}});
+                if (method === "ui/notifications/initialized") {
+                  send({method:"ui/notifications/tool-result", params:{_meta:{"vks/library":{library}}}});
+                }
+                if (method !== "tools/call") return;
+                const args = params.arguments;
+                window.requested.push(params);
+                let result;
+                switch (params.name) {
+                  case "list_vks_library_graphs":
+                    result = {items:[{title:"办理流程",graph_ref:"graph",source_scope:origin}]};
+                    break;
+                  case "read_vks_library_graph":
+                    if (args.operation === "overview") {
+                      result = {title:"办理流程",source_scope:origin,origin_exact:true,
+                        default_scenario_key:"path",scenarios:[{label:"办理",key:"path"}]};
+                    } else if (args.operation === "scene") {
+                      result = args.part === "evidence"
+                        ? {items:[{label:"历史证据",key:"limit"},{label:"无定位证据",key:"unlinked"}]}
+                        : {scene:{applicability:"适用业务",start_step:"start"}};
+                    } else {
+                      const offset = args.cursor ? Number(args.cursor) : 0;
+                      const linked = args.evidence_key === "limit";
+                      result = {...visiblePage(evidence, offset), source_scope:origin, source_relation:"historical",
+                        reference_source:"[^limit]: 单次上限 5000 元。\\n\\n[rules]: https://example.com/rule",
+                        reference_source_truncated:true, has_images:true,
+                        file_url:linked ? file_url + "#graphEvidence=evidence" : null,
+                        next_cursor:offset + 4000 < evidence.length ? String(offset + 4000) : null};
+                    }
+                    break;
+                  case "trace_vks_library_flow":
+                    result = {nodes:[],edges:[],impacts:[]};
+                    break;
+                  case "search_vks_library":
+                    result = [{title:"计费章节",document_title:"收费文档",section_id:"rules",
+                      document_revision_id:"doc",file_url:file_url + "#section=rules"}];
+                    break;
+                  case "read_vks_library_section":
+                    result = {section_id:"rules",offset:0,next_offset:null,content:"章节内容"};
+                    break;
+                  case "read_vks_library_document":
+                    result = args.operation === "toc"
+                      ? {title:"收费文档",items:[],has_full_markdown:true,next_offset:null}
+                      : {...visiblePage(doc, args.offset),title:"收费文档",file_url:file_url + "#doc=doc",
+                        next_offset:args.offset + 4000 < doc.length ? args.offset + 4000 : null};
+                    break;
+                }
+                send({id,result:{structuredContent:{data:result}}});
+              });
+              frame.srcdoc = html;
+            }""",
+            sidebar_page(),
+        )
+        app = page.frame_locator('iframe[title="VKS"]')
+        app.get_by_text("业务流程", exact=True).click()
+        app.get_by_role("button", name="办理流程", exact=True).click()
+        app.get_by_text("场景证据", exact=True).click()
+        app.get_by_text("历史证据", exact=True).click()
+        evidence = app.locator("details").filter(has=app.get_by_text("历史证据", exact=True))
+        evidence = evidence.last
+        expect(evidence.get_by_text("单次上限 5000 元。")).to_be_visible()
+        expect(evidence.locator("a").filter(has_text="办理规则")).to_have_text("办理规则")
+        expect(evidence.get_by_text("脚注和链接定义因长度限制仅显示部分。", exact=False)).to_be_visible()
+        expect(evidence.get_by_text("原文含图片，预览省略图片。", exact=False)).to_be_visible()
+        expect(evidence.get_by_role("link", name="在成品库打开原文")).to_have_attribute(
+            "href", "file:///tmp/export.html#graphEvidence=evidence",
+        )
+        for _ in range(8):
+            evidence.get_by_role("button", name="继续读取").click()
+        expect(evidence.get_by_text("后段证据", exact=True)).to_be_visible()
+        expect(evidence.get_by_text("显示第 32001–", exact=False)).to_be_visible()
+        expect(evidence.get_by_text("应遵守限额", exact=False)).to_have_count(0)
+        app.get_by_text("无定位证据", exact=True).press("Enter")
+        expect(app.get_by_text("此证据缺少可定位的原文入口。", exact=False)).to_be_visible()
+
+        app.get_by_label("检索成品库").fill("计费")
+        app.get_by_role("button", name="本地检索").click()
+        app.get_by_role("button", name="计费章节").click()
+        dialog = app.get_by_role("dialog")
+        dialog.get_by_role("button", name="文档目录").click()
+        dialog.get_by_role("button", name="读取已导出的全文").click()
+        for _ in range(8):
+            dialog.get_by_role("button", name="继续阅读").click()
+        expect(dialog.get_by_text("后段全文", exact=True)).to_be_visible()
+        expect(dialog.get_by_text("显示第 32001–", exact=False)).to_be_visible()
+        expect(dialog.get_by_role("link", name="在成品库打开全文")).to_have_attribute("href", "file:///tmp/export.html#doc=doc")
+        assert page.evaluate("window.requested.filter(p => p.name === 'read_vks_library_image').length") == 0
+        assert page.evaluate(
+            "window.requested.filter(p => p.name === 'read_vks_library_document' && p.arguments.operation === 'read')"
+            ".map(p => p.arguments.offset)",
+        ) == list(range(0, 32001, 4000))
+
+
 def assert_readable_text(locator):
     contrast = locator.evaluate("""element => {
       const rgb = color => color.match(/[\\d.]+/g).map(Number);

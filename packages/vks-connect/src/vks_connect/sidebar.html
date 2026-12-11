@@ -699,7 +699,21 @@
     }
   }
 
-  async function showEvidence(target, panel, valid, cursor, previous = "") {
+  function previewWindow(data, previous) {
+    const end = data.offset + Array.from(data.content).length;
+    if (previous && previous.end === data.offset && end - previous.start <= 32000) {
+      return {start: previous.start, end, markdown: previous.markdown + data.content};
+    }
+    return {start: data.offset, end, markdown: data.content};
+  }
+
+  function previewRange(container, window, total) {
+    if (window.start > 0 || window.end < total) {
+      container.append(graphText("p", `显示第 ${window.start + 1}–${window.end} 字，共 ${total} 字。`));
+    }
+  }
+
+  async function showEvidence(target, panel, valid, cursor, previous) {
     const waiting = graphText("p", "正在读取原文…");
     panel.append(waiting);
     try {
@@ -707,15 +721,30 @@
         ...target, operation: "evidence", ...(cursor ? {cursor} : {}),
       });
       if (!valid()) return;
-      const body = previous + data.content;
+      const current = previewWindow(data, previous);
       const labels = {historical: "历史修订", current: "当前修订", verified_equivalent: "已核验等价修订", unknown: "来源版本未确认"};
       const meta = graphText("p", `${data.source_scope.release_no} · ${labels[data.source_relation]}`);
-      const rendered = chapterMarkup({markdown: displayMarkdown(body), images: new Map()}, "");
-      const footer = document.createElement("p");
+      const rendered = chapterMarkup({
+        markdown: displayMarkdown(current.markdown), images: new Map(), referenceSource: data.reference_source,
+      }, "");
+      rendered.classList.add("chapter");
+      const footer = document.createElement("div");
       const link = graphText("a", "在成品库打开原文");
-      if (data.file_url && navigationLink(link, data.file_url, target)) footer.append(link);
-      if (data.next_cursor && Array.from(body).length < 32000) {
-        footer.append(graphButton("继续读取", () => showEvidence(target, panel, valid, data.next_cursor, body)));
+      const canOpen = data.file_url && navigationLink(link, data.file_url, target);
+      const notices = [];
+      if (data.reference_source_truncated) notices.push("脚注和链接定义因长度限制仅显示部分。");
+      if (data.has_images) notices.push("原文含图片，预览省略图片。");
+      if (notices.length && !canOpen) notices.push("此证据缺少可定位的原文入口。");
+      if (notices.length) footer.append(graphText("p", notices.join("")));
+      if (canOpen) footer.append(link);
+      previewRange(footer, current, data.total_chars);
+      if (data.next_cursor) {
+        const next = graphButton("继续读取", async () => {
+          next.disabled = true;
+          await showEvidence(target, panel, valid, data.next_cursor, current);
+          next.disabled = false;
+        });
+        footer.append(next);
       }
       panel.replaceChildren(panel.firstElementChild, meta, rendered, footer);
     } catch (error) {
@@ -1147,8 +1176,8 @@
     return {markdown, images: await chapterImages(markdown, row.locator, ticket)};
   }
 
-  function chapterMarkup({markdown, images}, title) {
-    const chapter = window.VksReaderMarkdown.render(markdown, {resolveImage: (path) => images.get(path)});
+  function chapterMarkup({markdown, images, referenceSource}, title) {
+    const chapter = window.VksReaderMarkdown.render(markdown, {referenceSource, resolveImage: (path) => images.get(path)});
     const heading = chapter.firstElementChild;
     if (heading?.matches("h1,h2,h3,h4,h5,h6") && heading.textContent.trim() === title) heading.remove();
     return chapter;
@@ -1234,8 +1263,9 @@
     const container = document.createElement("section");
     chapterBody.replaceChildren(container);
     const valid = () => container.isConnected && chapterPreview.open && ticket === request && current === scope;
-    async function page(operation, offset = 0, previous = "") {
+    async function page(operation, offset = 0, previous) {
       const status = graphText("p", "正在读取文档…");
+      const priorContent = [...container.childNodes];
       container.replaceChildren(status);
       try {
         const data = await callTool("read_vks_library_document", {...target, operation, offset});
@@ -1257,15 +1287,27 @@
           if (data.next_offset !== null) container.append(graphButton("下页目录", () => page("toc", data.next_offset)));
           if (offset > 0) container.append(graphButton("目录首页", () => page("toc")));
         } else {
-          const markdown = previous + data.content;
-          container.replaceChildren(heading, chapterMarkup({markdown: displayMarkdown(markdown), images: new Map()}, ""));
-          if (data.next_offset !== null && Array.from(markdown).length < 32000) {
-            container.append(graphButton("继续阅读", () => page("read", data.next_offset, markdown)));
+          const current = previewWindow(data, previous);
+          const rendered = chapterMarkup({markdown: displayMarkdown(current.markdown), images: new Map()}, "");
+          container.replaceChildren(heading, rendered);
+          if (rendered.querySelector(".md-image-note")) {
+            container.append(graphText("p", "原文含图片，预览省略图片。"));
+          }
+          const documentLink = graphText("a", "在成品库打开全文");
+          if (data.file_url && navigationLink(documentLink, data.file_url, {
+            library_ref: target.library_ref, document_revision_id: target.document_revision_id,
+          })) container.append(documentLink);
+          previewRange(container, current, data.total_chars);
+          if (data.next_offset !== null) {
+            container.append(graphButton("继续阅读", () => page("read", data.next_offset, current)));
           }
           container.append(graphButton("返回目录", () => page("toc")));
         }
       } catch (error) {
-        if (valid()) status.textContent = error.message;
+        if (valid()) {
+          status.textContent = error.message;
+          container.replaceChildren(...priorContent, status);
+        }
       }
     }
     await page("toc");

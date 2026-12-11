@@ -532,48 +532,66 @@ class LibraryStore:
         if self.selection() != request.selection:
             raise changed_library()
 
+    def _reuse_cached(self, path, signature, checkpoint):
+        with self.lock:
+            cached = self.cached
+        if (cached is not None and cached[0].path == path and cached[1] == signature
+                and (not must_hash(signature) or matches_source(cached[0], path, signature, checkpoint))):
+            return cached[0]
+        return None
+
+    def _load_cold(self, selection, checkpoint):
+        # Wait before allocating a full source buffer. A cancelled waiter never
+        # owns the build lock or changes the selection.
+        while not self.build_lock.acquire(timeout=0.05):
+            checkpoint()
+        raw = None
+        try:
+            checkpoint()
+            if self.selection() != selection:
+                raise changed_library()
+            path, _ = selection
+            signature = path_signature(path, file_signature)
+            library = self._reuse_cached(path, signature, checkpoint)
+            if library is not None:
+                return library, signature
+
+            path, raw, signature = read_source(path, checkpoint=checkpoint)
+            digest = sha256(raw).hexdigest()
+            with self.lock:
+                cached = self.cached
+            if cached is not None and cached[0].path == path and cached[0].ref == digest:
+                library = cached[0]
+            else:
+                _, payload = decode_envelope(raw, checkpoint=checkpoint)
+                segments = source_segments(raw, checkpoint) if must_hash(signature) else ()
+                library = Library(path, digest, payload, segments=segments, cache_root=self.cache_root,
+                                  checkpoint=checkpoint)
+                if self.query_root is not None:
+                    from .library_query_cache import save_projection
+
+                    save_projection(library, raw, self.query_root, checkpoint)
+            if path_signature(path, file_signature) != signature:
+                raise changed_library()
+            with self.lock:
+                checkpoint()
+                if self.selection() != selection:
+                    raise changed_library()
+                self.cached = (library, signature)
+            return library, signature
+        finally:
+            # Drop the full buffer before the next cold reader can acquire the lock.
+            del raw
+            self.build_lock.release()
+
     def begin(self, expected_ref=None, *, checkpoint=lambda: None):
         selection = self.selection()
         path, _ = selection
         with library_errors():
             signature = path_signature(path, file_signature)
-            with self.lock:
-                cached = self.cached
-            if (cached is not None and cached[0].path == path and cached[1] == signature
-                    and (not must_hash(signature) or matches_source(cached[0], path, signature, checkpoint))):
-                library = cached[0]
-            else:
-                # I/O and hashing are independent of parsing. Only the parser
-                # holds the build lock, so selection can progress concurrently.
-                path, raw, signature = read_source(path, checkpoint=checkpoint)
-                digest = sha256(raw).hexdigest()
-                # A cancelled concurrent reader must not wait for another reader's parser.
-                while not self.build_lock.acquire(timeout=0.05):
-                    checkpoint()
-                try:
-                    checkpoint()
-                    with self.lock:
-                        cached = self.cached
-                    if cached is not None and cached[0].path == path and cached[0].ref == digest:
-                        library = cached[0]
-                    else:
-                        _, payload = decode_envelope(raw, checkpoint=checkpoint)
-                        segments = source_segments(raw, checkpoint) if must_hash(signature) else ()
-                        library = Library(path, digest, payload, segments=segments, cache_root=self.cache_root,
-                                          checkpoint=checkpoint)
-                        if self.query_root is not None:
-                            from .library_query_cache import save_projection
-
-                            save_projection(library, raw, self.query_root, checkpoint)
-                    with self.lock:
-                        checkpoint()
-                        if self.selection() != selection:
-                            raise changed_library()
-                        if path_signature(path, file_signature) != signature:
-                            raise changed_library()
-                        self.cached = (library, signature)
-                finally:
-                    self.build_lock.release()
+            library = self._reuse_cached(path, signature, checkpoint)
+            if library is None:
+                library, signature = self._load_cold(selection, checkpoint)
         request = LibraryRead(library, selection, signature)
         self.checkpoint(request)
         if expected_ref is not None and library.ref != expected_ref:
