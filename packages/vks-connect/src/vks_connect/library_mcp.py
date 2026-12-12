@@ -23,12 +23,35 @@ from .library_embeddings import DEFAULT_ENDPOINT, EmbeddingSettings, LibraryEmbe
 from .library_graph_contracts import INPUTS, LIST_GRAPHS, OUTPUTS, READ_DOCUMENT, READ_GRAPH, TRACE_FLOW
 from .library_retrieval import planned_search, query_plan
 from .library_tool_contract import (
-    ANALYZE, BINDINGS, CHECK_REFERENCES, CONFIGURE, CONNECTOR_VERSION, CONTEXT, EMBEDS, EVIDENCE, IMAGE, INSTRUCTIONS,
-    LIBRARY_HOSTS, OPEN, PICK, PLAN, REFERENCES, SCHEMA, SEARCH, SECTION, SERVER_NAME, VIEW_FIELDS, VIEWS,
-    WORKBENCH_TOOLS, library_output_schema, library_tool_data, selected_context,
+    ANALYZE,
+    BINDINGS,
+    CHECK_REFERENCES,
+    CONFIGURE,
+    CONNECTOR_VERSION,  # noqa: F401 - public connector import
+    CONTEXT,
+    EMBEDS,
+    EVIDENCE,  # noqa: F401 - public connector import
+    IMAGE,
+    INSTRUCTIONS,
+    LIBRARY_HOSTS,  # noqa: F401 - public connector import
+    OPEN,  # noqa: F401 - public connector import
+    PICK,
+    PLAN,
+    REFERENCES,
+    SCHEMA,
+    SEARCH,
+    SECTION,
+    SERVER_NAME,
+    VIEW_FIELDS,
+    VIEWS,
+    WORKBENCH_TOOLS,
+    library_output_schema,  # noqa: F401 - public connector import
+    library_tool_data,
+    selected_context,
 )
 from .local_embeddings import LocalModelError, local_query, model_directory
 from .sidebar import SIDEBAR_TOOL, open_browser_url, register_sidebar, supports_ui
+
 
 def reference_options(arguments):
     depth = arguments.get("reference_depth")
@@ -278,6 +301,8 @@ def create_library_server(store, version, embedding=None, plan=None, *, host="le
                         LIST_GRAPHS: library.graphs.list_graphs, READ_GRAPH: library.graphs.read_graph,
                         TRACE_FLOW: library.graphs.trace, READ_DOCUMENT: library.graphs.read_document,
                     }[name]
+                    if name == READ_GRAPH and options["operation"] == "evidence":
+                        options["checkpoint"] = anyio.from_thread.check_cancelled
                     result = operation(**options)
                     try:
                         output_validators[name].validate({"data": result})

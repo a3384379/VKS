@@ -1078,19 +1078,6 @@
   }
 
   async function readChapter(locator, ticket) {
-    if (libraryMode) {
-      const chunks = [];
-      let offset = 0;
-      for (let index = 0; index < 8 && ticket === request; index++) {
-        const page = await callTool("read_vks_library_section", {...locator, offset, max_chars: 8000});
-        if (page.section_id !== locator.section_id || page.offset !== offset || typeof page.content !== "string") throw new Error();
-        chunks.push(page.content);
-        if (page.next_offset === null) return chunks.join("");
-        if (!Number.isInteger(page.next_offset) || page.next_offset <= offset) throw new Error();
-        offset = page.next_offset;
-      }
-      throw new Error();
-    }
     const {project_id, release_id, document_id, document_revision_id, section_revision_id, content_sha256} = locator;
     if (project_id !== scope.project_id || release_id !== scope.release_id) throw new Error();
     if (locator.versioned) {
@@ -1137,7 +1124,7 @@
     throw new Error();
   }
 
-  async function chapterImages(markdown, locator, ticket) {
+  async function chapterImages(markdown, locator, ticket, valid = () => true) {
     const available = new Map();
     const paths = [...window.VksReaderMarkdown.imageReferences(markdown)].filter((target) => {
       try {
@@ -1147,7 +1134,7 @@
       } catch { return false; }
     });
     for (const path of paths.slice(0, 12)) {
-      if (ticket !== request) break;
+      if (ticket !== request || !valid()) break;
       try {
         const {release_id, document_id, document_revision_id, project_id} = locator;
         const fixedProject = locator.versioned ? {project_id} : {};
@@ -1164,6 +1151,56 @@
     return available;
   }
 
+  async function sectionPage(locator, offset) {
+    const page = await callTool("read_vks_library_section", {...locator, offset, max_chars: 8000});
+    if (page.section_id !== locator.section_id || page.offset !== offset || typeof page.content !== "string") {
+      throw new Error();
+    }
+    const length = Array.from(page.content).length;
+    if (length > 8000 || (page.next_offset !== null && (!length || page.next_offset !== offset + length))) {
+      throw new Error();
+    }
+    return page;
+  }
+
+  function showSection(row, ticket, loading, first) {
+    const panel = document.createElement("section");
+    const valid = () => panel.isConnected && chapterPreview.open && ticket === request && activeChapter === row;
+    async function render(page, previous) {
+      if (!valid()) return;
+      const current = previewWindow(page, previous);
+      const markdown = displayMarkdown(current.markdown);
+      const images = await chapterImages(markdown, row.locator, ticket, valid);
+      if (!valid()) return;
+      const chapter = chapterMarkup({markdown, images}, current.start ? "" : row.entity.name);
+      const footer = document.createElement("div");
+      if (current.start || page.next_offset !== null) {
+        footer.append(graphText("p", "显示第 " + (current.start + 1) + "–" + current.end + " 字。"));
+      }
+      if (page.next_offset !== null) {
+        const next = graphButton("继续阅读", async () => {
+          if (!valid() || next.disabled) return;
+          next.disabled = true;
+          try {
+            await render(await sectionPage(row.locator, page.next_offset), current);
+          } catch {
+            if (valid()) {
+              next.textContent = "重试读取下一段";
+              next.disabled = false;
+            }
+          }
+        });
+        footer.append(next);
+      }
+      panel.replaceChildren(chapter, footer);
+      if (previous && current.start !== previous.start) chapterBody.scrollTop = 0;
+    }
+    loading.replaceWith(panel);
+    return render(first).catch(() => {
+      if (valid()) panel.textContent = "暂时无法读取章节。";
+    });
+  }
+
   async function loadChapter(row, ticket) {
     if (ticket !== request) throw new Error();
     if (row.locator.reference_id) {
@@ -1175,6 +1212,7 @@
           item.target.source_scope?.scope_fingerprint !== row.target_scope.scope_fingerprint) throw new Error();
       return {markdown: displayMarkdown(item.markdown), images: new Map()};
     }
+    if (libraryMode) return {page: await sectionPage(row.locator, 0)};
     const markdown = displayMarkdown(await readChapter(row.locator, ticket));
     if (ticket !== request) throw new Error();
     return {markdown, images: await chapterImages(markdown, row.locator, ticket)};
@@ -1246,7 +1284,8 @@
     try {
       const chapter = await load();
       if (loading.isConnected && chapterPreview.open && ticket === request) {
-        loading.replaceWith(chapterMarkup(chapter, row.entity.name));
+        if (chapter.page) await showSection(row, ticket, loading, chapter.page);
+        else loading.replaceWith(chapterMarkup(chapter, row.entity.name));
       }
     } catch {
       if (!wholeDocument && loading.isConnected && chapterPreview.open && ticket === request) {

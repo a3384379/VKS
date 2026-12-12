@@ -1,6 +1,7 @@
 """Bounded reads of the graph projection embedded in a saved library."""
 
 from collections import Counter, OrderedDict, defaultdict, deque
+from concurrent.futures import Future, wait
 from hashlib import sha256
 from threading import Lock
 from urllib.parse import urlencode
@@ -60,10 +61,12 @@ def budget_error():
     return LibraryError("该项超过单次读取预算。", "VKS_LIBRARY_RESPONSE_BUDGET")
 
 
-def page(data, rows, *, offset, limit, budget, cursor_scope=None):
+def page(data, rows, *, offset, limit, budget, cursor_scope=None, render=None):
     selected = []
     reasons = []
     for row in rows[offset:offset + limit]:
+        if render is not None:
+            row = render(row)
         if size(row) > budget - 2048:
             row = {key: row[key] for key in ("key", "graph_ref", "section_id") if key in row}
             row["item_budget_exceeded"] = True
@@ -118,6 +121,7 @@ class LibraryGraphs:
         self._document_definitions = OrderedDict()
         self._evidence_contexts = OrderedDict()
         self._definition_lock = Lock()
+        self._pending_definitions = {}
         self.invalid = 0
         self.version = payload.get("business_graphs_version")
         self.legacy = "business_graphs_version" not in payload
@@ -315,23 +319,40 @@ class LibraryGraphs:
         documents, sections = self.library.workbench.selection(view_id=view_id, view_row_version=view_row_version)
         return (documents, sections) if dependency_scope == "within_view" else (None, None)
 
-    def _cached_definition(self, cache, key, build, limit, *, retain=None):
+    def _cached_definition(self, cache, key, build, limit, checkpoint, *, retain=None):
+        # Coalesce only identical work. Even oversized indexes can be shared
+        # by current readers without entering the retained LRU.
+        pending_key = id(cache), key
         with self._definition_lock:
             if key in cache:
                 cache.move_to_end(key)
                 return cache[key]
-        # Markdown parsing can be expensive. Keep cache hits and other
-        # documents independent of a concurrent parse.
-        result = build()
-        if retain is None or retain(result):
+            pending = self._pending_definitions.get(pending_key)
+            leader = pending is None
+            if leader:
+                pending = self._pending_definitions[pending_key] = Future()
+        if not leader:
+            while not pending.done():
+                checkpoint()
+                wait([pending], timeout=0.05)
+            return pending.result()
+        try:
+            result = build()
+            if retain is None or retain(result):
+                with self._definition_lock:
+                    cache[key] = result
+                    if len(cache) > limit:
+                        cache.popitem(last=False)
+            pending.set_result(result)
+            return result
+        except BaseException as error:
+            pending.set_exception(error)
+            raise
+        finally:
             with self._definition_lock:
-                cache[key] = result
-                cache.move_to_end(key)
-                if len(cache) > limit:
-                    cache.popitem(last=False)
-        return result
+                del self._pending_definitions[pending_key]
 
-    def _current_definition_context(self, pair, scope_key, allowed_sections):
+    def _current_definition_context(self, pair, scope_key, allowed_sections, checkpoint):
         document_id, section_id = pair
 
         def build_index():
@@ -348,7 +369,7 @@ class LibraryGraphs:
         def build_context():
             definitions = self._cached_definition(
                 self._document_definitions, document_id, build_index, DEFINITION_DOCUMENT_CACHE_SIZE,
-                retain=retain_index,
+                checkpoint, retain=retain_index,
             )
             if allowed_sections is not None:
                 definitions = {key: item for key, item in definitions.items() if item[0] in allowed_sections}
@@ -360,10 +381,11 @@ class LibraryGraphs:
         # An exact saved-view revision has fixed membership within this library.
         return self._cached_definition(
             self._evidence_contexts, (pair, scope_key), build_context, EVIDENCE_CONTEXT_CACHE_SIZE,
+            checkpoint,
         )
 
     def read_evidence(self, record, scene, data, evidence_key, cursor=None, max_chars=4000,
-                      view_id=None, view_row_version=None, dependency_scope="within_release"):
+                      view_id=None, view_row_version=None, dependency_scope="within_release", checkpoint=lambda: None):
         allowed_docs, allowed_sections = self.view_scope(view_id, view_row_version, dependency_scope)
         evidence = next((row for row in scene["evidence"] if row["key"] == evidence_key), None)
         if evidence is None:
@@ -418,7 +440,7 @@ class LibraryGraphs:
             }
         if relation == "current" and "[" in body:
             reference_source, incomplete = self._current_definition_context(
-                pair, (dependency_scope, view_id, view_row_version), allowed_sections,
+                pair, (dependency_scope, view_id, view_row_version), allowed_sections, checkpoint,
             )
             if reference_source:
                 definition_fields["reference_source"] = reference_source
@@ -519,7 +541,7 @@ class LibraryGraphs:
         strict = dependency_scope == "within_view"
         if strict and did not in allowed_docs:
             raise LibraryError("该文档不在固定视图内。", "VKS_LIBRARY_OUTSIDE_SCOPE")
-        sections = [sid for sid in doc.section_ids if not strict or sid in allowed_sections]
+        sections = [sid for sid in doc.section_ids if sid in allowed_sections] if strict else doc.section_ids
         full = not doc.partial and doc.markdown is not None
         if strict:
             view = self.library.workbench.views[view_id, view_row_version]
@@ -531,10 +553,13 @@ class LibraryGraphs:
         if operation == "toc":
             if offset > len(sections):
                 raise LibraryError("目录续读位置超出范围。", "VKS_INVALID_INPUT")
-            rows = [{"section_id": sid, "title": self.library.sections[sid].title,
-                     "start_line": self.library.sections[sid].start_line, "file_url": self.library.url(sid)}
-                    for sid in sections]
-            return page(data, rows, offset=offset, limit=limit, budget=16 * 1024)
+
+            def toc_row(sid):
+                section = self.library.sections[sid]
+                return {"section_id": sid, "title": section.title, "start_line": section.start_line,
+                        "file_url": self.library.url(sid)}
+
+            return page(data, sections, offset=offset, limit=limit, budget=16 * 1024, render=toc_row)
         if not full:
             if strict and not doc.partial and doc.markdown is not None:
                 raise LibraryError("固定视图没有选择整篇文档，请按目录读取章节。", "VKS_LIBRARY_OUTSIDE_SCOPE")
