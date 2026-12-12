@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChevronRight, History, ListChecks, Network, Plus, Search, Workflow } from "lucide-react";
 import type { ReactNode } from "react";
 import { ApiError, api, date, mutation } from "../../web/src/api";
 import { knowledgePath, scopeParams } from "./knowledgePropertiesModel";
@@ -144,7 +145,17 @@ export function KnowledgeMaintenance({
   const issuePage = useMaintenancePage<Issue>(prefix + "/maintenance-issues?" + scopeParams(exact), revision);
   const rules = rulePage.rows, issues = issuePage.rows;
   const [failure, setFailure] = useState("");
-  const [editor, setEditor] = useState<Rule | "new">();
+  const [editor, setEditor] = useState<Rule | Issue | "new">();
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("");
+  const needle = query.trim().toLowerCase();
+  const visible = issues.filter((issue) =>
+    (!status || (issue.assessment?.answerability ?? "unknown") === status) &&
+    [issue.question, issue.graph_key, issue.gap_key, issue.missing_evidence]
+      .some((text) => text.toLowerCase().includes(needle)));
+  const judgment = useRef<HTMLElement>(null);
+  const ruleList = useRef<HTMLElement>(null);
+  const runList = useRef<HTMLElement>(null);
   const [selectedRun, setSelectedRun] = useState<Run>();
   const [starting, setStarting] = useState(false);
   const startRequest = useRef<AbortController | null>(null);
@@ -157,6 +168,8 @@ export function KnowledgeMaintenance({
     setFailure("");
     setRuns(undefined);
     setHistoryLimit(historyPageSize);
+    setQuery("");
+    setStatus("");
     setEditor(undefined);
     setStarting(false);
     return () => {
@@ -216,6 +229,10 @@ export function KnowledgeMaintenance({
     return () => controller.abort();
   }, [assessmentId, exact, prefix, refresh, selectionVersion]);
 
+  useEffect(() => {
+    if (assessment && assessment.assessment_id === assessmentId) judgment.current?.focus();
+  }, [assessment, assessmentId]);
+
   async function runRule(rule: Rule) {
     if (!analysis_set_id || !selectionVersion || startRequest.current) return;
     const controller = new AbortController();
@@ -250,42 +267,37 @@ export function KnowledgeMaintenance({
   const listFailure = failure || rulePage.error || issuePage.error;
   const detail = runs?.items.find((run) => run.run_id === selectedRun?.run_id) ?? selectedRun;
   return <section className="knowledge-maintenance" aria-label="自动维护">
-    <header><div><h2>自动维护</h2><p>{release_id ? "保存版" : "工作草稿"}</p></div>
-      {writable && <button type="button" onClick={() => setEditor("new")}>新增规则</button>}
+    <header className="maintenance-heading">
+      <div><h2>自动维护</h2>
+        <p>{writable ? "从图谱问题创建规则，跟踪证据变化和文档更新。" : "查看当前版本记录的图谱问题与判断依据。"}</p>
+      </div>
+      {writable && <div className="maintenance-actions">
+        <button className="maintenance-jump" type="button" onClick={() => ruleList.current?.focus()}>规则</button>
+        <button className="maintenance-jump" type="button" onClick={() => runList.current?.focus()}>执行记录</button>
+        <button className="primary" type="button" onClick={() => setEditor("new")}><Plus size={16} aria-hidden="true" />新增规则</button>
+      </div>}
     </header>
     {listFailure && <p role="alert" className="knowledge-error">{listFailure} <button type="button" onClick={() => { setFailure(""); setRefresh((n) => n + 1); }}>重试</button></p>}
     {(rulePage.busy || issuePage.busy) && <p role="status">正在读取维护记录…</p>}
     <div className="maintenance-layout">
-      {writable && <section aria-label="规则">
-        <h3>规则</h3>
-        {!rules.length && !rulePage.busy && !rulePage.error && <p>还没有维护规则。</p>}
-        {rules.map((rule) => <article key={rule.rule_id}>
-          <strong>{rule.name}</strong>
-          <p>{triggers[rule.trigger]} · {rule.enabled ? "已启用" : "已暂停"} · {rule.mode === "automatic" ? "自动执行" : "仅生成变更"}</p>
-          <p>最多 {rule.limits.max_documents} 份文档 · {rule.limits.max_model_calls} 次模型调用 · {rule.limits.max_rounds} 轮</p>
-          <div className="maintenance-actions">
-            <button type="button" onClick={() => setEditor(rule)}>编辑规则</button>
-            {rule.enabled && <button type="button" onClick={() => void disable(rule)}>暂停</button>}
-            <button type="button" disabled={!selectionVersion || starting} onClick={() => void runRule(rule)}>运行一次</button>
-          </div>
-        </article>)}
-        <MaintenancePager {...rulePage} />
-      </section>}
-      <section aria-label="已记录问题">
-        <h3>已记录问题</h3>
-        {!issues.length && !issuePage.busy && !issuePage.error && <p>当前范围没有可读的已记录问题。</p>}
-        {issues.map((issue) => <article key={issueId(issue)}>
-          <strong>{issue.question}</strong>
-          <p>{issue.missing_evidence}</p>
-          {issue.assessment && <button type="button" onClick={() => setAssessmentId(issue.assessment?.assessment_id)}>
-            {answers[issue.assessment.answerability]}
-            {issue.assessment.answerability === "answerable" && ["service_model", "external_agent"].includes(issue.assessment.origin) ? "（AI 判断）" : ""}
-            {" · "}{validity[issue.assessment.validity]}
-          </button>}
-        </article>)}
-        <MaintenancePager {...issuePage} />
+      <section className="maintenance-issues" aria-label="已记录问题">
+        <header>
+          <h3><ListChecks size={18} aria-hidden="true" />已记录问题</h3>
+          {!issuePage.busy && !issuePage.error && <span role="status">本页 {visible.length} / {issues.length} 条</span>}
+        </header>
+        {issues.length > 0 && <div className="maintenance-filters">
+          <label className="studio-search-field"><Search size={16} aria-hidden="true" />
+            <input type="search" aria-label="搜索本页问题" value={query} placeholder="搜索本页问题、图谱或证据"
+              onChange={(event) => setQuery(event.target.value)} />
+          </label>
+          <select value={status} aria-label="筛选本页判断" onChange={(event) => setStatus(event.target.value)}>
+            <option value="">全部判断</option>
+            {Object.entries(answers).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+          {(query || status) && <button type="button" onClick={() => { setQuery(""); setStatus(""); }}>重置</button>}
+        </div>}
         {assessmentId && assessment?.assessment_id !== assessmentId && !failure && <p role="status">正在读取判断依据…</p>}
-        {assessment && assessment.assessment_id === assessmentId && <article aria-label="判断依据">
+        {assessment && assessment.assessment_id === assessmentId && <article aria-label="判断依据" ref={judgment} tabIndex={-1} className="maintenance-detail">
           <header><h4>{answers[assessment.answerability]} · {validity[assessment.validity]}</h4>
             <button type="button" onClick={() => { setAssessmentId(undefined); setAssessment(undefined); }}>收起</button></header>
           <p>{origins[assessment.origin]} · {assessment.evaluator_version} · {date(assessment.created_at)}</p>
@@ -297,42 +309,98 @@ export function KnowledgeMaintenance({
               onClick={() => onOpenSource(assessment.evidence_refs[i], assessment.evidence_refs[i].source_scope)}>打开依据</button>}
           </div>)}
         </article>}
+        {!issues.length && !issuePage.busy && !issuePage.error && <p className="maintenance-empty">当前范围没有可读的已记录问题。</p>}
+        {!!issues.length && !visible.length && <p className="maintenance-empty">本页没有匹配的问题。</p>}
+        {visible.map((issue) => {
+          const result = issue.assessment;
+          return <details key={issueId(issue)} className="maintenance-issue">
+            <summary>
+              <ChevronRight size={16} aria-hidden="true" />
+              <strong>{issue.question}</strong>
+              <span className="maintenance-status" data-state={result?.answerability}>
+                {answers[result?.answerability ?? "unknown"]}
+                {result?.answerability === "answerable" && ["service_model", "external_agent"].includes(result.origin) && "（AI 判断）"}
+              </span>
+              <span className="maintenance-issue-context">
+                <span title={issue.graph_key}><Network size={13} aria-hidden="true" />{issue.graph_key}</span>
+                <span>{issue.missing_evidence}</span>
+              </span>
+            </summary>
+            <div className="maintenance-evidence">
+              <p>{issue.missing_evidence}</p>
+              <small>图谱 {issue.graph_key} · 问题 {issue.gap_key} · 保存版 {issue.graph_release_id}</small>
+              <div className="maintenance-actions">
+                {result && <button type="button" onClick={() => {
+                  if (result.assessment_id === assessment?.assessment_id) judgment.current?.focus();
+                  else setAssessmentId(result.assessment_id);
+                }}>查看判断依据 · {validity[result.validity]}</button>}
+                {writable && <button type="button" className="maintenance-create" onClick={() => setEditor(issue)}>
+                  <Plus size={15} aria-hidden="true" />以此问题建规则
+                </button>}
+              </div>
+            </div>
+          </details>;
+        })}
+        <MaintenancePager {...issuePage} />
       </section>
-      {writable && <section aria-label="执行记录">
-        <h3>执行记录</h3>
-        {historyError && <p role="alert" className="knowledge-error">{historyError} <button type="button"
-          onClick={() => setRefresh((n) => n + 1)}>重试执行记录</button></p>}
-        {historyBusy && <p role="status">正在读取执行记录…</p>}
-        {runs && !runs.items.length && !historyBusy && !historyError && <p>还没有维护记录。</p>}
-        {runs?.items.map((run) => <button type="button" key={run.run_id} className="maintenance-run"
-          aria-pressed={detail?.run_id === run.run_id} onClick={() => setSelectedRun(run)}>
-          {stateLabel[run.state] ?? run.state} · {rules.find((rule) => rule.rule_id === run.rule_id)?.name ?? "维护规则"} · {date(run.created_at)}
-        </button>)}
-        {runs?.next_before && <button type="button" disabled={historyBusy}
-          onClick={() => setHistoryLimit((limit) => limit + historyPageSize)}>更早的记录</button>}
-        {detail && <article aria-label="运行详情">
-          <h4>{stateLabel[detail.state] ?? detail.state}</h4>
-          <p>{triggers[detail.event_kind as keyof typeof triggers] ?? (detail.event_kind === "documents_changed" ? "文档变化" : detail.event_kind)}
-            {detail.origin.parent_run_id ? " · 来自上一次维护" : ""} · 规则第 {detail.rule_version} 版</p>
-          <ol>{detail.steps.map((step, i) => <li key={`${step.action}:${i}`}>
-            {actions[step.action as keyof typeof actions] ?? (step.action === "assessment" ? "复用当前判断" : "维护结果")}
-            {" · "}{step.code ? codes[step.code] ?? step.code : stateLabel[step.state] ?? step.state}
-            {step.assessment_id && <button type="button" onClick={() => setAssessmentId(step.assessment_id!)}>查看判断</button>}
-          </li>)}</ol>
-          {detail.change_set_id && onOpenChangeSet && <button type="button" onClick={() => onOpenChangeSet(detail.change_set_id!)}>
-            查看变更与恢复
-          </button>}
-          {(detail.state === "queued" || detail.state === "running") && <button type="button" onClick={() => {
-            void api(`/api/v1/jobs/${detail.job_id}/cancel`, mutation("POST", {})).then(() => setRefresh((n) => n + 1))
-              .catch((error: Error) => setFailure(error.message));
-          }}>取消运行</button>}
-        </article>}
-      </section>}
+      {writable && <div className="maintenance-side">
+        <section aria-label="规则" ref={ruleList} tabIndex={-1}>
+          <h3><Workflow size={18} aria-hidden="true" />维护规则</h3>
+          {!rules.length && !rulePage.busy && !rulePage.error && <div className="maintenance-empty">
+            <strong>还没有维护规则</strong>
+            <p>{issues.length ? "展开一个问题，选择「以此问题建规则」。" : "选择「新增规则」，设置触发条件和维护范围。"}新规则默认暂停。</p>
+          </div>}
+          {rules.map((rule) => <article key={rule.rule_id}>
+            <strong>{rule.name}</strong>
+            <p>{triggers[rule.trigger]} · {rule.enabled ? "已启用" : "已暂停"} · {rule.mode === "automatic" ? "自动执行" : "仅生成变更"}</p>
+            <p>最多 {rule.limits.max_documents} 份文档 · {rule.limits.max_model_calls} 次模型调用 · {rule.limits.max_rounds} 轮</p>
+            <div className="maintenance-actions">
+              <button type="button" onClick={() => setEditor(rule)}>编辑规则</button>
+              {rule.enabled && <button type="button" onClick={() => void disable(rule)}>暂停</button>}
+              <button type="button" disabled={!selectionVersion || starting} onClick={() => void runRule(rule)}>运行一次</button>
+            </div>
+          </article>)}
+          <MaintenancePager {...rulePage} />
+        </section>
+        <section aria-label="执行记录" ref={runList} tabIndex={-1}>
+          <h3><History size={18} aria-hidden="true" />执行记录</h3>
+          {historyError && <p role="alert" className="knowledge-error">{historyError} <button type="button"
+            onClick={() => setRefresh((n) => n + 1)}>重试执行记录</button></p>}
+          {historyBusy && <p role="status">正在读取执行记录…</p>}
+          {runs && !runs.items.length && !historyBusy && !historyError && <p className="maintenance-empty">运行规则后，在这里查看进度和结果。</p>}
+          <div className="maintenance-history">
+            {runs?.items.map((run) => <button type="button" key={run.run_id} className="maintenance-run"
+              aria-pressed={detail?.run_id === run.run_id} onClick={() => setSelectedRun(run)}>
+              {stateLabel[run.state] ?? run.state} · {rules.find((rule) => rule.rule_id === run.rule_id)?.name ?? "维护规则"} · {date(run.created_at)}
+            </button>)}
+            {runs?.next_before && <button type="button" disabled={historyBusy}
+              onClick={() => setHistoryLimit((limit) => limit + historyPageSize)}>更早的记录</button>}
+          </div>
+          {detail && <article aria-label="运行详情" className="maintenance-detail">
+            <h4>{stateLabel[detail.state] ?? detail.state}</h4>
+            <p>{triggers[detail.event_kind as keyof typeof triggers] ?? (detail.event_kind === "documents_changed" ? "文档变化" : detail.event_kind)}
+              {detail.origin.parent_run_id ? " · 来自上一次维护" : ""} · 规则第 {detail.rule_version} 版</p>
+            <ol>{detail.steps.map((step, i) => <li key={`${step.action}:${i}`}>
+              {actions[step.action as keyof typeof actions] ?? (step.action === "assessment" ? "复用当前判断" : "维护结果")}
+              {" · "}{step.code ? codes[step.code] ?? step.code : stateLabel[step.state] ?? step.state}
+              {step.assessment_id && <button type="button" onClick={() => setAssessmentId(step.assessment_id!)}>查看判断</button>}
+            </li>)}</ol>
+            {detail.change_set_id && onOpenChangeSet && <button type="button" onClick={() => onOpenChangeSet(detail.change_set_id!)}>
+              查看变更与恢复
+            </button>}
+            {(detail.state === "queued" || detail.state === "running") && <button type="button" onClick={() => {
+              void api(`/api/v1/jobs/${detail.job_id}/cancel`, mutation("POST", {})).then(() => setRefresh((n) => n + 1))
+                .catch((error: Error) => setFailure(error.message));
+            }}>取消运行</button>}
+          </article>}
+        </section>
+      </div>}
     </div>
     <dialog ref={dialog} className="maintenance-dialog" aria-label="维护规则"
       onCancel={(event) => { event.preventDefault(); setEditor(undefined); }}>
-      {writable && editor && <RuleEditor key={editor === "new" ? "new" : editor.rule_id}
-        previous={editor === "new" ? undefined : editor} prefix={prefix} scope={exact} issues={issues}
+      {writable && editor && <RuleEditor key={editor === "new" ? "new" : "rule_id" in editor ? editor.rule_id : issueId(editor)}
+        previous={editor !== "new" && "rule_id" in editor ? editor : undefined}
+        seed={editor !== "new" && "gap_key" in editor ? editor : undefined} prefix={prefix} scope={exact} issues={issues}
         issueNavigation={<>
           {issuePage.busy && <p role="status">正在读取图谱问题…</p>}
           {issuePage.error && <p role="alert">{issuePage.error} <button type="button"
@@ -384,10 +452,19 @@ function useRuleOptions<T>(load: (cursor: string | null, signal: AbortSignal) =>
   };
 }
 
-function RuleEditor({ previous, prefix, scope, issues, issueNavigation, onCancel, onSaved }: {
-  previous?: Rule; prefix: string; scope: KnowledgeScope; issues: Issue[]; issueNavigation: ReactNode; onCancel: () => void; onSaved: () => void;
+function RuleEditor({ previous, seed, prefix, scope, issues, issueNavigation, onCancel, onSaved }: {
+  seed?: Issue; previous?: Rule; prefix: string; scope: KnowledgeScope; issues: Issue[]; issueNavigation: ReactNode; onCancel: () => void; onSaved: () => void;
 }) {
-  const [form, setForm] = useState<RuleFields>(() => previous ?? initial());
+  const [form, setForm] = useState<RuleFields>(() => {
+    if (previous) return previous;
+    const draft = initial();
+    if (seed) {
+      const { graph_key, gap_key, graph_release_id } = seed;
+      draft.scope = { ...draft.scope, graph_key, gap_key, graph_release_id };
+      draft.name = [seed.question, graph_key].join(" · ").slice(0, 160);
+    }
+    return draft;
+  });
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
   const mounted = useRef(false);
@@ -454,8 +531,13 @@ function RuleEditor({ previous, prefix, scope, issues, issueNavigation, onCancel
         setForm({ ...form, scope: { ...form.scope, graph_release_id: issue?.graph_release_id, graph_key: issue?.graph_key, gap_key: issue?.gap_key } });
       }}><option value="">当前范围内的问题</option>
         {!selectedIssue && form.scope.gap_key && <option value="configured" disabled>规则已绑定的问题</option>}
-        {issues.map((issue) => <option key={issueId(issue)} value={issueId(issue)}>{issue.question}</option>)}
+        {issues.map((issue) => <option key={issueId(issue)} value={issueId(issue)}>{issue.question} · {issue.graph_key} / {issue.gap_key}</option>)}
       </select></label>
+      {selectedIssue && <div className="maintenance-selection">
+        <strong>{selectedIssue.question}</strong>
+        <p>{selectedIssue.missing_evidence}</p>
+        <small>图谱 {selectedIssue.graph_key} · 问题 {selectedIssue.gap_key} · 保存版 {selectedIssue.graph_release_id}</small>
+      </div>}
       {issueNavigation}
       <details><summary>目标文档（已选 {form.scope.target_document_ids.length} 份）</summary>
         <div className="maintenance-actions">
@@ -488,7 +570,7 @@ function RuleEditor({ previous, prefix, scope, issues, issueNavigation, onCancel
         setForm({ ...form, mode, actions: mode === "automatic" ? form.actions
           : form.actions.filter((item) => item !== "apply_changes" && item !== "save_snapshot") });
       }}><option value="plan_only">仅生成变更</option><option value="automatic">自动执行</option></select></label>
-      <fieldset><legend>动作</legend>
+      <fieldset className="maintenance-steps"><legend>动作</legend>
         {Object.entries(actions).map(([key, label]) => <label key={key}><input type="checkbox"
           checked={form.actions.includes(key as keyof typeof actions)}
           disabled={form.mode === "plan_only" && (key === "apply_changes" || key === "save_snapshot")}

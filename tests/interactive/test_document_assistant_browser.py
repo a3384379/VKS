@@ -106,7 +106,7 @@ def test_selection_offers_explanation_without_opening_or_focusing_assistant(
         page.route("https://**/*", lambda route: route.abort())
         try:
             if host == "studio":
-                login(page, url, pid, aid)
+                login(page, url, pid, aid, "&reader=auto")
             else:
                 page.goto(url)
                 page.get_by_role("button", name="知识文档", exact=True).click()
@@ -535,6 +535,8 @@ def test_studio_original_document_ui_uses_shared_model_citations_and_history(ass
         page.add_init_script("if(window.top===window)localStorage.setItem('vks.studio.auto-associate','off')")
         try:
             login(page, url, pid, aid)
+            page.get_by_role("region", name="手册阅读总览").get_by_role("button", name="开始阅读").click()
+            expect(page.locator(".document-reader")).to_be_visible()
             expect(page.get_by_label("文档阅读方式", exact=True)).to_have_count(0)
             page.get_by_role("button", name="打开知识助手", exact=True).click()
             panel = page.frame_locator('iframe[title="知识手册 AI 助手"]')

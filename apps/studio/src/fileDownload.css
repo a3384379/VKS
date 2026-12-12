@@ -15,12 +15,12 @@
   align-items: center;
   gap: .3rem .65rem;
   font-size: .875rem;
-  color: var(--muted, #455951);
+  color: var(--muted, var(--vks-text));
 }
 .studio-file-download-status progress {
   inline-size: 6rem;
   max-inline-size: 100%;
-  accent-color: var(--accent, #286948);
+  accent-color: var(--accent, var(--vks-primary));
 }
 .studio-file-download-status [role="alert"] {
   color: #8d2424;

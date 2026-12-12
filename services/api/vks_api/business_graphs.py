@@ -47,6 +47,14 @@ FRAME_PATH = TypeAdapter(Annotated[list[Annotated[str, Field(min_length=1, max_l
 LOG = logging.getLogger(__name__)
 
 
+def graph_snapshot(s, actor, pid, aid):
+    """Opaque comparison token for the same editor's workspace reads."""
+    from .versioning.graphs import graph_read_root
+
+    root = graph_read_root(s, pid, None, aid)
+    return sha(canonical([actor.id, pid, aid, root])) if root else None
+
+
 def missing():
     return DomainError("VKS_NOT_FOUND", "当前保存版本未找到可读取的业务图谱", 404)
 
@@ -887,17 +895,14 @@ def install_business_graphs(app, service, actor, envelope):
     ):
         rid, aid = require_scope(release_id, analysis_set_id)
         service = graphs.links.service
-        with graphs.reading.db() as s:
-            facts = None
-            if construction and summary and s.bind.dialect.name == "sqlite":
-                from .graph_read_facts import GraphReadFacts
+        from .graph_read_facts import read_facts
 
-                facts = GraphReadFacts(s, str(pid))
-                s.info["vks_graph_read_facts"] = facts
+        with graphs.reading.db() as s, read_facts(s, str(pid), enabled=summary) as facts:
             result = gap_overview(graphs, a, str(pid), rid, aid, construction=construction, summary=summary, session=s)
+            snapshot = graph_snapshot(s, a, str(pid), aid) if summary and result.can_analyze else None
         if facts and facts.dirty:
             background_tasks.add_task(facts.publish, service)
-        return envelope(request, result)
+        return envelope(request, result, **({"graph_snapshot": snapshot} if snapshot else {}))
 
     @app.get(prefix + "/entry", response_model=PrototypeEnvelope[GraphEntryResult], response_model_exclude_none=True)
     def business_graph_entry(

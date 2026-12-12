@@ -1,12 +1,12 @@
 /* Palette and proportions adapted from the original content-free handbook shell. */
 .vks-handbook {
-  --hb-ink: #213547;
-  --hb-muted: #66768a;
-  --hb-accent: #087e76;
-  --hb-line: #e3e9eb;
+  --hb-ink: #222b47;
+  --hb-muted: #636f8a;
+  --hb-accent: var(--vks-primary, #4953dc);
+  --hb-line: #dfe3f0;
   --hb-paper: #fff;
-  --hb-background: #f5f7f8;
-  --hb-sidebar: 290px;
+  --hb-background: #f6f7fc;
+  --hb-sidebar: 264px;
   color: var(--hb-ink);
   background: var(--hb-background);
   font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;

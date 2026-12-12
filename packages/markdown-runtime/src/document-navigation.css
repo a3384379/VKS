@@ -14,47 +14,47 @@
 .document-reader > .document-title > h1 {
   max-width: 900px;
   margin: 0;
-  color: #172d25;
+  color: #19213b;
   font-size: clamp(25px, 2.1vw, 34px);
   line-height: 1.5;
   font-weight: 650;
   letter-spacing: -0.5px;
 }
 .document-reader:is(.vks-handbook *, [data-reading-mode="handbook"]) > .markdown {
-  color: #3c4d5b;
-  font-size: 14px;
-  line-height: 1.95;
+  color: #333d58;
+  font-size: 16px;
+  line-height: 1.8;
 }
 .document-reader:is(.vks-handbook *, [data-reading-mode="handbook"]) > .markdown h2 {
-  color: #254b55;
+  color: #212e4d;
   font-size: 19px;
 }
 .document-reader:is(.vks-handbook *, [data-reading-mode="handbook"]) > .markdown h3 {
-  color: #3a5965;
+  color: #273758;
   font-size: 16px;
 }
 .document-reader:is(.vks-handbook *, [data-reading-mode="handbook"]) > .markdown strong {
-  color: #294b58;
+  color: #23314d;
   font-weight: 650;
 }
-.document-reader > .article-toc {
+.document-reader .article-toc {
   margin-block: 0 30px;
-  border: 1px solid #e6ece6;
+  border: 1px solid #e3e6f1;
   border-radius: 8px;
-  background: #f7faf8;
+  background: #f8f9fd;
   font-size: 12px;
 }
 .article-toc > summary {
   cursor: pointer;
   padding: 13px 18px;
-  color: #476154;
+  color: #485670;
 }
 .article-toc > summary b {
   margin-inline-end: 12px;
   font-size: 13px;
 }
 .article-toc > summary span {
-  color: #60786a;
+  color: #646f89;
 }
 .article-toc > nav {
   display: grid;
@@ -66,12 +66,12 @@
 .article-toc > nav > a {
   padding-block: 4px;
   padding-inline-start: calc(var(--chapter-depth, 0) * 14px);
-  color: #476154;
+  color: #485670;
   line-height: 1.55;
   text-decoration: none;
 }
 .article-toc a:hover {
-  color: #176b57;
+  color: #414fc2;
   text-decoration: underline;
 }
 .document-reading-footer {
@@ -87,7 +87,7 @@
 .document-reading-footer button {
   min-width: 0;
   min-height: 36px;
-  color: #245747;
+  color: #2d3d64;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -120,14 +120,14 @@
   border: 1px solid #bfd8d1;
   border-radius: 8px;
   background: #fff;
-  color: #37796e;
+  color: #4854cc;
   box-shadow: 0 2px 12px #122f3514;
 }
 :is(.document-reader, .hb-main) > .document-reading-top:hover {
   background: #edf5f3;
 }
 :is(.document-reader, .hb-main) > .document-reading-top:focus-visible {
-  outline: 2px solid #37796e;
+  outline: 2px solid #4854cc;
   outline-offset: 3px;
 }
 @media (max-width: 780px) {

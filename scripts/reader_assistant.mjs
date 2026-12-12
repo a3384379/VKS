@@ -12,7 +12,11 @@ import {
   DocumentAssistantFrame,
 } from "../packages/assistant-runtime/src/detached.ts";
 
+import { createMarkerMatcher } from "../packages/assistant-runtime/src/controlMarkers.ts";
+
 globalThis.VKSAssistant = Object.freeze({
+  createMarkerMatcher,
+  markerSource: __VKS_MARKER_SOURCE__,
   clampWindowBox,
   startFloatingGesture,
   preferredAnswerModels,

@@ -19,7 +19,7 @@ const V5_PROJECT_ROUTES = new Map([
 ]);
 const V5_INTEGRATION_ROUTES = new Map([
   ["GET", /^(?:overview|catalog(?:\/tools\/[A-Za-z0-9_-]+)?|clients|requests(?:\/[A-Za-z0-9_-]+)?|sync-sessions(?:\/[A-Za-z0-9_-]+(?:\/document-revisions\/[A-Za-z0-9_-]+)?)?)$/],
-  ["PATCH", /^clients\/[A-Za-z0-9_-]+$/],
+  ["PATCH", /^(?:clients|requests)\/[A-Za-z0-9_-]+$/],
 ]);
 const V5_GRAPH_EVOLUTION_ROUTES = new Map([
   ["GET", [

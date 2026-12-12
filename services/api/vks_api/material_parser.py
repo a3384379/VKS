@@ -346,7 +346,7 @@ def parse(kind, files, entry="", *, include_prototype_files=False):
             scripts = _scripts(original, {PROTOTYPE: "application/octet-stream"})
             if PROTOTYPE in scripts:
                 packed = json.loads(_inflate(scripts[PROTOTYPE]))
-                offline_bundle(original, "validation", "validation")
+                offline_bundle(original, "validation", "validation", include_original=False)
                 from packages.analyzers.offline_prototype import prototype_members
 
                 fmt = "charge-prototype"
@@ -410,7 +410,7 @@ def parse(kind, files, entry="", *, include_prototype_files=False):
                     )
                     original, entry = raw, name
                     continue
-                adapted = offline_bundle(raw, "validation", "validation")
+                adapted = offline_bundle(raw, "validation", "validation", include_original=False)
                 if adapted and adapted[1].get("format") == "charge-handbook":
                     with ZipFile(BytesIO(adapted[0])) as archive:
                         documents.extend(

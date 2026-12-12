@@ -9,6 +9,8 @@
 
 ChatGPT 连接与 Studio 登录各自管理。连接器和同机 Studio 在相同的本机配置目录下共用选定账号。用户可在 ChatGPT 设置查看额度、应用限制和撤销授权。 [OpenAI 资格与用量说明](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites) · [OpenAI 接入条款](https://openai.com/policies/sign-in-with-chatgpt-terms/)
 
+本机 Studio 的账号归属和项目选择按持久实例标识、登录用户和项目区分。移动数据目录时保留 `connector-instance-id` 和原用户数据。旧版本按目录绑定，升级后在原目录打开一次「AI 设置」可迁移。已迁移的 Mac 可核对旧的 `~/Library/Application Support/VKS/daily-studio/data`，其他原路径可在启动时用 `VKS_CHATGPT_PREVIOUS_DATA_DIR` 指明。本机服务同时校验旧目录中的实例标识和原用户绑定。无法确认归属时保留原连接并提示核对。迁移沿用各项目保存的模型及来源选择。
+
 ## 生成和打开成品库
 
 1. 在 Studio 的「资料管理」导出成品库。HTML 继续包含当前保存版本的原文、图片、原型、已有的关联和本地向量。导出过程只做本地处理。新版导出还记录可供订阅问答使用的章节范围。

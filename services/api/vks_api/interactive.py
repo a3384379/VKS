@@ -41,12 +41,26 @@ from .prototype_edit import (
     ordered_citation_edges,
     version,
 )
-from .prototype_portal import ENTRY_SHELL, resource_packet, split_portal
+from .prototype_portal import ENTRY_SHELL, compressed_entry, resource_packet, split_portal
 from .prototype_read import PrototypeReader, missing, selected_id
 from .reading import artifact_policy, chunks
 from .service import Actor, DomainError, canonical, sha
 
 _ETAG_MEMBER = re.compile(r'[ \t]*(?:(?:W/)?"([!\x23-\x7e\x80-\xff]*)"[ \t]*)?(?:,|\Z)')
+
+
+def _accepts_gzip(request: Request) -> bool:
+    # Opt in only for an explicit gzip token. A wildcard need not trigger
+    # compression and gateways can still request their own wire format.
+    for header in request.headers.getlist("accept-encoding"):
+        for part in header.lower().split(","):
+            name, separator, weight = part.strip().partition(";")
+            if name.strip() == "gzip":
+                if not separator:
+                    return True
+                quality = re.fullmatch(r"q=(0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?)", weight.strip())
+                return bool(quality and float(quality[1]) > 0)
+    return False
 
 
 def _matches_package_etag(value: str, digest: str) -> bool:
@@ -624,7 +638,7 @@ class InteractiveKnowledgeService:
 
     def verified_content(self, actor, pid, package_id, aid=None, release_id=None):
         with self.service.db() as s:
-            _, _, choices, _ = self.reader.scope(s, actor, pid, aid, release_id)
+            _, _, choices, _ = self.reader.scope(s, actor, pid, aid, release_id, snapshot=True)
             if not any(
                 row["id"] == package_id for row in self._packages(s, actor, pid, choices, package_id=package_id)
             ):
@@ -643,7 +657,7 @@ class InteractiveKnowledgeService:
         with self.reader.reading.db() as s:
             from packages.analyzers.document_references import STABLE_PREFIX
 
-            _, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id)
+            _, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id, snapshot=True)
             entity, row = selected_id(s, self.service, actor, pid, choices, rid, "document")
             chapters = self.documents._sections(s, entity, row)
             from .document_projection import readable_document
@@ -784,8 +798,6 @@ class InteractiveKnowledgeService:
             return [dict(row, evidence_ids=list(row["evidence_ids"])) for row in relations]
         query = select(Relation).where(Relation.analysis_set_id == analysis.id, Relation.relation_type.in_(kinds))
         if section_ids is not None:
-            from .reading import chunks
-
             points = set()
             for batch in chunks(section_ids):
                 points.update(s.scalars(select(Relation.from_revision_id).where(
@@ -801,18 +813,25 @@ class InteractiveKnowledgeService:
                 )))
             return [self.service.relation_dto(row) for row in sorted(rows.values(), key=Relation.citation_order)]
         if action_ids is not None:
-            points = select(Relation.to_revision_id).where(
-                Relation.analysis_set_id == analysis.id,
-                Relation.relation_type == "has_business_point",
-                Relation.from_revision_id.in_(action_ids),
-            )
-            query = query.where(Relation.from_revision_id.in_(action_ids) | Relation.from_revision_id.in_(points))
+            # Each action appears in both IN predicates. Bound SQLite parameters
+            # and preserve a single citation order even for shared points.
+            rows = {}
+            for batch in chunks(action_ids, size=400):
+                points = select(Relation.to_revision_id).where(
+                    Relation.analysis_set_id == analysis.id,
+                    Relation.relation_type == "has_business_point",
+                    Relation.from_revision_id.in_(batch),
+                )
+                rows.update((row.id, row) for row in s.scalars(query.where(
+                    Relation.from_revision_id.in_(batch) | Relation.from_revision_id.in_(points)
+                )))
+            return [self.service.relation_dto(row) for row in sorted(rows.values(), key=Relation.citation_order)]
         # Full and targeted projections expose the same deterministic citation order.
         return [self.service.relation_dto(r) for r in sorted(s.scalars(query), key=Relation.citation_order)]
 
     def binding(self, actor, pid, aid, release_id, package_id, target, *, session=None):
         with nullcontext(session) if session is not None else self.reader.reading.db() as s:
-            analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id)
+            analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id, snapshot=True)
             actions = self._target_rows(s, actor, pid, choices, package_id, target, normalize=True)
             if not actions:
                 return None
@@ -836,7 +855,7 @@ class InteractiveKnowledgeService:
 
     def bindings(
         self, actor, pid, aid=None, release_id=None, *, session=None,
-        document_revision_id=None, binding_id=None, prototype_page=None,
+        document_revision_id=None, binding_id=None, prototype_page=None, metadata_only=False,
     ):
         with nullcontext(session) if session is not None else self.reader.reading.db() as s:
             analysis, release, choices, _ = self.reader.scope(s, actor, pid, aid, release_id, snapshot=True)
@@ -850,7 +869,7 @@ class InteractiveKnowledgeService:
                 entity, revision = documents[0]
                 section_ids = {row.id for row in self.documents._sections(s, entity, revision, analysis.id)}
             relations = self._binding_relations(s, analysis, release, section_ids=section_ids)
-            projected = self._project_bindings(s, actor, pid, choices, relations)
+            projected = self._project_bindings(s, actor, pid, choices, relations, metadata_only=metadata_only)
             if document_revision_id:
                 projected = [row for row in projected if any(
                     item["document_revision_id"] == document_revision_id for item in row["sections"]
@@ -858,36 +877,47 @@ class InteractiveKnowledgeService:
             return projected
 
     def _scoped_bindings(self, s, actor, pid, analysis, release, choices, binding_id, prototype_page):
-        if binding_id and not release:
-            edge = s.get(Relation, binding_id)
-            if not edge or edge.analysis_set_id != analysis.id or edge.relation_type != "has_business_point":
-                return []
-            relations = self._binding_relations(s, analysis, release, {edge.from_revision_id})
-        else:
-            relations = self._binding_relations(s, analysis, release)
-        anchors = [r for r in relations if r["relation_type"] == "has_business_point"]
         if binding_id:
-            anchors = [r for r in anchors if r["id"] == binding_id]
+            actions = None
+            if not release:
+                edge = s.get(Relation, binding_id)
+                if not edge or edge.analysis_set_id != analysis.id or edge.relation_type != "has_business_point":
+                    return []
+                actions = {edge.from_revision_id}
+            relations = self._binding_relations(s, analysis, release, actions)
+            anchors = [r for r in relations if r["relation_type"] == "has_business_point" and r["id"] == binding_id]
         else:
-            from .reading import chunks
-
             package, route, frames = prototype_page
             anchor = Revision.metadata_json["interactive_anchor"]
+            if release:
+                # Frozen edges may no longer exist in the working draft.
+                relations = self._binding_relations(s, analysis, release)
+                batches = chunks({r["from_revision_id"] for r in relations if r["relation_type"] == "has_business_point"})
+            else:
+                # Resolve the page before materializing the draft's citations.
+                batches = [select(Relation.from_revision_id).where(
+                    Relation.analysis_set_id == analysis.id, Relation.relation_type == "has_business_point",
+                )]
             candidates = set()
-            for batch in chunks({r["from_revision_id"] for r in anchors}):
+            for batch in batches:
                 for rid, metadata in s.execute(select(Revision.id, Revision.metadata_json).where(
                     Revision.id.in_(batch), Revision.project_id == pid,
                     anchor["package_id"].as_string() == package,
                     anchor["target"]["route"].as_string() == route,
                 )):
-                    if metadata.get("interactive_anchor", {}).get("target", {}).get("frame_path", []) == frames:
+                    if metadata["interactive_anchor"]["target"].get("frame_path", []) == frames:
                         candidates.add(rid)
-            anchors = [r for r in anchors if r["from_revision_id"] in candidates]
+            if not candidates:
+                return []
+            if not release:
+                relations = self._binding_relations(s, analysis, None, candidates)
+            anchors = [r for r in relations if r["relation_type"] == "has_business_point"
+                       and r["from_revision_id"] in candidates]
         points = {r["to_revision_id"] for r in anchors}
         citations = [r for r in relations if r["relation_type"] == "supported_by_section" and r["from_revision_id"] in points]
         return self._project_bindings(s, actor, pid, choices, [*anchors, *citations])
 
-    def _project_bindings(self, s, actor, pid, choices, relations):
+    def _project_bindings(self, s, actor, pid, choices, relations, *, metadata_only=False):
         from .reading import chunks, preload_relation_policies
 
         if not any(edge["relation_type"] == "has_business_point" for edge in relations):
@@ -895,10 +925,14 @@ class InteractiveKnowledgeService:
         source_allowed, trace_allowed = self.reader.reading.permissions(s, actor, pid)
         preload_relation_policies(s, rows=relations, source_allowed=source_allowed, trace_allowed=trace_allowed)
         relation_ids = {rid for edge in relations for rid in (edge["from_revision_id"], edge["to_revision_id"])}
-        rows = {r.id: (e, r) for e, r in self._rows(s, actor, pid, choices, revision_ids=relation_ids)}
+        rows = {r.id: (e, r) for e, r in self._rows(
+            s, actor, pid, choices, revision_ids=relation_ids, metadata_only=metadata_only,
+        )}
         document_keys = {r.metadata_json.get("document_key") for e, r in rows.values() if e.type == "section"}
         document_ids = self._document_selections(s, pid, choices, document_keys)
-        rows.update({r.id: (e, r) for e, r in self._rows(s, actor, pid, choices, revision_ids=document_ids)})
+        rows.update({r.id: (e, r) for e, r in self._rows(
+            s, actor, pid, choices, revision_ids=document_ids, metadata_only=metadata_only,
+        )})
         evidence_ids = {eid for edge in relations for eid in edge.get("evidence_ids", [])}
         evidence = []
         retained = s.info.setdefault("vks_prefetched", {})
@@ -924,18 +958,25 @@ class InteractiveKnowledgeService:
             and (full_access or self.service._visible_relation(s, actor, pid, edge))
             and all(evidence_visible(eid) for eid in edge.get("evidence_ids", []))
         ]
-        missing_points = set()
-        for edge in relations:
-            if (
-                edge["from_revision_id"] in rows
-                and edge["to_revision_id"] not in rows
-                and edge["relation_type"] == "supported_by_section"
-                and not edge["excluded"]
-                and (full_access or self.service._visible_relation(s, actor, pid, edge))
-                and all(evidence_visible(eid) for eid in edge.get("evidence_ids", []))
-                and self.service._visible_revision(s, actor, pid, s.get(Revision, edge["to_revision_id"]))
-            ):
-                missing_points.add(edge["from_revision_id"])
+        # Superseded chapters are absent from the selected rows. Resolve the
+        # distinct revisions together, retaining the same provenance and
+        # visibility checks as for an individual missing citation.
+        missing = [
+            edge for edge in relations
+            if edge["from_revision_id"] in rows
+            and edge["to_revision_id"] not in rows
+            and edge["relation_type"] == "supported_by_section"
+            and not edge["excluded"]
+            and (full_access or self.service._visible_relation(s, actor, pid, edge))
+            and all(evidence_visible(eid) for eid in edge.get("evidence_ids", []))
+        ]
+        visible_missing = {
+            row.id for row in self.reader.reading.revision_rows(
+                s, (edge["to_revision_id"] for edge in missing), metadata_only=True,
+            )
+            if self.service._visible_revision(s, actor, pid, row)
+        }
+        missing_points = {edge["from_revision_id"] for edge in missing if edge["to_revision_id"] in visible_missing}
         package_ids = {p["id"] for p in self._packages(s, actor, pid, choices, kind="prototype")}
         # Index once rather than scanning all relations and documents for
         # every binding. A selected orphan chapter is not a citation to the
@@ -968,7 +1009,7 @@ class InteractiveKnowledgeService:
                         {
                             "revision_id": section.id,
                             "name": section.name,
-                            "content": section.content,
+                            "content": "" if metadata_only else section.content,
                             "document_revision_id": document[1].id,
                             "document_name": document[1].name,
                         }
@@ -985,7 +1026,7 @@ class InteractiveKnowledgeService:
                     else edge["validity_status"],
                     "point_revision_id": point.id,
                     "title": point.name,
-                    "summary": point.content,
+                    "summary": "" if metadata_only else point.content,
                     "package_id": meta["package_id"],
                     "target": meta["target"],
                     "sections": citations,
@@ -1263,8 +1304,18 @@ def install_interactive(app, service, actor, envelope):
                         raw = json.dumps({i: resources[i] for i in ids}, separators=(",", ":")).encode()
                 if portal not in ("entry", "packet"):
                     headers["X-Content-SHA256"] = sha(raw)
+                # Entry packets contain decoded scripts. Follow-up packets can
+                # be mostly compressed assets. Keep the Sites Brotli path intact.
+                compressible = portal == "entry" and not wire_br and len(raw) >= 64 * 1024
+                if compressible:
+                    headers["Vary"] = "Accept-Encoding"
                 if _matches_package_etag(conditional, digest):
                     return Response(status_code=304, headers=headers)
+                if compressible and _accepts_gzip(request):
+                    encoded = compressed_entry(raw)
+                    if encoded is not None:
+                        headers["Content-Encoding"] = "gzip"
+                        raw = encoded
                 return Response(raw, media_type=media, headers=headers)
             if portal != "shell":
                 raise missing()

@@ -18,8 +18,8 @@
 }
 
 .document-full-preview .attachment-target-lines {
-  background: #dff1e8;
-  color: #1b4f3b;
+  background: var(--vks-active);
+  color: var(--vks-strong);
 }
 
 .document-full-preview .attachment-file-content {

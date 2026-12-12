@@ -2,6 +2,7 @@
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { Viewport } from "@xyflow/react";
+import { GraphQuickLook } from "../apps/studio/src/GraphQuickLook";
 import BusinessGraphCanvas from "../apps/studio/src/BusinessGraphCanvas";
 import { DataOverview, documentedWrite, effectText, operationNames } from "../apps/studio/src/GraphDataChanges";
 import "./reader_business_graph.css";
@@ -116,6 +117,32 @@ function graphQuery(position: Position) {
   return params;
 }
 
+// The inspector keeps the offline prototype references. Only pass topology to React Flow.
+function topology(scene: Scenario): GraphScenario {
+  return { ...scene, modules: scene.modules.map(module => ({ ...module, prototype_refs: [] })) };
+}
+
+function sceneCanvas(
+  scene: GraphScenario, showImpacts: boolean, selected: Selection, select: (item: Selection) => void,
+  detailsContent: HTMLElement, inPreview: boolean,
+  viewport?: { restore?: Viewport; save: (value: Viewport) => void },
+) {
+  return createElement(BusinessGraphCanvas, {
+    key: JSON.stringify([scene.key, showImpacts]),
+    scene,
+    inPreview, showImpacts, detailsContent,
+    stepKey: selected.kind === "step" ? selected.key : "",
+    edgeKey: selected.kind === "edge" ? selected.key : "",
+    effectKey: selected.kind === "effect" ? selected.key : "",
+    impactKey: selected.kind === "impact" ? selected.key : "",
+    restoreViewport: viewport?.restore, onViewportChange: viewport?.save,
+    onSelectStep: key => select({ kind: "step", key }),
+    onSelectEdge: key => select({ kind: "edge", key }),
+    onSelectEffect: key => select({ kind: "effect", key }),
+    onSelectImpact: key => select({ kind: "impact", key }),
+  });
+}
+
 function diagram(
   scene: Scenario,
   showImpacts: boolean,
@@ -126,33 +153,14 @@ function diagram(
 ) {
   const root = node("div", "offline-graph-diagram");
   const canvas = createRoot(root);
-  // Offline prototype locations are used by the reader, outside the canvas.
-  const topology: GraphScenario = {
-    ...scene,
-    modules: scene.modules.map((module) => ({ ...module, prototype_refs: [] })),
-  };
+  const graphScene = topology(scene);
   function syncSelection() {
-    const item = selected();
-    canvas.render(createElement(BusinessGraphCanvas, {
-      scene: topology,
-      showImpacts,
-      stepKey: item.kind === "step" ? item.key : "",
-      edgeKey: item.kind === "edge" ? item.key : "",
-      effectKey: item.kind === "effect" ? item.key : "",
-      impactKey: item.kind === "impact" ? item.key : "",
-      restoreViewport: viewport?.restore,
-      detailsContent,
-      onViewportChange: viewport?.save,
-      onSelectStep: (key) => select({ kind: "step", key }),
-      onSelectEdge: (key) => select({ kind: "edge", key }),
-      onSelectEffect: (key) => select({ kind: "effect", key }),
-      onSelectImpact: (key) => select({ kind: "impact", key }),
-    }));
+    canvas.render(sceneCanvas(graphScene, showImpacts, selected(), select, detailsContent, false, viewport));
   }
   return { root, syncSelection, dispose: () => canvas.unmount() };
 }
 
-function mount(reader: Reader) {
+function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; close: () => void }) {
   const iconPaths = {
     graph: "M10 2h4v4h-4zM2 18h4v4H2zM10 18h4v4h-4zM18 18h4v4h-4zM12 6v12M4 18v-6h16v6",
     flow: "M4 3h5v5H4zM15 16h5v5h-5zM7 8v7a3 3 0 0 0 3 3h5",
@@ -228,6 +236,18 @@ function mount(reader: Reader) {
   const main = node("section", "offline-graph-content");
   const inspector = node("aside", "offline-graph-inspector");
   inspector.setAttribute("aria-label", "选中项详情");
+  function toggleRegion(region: HTMLElement, container: HTMLElement, name: string) {
+    const toggle = action("收起" + name, () => {
+      region.hidden = !region.hidden;
+      container.classList.toggle("offline-graph-single", region.hidden);
+      toggle.textContent = (region.hidden ? "展开" : "收起") + name;
+      toggle.setAttribute("aria-expanded", String(!region.hidden));
+    }, "offline-graph-toggle");
+    toggle.setAttribute("aria-expanded", "true");
+    return toggle;
+  }
+  const modulesToggle = toggleRegion(sidebar, root, "图谱模块");
+  const detailsToggle = toggleRegion(inspector, columns, "节点详情");
   sidebar.append(iconHeading("h2", "图谱模块", "graph"), search, rows);
   columns.append(main, inspector);
   frame.append(heading, scenes, tabs, columns);
@@ -237,6 +257,7 @@ function mount(reader: Reader) {
   let current: Position | undefined;
   let activeGraph: Graph;
   let activeScene: Scenario;
+  let previewScene: GraphScenario | undefined;
   let selected: Selection;
   let drawing: ReturnType<typeof diagram> | null = null;
   let dataView: ReturnType<typeof createRoot> | undefined;
@@ -267,7 +288,7 @@ function mount(reader: Reader) {
 
   function choose(next: Position, replace = false) {
     if (!show(graphQuery(next))) return;
-    if (current) reader.onLocation(graphQuery(current), replace);
+    if (current && !quick) reader.onLocation(graphQuery(current), replace);
   }
 
   function select(item: Selection) {
@@ -731,6 +752,19 @@ function mount(reader: Reader) {
     activeGraph = graph;
     activeScene = scene;
     selected = item ?? { kind: "step", key: scene.start_step };
+    if (quick) {
+      if (refresh || !previewScene) previewScene = topology(scene);
+      const location = current;
+      inspect();
+      quick.host.render(createElement(GraphQuickLook, {
+        title: graph.title, scenes: graph.scenarios, scene: scene.key, impact: panel === "impact",
+        onScene: scenario => choose({ graph: graph.graph_key, scenario, panel }),
+        onImpact: impact => switchPanel(impact ? "impact" : "flow"),
+        onClose: quick.close,
+        onEnter: () => { quick.close(); reader.onLocation(graphQuery(location)); },
+      }, sceneCanvas(previewScene, panel === "impact", selected, select, inspector, true)));
+      return true;
+    }
     if (graphChanged) {
       const group = graph.menu_group?.key;
       if (group && groups.has(group)) {
@@ -755,7 +789,7 @@ function mount(reader: Reader) {
       const label = node("div", "offline-graph-title");
       label.append(iconHeading("h1", graph.title, "graph"));
       if (graph.release_no != null) label.append(node("span", "offline-graph-version", `知识版本 ${graph.release_no}`));
-      heading.replaceChildren(label);
+      heading.replaceChildren(modulesToggle, label, detailsToggle);
       if (reader.hasPrototype(graph.menu)) {
         const prototype = action("", () => reader.openPrototype(activeGraph.menu), "offline-graph-prototype-link");
         prototype.append(icon("prototype"), node("span", "", "打开模块原型"));
@@ -788,8 +822,27 @@ function mount(reader: Reader) {
     else if (first) choose({ graph: first.graph_key, scenario: first.default_scenario_key ?? "", panel: "flow" });
   }
 
+  let closePreview: (() => void) | undefined;
+  function preview(graphKey: string) {
+    if (!graphs.has(graphKey)) return;
+    closePreview?.();
+    const container = node("div", "offline-graph-preview-host");
+    document.body.append(container);
+    const host = createRoot(container);
+    const close = () => {
+      closePreview = undefined;
+      host.unmount();
+      container.remove();
+    };
+    closePreview = close;
+    mount({ ...reader, onLocation(params) {
+      if (show(params)) reader.onLocation(params);
+    } }, { host, close }).open(graphKey);
+  }
   return {
     root,
+    preview,
+    closePreview: () => closePreview?.(),
     open,
     show,
   };

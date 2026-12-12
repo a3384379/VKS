@@ -12,9 +12,9 @@
 .reference-context-actions button[aria-expanded="true"],
 .reference-segment button[aria-pressed="true"],
 .reference-segment button[aria-current="page"] {
-  color: #176b57;
-  background: #e9f4ee;
-  border-color: #a8cbbb;
+  color: var(--vks-primary);
+  background: var(--vks-active);
+  border-color: var(--vks-focus);
 }
 .reference-scope-row {
   display: flex;
@@ -37,7 +37,7 @@
   margin: 8px auto 0;
   display: flex;
   gap: 18px;
-  border-bottom: 1px solid #d5e2db;
+  border-bottom: 1px solid var(--vks-line);
 }
 .reference-management-nav button {
   position: relative;
@@ -45,20 +45,20 @@
   border-radius: 6px 6px 0 0;
   padding: 8px 10px 10px;
   background: transparent;
-  color: #4e645a;
+  color: var(--vks-muted);
   font-weight: 600;
   white-space: nowrap;
 }
 .reference-management-nav button:hover,
 .reference-management-nav button[aria-current="page"] {
-  background: #eaf3ee;
-  color: #175344;
+  background: var(--vks-active);
+  color: var(--vks-strong);
 }
 .reference-management-nav button[aria-current="page"]::after {
   position: absolute;
   inset: auto 0 -1px;
   height: 2px;
-  background: #2d735e;
+  background: var(--vks-primary);
   content: "";
 }
 .reference-segment,
@@ -78,7 +78,7 @@
   margin: 12px auto 20px;
   max-width: min(calc(100% - 32px), 1480px);
   padding: clamp(12px, 2vw, 20px);
-  border: 1px solid #dbe7df;
+  border: 1px solid var(--vks-line);
   border-radius: 12px;
   background: #fff;
 }
@@ -95,7 +95,7 @@
 .reference-picker h3,
 .reference-dialog h3 {
   margin: 0;
-  color: #172d25;
+  color: var(--vks-ink);
 }
 .reference-heading h2 {
   font-size: 18px;
@@ -104,7 +104,7 @@
 .reference-scope,
 .reference-muted {
   margin: 6px 0 10px;
-  color: #4e645a;
+  color: var(--vks-muted);
   font-size: 13px;
   overflow-wrap: anywhere;
 }
@@ -129,11 +129,11 @@
 }
 .reference-scope-chip {
   display: inline-flex;
-  border: 1px solid #e1ebe5;
+  border: 1px solid var(--vks-line);
   border-radius: 999px;
   padding: 3px 8px;
-  background: #f3f7f4;
-  color: #466357;
+  background: var(--vks-hover);
+  color: var(--vks-muted);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -148,20 +148,20 @@
   gap: 6px;
 }
 .reference-management-heading .reference-repair-action {
-  border-color: #bad6c8;
-  background: #e8f3ec;
-  color: #174f3f;
+  border-color: var(--vks-focus);
+  background: var(--vks-active);
+  color: var(--vks-strong);
 }
 .reference-management-heading .reference-repair-action:hover:enabled {
-  background: #dceee4;
+  background: var(--vks-line);
 }
 .reference-filters {
   align-items: center;
   gap: 8px 16px;
   padding: 8px 10px;
-  border: 1px solid #e4ece6;
+  border: 1px solid var(--vks-rule);
   border-radius: 8px;
-  background: #f8faf8;
+  background: var(--vks-page);
 }
 .reference-filters .reference-field,
 .reference-filters .reference-toggle {
@@ -171,7 +171,7 @@
   gap: 8px;
   margin: 0;
   min-width: 0;
-  color: #40594d;
+  color: var(--vks-text);
   text-align: left;
   font-size: 13px;
   white-space: nowrap;
@@ -188,18 +188,12 @@
   flex: 1 1 0;
   padding-block: 6px;
   background-color: #fff;
-  color: #203c31;
+  color: var(--vks-ink);
   font-size: 13px;
   font-weight: 500;
 }
 .reference-filters .reference-toggle {
   min-height: 34px;
-}
-.reference-toggle input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  accent-color: #27775e;
 }
 .reference-results-toolbar {
   display: flex;
@@ -216,7 +210,7 @@
   max-width: 100%;
   padding: 3px;
   border-radius: 8px;
-  background: #edf3ef;
+  background: var(--vks-hover);
 }
 .reference-problem-filters button {
   display: inline-flex;
@@ -226,32 +220,32 @@
   padding: 4px 8px;
   border: 1px solid transparent;
   border-radius: 6px;
-  color: #486154;
+  color: var(--vks-muted);
   font-size: 13px;
   white-space: nowrap;
   background: transparent;
 }
 .reference-problem-filters button:hover {
-  color: #165440;
-  background: #f7faf8;
+  color: var(--vks-strong);
+  background: var(--vks-page);
 }
 .reference-problem-filters button[aria-pressed="true"] {
-  border-color: #d2e1d8;
+  border-color: var(--vks-line);
   background: #fff;
-  color: #174f3f;
+  color: var(--vks-strong);
   font-weight: 600;
 }
 .reference-problem-filters button span {
   padding: 1px 5px;
   border-radius: 4px;
-  background: #e6eee9;
-  color: #405d50;
+  background: var(--vks-rule);
+  color: var(--vks-text);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 .reference-check-summary {
   margin: 0 0 0 auto;
-  color: #4e645a;
+  color: var(--vks-muted);
   font-size: 13px;
 }
 .reference-results-toolbar + .reference-table-panel {
@@ -279,8 +273,8 @@
   z-index: 6;
   inset: 0 0 0 auto;
   width: 320px;
-  background: #fbfdfb;
-  border-left: 1px solid #dbe7df;
+  background: #fcfcff;
+  border-left: 1px solid var(--vks-line);
   padding: 16px;
   overflow: auto;
 }
@@ -305,13 +299,13 @@
 }
 .reference-list > li {
   padding: 12px 0;
-  border-top: 1px solid #e1ebe5;
+  border-top: 1px solid var(--vks-line);
   overflow-wrap: anywhere;
 }
 .reference-list > li[data-current] {
   padding-inline: 10px;
   border-radius: 6px;
-  background: #f1f8f4;
+  background: var(--vks-hover);
 }
 .reference-list p,
 .reference-excerpt blockquote,
@@ -325,21 +319,21 @@
   padding: 3px;
   background: transparent;
   text-align: left;
-  color: #176b57;
+  color: var(--vks-primary);
   font-size: 14px;
   max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
 }
 .reference-item-title span {
-  color: #4e645a;
+  color: var(--vks-muted);
   font-size: 12px;
 }
 .reference-text-button {
   margin-inline-start: 8px;
   border: 0;
   background: transparent;
-  color: #176b57;
+  color: var(--vks-primary);
 }
 .reference-warning {
   color: #72521b;
@@ -364,16 +358,16 @@
   width: min(760px, calc(100vw - 30px));
   max-width: 100%;
   max-height: min(84dvh, 900px);
-  color: #17392d;
+  color: var(--vks-ink);
   background: #fff;
-  border: 1px solid #cdded3;
+  border: 1px solid var(--vks-line);
   border-radius: 12px;
-  box-shadow: 0 14px 40px #18332532;
+  box-shadow: 0 14px 40px #24326332;
   overscroll-behavior: contain;
   overflow: auto;
 }
 .reference-dialog::backdrop {
-  background: #243a31aa;
+  background: #243263aa;
 }
 .reference-dialog-interior {
   padding: clamp(12px, 3vw, 22px);
@@ -391,8 +385,8 @@
 .reference-preview-body {
   padding: 12px;
   border-radius: 8px;
-  border: 1px solid #e0ebe3;
-  background: #fbfdfb;
+  border: 1px solid var(--vks-line);
+  background: #fcfcff;
   margin-block: 8px;
   overflow-wrap: anywhere;
 }
@@ -400,10 +394,10 @@
   margin-top: 8px;
 }
 .reference-excerpt {
-  border-inline-start: 3px solid #d2e5da;
+  border-inline-start: 3px solid var(--vks-line);
   padding-inline-start: 11px;
   margin-block: 10px;
-  color: #3f594d;
+  color: var(--vks-text);
   overflow-wrap: anywhere;
 }
 .reference-excerpt code {
@@ -443,12 +437,12 @@
   overflow-wrap: anywhere;
 }
 .reference-choice-list button[aria-pressed="true"] {
-  border-color: #80b59f;
-  background: #e8f4ee;
+  border-color: var(--vks-subtle);
+  background: var(--vks-active);
 }
 .reference-choice-list small {
   display: block;
-  color: #4e645a;
+  color: var(--vks-muted);
 }
 .reference-editor textarea {
   resize: vertical;
@@ -457,11 +451,14 @@
 .reference-search-form input {
   flex: 1;
 }
-.reference-toggle {
+.reference-dialog .reference-toggle {
   display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 40px;
+  gap: 8px;
+  min-height: 32px;
+  margin-top: 8px;
+  color: var(--vks-text);
+  font-size: 13px;
+  font-weight: 500;
 }
 .reference-source-diff {
   max-height: 250px;
@@ -494,7 +491,8 @@
     display: none;
   }
   .reference-context-actions button,
-  .reference-dialog :is(button, input, select),
+  .reference-dialog :is(button, input:where(:not([type="checkbox"], [type="radio"])), select),
+  .reference-dialog .reference-toggle,
   .reference-management :is(button, select),
   .reference-management-nav button,
   .chapter-actions button {
@@ -524,7 +522,7 @@
 }
 
 .section-identity-editor {
-  border: 1px solid #dbe7df;
+  border: 1px solid var(--vks-line);
   border-radius: 8px;
   padding: 12px;
   margin-block: 8px;
@@ -578,11 +576,11 @@
 .reference-table th,
 .reference-table td {
   padding: 10px 12px;
-  border-top: 1px solid #edf1ee;
+  border-top: 1px solid var(--vks-rule);
 }
 .reference-table th {
-  color: #526b5e;
-  background: #f6f9f7;
+  color: var(--vks-muted);
+  background: var(--vks-page);
   font-weight: 600;
 }
 .reference-table td {
@@ -592,7 +590,7 @@
 
 .reference-table tr[data-current],
 .reference-table tbody tr:hover {
-  background: #eef6f1;
+  background: var(--vks-active);
 }
 
 .reference-table .reference-actions {
@@ -609,7 +607,7 @@
   -webkit-line-clamp: 2;
   overflow: hidden;
   margin: 4px 3px;
-  color: #4e645a;
+  color: var(--vks-muted);
 }
 
 .reference-target-path {
@@ -628,13 +626,13 @@
 }
 
 .reference-status[data-resolved="true"] {
-  background: #e8f1eb;
-  color: #2b6249;
+  background: var(--vks-active);
+  color: var(--vks-primary);
 }
 
 .reference-table-panel .binding-list-caption,
 .reference-pagination {
-  color: #4e645a;
+  color: var(--vks-muted);
 }
 
 .reference-pagination .binding-pagination-controls {
@@ -674,7 +672,7 @@
     align-items: center;
     gap: 8px 10px;
     padding: 10px 12px;
-    border-top: 1px solid #edf1ee;
+    border-top: 1px solid var(--vks-rule);
   }
   .reference-table td {
     min-width: 0;
@@ -699,10 +697,10 @@
 .reference-repair-result {
   margin-block: 8px 12px;
   padding: 10px 12px;
-  border: 1px solid #dce8e1;
+  border: 1px solid var(--vks-line);
   border-radius: 8px;
-  background: #f7faf8;
-  color: #405b4f;
+  background: var(--vks-page);
+  color: var(--vks-text);
   font-size: 13px;
 }
 .reference-repair-result p {
@@ -713,7 +711,7 @@
   margin: 0;
 }
 .reference-repair-result strong {
-  color: #1b513f;
+  color: var(--vks-strong);
 }
 .reference-repair-result p + p,
 .reference-repair-result .reference-actions {
@@ -723,3 +721,7 @@
   padding: 4px 8px;
   font-size: 12px;
 }
+
+.reference-dialog .search-modes { margin-bottom: 12px; flex-wrap: wrap; }
+.reference-dialog .search-modes button { padding-inline: 10px; }
+.reference-dialog .reference-choice-list { margin-top: 12px; max-height: min(45vh, 450px); }

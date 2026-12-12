@@ -22,7 +22,6 @@ import { FixedLibraryExport } from "./FixedLibraryExport";
 import { useTransientNotice } from "./useTransientNotice";
 import { TaskTiming } from "./TaskTiming";
 import { MigrationRecord, migrating, type MaterialJob } from "./MaterialMigrationRecord";
-import { LocalDirectorySync } from "./LocalDirectorySync";
 import { GraphMaterialPanel } from "./GraphMaterialPanel";
 
 
@@ -515,7 +514,6 @@ export function LegacyMaterials({
           {data ? `${active.length} 个已启用资料包` : "正在读取项目资料…"}
         </span>
       </div>
-      {data?.editable && <LocalDirectorySync project={project} analysis={analysis} />}
       <section className="management-panel" aria-label="只读成品库导出">
         <div className="management-panel-title">
           <Download size={19} />

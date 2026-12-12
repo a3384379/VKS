@@ -1,3 +1,5 @@
+@import "../../../packages/assistant-runtime/src/studio.css";
+
 :root {
   font-family:
     Inter,
@@ -6,8 +8,8 @@
     "PingFang SC",
     "Microsoft YaHei",
     sans-serif;
-  color: #22352f;
-  background: #f7f9f8;
+  color: var(--vks-ink);
+  background: var(--vks-page);
   font-size: 14px;
   font-synthesis: none;
 }
@@ -29,28 +31,28 @@ button {
   justify-content: center;
   gap: 7px;
   padding: 8px 12px;
-  border: 1px solid #dce5e1;
+  border: 1px solid var(--vks-line);
   border-radius: 7px;
   background: white;
-  color: #36564c;
+  color: var(--vks-text);
   cursor: pointer;
   white-space: nowrap;
 }
 button:hover {
-  background: #f0f7f4;
-  border-color: #aac8bc;
+  background: var(--vks-hover);
+  border-color: var(--vks-focus);
 }
 button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
 button.primary {
-  background: #176b57;
+  background: var(--vks-primary);
   color: white;
-  border-color: #176b57;
+  border-color: var(--vks-primary);
 }
 button.primary:hover {
-  background: #115442;
+  background: var(--vks-strong);
 }
 button.icon {
   padding: 6px;
@@ -58,31 +60,31 @@ button.icon {
   background: transparent;
 }
 button.icon:hover {
-  background: #e7efeb;
+  background: var(--vks-rule);
 }
 button.enabled {
-  color: #148466;
-  background: #e4f4eb;
+  color: var(--vks-primary);
+  background: var(--vks-active);
 }
 input,
 textarea,
 select {
-  border: 1px solid #dce5e1;
+  border: 1px solid var(--vks-line);
   border-radius: 6px;
   background: white;
-  color: #243f34;
+  color: var(--vks-ink);
   padding: 9px 10px;
   min-width: 0;
 }
-input:focus,
+input:where(:not([type="checkbox"], [type="radio"])):focus,
 textarea:focus,
 select:focus {
-  outline: 2px solid #c6e3d8;
-  border-color: #5b9c84;
+  outline: 2px solid var(--vks-line);
+  border-color: var(--vks-subtle);
 }
 button:focus-visible,
 a:focus-visible {
-  outline: 3px solid #83c5af;
+  outline: 3px solid var(--vks-subtle);
   outline-offset: 2px;
 }
 textarea {
@@ -93,11 +95,61 @@ label {
   flex-direction: column;
   gap: 8px;
   font-size: 12px;
-  color: #6a7c73;
+  color: var(--vks-muted);
   font-weight: 600;
+}
+/* Choice labels keep the control beside its text, even in inline-flex variants. */
+label:where(:has(> input:is([type="checkbox"], [type="radio"]))) {
+  flex-direction: row;
+  align-items: center;
+  min-width: 0;
+  cursor: pointer;
+}
+label:where(:has(> input:is([type="checkbox"], [type="radio"]):disabled)) {
+  cursor: default;
+}
+label > input:where([type="checkbox"], [type="radio"]) {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--vks-primary);
+  cursor: inherit;
 }
 svg {
   flex-shrink: 0;
+}
+
+/* A search icon shares the input box, independent of the label's flex direction. */
+label.studio-search-field {
+  position: relative;
+  display: block;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 400;
+}
+.studio-search-field > svg {
+  position: absolute;
+  inset-inline-start: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--vks-muted);
+  pointer-events: none;
+}
+.studio-search-field > input[type="search"] {
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  padding-inline-start: 34px;
+  margin: 0;
+}
+.studio-search-field > input::placeholder {
+  color: var(--vks-muted);
+  opacity: 1;
+}
+@media (max-width: 600px) {
+  label.studio-search-field > input[type="search"] { min-height: 42px; font-size: 16px; }
 }
 h1,
 h2,
@@ -119,40 +171,35 @@ p {
   place-items: center;
   min-height: 100vh;
   background:
-    radial-gradient(ellipse at 25% 5%, #dcece4, transparent 55%), #f3f6f3;
+    radial-gradient(ellipse at 25% 5%, var(--vks-line), transparent 55%), var(--vks-hover);
 }
 .login form {
   background: white;
-  border: 1px solid #e1e9e4;
-  box-shadow: 0 25px 70px #204c3612;
+  border: 1px solid var(--vks-line);
+  box-shadow: 0 25px 70px #24326312;
   border-radius: 18px;
-  width: 410px;
-  padding: 38px;
+  width: min(414px, calc(100vw - 36px));
+  padding: clamp(24px, 5vw, 38px);
   display: flex;
   flex-direction: column;
   gap: 20px;
 }
 .login h1 {
+  display: flex;
+  gap: 10px;
+  align-items: center;
   font-size: 26px;
   margin: 0;
 }
 .login p {
-  color: #819087;
+  color: var(--vks-subtle);
   font-size: 13px;
   margin: 0;
 }
 .login small {
-  color: #94a098;
+  color: var(--vks-subtle);
   font-size: 11px;
   text-align: center;
-}
-.brand-mark {
-  display: inline-flex;
-  background: #176b57;
-  color: white;
-  border-radius: 10px;
-  padding: 9px;
-  width: max-content;
 }
 .error {
   color: #a74029;
@@ -160,3 +207,21 @@ p {
 .navigation-invalid {
   padding: 20px;
 }
+
+.directory-notice {
+  position: fixed;
+  z-index: 110;
+  bottom: 18px;
+  left: 18px;
+  display: grid;
+  gap: 10px;
+  max-width: min(360px, calc(100vw - 36px));
+  padding: 16px;
+  background: white;
+  border: 1px solid #d7dcef;
+  border-radius: 12px;
+  box-shadow: 0 8px 32px #14245724;
+  overflow-wrap: anywhere;
+}
+.directory-notice span { font-size: 13px; color: #505e80; }
+.directory-notice div { display: flex; gap: 8px; }

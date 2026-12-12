@@ -161,7 +161,7 @@ def test_original_interaction_links_refresh_and_runtime_isolation(interactive, w
                         expect(add).to_be_visible()
                         expect(page.locator(".navigation-feedback")).to_have_count(0)
                         page.locator(".contextbar").get_by_role("button", name="返回文档", exact=True).click()
-                        expect(page.locator(".contextbar").get_by_role("button", name="返回上一步", exact=True)).to_be_visible()
+                        expect(page.locator(".contextbar").get_by_role("button", name="回到原型", exact=False)).to_be_visible()
                         open_chapter_prototype()
                         entries.get_by_text("关联控件（1）", exact=True).click()
                         entries.get_by_role("listitem").filter(has_text="Add").get_by_role("button", name="打开原型").click()

@@ -46,6 +46,8 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
         service._private_setting("connector-instance-id", lambda: secrets.token_hex(32)).encode()
     ).hexdigest()
 
+    service.connector_instance_id = instance_id
+
     def envelope(request, data, **meta):
         return {"data": data, "meta": {"request_id": getattr(request.state, "request_id", str(uuid4())), **meta}}
 
@@ -296,19 +298,34 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
         ))
 
     @app.post(API + "/projects/{pid}/upload-sessions", status_code=201)
-    def upload_session(pid: str, payload: UploadInput, request: Request, a: Actor = Depends(actor)):
-        d = service.create_upload(a, pid, payload.model_dump())
+    def upload_session(pid: str, payload: UploadInput, request: Request, a: Actor = Depends(actor),
+                       resumable: bool = False):
+        d = service.create_upload(a, pid, payload.model_dump(), resumable=resumable)
         d["upload_url"] = str(request.base_url).rstrip("/") + d["upload_url"]
         return envelope(request, d)
 
     @app.put(API + "/projects/{pid}/uploads/{upload_id}")
-    async def upload(pid: str, upload_id: str, request: Request, a: Actor = Depends(actor)):
+    async def upload(pid: str, upload_id: str, request: Request, a: Actor = Depends(actor),
+                     offset: int | None = Query(None, ge=0, le=MAX_UPLOAD), compressed: bool = False,
+                     previous_offset: int | None = Query(None, ge=0, le=MAX_UPLOAD)):
+        from .upload_parts import PART_LIMIT, receive_part
+
+        if previous_offset is not None and (offset is None or not 0 < offset - previous_offset <= PART_LIMIT):
+            raise DomainError("VKS_INVALID_INPUT", "前一分块的位置无效", 422)
+
+        if compressed and offset is None:
+            raise DomainError("VKS_INVALID_INPUT", "压缩分块需要指定上传位置", 422)
+        limit = PART_LIMIT if offset is not None else MAX_UPLOAD
         raw = bytearray()
         async for chunk in request.stream():
+            if len(raw) + len(chunk) > limit:
+                raise DomainError("VKS_LIMIT_EXCEEDED", "上传超过 128 MiB 上限" if offset is None else "上传分块超过上限", 413)
             raw.extend(chunk)
-            if len(raw) > MAX_UPLOAD:
-                raise DomainError("VKS_LIMIT_EXCEEDED", "上传超过 128 MiB 上限", 413)
-        return envelope(request, service.put_upload(a, pid, upload_id, bytes(raw)))
+        if offset is not None:
+            result = await receive_part(service, a, pid, upload_id, offset, bytes(raw), compressed, previous_offset)
+        else:
+            result = await run_in_threadpool(service.put_upload, a, pid, upload_id, bytes(raw))
+        return envelope(request, result)
 
     @app.post(API + "/projects/{pid}/imports/preflight")
     def preflight(pid: str, payload: ImportInput, request: Request, a: Actor = Depends(actor)):
@@ -693,7 +710,10 @@ def create_app(data_dir=None, database_url=None, enable_worker=True):
     install_gateway_observation(app, service, actor, envelope, collector)
     from .materials import install_materials
 
+    from .material_sync import install_material_sync
+
     install_materials(app, service, actor, envelope)
+    install_material_sync(app, service, actor, envelope)
 
     from .versioning.routes import install_versioning
 

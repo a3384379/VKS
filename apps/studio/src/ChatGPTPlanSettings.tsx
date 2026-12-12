@@ -254,7 +254,7 @@ export function ChatGPTPlanSettings({
               查看 ChatGPT 用量 <ExternalLink size={13} />
             </a>
           </div>
-          {!status.connected && !canConnect && (
+          {!status.connected && !canConnect && !status.message && (
             <p className="subtle">
               请在运行 Studio 的 Mac 上使用 ChatGPT 登录或续期，然后刷新此页面。
             </p>

@@ -160,12 +160,12 @@ def test_storage_keeps_its_own_location_and_controls_at_all_widths(materials, tm
         assert parse_qs(urlsplit(page.url).fragment) == {"project": [pid], "view": ["storage"]}
 
         navigation = page.get_by_role("navigation", name="项目工作区", exact=True)
-        direct_names = ["原型", "文档", "图谱", "关联管理"]
+        direct_names = ["交互原型", "知识文档", "业务图谱", "工作台"]
         expect(navigation.get_by_role("button")).to_have_text(direct_names)
         for width in (1440, 1024, 736, 390, 320):
             page.set_viewport_size({"width": width, "height": 900})
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), width
-            expect(navigation.get_by_role("button", name="图谱", exact=True)).to_be_visible()
+            expect(navigation.get_by_role("button", name="业务图谱", exact=True)).to_be_visible()
             workbench = navigation.get_by_role("button", name="知识工作台", exact=True)
             expect(workbench).to_have_count(0)
             expect(navigation.get_by_role("button", name="版本管理", exact=True)).to_have_count(0)
@@ -174,13 +174,12 @@ def test_storage_keeps_its_own_location_and_controls_at_all_widths(materials, tm
             expect(navigation.get_by_role("button", name="资料管理", exact=True)).to_be_visible()
             expect(workbench).to_be_visible()
             expect(navigation.get_by_role("button", name="版本管理", exact=True)).to_be_visible()
-            settings = navigation.get_by_label("设置", exact=True)
-            settings.click()
-            expect(navigation.get_by_role("button", name="资料管理", exact=True)).to_have_count(0)
+            expect(navigation.get_by_role("button", name="关联管理", exact=True)).to_be_visible()
+            expect(navigation.get_by_role("button", name="图谱管理", exact=True)).to_be_visible()
             expect(navigation.get_by_role("button", name="AI 设置", exact=True)).to_be_visible()
             expect(navigation.get_by_role("button", name="存储与备份", exact=True)).to_have_attribute("aria-current", "page")
-            settings.press("Escape")
-            expect(settings).to_be_focused()
+            management.press("Escape")
+            expect(management).to_be_focused()
             expect(navigation.get_by_role("button", name="存储与备份", exact=True)).to_have_count(0)
 
         storage.get_by_role("button", name="刷新统计", exact=True).click()

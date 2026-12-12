@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ArrowUpRight, BookOpen } from "lucide-react";
+import { StudioMark } from "./StudioMark";
+import { ArrowUpRight } from "lucide-react";
 import { version as studioVersion } from "../package.json";
 import { ApiError, api, mutation, observeUnauthenticated, setCsrf } from "../../web/src/api";
 import { RenderBoundary } from "../../../packages/markdown-runtime/src/RenderBoundary";
 import { clearPrototypeCache } from "./prototypeCache";
 import { preparePrototypeStartup } from "./prototypeStartup";
 import { parseStudioRoute, useStudioNavigation } from "./studioNavigation";
+import { DirectorySession } from "./DirectorySession";
 import "./entry.css";
 
 const loadWorkspace = () => import("./Workspace");
@@ -201,14 +203,15 @@ function App() {
         </main>
       }>
         {workspace ? (
-          <workspace.default
-            key={sessionGeneration}
-            accountId={accountId}
-            navigation={navigation}
-            checkingSession={checking}
-            onLogout={logout}
-            initialPrototype={prototypeStartup.current}
-          />
+          <DirectorySession key={sessionGeneration} account={accountId}>
+            <workspace.default
+              accountId={accountId}
+              navigation={navigation}
+              checkingSession={checking}
+              onLogout={logout}
+              initialPrototype={prototypeStartup.current}
+            />
+          </DirectorySession>
         ) : workspaceFailed
           ? <button type="button" onClick={() => location.reload()}>工作台未能载入，重新加载</button>
           : <div className="splash">正在打开知境 Studio…</div>}
@@ -218,11 +221,8 @@ function App() {
   return (
     <main className="login">
       <form onSubmit={login}>
-        <span className="brand-mark">
-          <BookOpen size={25} />
-        </span>
-        <h1>知境 Studio</h1>
-        <p>让知识回到业务操作发生的地方</p>
+        <h1><StudioMark />知境 Studio</h1>
+        <p>从交互原型出发，读懂每一步业务。</p>
         <label>
           登录名
           <input
@@ -248,7 +248,7 @@ function App() {
         <button className="primary" type="submit" disabled={signingIn}>
           打开交互工作台 <ArrowUpRight size={16} />
         </button>
-        <small>VKS {studioVersion} · 原始交互与知识关联预览</small>
+        <small>VKS {studioVersion} · 原型与知识工作台</small>
       </form>
     </main>
   );

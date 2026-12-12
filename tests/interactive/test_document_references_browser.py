@@ -162,6 +162,13 @@ def test_studio_reference_preview_incoming_repair_and_frozen_navigation(material
             search = page.get_by_role("dialog", name="检索知识")
             checkbox = search.get_by_label("补充引用内容")
             expect(checkbox).not_to_be_checked()
+            assert checkbox.evaluate("""input => {
+              const label = input.closest('label'), text = new Range();
+              text.selectNodeContents(label.lastChild);
+              const a = input.getBoundingClientRect(), b = text.getBoundingClientRect();
+              return b.left > a.right && Math.abs(a.top + a.bottom - b.top - b.bottom) < 4 &&
+                a.top > label.previousElementSibling.getBoundingClientRect().bottom;
+            }""")
             search.get_by_role("searchbox", name="检索词").fill("远山杉枝")
             search.get_by_role("button", name="检索", exact=True).click()
             expect(search).to_contain_text("重试依据")

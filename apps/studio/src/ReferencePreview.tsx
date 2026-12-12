@@ -45,7 +45,7 @@ export function ReferenceDialog({
     const active = document.activeElement;
     const node = dialog.current!;
     node.showModal();
-    close.current?.focus();
+    (node.querySelector<HTMLElement>("[data-initial-focus]") ?? close.current)?.focus();
     return () => {
       node.close();
       if (active instanceof HTMLElement && active.isConnected)

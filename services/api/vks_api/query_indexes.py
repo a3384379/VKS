@@ -32,7 +32,13 @@ def ensure_sqlite_query_indexes(connection):
         for index in Base.metadata.tables["job"].indexes:
             if index.name in {"ix_job_project_creator_time", "ix_job_project_creator_state"}:
                 index.create(connection, checkfirst=True)
+    for name in ("integration_client", "integration_request"):
+        if name in tables and "check_kind" not in {c["name"] for c in inspect(connection).get_columns(name)}:
+            connection.exec_driver_sql(f'ALTER TABLE {name} ADD COLUMN check_kind VARCHAR(16)')
     if "integration_request" in tables:
+        checks = next(index for index in Base.metadata.tables["integration_request"].indexes
+                      if index.name == "ix_integration_request_checks")
+        checks.create(connection, checkfirst=True)
         retention = next(index for index in Base.metadata.tables["integration_request"].indexes
                          if index.name == "ix_integration_request_retention")
         retention.create(connection, checkfirst=True)

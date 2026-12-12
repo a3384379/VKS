@@ -10,6 +10,10 @@
 
 私有 Site 记录父级工具调用和内部 REST 请求。托管 HTTP MCP 网关与 API 配置相同的 `VKS_MCP_OBSERVATION_KEY` 后可验证父子关联。独立 stdio 的观测从已到达 API 的项目请求开始。列表排除协议握手、看板和项目任务轮询，子请求留在详情。HTTP 状态和工具结果分别显示。
 
+请求列表支持 `origin`、`access`、`purpose` 组合筛选，服务端分页前应用，游标绑定筛选条件。默认 `regular`，另可选 `health`、`deployment`、`checks` 或 `all`。概览按相同条件展示常规调用，单独列出检查数。可写表示操作能力，实际变更以回执为准。
+
+`PATCH /api/v5/projects/{pid}/integrations/requests/{rid}` 仅允许具有项目管理及审计读取权限的登录用户标记未关联同步的只读主请求。提交原值 `previous` 与目标 `check_kind`，空值表示常规调用。已登记客户端可对后续只读请求设置默认用途。保留请求与小时原始计数，分类变更写审计。SQLite 启动时补齐两个可空字段及部分索引，迁移版本为 `b016038fe456`。
+
 ## 资料同步
 
 使用带编辑权限的项目凭据，从完整网关或 Site 作者入口运行 `begin_sync_session`。用原幂等键重放创建请求可找回会话号。使用 `report_sync_progress` 上报阶段，阶段键只接受一次有效进度。文档保存、工作区和命名版本保存、图谱写入及补充资料支持显式 `sync_session_id`，也支持 MCP 元数据 `vks/sync_id`。相关 REST 操作接受 `X-VKS-Sync-Session`，凭据与项目必须和会话匹配。

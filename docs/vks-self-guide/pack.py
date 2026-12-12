@@ -22,7 +22,7 @@ VIEWS = {
     "evidence": ("知识工作台 · 证据检索", "查看收据更正查询的原文和来源范围。", ("documents",)),
     "changes": ("知识工作台 · 批量编辑", "用模拟正文生成一份可比较的修改计划。", ("documents",)),
     "maintenance": ("知识工作台 · 自动维护", "模拟核对规则在依据不足时保留原文并留下记录。", ("receipt-manual",)),
-    "directory": ("知识工作台 · 目录同步", "两个模拟目录展示监听、暂停及最后成功回执。", ("materials",)),
+    "directory": ("知识工作台 · 资料同步", "在「设备与记录」查看模拟来源的检查时间和应用记录，演练立即检查与暂停。", ("materials",)),
     "ai": ("AI 设置", "分别查看 API Key、Codex 授权以及知识检索的设置位置。", ("evidence",)),
 }
 NAVIGATION = ("index", "prototype", "documents", "library", "materials", "links", "graphs", "ai")

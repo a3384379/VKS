@@ -120,7 +120,7 @@ def test_numbered_and_card_sources_preview_before_navigation(assistant, tmp_path
             expect(page.locator(".document-reader .chapter-selected")).to_be_visible()
             expect(page.locator(".document-reader .reverse-link")).to_have_count(0)
             document_url = page.url
-            page.get_by_role("button", name="返回上一步", exact=True).click()
+            page.get_by_role("button", name="回到原型", exact=False).click()
             expect(page).to_have_url(original_url)
             expect(add).to_be_visible()
             expect(add).to_have_attribute("data-reading-return-marker", "preserved")

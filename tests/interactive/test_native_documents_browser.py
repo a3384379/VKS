@@ -126,6 +126,7 @@ def login(page, url, pid, aid, extra=""):
 
 def studio_primary_action(page, destination):
     navigation = page.get_by_role("navigation", name="项目工作区", exact=True)
+    destination = {"原型": "交互原型", "文档": "知识文档", "图谱": "业务图谱"}.get(destination, destination)
     return navigation.locator(".studio-project-primary").get_by_role("button", name=destination, exact=True)
 
 
@@ -134,9 +135,7 @@ def open_prototype_package(page):
 
 
 def studio_menu_action(page, destination):
-    if destination == "关联管理":
-        return studio_primary_action(page, destination)
-    menu = "设置" if destination in ("AI 设置", "存储与备份") else "项目管理"
+    menu = "项目管理"
     navigation = page.get_by_role("navigation", name="项目工作区", exact=True)
     navigation.get_by_label(menu, exact=True).click()
     return navigation.get_by_role("button", name=destination, exact=True)
@@ -187,7 +186,7 @@ def test_native_handbook_home_controls_fake_ai_storage_reader_switch_and_exact_l
         page = context.new_page()
         page.on("pageerror", lambda error: errors.append(str(error)))
         try:
-            login(page, url, pid, aid)
+            login(page, url, pid, aid, "&reader=auto")
             source = source_frame(page)
             expect(source.get_by_text("Original entry home", exact=True)).to_be_in_viewport(timeout=30000)
             expect(source.locator("#first")).not_to_be_in_viewport()
@@ -328,7 +327,7 @@ def test_modified_index_defaults_standard_with_source_notice_and_markdown_stays_
         context.route("https://**/*", lambda route: route.abort("blockedbyclient"))
         page = context.new_page()
         try:
-            login(page, url, pid, aid)
+            login(page, url, pid, aid, "&reader=auto")
             expect(page).to_have_url(re.compile(r"(?:[#&])doc=" + re.escape(modified["revision_id"]) + r"(?:&|$)"))
             expect(page.locator(".document-reader")).to_contain_text("Latest authored rule text.")
             expect(page.locator(".native-document-space")).not_to_be_visible()
@@ -339,7 +338,7 @@ def test_modified_index_defaults_standard_with_source_notice_and_markdown_stays_
             expect(source.locator("body")).to_contain_text("Exact original rule text.", timeout=30000)
             expect(source.locator("body")).not_to_contain_text("Latest authored rule text.")
             expect(page.locator(".native-source-notice")).to_contain_text("正在查看导入原件")
-            page.goto(url + f"/#project={other_pid}&analysis={other_aid}&view=documents")
+            page.goto(url + f"/#project={other_pid}&analysis={other_aid}&view=documents&reader=standard")
             expect(page.locator(".document-reader")).to_contain_text("Plain Markdown guide")
             expect(page.locator(".native-document-space")).not_to_be_visible()
             expect(page.get_by_role("button", name="查看原文", exact=True)).to_have_count(0)
@@ -378,7 +377,7 @@ def test_native_site_links_preserve_cross_page_and_same_page_hash_routes(materia
         context.route("https://**/*", lambda route: route.abort("blockedbyclient"))
         page = context.new_page()
         try:
-            login(page, url, pid, aid)
+            login(page, url, pid, aid, "&reader=auto")
             site = source_frame(page).frame_locator("#actualPage")
             site.get_by_role("link", name="Cross page rule", exact=True).click()
             expect(site.locator("#active")).to_have_text("#rule")
@@ -444,7 +443,7 @@ def test_native_location_failure_cannot_replace_a_new_pending_document_request(m
         context.route("https://**/*", lambda route: route.abort("blockedbyclient"))
         page = context.new_page()
         try:
-            login(page, url, pid, aid)
+            login(page, url, pid, aid, "&reader=auto")
             runtime = page.frame_locator('iframe[title="原 HTML 手册"]')
             source = source_frame(page).frame_locator("#actualPage")
             expect(source.get_by_role("heading", name="Start", exact=True)).to_be_visible(timeout=30000)

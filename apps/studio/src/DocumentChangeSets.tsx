@@ -571,7 +571,7 @@ function ChangesPanel({ project, analysis, selectionVersion, documents, initialC
         <div className="document-change-layout">
           <aside aria-label="批次中的文档">
             {workspace && <h2>可选文档 <small>{available.length}</small></h2>}
-            <label className={workspace ? "document-change-filter" : undefined}>
+            <label className={workspace ? "document-change-filter studio-search-field" : undefined}>
               {workspace ? <Search size={16} aria-hidden="true" /> : "筛选文档"}
               <input type="search" aria-label="筛选文档" placeholder={workspace ? "搜索标题或路径" : undefined}
                 value={query} onChange={(event) => setQuery(event.target.value)} />

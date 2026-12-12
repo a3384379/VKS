@@ -1,16 +1,19 @@
+.offline-graph-preview-host,
 .offline-graph-view {
-  --graph-ink: #20372b;
-  --graph-muted: #567164;
-  --graph-line: #d3e0d6;
-  --graph-accent: #155641;
-  --graph-selected: #e0f0e7;
+  --graph-ink: var(--vks-ink);
+  --graph-muted: var(--vks-muted);
+  --graph-line: var(--vks-line);
+  --graph-accent: var(--vks-primary);
+  --graph-selected: var(--vks-active);
+}
+.offline-graph-view {
   width: 100%;
   min-height: 0;
   display: grid;
   grid-template-columns: clamp(170px, 17vw, 260px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   color: var(--graph-ink);
-  background: #f1f5f2;
+  background: var(--vks-page);
 }
 
 .offline-graph-sidebar {
@@ -19,7 +22,7 @@
   gap: 12px;
   min-height: 0;
   padding: 19px 12px 12px;
-  background: #f8fbf9;
+  background: #fcfcff;
   border-right: 1px solid var(--graph-line);
 }
 
@@ -114,7 +117,7 @@
   align-items: center;
   justify-content: flex-start;
   border-color: var(--graph-line);
-  background: #f1f5f2;
+  background: var(--vks-page);
   font-weight: 700;
 }
 
@@ -203,7 +206,7 @@
 .offline-graph-prototype-link,
 .offline-graph-return,
 .offline-graph-list-toggle {
-  border: 1px solid var(--graph-line, #d3e0d6);
+  border: 1px solid var(--graph-line, var(--vks-line));
   background: #fff;
   min-height: 34px;
   padding: 6px 10px;
@@ -219,9 +222,11 @@
 }
 
 .offline-graph-return {
-  color: var(--green);
+  color: var(--vks-primary);
 }
 
+.offline-graph-sidebar[hidden],
+.offline-graph-inspector[hidden],
 .offline-graph-return[hidden],
 .offline-graph-gap-popup[hidden] {
   display: none;
@@ -437,7 +442,7 @@
   border-radius: 9px;
   background: #fffaec;
   color: #564322;
-  box-shadow: 0 10px 24px #20372b24;
+  box-shadow: 0 10px 24px var(--vks-ink)24;
 }
 
 .offline-graph-gap-popup:focus-visible {
@@ -576,4 +581,15 @@
 
 @media (max-width: 430px) {
   .topbar.offline-graph-topbar:has(.offline-graph-return:not([hidden])) .brand strong { display: none; }
+}
+
+.offline-graph-view.offline-graph-single, .offline-graph-columns.offline-graph-single {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.offline-graph-toggle {
+  padding: 6px 10px;
+  border: 1px solid var(--vks-line);
+  background: white;
+  color: var(--vks-primary);
 }

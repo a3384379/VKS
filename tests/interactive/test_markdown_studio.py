@@ -250,7 +250,7 @@ def test_studio_whole_document_diagrams_images_and_assistant_use_rich_markdown(m
             assert not any("ai-image.invalid" in url for url in remote_requests)
             expect(panel.get_by_role("img", name="Mermaid 图表")).to_be_visible(timeout=45000)
             panel.get_by_role("button", name="收起助手面板", exact=True).click()
-            page.get_by_role("button", name="文档", exact=True).click()
+            page.get_by_role("button", name="知识文档", exact=True).click()
             article.get_by_role("link", name="包内链接", exact=True).click()
             page.get_by_role("dialog", name="引用预览").get_by_role("button", name="打开原文章节", exact=True).click()
             expect(article.get_by_role("heading", name="包一其他资料", exact=True)).to_be_visible()

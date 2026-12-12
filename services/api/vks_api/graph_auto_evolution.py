@@ -13,7 +13,7 @@ from pydantic import Field, TypeAdapter, ValidationError
 from sqlalchemy import String, cast, func, or_, select
 
 from .business_graph_contracts import BusinessGraphInput, GraphDigest, GraphKey, GraphRecord, GraphScenarioResult
-from .business_graphs import BusinessGraphProjection, BusinessGraphService, graph_gap_key, missing
+from .business_graphs import BusinessGraphProjection, BusinessGraphService, graph_gap_key, graph_snapshot, missing
 from .graph_evolution_contracts import (
     EvolutionChange,
     FactRevisionRef,
@@ -1113,6 +1113,16 @@ def install_auto_evolution(app, graph_service, actor, envelope):
                 Job.input_json["auto_graph"]["source"].as_string().is_not(None),
                 Job.input_json["analysis_set_id"].as_string() == str(analysis_set_id),
             ).order_by(Job.created_at.desc(), Job.id.desc()).limit(1))
+            # Canvas navigation needs only the current workspace revision and
+            # active work to poll. Full receipts retain their per-update checks.
+            if request.headers.get("prefer") == "return=minimal" and (
+                not row or row.state in {"succeeded", "failed", "cancelled"}
+            ):
+                if row:
+                    _authorize_auto_job(service, s, a, str(pid), row)
+                snapshot = graph_snapshot(s, a, str(pid), str(analysis_set_id))
+                if snapshot:
+                    return envelope(request, None, graph_snapshot=snapshot)
             return envelope(request, _status(service, s, a, str(pid), row) if row else None)
 
     def saved_findings(s, actor, pid, identity, module_key=None):

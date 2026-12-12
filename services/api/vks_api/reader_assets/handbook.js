@@ -43,6 +43,9 @@
       onAskAI,
       onPrint,
     } = options;
+    const { renderOverview, readingHistory, trackReading, readerIcon } = window.VksReaderMarkdown.handbook;
+    const visits = readingHistory("reader:" + project?.id + ":" + options.snapshotId);
+    let stopReading, overviewDirectory = false, articleCollapsed = false;
     let documents = initialDocuments,
       documentMap = new Map(documents.map((doc) => [doc.id, doc]));
     const projectName = String(project?.name || "项目知识手册");
@@ -78,7 +81,7 @@
       "hb-search-launch",
       "搜索全文",
     );
-    search.append(element("kbd", "", "Ctrl K"));
+    search.title = "搜索文档全文（⌘ K / Ctrl K）";
     const sourcePicker = element("label", "hb-package-picker", "文档资料包");
     sourcePicker.append(packageSelect);
     const categoryName = element("div", "hb-category-name");
@@ -102,7 +105,6 @@
       element("span", "", `v1.0.0 · ${documents.length} 篇`),
     );
     sidebar.append(
-      search,
       sourcePicker,
       categoryName,
       tocLabel,
@@ -122,13 +124,32 @@
     const breadcrumb = element("div", "hb-breadcrumb");
     breadcrumb.setAttribute("aria-label", "当前位置");
     const actions = element("div", "hb-actions");
+    const focus = action("", () => setFocus(root.dataset.focus !== "true"), "hb-focus-toggle");
+    function setFocus(active) {
+      root.dataset.focus = String(active);
+      focus.setAttribute("aria-pressed", String(active));
+      focus.setAttribute("aria-label", active ? "退出沉浸阅读" : "沉浸阅读");
+      focus.title = focus.getAttribute("aria-label");
+      focus.replaceChildren(readerIcon(active ? "exit" : "focus"), element("span", "", focus.title));
+    }
+    setFocus(false);
+    window.addEventListener("keydown", event => {
+      if (event.key === "Escape" && root.dataset.focus === "true" && !document.querySelector("dialog[open]")) {
+        setFocus(false);
+        focus.focus();
+      }
+    });
     actions.append(
-      action("✧", onAskAI, "", "向手册 AI 提问"),
+      search, focus, action("✧", onAskAI, "", "向手册 AI 提问"),
       action("总览", onOverview, "", "手册总览"),
-      action("搜索", onSearch, "", "搜索手册"),
       action("打印 / PDF", onPrint || (() => window.print()), "", "打印 / PDF"),
     );
-    topbar.append(mobileToggle, breadcrumb, actions);
+    const toggle = action("☰", () => {
+      if (getState().doc) articleCollapsed = !articleCollapsed;
+      else overviewDirectory = !overviewDirectory;
+      update();
+    }, "hb-directory-toggle", "收起文档目录");
+    topbar.append(mobileToggle, toggle, breadcrumb, actions);
     categories.classList.remove("document-categories");
     categories.classList.add("hb-categories");
     docScroll.classList.add("hb-main");
@@ -168,6 +189,13 @@
       const pack = currentPackage();
       const category = currentCategory();
       const doc = documentMap.get(getState().doc);
+      const collapsed = doc ? articleCollapsed : !overviewDirectory;
+      root.dataset.collapsed = String(collapsed);
+      root.dataset.overview = String(!doc);
+      toggle.setAttribute("aria-expanded", String(!collapsed));
+      toggle.setAttribute("aria-label", collapsed ? "展开文档目录" : "收起文档目录");
+      focus.hidden = !doc;
+      if (!doc && root.dataset.focus === "true") setFocus(false);
       sourcePicker.hidden = packList.length < 2;
       categoryTitle.textContent = category?.name || "项目文档";
       categoryCount.textContent = `${countDocuments(category)} 篇`;
@@ -220,61 +248,23 @@
     function renderCover() {
       setMobile(false);
       const cover = element("section", "hb-cover");
-      const eyebrow = element("p", "hb-eyebrow");
-      eyebrow.append(
-        element("span"),
-        document.createTextNode("PROJECT KNOWLEDGE BASE"),
-      );
-      const heading = element("h1", "", projectName);
-      heading.append(element("em", "", "项目知识手册"));
-      const stats = element("div", "hb-stats");
-      const categoriesCount = packList.reduce(
-        (total, pack) => total + pack.categories.length,
-        0,
-      );
-      const diagramCount = documents.reduce((total, doc) => total + (doc.diagram_count ?? 0), 0);
-      for (const [value, label] of [
-        [documents.length, "篇完整文档"],
-        [categoriesCount, "个专题分类"],
-        [diagramCount, "幅图表"],
-      ]) {
-        const stat = element("div");
-        stat.append(element("strong", "", value), element("span", "", label));
-        stats.append(stat);
-      }
-      const note = element("aside", "hb-reading-note");
-      note.append(
-        element("strong", "", "阅读方式"),
-        element(
-          "p",
-          "",
-          documents.length
-            ? "顶部切换分类，在左侧找到文章，中间阅读所选文章。全文搜索支持跨文档查找；AI 提问使用你自己的模型连接。"
-            : "这个手册尚未包含文档。",
-        ),
-      );
-      cover.append(
-        eyebrow,
-        heading,
-        element(
-          "p",
-          "hb-cover-lead",
-          "选择上方分类，在左侧找到文章。\n一次专注一篇，随时在业务、架构与技术专题之间切换。",
-        ),
-        stats,
-        note,
-      );
-      const firstId = currentCategory()?.documentIds?.[0] || documents[0]?.id;
-      if (firstId)
-        cover.append(
-          action(
-            "开始阅读　 →",
-            () => onOpen(firstId),
-            "hb-start-reading",
-            "开始阅读",
-          ),
-        );
-      docScroll.replaceChildren(cover, footer());
+      stopReading?.();
+      stopReading = undefined;
+      renderOverview(cover, {
+        title: projectName, history: visits,
+        diagrams: documents.reduce((total, doc) => total + (doc.diagram_count ?? 0), 0),
+        libraries: packList.map(pack => ({
+          name: pack.name,
+          categories: pack.categories.map(category => ({
+            name: category.name,
+            documents: [...new Set(category.documentIds)].filter(id => documentMap.has(id))
+              .map(id => ({ id, name: documentMap.get(id).title })),
+          })),
+        })),
+        open: (id, section) => onOpen(id, section && documentMap.get(id).sections?.some(s => s.id === section) ? section : ""),
+      });
+      if (!documents.length) cover.append(element("p", "hb-reading-note", "这个手册尚未包含文档。"));
+      docScroll.replaceChildren(cover);
       docScroll.scrollTop = 0;
       update();
     }
@@ -289,7 +279,21 @@
       );
       article.classList.add("document-reader");
       article.querySelector(".rich-markdown")?.classList.add("markdown");
+      const rail = element("div", "hb-rail");
+      const outline = article.querySelector(".article-toc");
+      if (outline) rail.append(outline);
+      const links = options.relatedPrototypes(doc.id);
+      if (links.length) {
+        const related = element("details", "hb-related");
+        related.open = true;
+        related.append(element("summary", "", "关联原型 · " + links.length));
+        for (const link of links) related.append(action(link.name, link.open));
+        rail.append(related);
+      }
+      article.querySelector(".markdown")?.before(rail);
       wrapper.append(article);
+      stopReading?.();
+      stopReading = trackReading(docScroll, doc.id, visits);
       docScroll.append(footer());
       update();
     }
@@ -297,6 +301,7 @@
     return Object.freeze({
       update,
       renderCover,
+      exitFocus: () => setFocus(false),
       renderArticle,
       setData(nextDocuments, nextNavigation) {
         documents = nextDocuments;

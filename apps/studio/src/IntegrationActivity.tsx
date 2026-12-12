@@ -25,10 +25,13 @@ type Props = {
   showTasks?: () => void;
 };
 
+type Check = "health" | "deployment";
 type Client = {
+  check_kind?: Check | null;
   id: string; label: string; created_at: string; last_seen: string | null; disabled: boolean; row_version: number; token?: string; identity_kind?: "token" | "oauth";
 };
 type Observation = {
+  check_kind?: Check | null; access?: "read" | "write" | "unknown"; can_classify?: boolean;
   id: string; operation: string; origin: string; created_at: string; state: string; client_id: string | null;
   sync_id: string | null; parent_id?: string | null; client_label?: string; http_status: number | null; duration_ms: number; error_code: string | null;
   children?: Observation[]; changes?: Change[];
@@ -46,6 +49,7 @@ type Sync = {
   failures_more?: boolean;
 };
 type Overview = {
+  check_count?: number;
   clients: number; bins: { hour: string; state: string; count: number }[]; syncs: Sync[];
   collection_enabled: boolean; process_dropped: number;
   active_tasks?: number; checked_at?: string; recent_clients?: { id: string; label: string; last_seen: string }[];
@@ -57,9 +61,29 @@ const states: Record<string, string> = {
   closing: "结束中", completed: "已完成", cancelled: "已取消", no_changes: "无变化", partial: "部分失败", closed: "已结束",
 };
 const sources: Record<string, string> = {
-  gateway: "托管 MCP 网关", gateway_child: "网关内部请求",
-  site: "Site 作者工具", site_child: "Site 内部请求", rest: "直接 API",
+  gateway: "托管 MCP", gateway_child: "网关内部请求",
+  site: "Site MCP", site_child: "Site 内部请求", rest: "直接 API",
 };
+const checkLabels = { health: "健康检查", deployment: "部署验证" };
+const modeLabels = { read: "只读", write: "可写", unknown: "未知" };
+const accessLabel = (row: Observation) => modeLabels[row.access || "unknown"];
+const purposeLabel = (row: Observation) => row.check_kind ? checkLabels[row.check_kind]
+  : row.sync_id ? "资料同步" : row.parent_id ? "内部请求" : "常规调用";
+const routeTitles: Record<string, string> = {
+  "GET /api/v3/projects/{pid}/business-graphs/gaps/overview": "查看图谱概览",
+  "GET /api/v3/projects/{pid}/business-graphs/{graph_key}": "读取业务图谱",
+  "GET /api/v3/projects/{pid}/business-graphs/{graph_key}/scenarios/{scenario_key}": "查看图谱场景",
+  "GET /api/v3/projects/{pid}/interactive/tools/documents": "查询工作区文档",
+  "GET /api/v3/projects/{pid}/interactive/documents/{rid}": "读取文档修订",
+  "GET /api/v5/projects/{pid}/documents": "查看文档目录",
+  "GET /api/v5/projects/{pid}/documents/{stable_id}/excerpt": "查看文档摘录",
+};
+const operationTitle = (name: string) => routeTitles[name] || toolTitle(name);
+
+function CheckOptions() {
+  return <><option value="">常规调用</option><option value="health">健康检查</option>
+    <option value="deployment">部署验证</option></>;
+}
 const writeActions: Record<string, string> = {
   document: "保存文档", release: "保存版本", graph: "保存图谱", graph_supplement: "导入图谱资料",
   graph_preview: "生成图谱预览", graph_confirm: "采用图谱预览",
@@ -146,25 +170,39 @@ function Observations({ rows, open, openSync, empty = "暂无请求记录", comp
   empty?: string; compact?: boolean;
 }) {
   if (!rows.length) return <Empty icon={Activity} title={empty} />;
-  return <div className="integration-table integration-record-table integration-request-table"><table>
-    <thead><tr><th scope="col">时间</th><th scope="col">工具 / 操作</th>{!compact && <th scope="col">客户端</th>}
-      <th scope="col">工具结果</th><th scope="col">耗时</th>{!compact && <th scope="col">关联同步</th>}</tr></thead>
-    <tbody>{rows.map((row) => <tr key={row.id}>
+  return <div className="integration-table integration-record-table integration-request-table" data-compact={compact}>
+    <table><thead><tr>
+      <th scope="col">时间</th><th scope="col">工具 / 操作</th>
+      {!compact && <><th scope="col">来源 / 客户端</th><th scope="col">调用用途</th></>}
+      <th scope="col">结果</th><th scope="col">耗时</th>
+    </tr></thead>
+    <tbody>{rows.map((row) => <tr key={row.id} onClick={(event) => {
+      if ((event.target as Element).closest("button, a") || window.getSelection()?.toString()) return;
+      open(row.id);
+    }}>
       <td data-label="时间"><time dateTime={row.created_at}>{date(row.created_at)}</time></td>
       <td className="integration-record-primary">
-        <button type="button" className="integration-record-name" data-record-id={row.id} onClick={() => open(row.id)}>
-          <code>{row.operation}</code><ChevronRight size={14} aria-hidden="true" /></button>
+        <div className="integration-action-label">
+          <button type="button" className="integration-record-name" data-record-id={row.id}
+            aria-label={row.operation} title={row.operation} onClick={() => open(row.id)}>
+            <span>{operationTitle(row.operation)}</span><ChevronRight size={14} aria-hidden="true" /></button>
+          <span className="integration-mode" data-access={row.access}>{accessLabel(row)}</span>
+        </div>
+        {operationTitle(row.operation) !== row.operation && <code title={row.operation}>{row.operation}</code>}
         {compact && <small>{sources[row.origin] || row.origin}</small>}
       </td>
-      {!compact && <td data-label="客户端"><span>{row.client_label || "来源未知"}</span>
-        <small>{sources[row.origin] || row.origin}</small></td>}
-      <td data-label="工具结果"><State value={row.state} /></td>
+      {!compact && <>
+        <td data-label="来源" className="integration-caller">{sources[row.origin] || row.origin}
+          <small title={row.client_label}>{row.client_label || "未识别客户端"}</small></td>
+        <td data-label="用途" className="integration-purpose">{row.sync_id && openSync
+          ? <button className="integration-record-name" type="button" onClick={() => openSync(row.sync_id!, row.id)}>查看同步</button>
+          : purposeLabel(row)}</td>
+      </>}
+      <td data-label="结果"><State value={row.state} /></td>
       <td data-label="耗时">{row.duration_ms == null ? "—" : `${row.duration_ms} ms`}</td>
-      {!compact && <td data-label="关联同步">{row.sync_id && openSync
-        ? <button className="integration-record-name" type="button" onClick={() => openSync(row.sync_id!, row.id)}>查看同步 <ChevronRight size={14} /></button>
-        : "—"}</td>}
     </tr>)}</tbody>
-  </table></div>;
+    </table>
+  </div>;
 }
 
 function CollectionNotice({ enabled, dropped }: { enabled?: boolean; dropped?: number }) {
@@ -194,8 +232,8 @@ function OverviewPage({ prefix, route, navigate, showTasks }: Props) {
   const errors = bins.filter((row) => row.state === "failed").reduce((sum, row) => sum + row.count, 0);
   const successful = bins.filter((row) => row.state === "succeeded").reduce((sum, row) => sum + row.count, 0);
   const peak = Math.max(1, ...hours.map((hour) => hour.total));
-  function requests(state = "") {
-    const criteria = { ...request_window, ...(state && { state }) };
+  function requests(state = "", checks = false) {
+    const criteria = { ...request_window, ...(state && { state }), ...(checks && { purpose: "checks" }) };
     const inputs = { ...criteria };
     if (request_window) {
       for (const key of ["since", "until"] as const) {
@@ -211,9 +249,12 @@ function OverviewPage({ prefix, route, navigate, showTasks }: Props) {
   }
   return <>
     {result.error && <p role="alert">{result.error}，仍显示上次读取的数据。</p>}
-    {checked_at && <p className="integration-overview-scope">最近 24 小时（按整点统计） · 更新于 {date(checked_at)}</p>}
+    {checked_at && <div className="integration-overview-scope">最近 24 小时的常规调用（按整点统计） · 更新于 {date(checked_at)}
+      {!!result.data.check_count && <button type="button" onClick={() => requests("", true)}>
+        另有 {result.data.check_count} 条检查与验证 <ArrowRight size={14} /></button>}
+    </div>}
     <div className="integration-metrics integration-dashboard-metrics">
-      <button type="button" onClick={() => requests()}><span><Activity size={17} />工具调用</span><strong>{total.toLocaleString("zh-CN")}</strong></button>
+      <button type="button" onClick={() => requests()}><span><Activity size={17} />常规调用</span><strong>{total.toLocaleString("zh-CN")}</strong></button>
       <button type="button" onClick={() => requests("failed")}><span><HistoryIcon size={17} />失败</span><strong>{errors.toLocaleString("zh-CN")}</strong></button>
       <div><span>调用成功率</span><strong>{successful + errors ? `${(100 * successful / (successful + errors)).toFixed(1)}%` : "—"}</strong>
         <small>按成功和失败的调用统计</small></div>
@@ -306,7 +347,7 @@ function ClientsPage({ prefix, navigate }: Props) {
 
   return <>
     <div className="integration-section-head">
-      <div><h2>外部客户端</h2><p>项目凭据首次调用后自动出现在这里。</p></div>
+      <div><h2>外部客户端</h2><p>按项目凭据区分客户端。共用凭据的设备会显示在一起。</p></div>
       <button type="button" onClick={() => setRefresh((n) => n + 1)}><RefreshCw size={15} />刷新</button>
     </div>
     {secret && <div className="integration-card">
@@ -319,7 +360,8 @@ function ClientsPage({ prefix, navigate }: Props) {
     <div className="integration-client-list">{result?.data?.map((row) => <article key={row.id} className="integration-card">
       <header className="integration-client-head">
         <span className="integration-client-icon"><Laptop2 size={20} aria-hidden="true" /></span>
-        <div><h3>{row.label}</h3><p>{row.identity_kind === "oauth" ? "OAuth 项目授权" : "项目令牌"}</p></div>
+        <div><h3>{row.label}</h3><p>{row.identity_kind === "oauth" ? "OAuth 项目授权" : "项目令牌"}
+          {row.check_kind && ` · 只读请求归入${checkLabels[row.check_kind]}`}</p></div>
         <State value={row.disabled ? "disabled" : "recognized"} />
       </header>
       <p className="integration-client-time"><Clock3 size={15} />{row.last_seen
@@ -336,6 +378,17 @@ function ClientsPage({ prefix, navigate }: Props) {
         }}>
           <label>名称 <input name="label" required maxLength={100} defaultValue={row.label} /></label>
           <button type="submit" disabled={saving}>更名</button>
+        </form>
+        <form key={row.row_version} onSubmit={(event) => {
+          event.preventDefault();
+          const check_kind = new FormData(event.currentTarget).get("check_kind") || null;
+          void save(`${prefix}/clients/${row.id}`, "PATCH", { check_kind }, row.row_version);
+        }}>
+          <label>后续只读请求的用途
+            <select name="check_kind" defaultValue={row.check_kind || ""}><CheckOptions /></select>
+          </label>
+          <button type="submit" disabled={saving}>保存用途</button>
+          <small>仅为专用检查客户端设置。共用凭据请保留常规调用，在请求详情中单独标记。</small>
         </form>
         {row.identity_kind === "token" && <form onSubmit={(event) => {
           event.preventDefault();
@@ -653,6 +706,31 @@ function MoreRequestRows({ label, section, next, loadedMore, loading, load, erro
   </div>;
 }
 
+function UsageEditor({ path, current, refresh }: { path: string; current: Check | null; refresh: () => void }) {
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState("");
+  return <form className="integration-classify" onSubmit={async (event) => {
+    event.preventDefault();
+    const next = new FormData(event.currentTarget).get("purpose") || null;
+    if (saving || next === current) return;
+    setSaving(true);
+    setFailure("");
+    try {
+      await api(path, mutation("PATCH", { check_kind: next, previous: current }));
+      refresh();
+    } catch (error) {
+      setFailure(errorText(error));
+    } finally {
+      setSaving(false);
+    }
+  }}>
+    <label>标记本次用途<select name="purpose" defaultValue={current || ""}><CheckOptions /></select></label>
+    <button type="submit" disabled={saving}>保存用途</button>
+    <small>检查与验证单独展示，原始记录保留。</small>
+    {failure && <p role="alert">{failure}</p>}
+  </form>;
+}
+
 function RequestRecord({ route, prefix, navigate, follow, projectName, request, error, close, onChild, refresh }: Props & {
   request?: Observation; error?: string; close: () => void; onChild: (id: string) => void; refresh: () => void;
 }) {
@@ -667,8 +745,8 @@ function RequestRecord({ route, prefix, navigate, follow, projectName, request, 
 
   const state = history.state;
   const returnLabel = state?.vksFromSync ? "返回同步详情" : state?.vksFromRequestDetail ? "返回上一条请求" : "返回请求列表";
-  const title = request ? toolTitle(request.operation) : "请求详情";
-  const knownTool = !!request && title !== request.operation;
+  const title = request ? operationTitle(request.operation) : "请求详情";
+  const knownTool = !!request && toolTitle(request.operation) !== request.operation;
   const syncId = request?.sync_id;
   return <article className="integration-detail-page" aria-labelledby="integration-request-heading"
     onKeyDown={(event) => { if (event.key === "Escape") close(); }}>
@@ -688,7 +766,9 @@ function RequestRecord({ route, prefix, navigate, follow, projectName, request, 
           <header className="integration-sheet-head"><h2>执行结果</h2><p>查看连接响应、工具结果及处理耗时。</p></header>
           <div className="integration-sheet-body">
             <dl className="integration-detail-facts">
-              <div><dt>接入入口</dt><dd>{sources[request.origin] || request.origin}</dd></div>
+              <div><dt>调用来源</dt><dd>{sources[request.origin] || request.origin}</dd></div>
+              <div><dt>调用用途</dt><dd>{purposeLabel(request)}</dd></div>
+              <div><dt>读写类型</dt><dd>{accessLabel(request)}{request.access === "write" && "，实际写入请核对相关变更"}</dd></div>
               <div><dt>HTTP 状态</dt><dd>{request.http_status ?? "—"}</dd></div>
               <div><dt>工具结果</dt><dd><State value={request.state} /></dd></div>
               <div><dt>处理耗时</dt><dd>{request.duration_ms == null ? "—" : `${request.duration_ms} ms`}</dd></div>
@@ -708,8 +788,10 @@ function RequestRecord({ route, prefix, navigate, follow, projectName, request, 
           <div className="integration-sheet-body">
             <dl className="integration-detail-facts">
               <div><dt>请求编号</dt><dd><code>{request.id}</code></dd></div>
-              <div><dt>客户端</dt><dd>{request.client_label || "来源未知"}</dd></div>
+              <div><dt>客户端名称</dt><dd>{request.client_label || "来源未知"}</dd></div>
             </dl>
+            {request.can_classify && <UsageEditor key={request.check_kind || "regular"}
+              path={rowsPath} current={request.check_kind || null} refresh={refresh} />}
             <div className="integration-tool-actions">
               {request.parent_id && <button type="button" onClick={() => onChild(request.parent_id!)}>查看主调用 <ChevronRight size={15} /></button>}
               {syncId && <button type="button" onClick={() => navigate({
@@ -768,7 +850,25 @@ function History({ prefix, route, navigate, follow, projectName, tab }: Props & 
   const detail = useActivity<Sync | Observation>(id ? `${prefix}/${name}/${id}${isSync ? syncPaging : ""}` : "", refresh);
   const clients = useActivity<Client[]>(!id ? prefix + "/clients?limit=100" : "");
   const availableClients = clients?.data ?? [];
-  const hasCriteria = Object.keys(criteria).length > 0;
+  const hasCriteria = !!client || Object.keys(criteria).length > 0;
+  const scope = !criteria.purpose ? "" : criteria.purpose === "all" ? "all" : "checks";
+  const advancedCount = [client, criteria.tool, criteria.since || criteria.until,
+    criteria.purpose && criteria.purpose !== scope].filter(Boolean).length;
+  const [expanded, setExpanded] = useState(advancedCount > 0);
+
+  function resetFilters() {
+    clearTimeout(searchTimer.current);
+    if (formRef.current) for (const field of Array.from(formRef.current.elements)) {
+      if ((field instanceof HTMLInputElement || field instanceof HTMLSelectElement) && field.name) field.value = "";
+    }
+    setFilterError("");
+    setCursors([""]);
+    setCriteria({});
+    const saved = remember(undefined, {}, [""]);
+    if (client) navigate({ integration_client: "" }, false, {
+      vksIntegrationPosition: { ...saved, key: `${route.project}:${tab}:`, scroll: 0 },
+    });
+  }
 
   useEffect(() => () => clearTimeout(searchTimer.current), []);
   useEffect(() => {
@@ -828,8 +928,18 @@ function History({ prefix, route, navigate, follow, projectName, tab }: Props & 
   return <section ref={frame} className="integration-sheet integration-history" aria-label={isSync ? "同步记录" : "请求记录"}>
     <header className="integration-sheet-head">
       <div><h2>{isSync ? "同步记录" : "请求记录"}</h2>
-        <p>{isSync ? "查看同步结果、待处理步骤和关联版本。" : "按时间查看工具调用、客户端和关联同步。"}</p></div>
+        <p>{isSync ? "查看同步结果、待处理步骤和关联版本。" : "仅记录 MCP 与项目 API 调用。Studio 和 Site 的日常浏览不计入。"}</p></div>
       <div className="integration-tool-actions">
+        {!isSync && <div className="integration-scopes" role="group" aria-label="请求范围">
+          {[["", "常规调用"], ["checks", "检查与验证"], ["all", "全部"]].map(([value, label]) =>
+            <button type="button" key={value} aria-pressed={scope === value} onClick={() => {
+              const field = formRef.current?.elements.namedItem("purpose");
+              if (field instanceof HTMLSelectElement) {
+                field.value = value;
+                field.form?.requestSubmit();
+              }
+            }}>{label}</button>)}
+        </div>}
         {!isSync && history.state?.vksFromTool && <button type="button" onClick={() => history.back()}>
           <ArrowLeft size={15} /> 返回工具详情</button>}
         <button type="button" onClick={shared.refresh}><RefreshCw size={15} />刷新</button>
@@ -846,6 +956,7 @@ function History({ prefix, route, navigate, follow, projectName, tab }: Props & 
         const operation = String(data.get("operation") || "");
         const since = String(data.get("since") || ""), until = String(data.get("until") || "");
         if (since && until && new Date(since) > new Date(until)) {
+          setExpanded(true);
           setFilterError("开始时间需早于或等于结束时间。");
           return;
         }
@@ -853,6 +964,10 @@ function History({ prefix, route, navigate, follow, projectName, tab }: Props & 
         else if (search) next.search = search;
         if (operation) next.tool = operation;
         if (state) next.state = state;
+        for (const key of ["origin", "access", "purpose"]) {
+          const value = data.get(key);
+          if (value) next[key] = String(value);
+        }
         if (since) next.since = new Date(since).toISOString();
         if (until) next.until = new Date(new Date(until).getTime() + 59999).toISOString();
         setFilterError("");
@@ -860,43 +975,65 @@ function History({ prefix, route, navigate, follow, projectName, tab }: Props & 
         setCriteria(next);
         remember(undefined, next, [""]);
       }}>
-      <div className="integration-toolbar">
-        <label className="integration-list-search"><Search size={17} aria-hidden="true" />
+      <div className="integration-toolbar integration-request-filters">
+        <label className="integration-list-search studio-search-field"><Search size={17} aria-hidden="true" />
           <input aria-label="搜索工具名或请求编号" name="tool" type="search" defaultValue={position?.inputs.tool}
             maxLength={180} placeholder="搜索工具名或请求编号" onChange={() => {
               clearTimeout(searchTimer.current);
               searchTimer.current = setTimeout(() => formRef.current?.requestSubmit(), 300);
             }} /></label>
-        {clientSelect}
+        <select name="origin" aria-label="筛选来源" defaultValue={position?.inputs.origin}
+          onChange={(event) => event.currentTarget.form?.requestSubmit()}>
+          <option value="">全部来源</option><option value="mcp">全部 MCP</option>
+          <option value="site">Site MCP</option><option value="gateway">托管 MCP</option>
+          <option value="rest">直接 API</option>
+        </select>
+        <select name="access" aria-label="筛选读写类型" defaultValue={position?.inputs.access}
+          onChange={(event) => event.currentTarget.form?.requestSubmit()}>
+          <option value="">全部读写类型</option><option value="read">只读</option>
+          <option value="write">可写</option><option value="unknown">未知类型</option>
+        </select>
         <select aria-label="筛选调用状态" name="state" defaultValue={position?.inputs.state}
           onChange={(event) => event.currentTarget.form?.requestSubmit()}>
           <option value="">全部状态</option>
           {outcomes.map((value) => <option key={value} value={value}>{states[value]}</option>)}
         </select>
-        <select name="operation" aria-label="筛选工具" defaultValue={position?.inputs.operation}
-          onChange={(event) => event.currentTarget.form?.requestSubmit()}>
-          <option value="">全部工具</option>
-          {position?.inputs.operation && !operations.includes(position.inputs.operation) &&
-            <option value={position.inputs.operation}>{position.inputs.operation}</option>}
-          {operations.map((item) => <option value={item} key={item}>{item}</option>)}
-        </select>
-        <button type="submit"><Filter size={15} />筛选</button>
-        {hasCriteria && <button type="button" onClick={() => {
-          clearTimeout(searchTimer.current);
-          if (formRef.current) for (const field of Array.from(formRef.current.elements)) {
-            if ((field instanceof HTMLInputElement || field instanceof HTMLSelectElement) && field.name) field.value = "";
-          }
-          setFilterError(""); setCursors([""]); setCriteria({});
-          remember(undefined, {}, [""]);
-        }}>重置</button>}
-      </div>
-      <details className="integration-time-filters" open={!!(position?.inputs.since || position?.inputs.until) || undefined}>
-        <summary>时间范围</summary>
-        <div className="integration-toolbar">
-          <label>开始时间<input name="since" type="datetime-local" defaultValue={position?.inputs.since} /></label>
-          <label>结束时间<input name="until" type="datetime-local" defaultValue={position?.inputs.until} /></label>
+        <div className="integration-tool-actions">
+          <button type="submit" hidden>应用筛选</button>
+          <button type="button" aria-label="筛选" aria-expanded={expanded} aria-controls="request-more-filters"
+            onClick={() => {
+              setExpanded(!expanded);
+              formRef.current?.requestSubmit();
+            }}>
+            <Filter size={15} />更多筛选{advancedCount > 0 && <span>{advancedCount}</span>}
+          </button>
+          {hasCriteria && <button type="button" className="integration-reset" onClick={resetFilters}>重置</button>}
         </div>
-      </details>
+      </div>
+      <div id="request-more-filters" className="integration-toolbar integration-more-filters" hidden={!expanded}>
+        <label>客户端{clientSelect}</label>
+        <label>工具 / 操作
+          <select name="operation" aria-label="筛选工具" defaultValue={position?.inputs.operation}
+            onChange={(event) => event.currentTarget.form?.requestSubmit()}>
+            <option value="">全部工具</option>
+            {position?.inputs.operation && !operations.includes(position.inputs.operation) &&
+              <option value={position.inputs.operation}>{position.inputs.operation}</option>}
+            {operations.map((item) => <option value={item} key={item}>
+              {operationTitle(item) === item ? item : `${operationTitle(item)} · ${item}`}
+            </option>)}
+          </select>
+        </label>
+        <label>调用用途
+          <select name="purpose" aria-label="筛选用途" defaultValue={position?.inputs.purpose}
+            onChange={(event) => event.currentTarget.form?.requestSubmit()}>
+            <CheckOptions /><option value="checks">检查与验证</option><option value="all">全部用途</option>
+          </select>
+        </label>
+        <label>开始时间<input name="since" type="datetime-local" defaultValue={position?.inputs.since}
+          onBlur={(event) => event.currentTarget.form?.requestSubmit()} /></label>
+        <label>结束时间<input name="until" type="datetime-local" defaultValue={position?.inputs.until}
+          onBlur={(event) => event.currentTarget.form?.requestSubmit()} /></label>
+      </div>
       {filterError && <p role="alert">{filterError}</p>}
     </form>}
     {!isSync && history.state?.vksOverviewCheckedAt && <p className="integration-context">

@@ -12,7 +12,7 @@
 
 .ai-model-source-options {
   padding: 3px;
-  border: 1px solid #dce8df;
+  border: 1px solid var(--vks-line);
   border-radius: 9px;
   background: #fff;
 }
@@ -33,9 +33,9 @@
 }
 
 .ai-model-source-options button[aria-pressed="true"] {
-  background: #edf6ef;
-  border-color: #accfba;
-  color: #215f48;
+  background: var(--vks-active);
+  border-color: var(--vks-focus);
+  color: var(--vks-primary);
   font-weight: 650;
 }
 
@@ -44,7 +44,7 @@
 .ai-model-source-error,
 .codex-plan-status {
   font-size: 12px;
-  color: #52715e;
+  color: var(--vks-muted);
 }
 
 .ai-model-source-dirty {
@@ -76,7 +76,7 @@
 .codex-plan .connection-form-top p,
 .codex-plan p {
   font-size: 13px;
-  color: #52715e;
+  color: var(--vks-muted);
   line-height: 1.6;
 }
 
@@ -89,7 +89,7 @@
   align-items: center;
   gap: 4px;
   padding: 6px 8px;
-  color: #215f48;
+  color: var(--vks-primary);
   font-size: 13px;
 }
 
@@ -98,7 +98,7 @@
   justify-items: start;
   gap: 14px;
   margin-top: 16px;
-  border-top: 1px solid #e1ebe3;
+  border-top: 1px solid var(--vks-line);
   padding-top: 16px;
 }
 
@@ -125,7 +125,7 @@
   height: 16px;
   margin: 1px 0 0;
   padding: 0;
-  accent-color: #176b57;
+  accent-color: var(--vks-primary);
 }
 
 .codex-plan-activation {

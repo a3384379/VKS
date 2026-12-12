@@ -1,11 +1,11 @@
 .version-center {
-  --version-ink: var(--ink, #203c32);
-  --version-muted: var(--muted, #61766a);
-  --version-border: var(--line, #d6e3dc);
+  --version-ink: var(--ink, var(--vks-ink));
+  --version-muted: var(--muted, var(--vks-muted));
+  --version-border: var(--line, var(--vks-line));
   --version-surface: var(--panel, #ffffff);
-  --version-wash: #f3f8f5;
-  --version-highlight: #e6f3ed;
-  --version-accent: #176b57;
+  --version-wash: var(--vks-hover);
+  --version-highlight: var(--vks-active);
+  --version-accent: var(--vks-primary);
   color: var(--version-ink);
   background: var(--version-surface);
   align-self: stretch;
@@ -19,7 +19,7 @@
 }
 
 .version-center[aria-label="版本管理"] {
-  background: #f5f8f6;
+  background: var(--vks-hover);
 }
 
 .version-page-heading {
@@ -143,7 +143,7 @@
 }
 
 .version-domain-panel button:hover:not([aria-pressed="true"]) {
-  background: #edf5f0;
+  background: var(--vks-active);
 }
 
 .version-domain-secondary > summary,
@@ -193,17 +193,10 @@
   position: relative;
 }
 
-.version-search-input > svg {
-  position: absolute;
-  inset: 9px auto auto 8px;
-  color: var(--version-muted);
-  pointer-events: none;
-}
-
 .version-center .version-search-input > input {
   width: 100%;
   min-width: 0;
-  padding-inline-start: 28px;
+  padding-inline-start: 34px;
 }
 
 .version-filter-kind {
@@ -317,7 +310,7 @@
   background: var(--version-surface);
   border: 1px solid var(--version-border);
   border-radius: 6px;
-  box-shadow: 0 8px 20px #142c2220;
+  box-shadow: 0 8px 20px #24326320;
 }
 
 .version-more :where(button, a) {
@@ -426,8 +419,8 @@
 }
 .version-center button.version-primary {
   color: #fff;
-  background: #176b57;
-  border-color: #176b57;
+  background: var(--vks-primary);
+  border-color: var(--vks-primary);
 }
 .version-tabs button {
   border: 0;
@@ -616,7 +609,7 @@
   padding: 20px;
 }
 .version-dialog::backdrop {
-  background: #1228206b;
+  background: #2432636b;
 }
 .version-dialog h2 {
   margin-bottom: 16px;
@@ -651,9 +644,6 @@
     gap: 5px 12px;
   }
   .version-more summary { min-height: 44px; }
-  .version-search-input > svg {
-    top: 14px;
-  }
   .version-center .version-dialog {
     max-height: calc(100dvh - 28px);
     padding: 16px;

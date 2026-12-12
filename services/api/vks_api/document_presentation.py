@@ -99,7 +99,7 @@ class PresentationService:
 
         reader = PrototypeReader(self.service)
         with reader.reading.db() as s:
-            analysis, release, _, _ = reader.scope(s, actor, pid, aid, release_id)
+            analysis, release, _, _ = reader.scope(s, actor, pid, aid, release_id, snapshot=True)
             return {
                 "analysis_set_id": analysis.id,
                 "selection_version": analysis.selection_version,
@@ -118,7 +118,7 @@ class PresentationService:
 
         links = InteractiveKnowledgeService(self.service)
         with links.reader.reading.db() as s:
-            analysis, _, choices, _ = links.reader.scope(s, actor, pid, aid, release_id)
+            analysis, _, choices, _ = links.reader.scope(s, actor, pid, aid, release_id, snapshot=True)
             rows = links._rows(s, actor, pid, choices, types={"document", "section"})
             visible = {row.id for _, row in rows}
             documents = [(entity, row) for entity, row in rows if entity.type == "document" and not graph_evidence(row)]

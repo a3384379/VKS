@@ -1,6 +1,7 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -8,13 +9,15 @@ import {
   type ReactNode,
 } from "react";
 import {
-  ArrowRight,
   BookOpen,
   ChevronRight,
   FileText,
   Folder,
   LoaderCircle,
   Menu,
+  Maximize,
+  Minimize,
+  PanelLeft,
   Printer,
   Search,
   Sparkles,
@@ -36,6 +39,7 @@ import {
   type HandbookNavigation,
   type HandbookNode,
 } from "../../../packages/handbook-template/src";
+import { readingHistory, renderOverview, trackReading } from "../../../packages/handbook-template/src/reading";
 import { DocumentBackToTop, DocumentReadingFooter } from "./DocumentReadingFooter";
 import "../../../packages/handbook-template/src/skin.css";
 import "../../../packages/handbook-template/src/framework.css";
@@ -67,11 +71,12 @@ export type HandbookTemplateProps = {
   onOpen: (document: string, section?: string) => void;
   onOverview?: () => void;
   showOverviewAction?: boolean;
-  onAskAI: () => void;
+  onAskAI?: () => void;
   onUpdate: () => void;
   onPrint?: () => void;
   readOnly?: boolean;
   config?: Partial<HandbookConfig>;
+  toolbar?: ReactNode;
   renderReader: ReactNode;
   hidden?: boolean;
 };
@@ -96,6 +101,7 @@ export function HandbookTemplate({
   onPrint,
   readOnly = false,
   config,
+  toolbar,
   renderReader,
   hidden = false,
 }: HandbookTemplateProps) {
@@ -130,6 +136,14 @@ export function HandbookTemplate({
   const [searching, setSearching] = useState(false);
   const [scanned, setScanned] = useState(0);
   const [searchError, setSearchError] = useState("");
+  const [directoryHidden, setDirectoryHidden] = useState(false);
+  const [overviewDirectory, setOverviewDirectory] = useState(false);
+  const [focus, setFocus] = useState(false);
+  const [filter, setFilter] = useState("");
+  const cover = useRef<HTMLDivElement>(null);
+  const history = useMemo(() => readingHistory("studio:" + scopeKey), [scopeKey]);
+  const reading = !!selectedDocument && !!selected;
+  const collapsed = reading ? directoryHidden : !overviewDirectory;
   const [mobileOpen, setMobileOpen] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null),
     searchInput = useRef<HTMLInputElement>(null);
@@ -156,10 +170,15 @@ export function HandbookTemplate({
     pack?.categories.find((item) => item.id === categoryId) ||
     selected?.category ||
     pack?.categories[0];
-  const categoryEntries = entries.filter(
-    (entry) =>
-      entry.package.id === pack?.id && entry.category.id === category?.id,
-  );
+  const categoryDocuments = useMemo(() => {
+    const byCategory = new Map<typeof entries[number]["category"], Map<string, typeof entries[number]["document"]>>();
+    for (const entry of entries) {
+      let docs = byCategory.get(entry.category);
+      if (!docs) byCategory.set(entry.category, docs = new Map());
+      docs.set(entry.document.id, entry.document);
+    }
+    return byCategory;
+  }, [entries]);
   const neighbors = useMemo(
     () => handbookNeighbors(entries, selectedDocument),
     [entries, selectedDocument],
@@ -204,6 +223,7 @@ export function HandbookTemplate({
   }, [generation]);
   useEffect(() => {
     setQuery("");
+    setFocus(false);
     setSearchOpen(false);
     setMobileOpen(false);
     setExpanded(new Set());
@@ -219,7 +239,9 @@ export function HandbookTemplate({
     }));
   }, [currentDocument, generation, visibleIds]);
   useEffect(() => {
-    if (!selected) return;
+    setFilter("");
+    if (!selected) { setFocus(false); return; }
+    setOverviewDirectory(false);
     setPackage(selected.package.id);
     setCategory(selected.category.id);
     setFolders(
@@ -255,6 +277,8 @@ export function HandbookTemplate({
   useEffect(() => {
     if (hidden) return;
     const key = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || document.querySelector("dialog[open]")) return;
+      if (event.key === "Escape" && focus) setFocus(false);
       if (event.key === "Escape" && mobileOpen && !searchOpen) {
         setMobileOpen(false);
         root.current
@@ -268,7 +292,7 @@ export function HandbookTemplate({
     };
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
-  }, [hidden, mobileOpen, searchOpen]);
+  }, [hidden, mobileOpen, searchOpen, focus]);
   const titleMatches = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
     if (!needle) return [];
@@ -403,6 +427,31 @@ export function HandbookTemplate({
     setSearchOpen(false);
     setMobileOpen(false);
   };
+  const opening = useRef(open);
+  opening.current = open;
+  const diagrams = diagramCount ?? (uniqueDocuments.length ? "—" : 0);
+  useLayoutEffect(() => {
+    if (!reading || !main.current || currentDocument?.revision_id !== selectedDocument || hidden) return;
+    return trackReading(main.current, selectedDocument, history);
+  }, [reading, selectedDocument, currentDocument?.revision_id, history, hidden]);
+  useLayoutEffect(() => {
+    if (!cover.current) return;
+    renderOverview(cover.current, {
+      title: settings.title, subtitle: config?.subtitle, introduction: config?.introduction,
+      libraries: tree.packages.map(pack => ({
+        name: pack.name,
+        categories: pack.categories.map(category => ({
+          name: category.name,
+          documents: Array.from(categoryDocuments.get(category)?.values() ?? []),
+        })),
+      })),
+      diagrams, history,
+      open: (doc, section) => opening.current(doc, section),
+    });
+  }, [reading, tree, settings.title, config?.subtitle, config?.introduction, categoryDocuments, diagrams, history]);
+  useLayoutEffect(() => {
+    if (!reading) main.current?.scrollTo({top: 0, behavior: "instant"});
+  }, [reading]);
   const loadOutline = async (id: string) => {
     if (!visibleIds.has(id) || outlineCache[id] || loads.current.has(id))
       return;
@@ -549,18 +598,16 @@ export function HandbookTemplate({
     );
     if (first) open(first.document.id);
   };
-  const counts = {
-    documents: uniqueDocuments.length,
-    categories: tree.packages.reduce(
-      (count, item) => count + item.categories.length,
-      0,
-    ),
-    diagrams: diagramCount ?? (uniqueDocuments.length ? "—" : 0),
-  };
+  const needle = filter.trim().toLocaleLowerCase();
+  const filtered = needle && category ? Array.from(categoryDocuments.get(category)?.values() ?? [])
+    .filter(doc => doc.name.toLocaleLowerCase().includes(needle)) : category?.children;
   return (
     <section
       ref={root}
       className={"vks-handbook " + (mobileOpen ? "hb-mobile-open" : "")}
+      data-collapsed={collapsed}
+      data-overview={!reading}
+      data-focus={focus && reading}
       hidden={hidden}
       aria-label="知识手册阅读模板"
       data-template={handbookTemplateManifest.id}
@@ -569,14 +616,8 @@ export function HandbookTemplate({
       style={{ "--hb-accent": settings.accent } as CSSProperties}
     >
       <aside className="hb-sidebar" aria-label="当前分类目录">
-        <button
-          className="hb-search-launch"
-          aria-label="搜索全文"
-          onClick={() => setSearchOpen(true)}
-        >
-          <Search size={14} />
-          搜索全文<kbd>Ctrl K</kbd>
-        </button>
+        <input type="search" className="hb-local-filter" aria-label="筛选当前分类"
+          placeholder="筛选当前分类…" value={filter} onChange={event => setFilter(event.target.value)} />
         {tree.packages.length > 1 && (
           <label className="hb-package-picker">
             文档资料包
@@ -606,7 +647,7 @@ export function HandbookTemplate({
           <small>当前分类</small>
           <strong>{category?.name || "项目文档"}</strong>
           <span>
-            {new Set(categoryEntries.map((entry) => entry.document.id)).size} 篇
+            {category ? categoryDocuments.get(category)?.size || 0 : 0} 篇
           </span>
         </div>
         <div className="hb-toc-label">
@@ -614,16 +655,16 @@ export function HandbookTemplate({
           <button onClick={() => setExpanded(new Set())}>收起小节</button>
         </div>
         <nav className="hb-toc" aria-label="手册文章目录">
-          {category ? (
-            nodes(category.children)
+          {filtered?.length ? (
+            nodes(filtered)
           ) : (
-            <p className="hb-tree-status">当前手册尚无文档</p>
+            <p className="hb-tree-status">{needle ? "没有匹配的文章" : "当前手册尚无文档"}</p>
           )}
         </nav>
         <div className="hb-sidebar-foot">
           <span className="hb-status-dot" />
           {readOnly ? "只读阅读" : "项目资料"}
-          <span>{counts.documents} 篇</span>
+          <span>{uniqueDocuments.length} 篇</span>
         </div>
       </aside>
       {mobileOpen && (
@@ -643,22 +684,37 @@ export function HandbookTemplate({
           >
             <Menu size={17} />
           </button>
-          <div className="hb-breadcrumb">
+          <button type="button" className="hb-directory-toggle" aria-expanded={!collapsed}
+            aria-label={collapsed ? "展开文档目录" : "收起文档目录"}
+            title={collapsed ? "展开文档目录" : "收起文档目录"}
+            onClick={() => reading ? setDirectoryHidden(!collapsed) : setOverviewDirectory(collapsed)}>
+            <PanelLeft size={16} />
+          </button>
+          {toolbar ?? <div className="hb-breadcrumb">
             {settings.title}
             <span>
               {" "}
               / {selected?.category.name || "阅读总览"}
               {selected ? " / " + selected.document.name : ""}
             </span>
-          </div>
+          </div>}
           <div className="hb-actions">
-            <button
+            <button className="hb-search-launch" aria-label="搜索全文" title="搜索文档全文（⌘ K / Ctrl K）" onClick={() => setSearchOpen(true)}>
+              <Search size={15} /><span>搜索全文</span>
+            </button>
+            {reading && <button type="button" className="hb-focus-toggle" aria-pressed={focus}
+              aria-label={focus ? "退出沉浸阅读" : "沉浸阅读"} title={focus ? "退出沉浸阅读 (Esc)" : "沉浸阅读"}
+              onClick={() => setFocus(!focus)}>
+              {focus ? <Minimize size={15} /> : <Maximize size={15} />}
+              <span>{focus ? "退出沉浸阅读" : "沉浸阅读"}</span>
+            </button>}
+            {onAskAI && <button
               onClick={onAskAI}
               aria-label="向手册 AI 提问"
               title="向 AI 提问"
             >
               <Sparkles size={16} />
-            </button>
+            </button>}
             {showOverviewAction && <button onClick={overview}>总览</button>}
             {!readOnly && (
               <button onClick={onUpdate}>
@@ -666,10 +722,10 @@ export function HandbookTemplate({
                 更新文档
               </button>
             )}
-            <button onClick={() => (onPrint || (() => window.print()))()}>
+            {(!toolbar || onPrint) && <button onClick={() => (onPrint || (() => window.print()))()}>
               <Printer size={13} />
               打印 / PDF
-            </button>
+            </button>}
           </div>
         </header>
         <nav className="hb-categories" aria-label="手册文档分类">
@@ -684,23 +740,13 @@ export function HandbookTemplate({
             >
               {item.name}
               <span>
-                {
-                  new Set(
-                    entries
-                      .filter(
-                        (entry) =>
-                          entry.package.id === pack.id &&
-                          entry.category.id === item.id,
-                      )
-                      .map((entry) => entry.document.id),
-                  ).size
-                }
+                {categoryDocuments.get(item)?.size || 0}
               </span>
             </button>
           ))}
         </nav>
         <main ref={main} className="hb-main" aria-label="手册正文" tabIndex={-1}>
-          {selectedDocument && visibleIds.has(selectedDocument) ? (
+          {reading ? (
             <>
               <div className="hb-article-path">{selected?.document.path}</div>
               <div className="hb-article">{renderReader}</div>
@@ -709,48 +755,8 @@ export function HandbookTemplate({
             </>
           ) : (
             <section className="hb-cover" aria-label="手册阅读总览">
-              <div className="hb-eyebrow">
-                <span />
-                {settings.subtitle}
-              </div>
-              <h1>
-                {settings.title}
-                <em>项目知识手册</em>
-              </h1>
-              <p className="hb-cover-lead">{settings.introduction}</p>
-              {selectionVersion !== undefined && (
-                <div className="hb-stats">
-                  <div>
-                    <strong>{counts.documents}</strong>
-                    <span>篇完整文档</span>
-                  </div>
-                  <div>
-                    <strong>{counts.categories}</strong>
-                    <span>个阅读分类</span>
-                  </div>
-                  <div>
-                    <strong>{counts.diagrams}</strong>
-                    <span>幅图表</span>
-                  </div>
-                </div>
-              )}
-              {counts.documents ? (
-                <>
-                  <div className="hb-reading-note">
-                    <strong>阅读方式</strong>
-                    <p>
-                      顶部切换分类，在左侧选择文章。展开文章小节可直接定位；全文搜索和引用会跳转到准确文档。图片、表格与图表由项目共用阅读器呈现。
-                    </p>
-                  </div>
-                  <button
-                    className="hb-start-reading"
-                    onClick={() => open(uniqueDocuments[0].document.id)}
-                  >
-                    开始阅读
-                    <ArrowRight size={18} />
-                  </button>
-                </>
-              ) : (
+              <div ref={cover} />
+              {!uniqueDocuments.length && (
                 <div className="hb-reading-note">
                   <BookOpen size={22} />
                   <strong>从第一篇文档开始</strong>
@@ -769,14 +775,14 @@ export function HandbookTemplate({
               )}
             </section>
           )}
-          <footer className="hb-book-footer">
-            {settings.title} · {counts.documents} 篇文档
+          {reading && <footer className="hb-book-footer">
+            {settings.title} · {uniqueDocuments.length} 篇文档
             <br />
             <span>
               知识手册模板 {handbookTemplateManifest.version} ·{" "}
               {readOnly ? "只读成品" : "项目独立管理"}
             </span>
-          </footer>
+          </footer>}
         </main>
       </div>
       <dialog
@@ -815,7 +821,7 @@ export function HandbookTemplate({
             <>
               <LoaderCircle size={13} />
               正在检索正文
-              {searcher.current ? "" : ` ${scanned} / ${counts.documents}`}…
+              {searcher.current ? "" : ` ${scanned} / ${uniqueDocuments.length}`}…
             </>
           ) : query.trim() ? (
             `${matches.length} 篇匹配文档`

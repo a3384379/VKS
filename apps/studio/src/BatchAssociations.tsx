@@ -46,6 +46,7 @@ type Job = {
     completed?: Record<string, Outcome>;
   };
 };
+export type BatchStatus = Status;
 type Status = {
   analysis_set_id: string;
   selection_version: number;
@@ -114,6 +115,7 @@ export function BatchAssociations({
   onReview,
   associationBlocked = "",
   refreshVersion,
+  initialStatus,
 }: {
   project: string;
   analysis: string;
@@ -124,6 +126,7 @@ export function BatchAssociations({
   onReview?: (mode: "missing" | "all") => void;
   associationBlocked?: string;
   refreshVersion?: number;
+  initialStatus?: Status | null;
 }) {
   const base = `/api/v3/projects/${project}/associations/batch`;
   const scanBase = `/api/v3/projects/${project}/associations/scans`;
@@ -199,10 +202,10 @@ export function BatchAssociations({
     [],
   );
   const load = useCallback(
-    async (signal?: AbortSignal, n = epoch.current) => {
+    async (signal?: AbortSignal, n = epoch.current, initial?: Status) => {
       if (n !== epoch.current) return;
       const sequence = ++readSerial.current;
-      const next = await api<Status>(`${base}?analysis_set_id=${analysis}`, {
+      const next = initial ?? await api<Status>(`${base}?analysis_set_id=${analysis}`, {
         signal,
       });
       if (
@@ -293,14 +296,14 @@ export function BatchAssociations({
   useEffect(() => {
     if (!visible) return;
     const controller = new AbortController();
-    void load(controller.signal).catch((error) => {
+    if (initialStatus !== null) void load(controller.signal, epoch.current, initialStatus).catch((error) => {
       if (!controller.signal.aborted) setError(error.message);
     });
-    void loadScan(controller.signal).catch((error) => {
+    if (initialStatus !== null) void loadScan(controller.signal).catch((error) => {
       if (!controller.signal.aborted) setError(error.message);
     });
     return () => controller.abort();
-  }, [visible, load, loadScan, refreshVersion]);
+  }, [visible, load, loadScan, refreshVersion, initialStatus]);
   useEffect(() => {
     if (
       !scanSession &&
@@ -604,25 +607,18 @@ export function BatchAssociations({
     (!!scanRun?.current_scope &&
       !scanRun.batch_job_id &&
       ["running", "interrupted", "partial"].includes(scanRun.state));
+  const pagesTotal = scanRun?.pages_total ?? storedProgress?.pages_total ?? 0;
   const taskSummary = (
     <div
       className="batch-compact-status"
       role="status"
       aria-label="关联任务摘要"
     >
-      <span>
-        页面{" "}
-        <b>
-          {scanRun?.pages_completed ?? storedProgress?.pages_captured ?? 0} /{" "}
-          {scanRun?.pages_total ?? storedProgress?.pages_total ?? 0}
-        </b>
-      </span>
-      <span>
-        已关联 <b>{coverage?.linked ?? 0}</b>
-      </span>
-      <span>
-        待处理 <b>{coverage?.pending ?? 0}</b>
-      </span>
+      {pagesTotal > 0 && (
+        <span>
+          已扫描 <b>{scanRun?.pages_completed ?? storedProgress?.pages_captured ?? 0} / {pagesTotal}</b> 页
+        </span>
+      )}
       <span className="batch-task-state">
         {scanning
           ? "正在扫描页面"
@@ -770,7 +766,7 @@ export function BatchAssociations({
         }}
       >
         <summary>
-          任务详情 <span>进度、扫描范围与历史结果</span>
+          任务详情 <span>扫描覆盖情况与历史结果</span>
         </summary>
         {scanRun && !scanSession && (
           <div
@@ -1005,6 +1001,7 @@ export function BatchAssociations({
           )}
         {coverage ? (
           <div className="batch-coverage" aria-label="关联覆盖情况">
+            <strong>扫描清单</strong>
             <span>
               已发现 <b>{coverage.discovered}</b>
             </span>

@@ -1445,7 +1445,10 @@ class ReadingService:
         from .modules import BusinessModule, ModuleConnector, ModuleEntity, ModuleSource
         from .service import DomainError
 
-        analysis, release = self.baseline(s, actor, pid, payload.get("analysis_set_id"), payload.get("release_id"))
+        # Search also traverses references, so load the frozen index along with the selected revisions.
+        analysis, release = self.baseline(
+            s, actor, pid, payload.get("analysis_set_id"), payload.get("release_id"), versioned=True,
+        )
         choices, index = self.selections(s, analysis, release)
         visible = self.visible_ids(s, actor, pid, choices)
         visible_endpoints = set(visible.values())

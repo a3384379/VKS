@@ -2,6 +2,7 @@
 
 import logging
 import sqlite3
+from contextlib import contextmanager
 
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
@@ -57,6 +58,24 @@ def install_sqlite(connection):
 def active(s, project):
     facts = s.info.get(_STATE)
     return facts if facts and facts.project == project else None
+
+
+@contextmanager
+def read_facts(s, project, *, enabled=True):
+    """Scope the immutable lookup cache to a single authorized snapshot."""
+    if not enabled or s.bind.dialect.name != "sqlite":
+        yield None
+        return
+    previous = s.info.get(_STATE)
+    facts = active(s, project) or GraphReadFacts(s, project)
+    s.info[_STATE] = facts
+    try:
+        yield facts
+    finally:
+        if previous is None:
+            s.info.pop(_STATE, None)
+        else:
+            s.info[_STATE] = previous
 
 
 class GraphReadFacts:

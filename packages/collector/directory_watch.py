@@ -87,6 +87,8 @@ class DirectoryWatch:
         if profile.provider != "directory":
             raise CollectionError("VKS_INVALID_INPUT", "目录监听需要已授权的本机目录")
         self.agent, self.profile, self.client, self.clock = agent, profile, client, clock
+        self.interval = profile.interval_seconds
+        self.next_check = 0.0
         self.root = Path(profile.root)
         self.base = agent.paths(profile)
         self.lock = RLock()
@@ -139,8 +141,8 @@ class DirectoryWatch:
 
     def resume(self):
         self.paused = False
-        self.next_poll = 0.0
-        return self._persist("watching")
+        self.next_poll = self.next_check = 0.0
+        return self._persist("watching", checked=False)
 
     def close(self):
         self.closed = self.paused = True
@@ -182,11 +184,16 @@ class DirectoryWatch:
                 self.next_poll = now + 3.0
                 if result["state"] == "succeeded" and self.inflight_stamp is not None:
                     self.checked, self.scanned_at = self.inflight_stamp, now
+                    self.next_check = now + self.interval
                     self.inflight_stamp = None
                 code = result.get("error_code")
                 return self._persist(
                     "conflict" if code == "VKS_SYNC_DOCUMENT_CONFLICT" else result["state"], result, code
                 )
+            # Commands, job polling and heartbeats remain responsive between scans.
+            if now < self.next_check and not (force or replay):
+                self.next_poll = min(self.next_check, now + HEARTBEAT_SECONDS)
+                return self._persist(self.last_status["state"], checked=False)
             current = directory_stamp(self.root)
             if self.stamp != current:
                 self.stamp, self.changed_at = current, now
@@ -200,6 +207,7 @@ class DirectoryWatch:
             transient = self.last_status["state"] in {"pending", "unavailable", "conflict"}
             if current == self.checked and not (force or reconcile_due or transient):
                 if now >= self.next_poll:
+                    self.next_check = now + self.interval
                     self.next_poll = now + 3.0
                     return self._persist(self.last_status["state"])
                 return self.last_status
@@ -207,6 +215,7 @@ class DirectoryWatch:
             result = self.agent.sync_once(self.profile, self.client, retry_failed=replay, keep_target=True)
             if result["state"] in {"succeeded", "unchanged"}:
                 self.checked, self.scanned_at = current, now
+                self.next_check = now + self.interval
                 self.inflight_stamp = None
             self.next_poll = now + (0.0 if result["state"] in {"succeeded", "unchanged"} else 3.0)
             return self._persist(result["state"], result, result.get("error_code"))

@@ -213,7 +213,7 @@ def graph_origin(graphs, s, actor, pid, rid):
     return analysis, release, choices
 
 
-def graph_revision(service, s, pid, record, *, catalog_row=None, outline=None):
+def graph_revision(service, s, pid, record, *, catalog_row=None, outline=None, collect_outline=False):
     from ..business_graph_generation import read_graph_object
 
     origin = s.get(Release, record["release_id"], options=(defer(Release.manifest_json),))
@@ -229,7 +229,7 @@ def graph_revision(service, s, pid, record, *, catalog_row=None, outline=None):
         service.objects, s, origin, record["graph_key"], record["revision_id"], record["payload_hash"],
         catalog_row=catalog_row,
     )
-    if facts and catalog_row is not None:
+    if collect_outline and facts and catalog_row is not None:
         from ..graph_progress_outline import encode_outline
 
         if entry := encode_outline(archive, catalog_row):

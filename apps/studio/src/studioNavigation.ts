@@ -51,7 +51,7 @@ const fields = [
   "integration_tool_profile",
   "integration_tool",
 ] as const;
-const views = ["prototype", "prototypes", "documents", "projects", "materials", "links", "ai", "business-graph", "business-graphs", "knowledge-workbench", "versions", "storage", "integrations"];
+const views = ["dashboard", "prototype", "prototypes", "documents", "projects", "materials", "links", "ai", "business-graph", "business-graphs", "knowledge-workbench", "versions", "storage", "integrations"];
 export const knowledgeTabs = ["library", "evidence", "changes", "maintenance", "directory"] as const;
 export type KnowledgeTab = (typeof knowledgeTabs)[number];
 const versionFields = ["version_tab", "selected_commit", "selected_release", "from_commit", "to_commit", "from_release", "to_release", "compare_offset", "version_read", "history_object", "history_domain"] as const;
@@ -139,7 +139,7 @@ export function parseStudioRoute(hash: string): { route: Route; invalid: boolean
     (!!route.doc_directory && (route.view !== "documents" || route.doc_directory !== "all")) ||
     (!!route.knowledge_tab && (route.view !== "knowledge-workbench" ||
       !knowledgeTabs.some((tab) => tab === route.knowledge_tab))) ||
-    (route.view === "knowledge-workbench" && graphDirectoryExcludedFields.some((field) => !!route[field])) ||
+    ((route.view === "knowledge-workbench" || route.view === "dashboard") && graphDirectoryExcludedFields.some((field) => !!route[field])) ||
     (!!route.reference_tab && !referenceTabs.includes(route.reference_tab)) ||
     (graphView && referenceFields.some((field) => !!route[field])) ||
     (!!route.reference_problem && (!route.reference_document || route.reference_tab !== "check")) ||
@@ -313,7 +313,7 @@ export function useStudioNavigation() {
       next.graph_update = patch.graph_update || "";
     if (next.view !== "business-graph")
       for (const field of graphFields) next[field] = "";
-    if (next.view === "business-graphs" || next.view === "prototypes" || next.view === "knowledge-workbench" || next.view === "integrations")
+    if (next.view === "dashboard" || next.view === "business-graphs" || next.view === "prototypes" || next.view === "knowledge-workbench" || next.view === "integrations")
       for (const field of graphDirectoryExcludedFields) next[field] = "";
     if (next.integration_tab !== "catalog" || previous.integration_tool !== next.integration_tool)
       next.integration_tool_profile = patch.integration_tool_profile || "";

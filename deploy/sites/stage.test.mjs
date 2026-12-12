@@ -49,9 +49,12 @@ test("migrates the legacy staged build and keeps one previous generation", async
     };
 
     const first = "workspace-b1234567.js";
+    const worker = "handbookDelta.worker-d1234567.js";
+    await writeFile(join(built, "assets", worker), "worker");
     await compile(first);
     const modern = await stage();
     assert.deepEqual(JSON.parse(await readFile(join(site, ".openai/hosting.json"), "utf8")).capabilities, ["mcp"]);
+    assert.ok(modern.current.includes("/assets/" + worker));
     assert.deepEqual(modern.previous, ["/assets/" + legacyEngine, "/assets/" + legacyChunk]);
     for (const file of [legacyChunk, legacyEngine, first]) {
       assert.ok((await stat(join(site, "dist/client/assets", file))).isFile());
@@ -69,9 +72,11 @@ test("migrates the legacy staged build and keeps one previous generation", async
     await assert.rejects(run(process.execPath, ["build.mjs"], { cwd: site }), /Studio Site 缺少托管入口标记/);
 
     await rm(join(built, "assets", first));
+    await rm(join(built, "assets", worker));
     await compile("workspace-c1234567.js");
     const next = await stage();
-    assert.deepEqual(next.previous, ["/assets/" + first]);
+    assert.deepEqual(next.previous, ["/assets/" + worker, "/assets/" + first]);
+    assert.ok((await stat(join(site, "dist/client/assets", worker))).isFile());
     for (const file of [legacyChunk, legacyEngine]) {
       await assert.rejects(stat(join(site, "dist/client/assets", file)), { code: "ENOENT" });
     }

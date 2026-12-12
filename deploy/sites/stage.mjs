@@ -46,6 +46,11 @@ const prior = await readFile(versionsPath, "utf8").then(JSON.parse).catch(async 
 });
 const viteAssets = Object.values(manifest).flatMap(({ file, css = [], assets = [] }) => [file, ...css, ...assets])
   .map((file) => "/" + file).filter((path) => fingerprinted.test(path));
+// Vite emits new Worker(new URL(...)) bundles outside its main manifest.
+// Keep their hashed URLs for tabs still running the previous Studio build.
+for (const file of await readdir(new URL("assets/", built), { withFileTypes: true })) {
+  if (file.isFile() && /\.worker-[A-Za-z0-9_-]{8}\.js$/.test(file.name)) viteAssets.push("/assets/" + file.name);
+}
 const mermaid = await readFile(new URL("../../packages/handbook-template/standalone/mermaid.js", import.meta.url));
 const assetName = (kind, bytes, suffix) =>
   `vks-document-assistant-${kind}-${createHash("sha256").update(bytes).digest("hex").slice(0, 16)}.${suffix}`;

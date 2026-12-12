@@ -3,21 +3,6 @@
   height: auto;
   flex: 1;
 }
-.vks-handbook.hb-portable .hb-main {
-  padding: 0 clamp(22px, 4vw, 65px) 40px;
-}
-.vks-handbook.hb-portable .hb-local-filter {
-  display: block;
-  width: calc(100% - 18px);
-  margin: 0 9px 12px;
-  padding: 7px 9px;
-  min-width: 0;
-  border: 1px solid var(--hb-line);
-  border-radius: 6px;
-  background: #fafcfc;
-  color: #697e8c;
-  font-size: 11px;
-}
 .vks-handbook.hb-portable .doc-list {
   padding: 0;
   overflow: visible;
@@ -32,7 +17,7 @@
   gap: 7px;
 }
 .vks-handbook.hb-portable .doc-ordinal {
-  color: #9bacae;
+  color: var(--vks-subtle);
   font-size: 9px;
   padding-top: 2px;
 }

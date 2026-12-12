@@ -193,3 +193,28 @@ def test_portal_reentering_module_keeps_same_saved_knowledge(reader_file):
             assert not errors and not requests
         finally:
             browser.close()
+
+
+def test_offline_knowledge_marker_never_activates_the_underlying_prototype(reader_file):
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=chromium_path(pw), headless=True)
+        try:
+            page = browser.new_page(viewport={"width": 1280, "height": 900})
+            page.goto(reader_file.as_uri())
+            source = page.frame_locator("iframe.prototype-frame")
+            create = source.get_by_role("button", name="创建任务", exact=True)
+            expect(create).to_be_visible()
+            page.get_by_role("button", name="查看知识", exact=True).click()
+            marker = page.get_by_role("button", name="查看控件知识 1 · 创建任务", exact=True)
+            marker.click(timeout=5000)
+            expect(page.locator(".knowledge-card")).to_contain_text("新增任务需要填写名称和负责人")
+            expect(source.locator("#modal")).not_to_be_visible()
+            page.get_by_role("button", name="操作原型", exact=True).click()
+            expect(marker).to_have_count(0)
+            create.click()
+            expect(source.locator("#modal")).to_be_visible()
+            page.get_by_role("button", name="查看知识", exact=True).click()
+            expect(page.locator(".vks-marker-help")).to_be_visible()
+            expect(marker).to_have_count(0)
+        finally:
+            browser.close()

@@ -440,6 +440,9 @@ test("proxies Studio 5.2 integration records and tasks with Site identity", asyn
   }
 
   assert.equal(isStudioApi(integrations + "/clients/client", "PATCH"), true);
+  assert.equal(isStudioApi(integrations + "/requests/one", "PATCH"), true);
+  assert.equal(isStudioApi(integrations + "/requests", "PATCH"), false);
+  assert.equal(isStudioApi(integrations + "/requests/one", "DELETE"), false);
   assert.equal(isStudioApi(integrations + "/clients", "POST"), false);
   assert.equal(isStudioApi(integrations + "/internal-calls", "POST"), false);
   assert.equal(isStudioApi(integrations + "/sync-sessions/sync/events", "POST"), false);

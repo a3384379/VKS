@@ -85,7 +85,7 @@ def test_portal_derivative_revalidates_under_the_original_scope(materials, monke
     web, service, owner, manager, projects = materials
     pid, aid = projects[0]
     raw = b"<title>Original portal</title>"
-    shell = b"<title>Portal shell</title>"
+    shell = b"<title>Portal shell</title>" + b"var sample = true;\n" * 5000
     encoded = b64encode(b"page resource").decode()
     monkeypatch.setattr(
         endpoint, "split_portal",
@@ -128,7 +128,25 @@ def test_portal_derivative_revalidates_under_the_original_scope(materials, monke
     index_length, = unpack_from(">I", entry.content)
     assert json.loads(entry.content[4:4+index_length]) == [[65535, 0, len(shell)], [7, len(shell), 13]]
     assert entry.content[4+index_length:] == shell + b"page resource"
+    params = {**query, "portal": "entry", "entry_route": "/target.html"}
+    digest = sha256(entry.content).hexdigest()
+    for encoding in ("identity", "gzip;q=0, *;q=1", "xgzip", "gzip;q=bad"):
+        plain = web.get(path, params=params, headers={"Accept-Encoding": encoding})
+        assert "content-encoding" not in plain.headers and plain.content == entry.content
+        assert plain.headers["vary"] == "Accept-Encoding"
+    zipped = web.get(path, params=params, headers={"Accept-Encoding": "br, GZip;q=0.8"})
+    assert zipped.headers["content-encoding"] == "gzip" and zipped.content == entry.content
+    assert int(zipped.headers["content-length"]) < len(entry.content) // 2
+    assert zipped.headers["x-content-sha256"] == digest and zipped.headers["etag"] == tag
+    assert zipped.headers["cache-control"] == "no-store"
+    unchanged = web.get(path, params=params, headers={"If-None-Match": tag, "Accept-Encoding": "gzip"})
+    assert unchanged.status_code == 304 and not unchanged.content and unchanged.headers["x-content-sha256"] == digest
+    assert unchanged.headers["vary"] == "Accept-Encoding"
+    wire = web.get(path, params={**params, "wire_br": True}, headers={"Accept-Encoding": "gzip"})
+    assert "content-encoding" not in wire.headers and brotli.decompress(wire.content) == entry.content
+    assert web.get(path, params={**params, "analysis_set_id": projects[1][1]}).status_code == 404
     web.cookies.clear()
+    assert web.get(path, params=params, headers={"Accept-Encoding": "gzip"}).status_code == 401
     denied = web.get(path, params={**query, "portal": "shell"}, headers={"If-None-Match": tag})
     assert denied.status_code == 401 and "X-Content-SHA256" not in denied.headers
 

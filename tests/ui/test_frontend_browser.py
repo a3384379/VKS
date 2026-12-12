@@ -295,7 +295,14 @@ def test_local_diagrams_math_errors_zoom_and_no_external_requests(site):
                 )
                 assert ("导入文档", "打开文档", "文档中心", "Document")[index] in text
                 thumbnail_width = diagram.locator("img").bounding_box()["width"]
-                diagram.get_by_role("button", name="查看图表大图").click()
+                expect(diagram.locator("figcaption button")).to_have_count(0)
+                action = diagram.get_by_role("link", name="下载 SVG")
+                expect(action).to_have_text("")
+                expect(action.locator("svg")).to_be_visible()
+                if index % 2:
+                    diagram.locator("img").press("Enter")
+                else:
+                    diagram.locator("img").click()
                 viewer = page.locator(".md-image-dialog")
                 expect(viewer).to_be_visible()
                 viewer.get_by_role("button", name="图片缩放比例", exact=True).click()
@@ -306,7 +313,7 @@ def test_local_diagrams_math_errors_zoom_and_no_external_requests(site):
                 viewer.get_by_role("button", name="关闭大图", exact=True).click()
                 assert abs(diagram.locator("img").bounding_box()["width"] - thumbnail_width) < 1
                 with page.expect_download() as download:
-                    diagram.get_by_role("link", name="下载 SVG").click()
+                    action.click()
                 assert download.value.suggested_filename.endswith(".svg")
             broken = reader.locator(".diagram-block").nth(4)
             broken.scroll_into_view_if_needed()

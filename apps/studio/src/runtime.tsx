@@ -1,16 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, apiResponse } from "../../web/src/api";
 import runtimeShell from "../../runtime/index.html?raw";
+import markerBridge from "../../runtime/knowledgeMarkers.js?raw";
 import runtimeBridge from "../../runtime/bridge.js?raw";
 import { hostedStudio, prototypeCacheKey, prototypeCacheName, storePrototype } from "./prototypeCache";
-export type Target = {
-  route: string;
-  frame_path: string[];
-  selector: string;
-  label: string;
-  state: string;
-  open_steps: string[];
-};
+import type { Target } from "../../../packages/assistant-runtime/src/controlMarkers";
+export { isTarget, type Target } from "../../../packages/assistant-runtime/src/controlMarkers";
 export type RuntimeEvent = {
   type: string;
   payload: unknown;
@@ -35,26 +30,6 @@ export function samePage(
   b: Pick<Target, "route" | "frame_path">,
 ) {
   return a.route === b.route && JSON.stringify(a.frame_path) === JSON.stringify(b.frame_path);
-}
-export function isTarget(value: unknown): value is Target {
-  if (!value || typeof value !== "object") return false;
-  const t = value as Record<string, unknown>;
-  const bounded = (v: unknown, n: number) =>
-    typeof v === "string" && v.length > 0 && v.length <= n;
-  return (
-    bounded(t.route, 1000) &&
-    (t.route as string).startsWith("/") &&
-    bounded(t.selector, 2000) &&
-    bounded(t.label, 160) &&
-    typeof t.state === "string" &&
-    t.state.length <= 500 &&
-    Array.isArray(t.frame_path) &&
-    t.frame_path.length <= 8 &&
-    t.frame_path.every((v) => bounded(v, 160)) &&
-    Array.isArray(t.open_steps) &&
-    t.open_steps.length <= 8 &&
-    t.open_steps.every((v) => bounded(v, 2000))
-  );
 }
 export type RuntimeHandle = {
   instanceId: string;
@@ -88,7 +63,7 @@ function prototypeFrameUrl(instance: string) {
     .replace("<head>", `<head><meta http-equiv="Content-Security-Policy" content="${policy}">`)
     .replace("<!--RUNTIME_CONFIG-->", `<script id="vks-runtime-config" type="application/json">${config}</script>`)
     .replace('<script src="/bridge.js"></script>', () =>
-      "<script>" + runtimeBridge.replace(/<\/script/gi, "<\\/script") + "</script>",
+      "<script>" + (markerBridge + "\n" + runtimeBridge).replace(/<\/script/gi, "<\\/script") + "</script>",
     );
   return "data:text/html;charset=utf-8," + encodeURIComponent(html);
 }
@@ -142,7 +117,8 @@ async function verifiedMaterial(
     network.headers.get("x-vks-prototype-cache") === "revalidate" &&
     network.headers.get("etag") === tag;
   const gzip = response.headers.get("X-VKS-Prototype-Encoding") === "gzip";
-  const total = Number(response.headers.get("content-length")) || 0;
+  // Fetch exposes decoded chunks, but Content-Length is the wire size.
+  const total = response.headers.has("content-encoding") ? 0 : Number(response.headers.get("content-length")) || 0;
   let received = 0, lastUpdate = 0;
   const measured = response.body?.pipeThrough(new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
     transform(chunk, output) {

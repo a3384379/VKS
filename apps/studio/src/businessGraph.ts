@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ApiError, api } from "../../web/src/api";
+import { ApiError, apiPage } from "../../web/src/api";
 import type { Route } from "./studioNavigation";
 
 type EvidenceKeys = { evidence_keys: string[] };
@@ -243,7 +243,7 @@ type GraphEntry = {
 
 export type GraphResult<T> =
   | { phase: "loading" | "unavailable" | "failed" }
-  | { phase: "ready"; data: T };
+  | { phase: "ready"; data: T; snapshot?: string };
 
 export const graphEndpoint = (project: string) =>
   `/api/v3/projects/${encodeURIComponent(project)}/business-graphs`;
@@ -339,8 +339,11 @@ export function useGraphResource<T>(
           : previous,
       );
     };
-    void api<T>(path, { cache: "no-store", signal: controller.signal })
-      .then((data) => resolve({ phase: "ready", data }))
+    void apiPage<T>(path, { cache: "no-store", signal: controller.signal })
+      .then(({ data, meta }) => resolve({
+        phase: "ready", data,
+        snapshot: typeof meta.graph_snapshot === "string" ? meta.graph_snapshot : undefined,
+      }))
       .catch((error: unknown) => {
         const unavailable =
           error instanceof ApiError && [403, 404].includes(error.status);

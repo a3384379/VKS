@@ -3,7 +3,8 @@ import { DocumentChangeSets } from "./DocumentChangeSets";
 import { KnowledgeEvidencePanel } from "./KnowledgeEvidencePanel";
 import { KnowledgeLibrary } from "./KnowledgeLibrary";
 import { KnowledgeMaintenance } from "./KnowledgeMaintenance";
-import { LocalDirectorySync } from "./LocalDirectorySync";
+import type { ComponentProps } from "react";
+import { MaterialSync } from "./MaterialSync";
 import type { KnowledgeScope, Target } from "./knowledgePropertiesModel";
 import type { KnowledgeTab } from "./studioNavigation";
 import "./workbench.css";
@@ -13,10 +14,12 @@ const tabs = [
   { id: "evidence", label: "证据检索", icon: Search },
   { id: "maintenance", label: "自动维护", icon: Workflow },
   { id: "changes", label: "批量编辑", icon: PencilLine },
-  { id: "directory", label: "目录同步", icon: FolderSync },
+  { id: "directory", label: "资料同步", icon: FolderSync },
 ] as const;
 
-export function KnowledgeWorkbench({ projectId, scope, tab, changeSetId, editable, selectionVersion, documents, blockedReason, onOpenDraft, onTab, onOpen, onOpenChangeSet, onSaved }: {
+export function KnowledgeWorkbench({ syncTarget, openPackage, projectId, scope, tab, changeSetId, editable, selectionVersion, documents, blockedReason, onOpenDraft, onTab, onOpen, onOpenChangeSet, onSaved }: {
+  syncTarget?: ComponentProps<typeof MaterialSync>["initial"];
+  openPackage?: ComponentProps<typeof MaterialSync>["openPackage"];
   projectId: string;
   scope: KnowledgeScope;
   tab: string;
@@ -46,16 +49,16 @@ export function KnowledgeWorkbench({ projectId, scope, tab, changeSetId, editabl
       {selected === "evidence" && <KnowledgeEvidencePanel {...{ projectId, scope, documents, onOpen }} />}
       {selected === "maintenance" && <KnowledgeMaintenance projectId={projectId} scope={scope}
         editable={editable} selectionVersion={selectionVersion} onOpenSource={onOpen} onOpenChangeSet={onOpenChangeSet} />}
-      {selected === "directory" && editableAnalysis && <LocalDirectorySync variant="workspace"
+      {selected === "directory" && editableAnalysis && <MaterialSync initial={syncTarget} openPackage={openPackage} onSaved={onSaved}
         key={projectId + ":" + editableAnalysis} project={projectId} analysis={editableAnalysis} />}
       {selected === "changes" && editableAnalysis && <DocumentChangeSets variant="workspace"
         key={changeSetId || "new"} project={projectId} analysis={editableAnalysis} selectionVersion={selectionVersion}
         initialChangeSetId={changeSetId} documents={documents} onApplied={onSaved} />}
       {draftAction && !editableAnalysis && <section className="vks-workbench-readonly">
         {selected === "directory" ? <FolderSync aria-hidden="true" /> : <ListChecks aria-hidden="true" />}
-        <h1>{selected === "directory" ? "目录同步" : "批量编辑"}</h1>
+        <h1>{selected === "directory" ? "资料同步" : "批量编辑"}</h1>
         <p>{blockedReason || (scope.release_id
-          ? selected === "directory" ? "目录监听绑定在项目的工作草稿上。" : "当前正在查看保存版。可以在项目工作草稿中选择文档并编辑。"
+          ? selected === "directory" ? "当前正在查看保存版。请打开工作草稿后再同步资料。" : "当前正在查看保存版。可以在项目工作草稿中选择文档并编辑。"
           : "当前草稿需要编辑权限。")}</p>
         {scope.release_id && <button type="button" onClick={onOpenDraft}>打开工作草稿</button>}
       </section>}

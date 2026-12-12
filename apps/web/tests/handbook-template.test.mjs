@@ -142,7 +142,7 @@ test("template is empty and all project content is host supplied", async () => {
     categories: [],
     vectors: [],
   });
-  const files = ["index.ts", "skin.css", "framework.css"];
+  const files = ["index.ts", "reading.ts", "skin.css", "framework.css"];
   for (const file of files) {
     const source = await readFile(
       new URL(
@@ -214,7 +214,7 @@ test("fallback directories keep source packages separate and configuration conta
     framework.handbookConfig("Project", {
       accent: "red; background:url(https://invalid.test)",
     }).accent,
-    "#087e76",
+    "#4f5bff",
   );
   assert.equal(
     framework.handbookConfig("Project", {

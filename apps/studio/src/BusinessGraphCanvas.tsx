@@ -119,7 +119,7 @@ const transitionNames: Record<GraphTransition["kind"], string> = {
   retry: "重试",
 };
 const edgeColors: Record<CanvasEdgeKind, string> = {
-  main: "#386b57",
+  main: "#465ccc",
   branch: "#8e672e",
   feedback: "#8e672e",
   data: "#4b7488",
@@ -358,7 +358,7 @@ function GraphCanvasEdge(props: EdgeProps<CanvasEdge>) {
         markerEnd={props.markerEnd}
         interactionWidth={18}
         style={{
-          stroke: selected ? "#176752" : edgeColors[data.kind],
+          stroke: selected ? "#3045bc" : edgeColors[data.kind],
           strokeWidth: selected ? 2.6 : data.kind === "data" ? 1.25 : 1.65,
           opacity: !selected && data.kind === "data" ? 0.58 : 1,
           strokeDasharray:
@@ -435,6 +435,7 @@ type Props = {
   onViewportChange?: (viewport: Viewport) => void;
   onViewportChangeEnd?: () => void;
   detailsContent?: HTMLElement;
+  inPreview?: boolean;
 };
 
 function transitionHandles(
@@ -655,7 +656,7 @@ function buildCanvas(scene: GraphScenario, showImpacts: boolean, activate: (hand
 
 const miniMapStyle = { width: 92, height: 42 };
 function miniMapNodeColor(node: CanvasNode) {
-  return node.data.kind === "main" ? "#9dc6b0" : node.data.kind === "branch" ? "#dcbf8c" : "#abc5dc";
+  return node.data.kind === "main" ? "#95a3ed" : node.data.kind === "branch" ? "#dcbf8c" : "#abc5dc";
 }
 
 function focusedImpactEdges(edges: CanvasEdge[], selected: string) {
@@ -696,6 +697,7 @@ export default function BusinessGraphCanvas({
   onViewportChange,
   onViewportChangeEnd,
   detailsContent,
+  inPreview = false,
 }: Props) {
   const flowId = useId().replace(/[^a-z0-9_-]/gi, "");
   const fullscreenTitle = useId();
@@ -705,7 +707,7 @@ export default function BusinessGraphCanvas({
   const [minimumZoom, setMinimumZoom] = useState(unfittedMinimumZoom);
   const [inlineHeight, setInlineHeight] = useState(0);
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const fullscreen = inlineHeight > 0;
+  const fullscreen = inPreview || inlineHeight > 0;
   const [canvasContent] = useState(() => document.createElement("div"));
   const inlineHost = useRef<HTMLDivElement>(null);
   const fullscreenHost = useRef<HTMLDivElement>(null);
@@ -717,7 +719,7 @@ export default function BusinessGraphCanvas({
   const pane = useRef<HTMLDivElement>(null);
   const flow = useRef<ReactFlowInstance<CanvasNode, CanvasEdge> | null>(null);
   const priorFit = useRef<Viewport | null>(null);
-  const fullscreenFit = useRef(false);
+  const fullscreenFit = useRef(inPreview);
   const inlineViewport = useRef<Viewport | null>(null);
   const savedViewport = useRef(usableViewport(restoreViewport, Number.MIN_VALUE) ? restoreViewport : undefined);
   const handlers = useRef({ onSelectStep, onSelectEdge, onSelectImpact, onSelectEffect, onViewportChange, onViewportChangeEnd });
@@ -744,19 +746,23 @@ export default function BusinessGraphCanvas({
     dialog.addEventListener("keydown", onKey);
     return () => dialog.removeEventListener("keydown", onKey);
   }, [fullscreen]);
-  const activate = useCallback((handler: SelectionHandler, key: string) => handlers.current[handler]?.(key), []);
+  const activate = useCallback((handler: SelectionHandler, key: string) => {
+    handlers.current[handler]?.(key);
+    if (inPreview && window.innerWidth >= 760) setDetailsOpen(true);
+  }, [inPreview]);
   const model = useMemo(() => buildCanvas(scene, showImpacts, activate), [scene, showImpacts, activate]);
   const { bands, bounds, path } = model;
   const initialViewport = useCallback((fit: Viewport, height: number) => {
     const saved = savedViewport.current;
     if (usableViewport(saved, fit.zoom * wheelFloorRatio)) return saved;
-    const zoom = 0.75;
-    if (!readableStart || fit.zoom >= zoom) return fit;
+    const compactPreview = inPreview && (pane.current?.clientWidth ?? 0) < 760;
+    const zoom = compactPreview ? 0.9 : 0.75;
+    if (!(readableStart || compactPreview) || fit.zoom >= zoom) return fit;
     const start = model.byId.get(`step:${scene.start_step}`);
     if (!start) return fit;
     const box = nodeBounds(start);
     return { x: 20 - box.x * zoom, y: (height - box.height * zoom) / 2 - box.y * zoom, zoom };
-  }, [model, readableStart, scene.start_step]);
+  }, [model, readableStart, scene.start_step, inPreview]);
   const selectedId = edgeKey ? `edge:${edgeKey}` : effectKey ? `effect:${effectKey}`
     : impactKey ? `impact:${impactKey}` : `step:${stepKey}`;
   const nodes = useMemo(() => model.nodes.map(node =>
@@ -765,7 +771,7 @@ export default function BusinessGraphCanvas({
     const visible = showImpacts && !showAllConnections ? focusedImpactEdges(model.edges, selectedId) : model.edges;
     return visible.map((edge) => edge.data?.selectedBy === selectedId ? {
       ...edge, selected: true,
-      markerEnd: typeof edge.markerEnd === "object" ? { ...edge.markerEnd, color: "#176752" } : edge.markerEnd,
+      markerEnd: typeof edge.markerEnd === "object" ? { ...edge.markerEnd, color: "#3045bc" } : edge.markerEnd,
     } : edge);
   }, [model, selectedId, showImpacts, showAllConnections]);
   const rememberMove = useCallback((_: unknown, position: Viewport) => {
@@ -864,6 +870,9 @@ export default function BusinessGraphCanvas({
     observer.observe(element);
     return () => observer.disconnect();
   }, [boundsX, boundsY, boundsWidth, boundsHeight, fullscreen, initialViewport]);
+  const floatingDetails = fullscreen && detailsContent && <GraphFullscreenDetails
+    id={fullscreenDetails} content={detailsContent} hidden={!detailsOpen}
+    collapseRef={detailsCollapse} onCollapse={() => showDetails(false)} />;
   if (!path.length) return <p>当前版本中没有可读取的流程步骤。</p>;
 
   return (
@@ -873,8 +882,9 @@ export default function BusinessGraphCanvas({
       role="region"
       data-expanded={showImpacts}
     >
-      <div ref={attachInlineHost} style={fullscreen ? { minHeight: inlineHeight } : undefined} />
-      <dialog
+      <div ref={attachInlineHost} className={inPreview ? "business-graph-fullscreen-body" : undefined}
+        style={inlineHeight ? { minHeight: inlineHeight } : undefined} />
+      {inPreview ? floatingDetails : <dialog
         className="business-graph-canvas-surface"
         ref={surface}
         aria-labelledby={fullscreenTitle}
@@ -891,10 +901,8 @@ export default function BusinessGraphCanvas({
           </button>
         </header>
         <div className="business-graph-fullscreen-body" ref={fullscreenHost} />
-        {fullscreen && detailsContent && <GraphFullscreenDetails
-          id={fullscreenDetails} content={detailsContent} hidden={!detailsOpen}
-          collapseRef={detailsCollapse} onCollapse={() => showDetails(false)} />}
-      </dialog>
+        {floatingDetails}
+      </dialog>}
       {createPortal(<>
         <div className="business-graph-canvas-key" aria-label="连线图例">
           <span>
@@ -959,7 +967,7 @@ export default function BusinessGraphCanvas({
               onMove={rememberMove}
               onMoveEnd={endMove}
             >
-              <Background gap={18} size={1} color="#dcece3" aria-hidden="true" />
+              <Background gap={18} size={1} color="#dce1ef" aria-hidden="true" />
               <ViewportPortal>
                 <div className="business-graph-canvas-bands" aria-hidden="true">
                   {bands.map(({ name, kind, box }) => (
@@ -992,8 +1000,8 @@ export default function BusinessGraphCanvas({
                         pannable
                         zoomable
                         bgColor="#fff"
-                        maskColor="#e7f0eb"
-                        maskStrokeColor="#789688"
+                        maskColor="#e9edff"
+                        maskStrokeColor="#8995c1"
                         maskStrokeWidth={1}
                         nodeColor={miniMapNodeColor}
                       />

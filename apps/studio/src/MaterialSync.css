@@ -1,0 +1,328 @@
+.material-sync {
+  display: grid;
+  margin-inline: auto;
+  max-width: 1140px;
+  min-width: 0;
+  padding: clamp(12px, 2.3vw, 32px);
+  gap: 18px;
+  color: var(--vks-ink);
+  font-size: 0.93rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.material-sync :is(h1, h2, h3, p) {
+  margin: 0;
+}
+.material-sync h1 {
+  font-size: 1.5rem;
+}
+.material-sync h2 {
+  font-size: 1.08rem;
+}
+.material-sync h3 {
+  margin-top: 6px;
+  font-size: 0.96rem;
+}
+.material-sync :is(p, summary) {
+  color: var(--vks-muted);
+}
+.material-sync :is(button, summary) {
+  cursor: pointer;
+}
+.material-sync :is(button, select, input:not([type="checkbox"])) {
+  max-width: 100%;
+  min-height: 38px;
+  padding: 7px 12px;
+  background: white;
+  color: var(--vks-ink);
+  font: inherit;
+  border: 1px solid var(--vks-line);
+  border-radius: 7px;
+}
+.material-sync :is(input, select, button):focus-visible {
+  outline: 2px solid var(--vks-primary);
+  outline-offset: 2px;
+}
+.material-sync select {
+  appearance: none;
+  padding-right: 32px;
+  background: white
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath stroke='%23485479' stroke-width='1.65' fill='none' d='m3 6 5 5 5-5'/%3E%3C/svg%3E")
+    right 10px center no-repeat;
+}
+.material-sync input[hidden] {
+  display: none;
+}
+.material-sync button {
+  display: inline-flex;
+  gap: 7px;
+  justify-content: center;
+  align-items: center;
+}
+.material-sync button:hover:not(:disabled) {
+  background-color: var(--vks-hover);
+  color: var(--vks-primary);
+}
+.material-sync button.ms-primary {
+  background: var(--vks-primary);
+  color: white;
+  border-color: transparent;
+}
+.material-sync button.ms-primary:hover:not(:disabled) {
+  background: var(--vks-strong);
+  color: white;
+}
+.material-sync button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.material-sync > header {
+  justify-content: space-between;
+}
+.ms-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.ms-row > select {
+  width: min(320px, 100%);
+}
+.ms-block {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  background: #fff;
+  border: 1px solid var(--vks-line);
+  border-radius: 12px;
+  padding: clamp(14px, 2vw, 24px);
+}
+.ms-block nav {
+  border-bottom: 1px solid var(--vks-line);
+}
+.material-sync .ms-block nav button {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--vks-muted);
+}
+.material-sync .ms-block nav button[aria-current] {
+  color: var(--vks-primary);
+  border-color: currentColor;
+  font-weight: 650;
+}
+.ms-welcome {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  text-align: center;
+  padding: 36px 12px;
+}
+.ms-welcome > svg {
+  color: var(--vks-primary);
+}
+.ms-welcome .ms-row {
+  justify-content: center;
+}
+.ms-block > .ms-welcome {
+  background: var(--vks-page);
+  border-radius: 10px;
+}
+.ms-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.ms-block label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+.ms-block label.ms-check {
+  display: inline-flex;
+  gap: 8px;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  cursor: pointer;
+}
+.ms-check input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  flex: none;
+  accent-color: var(--vks-primary);
+}
+.ms-block :is(label input, label select) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+}
+.material-sync > :is([role="status"], [role="alert"]) {
+  background: var(--vks-active);
+  padding: 10px 14px;
+  border-radius: 8px;
+  color: var(--vks-strong);
+}
+.material-sync > [role="alert"] {
+  color: #9d301b;
+  background: #fff0e8;
+}
+.ms-list {
+  max-height: 340px;
+  overflow: auto;
+}
+.ms-list p,
+.ms-change {
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--vks-line);
+}
+.ms-change details {
+  margin-left: 24px;
+}
+.ms-change pre {
+  white-space: pre-wrap;
+  max-height: 220px;
+  overflow: auto;
+  font: inherit;
+}
+@media (max-width: 700px) {
+  .ms-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ms-block nav {
+    gap: 2px;
+  }
+  .material-sync .ms-block nav button {
+    flex: 1;
+    font-size: 0.87rem;
+    padding: 7px 1px;
+  }
+  .ms-welcome {
+    padding: 18px 5px;
+  }
+}
+.material-sync .ms-timing {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 4px 0 18px;
+  border-bottom: 1px solid var(--vks-line);
+}
+.material-sync .ms-timing .ms-grid {
+  max-width: 620px;
+  width: 100%;
+  min-width: 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
+}
+.ms-device {
+  display: grid;
+  gap: 12px;
+  padding: 18px;
+  border-radius: 10px;
+  background: var(--vks-page);
+}
+.ms-device-head,
+.ms-receipt {
+  justify-content: space-between;
+}
+.ms-device .ms-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+  background: var(--vks-active);
+  color: var(--vks-primary);
+}
+.ms-device .ms-state {
+  padding: 3px 10px;
+  border-radius: 12px;
+  font-size: 0.85rem;
+  color: #126348;
+  background: #dcf6ea;
+}
+.ms-device .ms-state[data-inactive="true"] {
+  color: #864415;
+  background: #fff1db;
+}
+.ms-device a,
+.ms-device [role="status"],
+.ms-timing [role="status"] {
+  color: var(--vks-primary);
+}
+.ms-device [role="alert"] {
+  color: #9d301b;
+}
+.material-sync .ms-device .ms-stop {
+  border-color: #e9caca;
+  color: #9d301b;
+}
+.material-sync .ms-device .ms-stop:hover:not(:disabled) {
+  background: #fff2ee;
+}
+.ms-timing p,
+.ms-receipt,
+.ms-device p {
+  font-size: 0.88rem;
+}
+.ms-receipt {
+  color: var(--vks-muted);
+}
+.ms-kinds {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.material-sync .ms-kinds button {
+  justify-content: flex-start;
+  gap: 10px;
+  min-height: 54px;
+  padding: 10px 16px;
+  border-radius: 10px;
+}
+.ms-kinds button span {
+  margin-left: auto;
+  color: var(--vks-muted);
+  font-size: 0.875rem;
+}
+.material-sync .ms-kinds button[aria-pressed="true"] {
+  color: var(--vks-primary);
+  border-color: currentColor;
+  background: var(--vks-active);
+}
+.ms-html-budget {
+  align-items: center;
+}
+@media (max-width: 520px) {
+  .material-sync .ms-kinds button {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    padding: 10px;
+    text-align: left;
+    gap: 2px 6px;
+  }
+  .ms-kinds button span {
+    grid-column: 2;
+    margin-left: 0;
+  }
+}
+
+.material-sync button.ms-package {
+  color: var(--primary, #424ac4);
+  overflow-wrap: anywhere;
+  text-align: left;
+  max-width: 100%;
+}
+
+.material-sync .ms-calendar-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--vks-muted);
+}
+@media (max-width: 520px) {
+  .material-sync .ms-timing .ms-grid { grid-template-columns: minmax(0, 1fr); }
+}

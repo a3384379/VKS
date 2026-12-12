@@ -1,5 +1,6 @@
 """Durable preview batches. Generating/reviewing candidates never selects knowledge."""
 
+import json
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from copy import deepcopy
@@ -24,7 +25,7 @@ from .models import Analysis, Artifact, Job, Project, Revision, now
 from .prototype_contracts import PrototypeEnvelope
 from .prototype_edit import Input, Ref, version
 from .reading import ReadingService, artifact_policy
-from .service import DomainError, future
+from .service import DomainError, canonical, future, sha
 
 KIND = "reassociation_preview"
 TERMINAL = {"succeeded", "failed", "cancelled"}
@@ -89,13 +90,14 @@ class ReassociationBatchService:
             raise DomainError("VKS_NOT_FOUND", "未找到本次关联预览", 404)
         return job
 
-    def status(self, actor, pid, aid):
+    def status(self, actor, pid, aid, *, include_selection=False):
         with ReadingService(self.service).db() as s:
             self.service.require(s, actor, pid, "knowledge:read")
             analysis = s.get(Analysis, aid)
             if not analysis or analysis.project_id != pid:
                 raise DomainError("VKS_NOT_FOUND", "未找到草稿", 404)
-            return {"migrating": pending_migration(s, pid, aid)}
+            return {"migrating": pending_migration(s, pid, aid),
+                    **({"selection_version": analysis.selection_version} if include_selection else {})}
 
     def timing(self, actor, pid):
         """Recent completed model and batch timings for this project and caller."""
@@ -156,6 +158,125 @@ class ReassociationBatchService:
                 "batch_seconds_per_item": median(batches) if batches else None,
             }
 
+    @staticmethod
+    def _target_item(aid, row, existing=None):
+        form = ReassociationInput(
+            analysis_set_id=aid,
+            package_id=row["package_id"],
+            target=row["target"],
+            context=row["context"],
+            binding_id=existing["id"] if existing else None,
+            binding_version=existing["binding_version"] if existing else None,
+            point_revision_id=existing["point_revision_id"] if existing else None,
+        )
+        return {
+            "item_id": row["id"],
+            "state": row["state"],
+            "label": row["target"]["label"],
+            "module_label": row["context"].get("page_title") or row["target"]["label"],
+            "request": form.model_dump(),
+        }
+
+    def _management_index(self, s, actor, pid, analysis, version):
+        """Reuse only owner-visible metadata from an unchanged SQLite connection."""
+        aid = analysis.id
+        connection = None
+        if (
+            self.service.personal_mode and actor.human and actor.id == self.service.owner_id
+            and s.info.get("vks_read_only") and s.bind.dialect.name == "sqlite"
+            and all(ReadingService(self.service).permissions(s, actor, pid))
+        ):
+            # ReadingService has already begun a SQLite snapshot. data_version
+            # detects commits by other connections, and total_changes catches
+            # local writes. Connection.info is scoped to this physical DBAPI
+            # connection and discarded on invalidation. Never compare versions
+            # between different connections, or cache credentials or bodies.
+            connection = s.connection()
+            stamp = self._sqlite_stamp(connection)
+            key = (actor.id, pid, aid, analysis.selection_version, stamp)
+            entry = connection.info.get("vks_management")
+            if version and entry and entry[0] == key and entry[1] == version:
+                return version, json.loads(entry[2])
+
+        saved = self.engine.links.bindings(actor, pid, aid, session=s, metadata_only=True)
+        _, digest, inventory, _, coverage = self.inventory.scan(s, actor, pid, aid, bindings=saved)
+        pending = [row for row in inventory if row["state"] == "pending" and not row["existing"]]
+        # Observations can change independently of the draft version. Serialize
+        # visible metadata only. Job progress is intentionally independent.
+        index = [digest, saved, pending, coverage]
+        encoded = canonical(index).encode()
+        identity = sha(canonical([pid, aid, analysis.selection_version, sha(encoded)]))
+        if connection is not None and stamp == self._sqlite_stamp(connection):
+            # At most one bounded entry per pooled connection. Oversized lists
+            # follow the same uncached path as team or restricted sessions.
+            connection.info["vks_management"] = (key, identity, encoded) if len(encoded) <= 2 * 1024**2 else None
+        return identity, index
+
+    @staticmethod
+    def _sqlite_stamp(connection):
+        return (
+            connection.exec_driver_sql("PRAGMA main.data_version").scalar_one(),
+            connection.exec_driver_sql("SELECT total_changes()").scalar_one(),
+        )
+
+    def management(self, actor, pid, aid, *, offset=0, limit=500, version=None, q=""):
+        """List authorized binding metadata and scan-only targets in one read snapshot."""
+        reading = ReadingService(self.service)
+        with reading.db() as s:
+            self.service.require(s, actor, pid, "knowledge:edit")
+            analysis, release = reading.baseline(s, actor, pid, aid)
+            if release or analysis.state == "frozen":
+                raise DomainError("VKS_STATE_CONFLICT", "请选择可编辑的工作草稿", 409)
+            identity, (digest, saved, pending, coverage) = self._management_index(s, actor, pid, analysis, version)
+            if version is not None and version != identity:
+                raise DomainError("VKS_VERSION_CONFLICT", "关联清单已变更，请重新加载", 412)
+
+            stop = offset + limit
+            total = len(saved) + len(pending)
+            first = None
+            matches = []
+            needle = q.strip().lower()
+            if needle:
+                points = {row["point_revision_id"] for row in saved}
+                revisions = reading.revision_rows(s, points, metadata_only=True)
+                reading.preload_document_bodies(s, revisions)
+                bodies = {r.id: r.content for r in revisions}
+                for row in saved:
+                    text = " ".join([bodies[row["point_revision_id"]], *(c["document_name"] for c in row["sections"])])
+                    if needle in text.lower():
+                        matches.append(row["id"])
+            elif offset == 0:
+                initial = next((row for row in saved if not row["excluded"]), None)
+                if initial:
+                    ids = [initial["point_revision_id"], *(c["revision_id"] for c in initial["sections"])]
+                    revisions = reading.revision_rows(s, ids, metadata_only=True)
+                    reading.preload_document_bodies(s, revisions)
+                    bodies = {r.id: r.content for r in revisions}
+                    first = {
+                        **initial,
+                        "summary": bodies[initial["point_revision_id"]],
+                        "sections": [{**c, "content": bodies[c["revision_id"]]} for c in initial["sections"]],
+                    }
+            return {
+                "selection_version": analysis.selection_version,
+                "version": identity,
+                "total": total,
+                "next_offset": stop if stop < total else None,
+                "bindings": [
+                    {**row, "sections": [{"document_name": c["document_name"]} for c in row["sections"]]}
+                    for row in saved[offset:stop]
+                ],
+                "pending": [
+                    self._target_item(aid, row)
+                    for row in pending[max(0, offset - len(saved)):max(0, stop - len(saved))]
+                ],
+                "first_detail": first,
+                "batch": None if offset or needle else self.inventory.status_for_scan(
+                    s, actor, pid, analysis, digest, coverage,
+                ),
+                "matched_ids": matches,
+            }
+
     def targets(self, actor, pid, aid, module_only=True, offset=0, limit=200, mode="all", q=""):
         with ReadingService(self.service).db() as s:
             self.service.require(s, actor, pid, "knowledge:edit")
@@ -186,25 +307,7 @@ class ReassociationBatchService:
                 total += 1
                 if total <= offset or len(rows) == limit:
                     continue
-                existing = bindings.get(row["id"])
-                form = ReassociationInput(
-                    analysis_set_id=aid,
-                    package_id=row["package_id"],
-                    target=row["target"],
-                    context=row["context"],
-                    binding_id=existing["id"] if existing else None,
-                    binding_version=existing["binding_version"] if existing else None,
-                    point_revision_id=existing["point_revision_id"] if existing else None,
-                )
-                rows.append(
-                    {
-                        "item_id": row["id"],
-                        "state": row["state"],
-                        "label": row["target"]["label"],
-                        "module_label": row["context"].get("page_title") or row["target"]["label"],
-                        "request": form.model_dump(),
-                    }
-                )
+                rows.append(self._target_item(aid, row, bindings.get(row["id"])))
             return {
                 "total": total,
                 "items": rows,
@@ -608,12 +711,27 @@ def install_reassociation_batches(app, service, actor, envelope):
     prefix = "/api/v3/projects/{pid}/interactive/reassociate"
 
     @app.get(prefix + "/status", response_model=PrototypeEnvelope[dict])
-    def status(pid: str, analysis_set_id: Ref, request: Request, a: ActorDep):
-        return envelope(request, shared.status(a, pid, analysis_set_id))
+    def status(pid: str, analysis_set_id: Ref, request: Request, a: ActorDep, include_selection: bool = False):
+        return envelope(request, shared.status(a, pid, analysis_set_id, include_selection=include_selection))
 
     @app.get(prefix + "/timing", response_model=PrototypeEnvelope[dict])
     def timing(pid: str, request: Request, a: ActorDep):
         return envelope(request, shared.timing(a, pid))
+
+    @app.get("/api/v3/projects/{pid}/associations/management", response_model=PrototypeEnvelope[dict])
+    def management(
+        pid: str,
+        analysis_set_id: Ref,
+        request: Request,
+        a: ActorDep,
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=500, ge=1, le=1000),
+        version: str | None = Query(default=None, max_length=64),
+        q: str = Query(default="", max_length=2000),
+    ):
+        return envelope(request, shared.management(
+            a, pid, analysis_set_id, offset=offset, limit=limit, version=version, q=q,
+        ))
 
     @app.get(prefix + "/targets", response_model=PrototypeEnvelope[dict])
     def targets(

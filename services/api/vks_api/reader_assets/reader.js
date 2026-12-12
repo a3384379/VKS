@@ -2089,9 +2089,10 @@
         if (history.state?.vksGraphReturn) history.back();
         else graphView.open();
       }, "offline-graph-return", { hidden: true });
-      ui.prototypeGraph = button("查看当前模块图谱", () => {
-        if (ui.prototypeGraphKey) graphView.open(ui.prototypeGraphKey);
+      ui.prototypeGraph = button("预览图谱", () => {
+        if (ui.prototypeGraphKey) graphView.preview(ui.prototypeGraphKey);
       }, "offline-graph-prototype-link", { hidden: true });
+      ui.prototypeGraph.setAttribute("aria-haspopup", "dialog");
     }
     ui.topbar = el(
       "header",
@@ -2130,13 +2131,20 @@
           "右键控件查看关联知识 · 表单仅用于演示",
         ),
         ui.prototypeGraph,
+        data.prototypes.length ? el("div", { class: "vks-modes", role: "group", "aria-label": "原型模式" },
+          ui.operate = button("操作原型", () => setMarkers(false), "", { "aria-pressed": "true" }),
+          ui.inspect = button("查看知识", () => setMarkers(true), "", { "aria-pressed": "false" }),
+        ) : null,
       ),
-      (ui.frame = el("iframe", {
+      el("div", { class: "reader-prototype-canvas" },
+        ui.markers = el("div", { class: "vks-marker-layer" }),
+        (ui.frame = el("iframe", {
         class: "prototype-frame",
         title: "只读交互原型",
         sandbox: "allow-scripts allow-same-origin allow-modals",
         referrerpolicy: "no-referrer",
       })),
+      ),
     );
     if (!data.prototypes.length)
       replace(
@@ -2234,6 +2242,16 @@
     if (data.reader_mode === "handbook" && window.VksHandbook)
       handbookView = window.VksHandbook.mount({
         root: ui.docsView,
+        snapshotId: data.snapshot?.id,
+        relatedPrototypes(id) {
+          return (data.bindings || []).filter(binding =>
+            binding.target && data.prototypes?.some(pack => pack.id === binding.package_id)
+            && binding.section_ids?.some(section => sectionMap.get(section)?.document_id === id)
+          ).map(binding => ({
+            name: binding.target.label || binding.target.route || "原型",
+            open: () => reveal(binding),
+          }));
+        },
         project: data.project,
         documents: data.documents,
         navigation,
@@ -2589,6 +2607,8 @@
   }
   function setView(view) {
     const previous = state.view;
+    if (view !== "prototype") graphView?.closePreview();
+    if (view !== "documents") handbookView?.exitFocus();
     const changed = previous !== view;
     if (changed) offerSelectionExplanation("");
     state.view = view;
@@ -2606,6 +2626,7 @@
     }
     cancelObsoleteExplanation();
     ui.prototypeView.classList.toggle("hidden", view !== "prototype");
+    if (changed && ui.inspect) syncMarkers();
     ui.docsView.classList.toggle("hidden", view !== "documents");
     ui.prototypeTab.classList.toggle("active", view === "prototype");
     ui.documentTab.classList.toggle("active", view === "documents");
@@ -3706,6 +3727,11 @@
       }
       return parts.join(" > ");
     }
+    function stateOf(doc) {
+      return Array.from(doc.querySelectorAll(
+        '[role="dialog"],.el-dialog,.el-drawer,.modal,.drawer,.offline-modal,.demo-modal',
+      )).filter(visible).map(selector).join(" | ").slice(0, 500);
+    }
     function context(win, path, route, node) {
       const doc = win.document;
       route = win.__prototypePackPage?.path
@@ -3725,17 +3751,7 @@
               )
                 .trim()
                 .slice(0, 160),
-          state: node
-            ? Array.from(
-                doc.querySelectorAll(
-                  '[role="dialog"],.el-dialog,.el-drawer,.modal,.drawer,.offline-modal,.demo-modal',
-                ),
-              )
-                .filter(visible)
-                .map(selector)
-                .join(" | ")
-                .slice(0, 500)
-            : "",
+          state: node ? stateOf(doc) : "",
           open_steps: [],
         },
         scope: node ? "control" : "module",
@@ -3884,12 +3900,13 @@
             route,
           );
     }
-    let nextModule = null,
+    let nextModule = null, markers,
       scanTimer;
     function scan(activateModule = false) {
       windows.clear();
       nextModule = null;
       install(window, [], "/");
+      markers?.refresh();
       if (
         nextModule &&
         (activateModule === true ||
@@ -3902,6 +3919,14 @@
     window.addEventListener("message", async (event) => {
       if (event.source !== parent || event.data?.vks_reader !== nonce) return;
       const message = event.data;
+      if (message.type === "markers") {
+        markers?.stop();
+        markers = message.enabled ? observeKnowledgeMarkers(
+          () => windows.values(), selector, label, stateOf,
+          (points) => send("positions", points),
+        ) : undefined;
+        return;
+      }
       if (message.type === "module") {
         if (module) send("context", module);
         return;
@@ -3968,7 +3993,7 @@
         const node = found[0],
           outline = node.style.outline,
           offset = node.style.outlineOffset;
-        node.style.outline = "3px solid #1c9a71";
+        node.style.outline = "3px solid #7350df";
         node.style.outlineOffset = "3px";
         node.scrollIntoView({ block: "center", inline: "nearest" });
         setTimeout(() => {
@@ -4009,7 +4034,7 @@
     csp.content = prototypeOfflinePolicy;
     const bridge = parsed.createElement("script");
     bridge.textContent =
-      "(" +
+      window.VKSAssistant.markerSource + "\n(" +
       prototypeBridge.toString() +
       ")(" +
       JSON.stringify(nonce) + "," +
@@ -4059,10 +4084,50 @@
     const encoded = new TextEncoder().encode(bootstrap);
     return "data:text/html;charset=utf-8;base64," + btoa(String.fromCharCode(...encoded));
   }
+  let showingMarkers = false;
+  function setMarkers(enabled) {
+    if (!enabled && showingMarkers && state.assistant && !state.detached) {
+      state.assistant = false;
+      renderAssistant();
+    }
+    showingMarkers = enabled;
+    ui.operate.setAttribute("aria-pressed", String(!enabled));
+    ui.inspect.setAttribute("aria-pressed", String(enabled));
+    syncMarkers();
+  }
+  let matchMarkers;
+  function syncMarkers() {
+    matchMarkers = showingMarkers && state.view === "prototype"
+      ? window.VKSAssistant.createMarkerMatcher(data.bindings || [], state.prototype)
+      : null;
+    ui.markers.replaceChildren();
+    if (!frameReady || !ui.inspect) return;
+    ui.frame.contentWindow?.postMessage({
+      vks_reader: frameNonce, type: "markers", enabled: showingMarkers && state.view === "prototype",
+    }, "*");
+  }
+  function renderMarkers(points) {
+    if (!showingMarkers || state.view !== "prototype" || !Array.isArray(points)) return;
+    const buttons = [];
+    for (const { x, y, binding: match } of matchMarkers?.(points) || []) {
+      const n = buttons.length + 1;
+      const marker = button(String(n), () => {
+        updateReaderContext({ target: match.target, scope: "control" });
+        openAssistant("related");
+      }, "vks-marker", { "aria-label": "查看控件知识 " + n + " · " + match.target.label, title: match.title });
+      marker.style.left = "clamp(15px, " + x * 100 + "%, 100% - 15px)";
+      marker.style.top = "clamp(15px, " + y * 100 + "%, 100% - 15px)";
+      buttons.push(marker);
+    }
+    ui.markers.replaceChildren(...buttons);
+    if (!buttons.length) ui.markers.append(el("span", { class: "vks-marker-help", role: "status" },
+      "当前画面没有已关联的控件，可右键控件查看知识"));
+  }
   function loadPrototype(id) {
     const prototype = data.prototypes.find((item) => item.id === id);
     if (!prototype) return;
     state.prototype = id;
+    ui.markers.replaceChildren();
     updateReaderContext(null);
     frameNonce = crypto.randomUUID();
     frameReady = false;
@@ -4095,8 +4160,13 @@
       );
       return;
     }
+    if (message.type === "positions") {
+      renderMarkers(message.payload);
+      return;
+    }
     if (message.type === "ready") {
       frameReady = true;
+      if (showingMarkers) syncMarkers();
       if (pendingReveal) {
         ui.frame.contentWindow.postMessage(
           { vks_reader: frameNonce, type: "reveal", target: pendingReveal },

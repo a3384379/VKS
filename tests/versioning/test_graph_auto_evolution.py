@@ -1049,7 +1049,7 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             page.goto(url + f"/#project={pid}&analysis={aid}&view=business-graphs&graph_tab=records")
             expect(tabs.get_by_role("button", name="构建记录")).to_have_attribute("aria-current", "page")
             expect(page).to_have_url(re.compile("reference_tab=graph-gaps&graph_tab=records"))
-            page.get_by_role("navigation", name="项目工作区").get_by_role("button", name="图谱", exact=True).click()
+            page.get_by_role("navigation", name="项目工作区").get_by_role("button", name="业务图谱", exact=True).click()
             expect(graph.get_by_role("region", name="业务流程节点画布")).to_be_visible()
             graph.get_by_text("更多", exact=True).click()
             graph.get_by_role("button", name="资料缺口", exact=True).click()

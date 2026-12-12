@@ -921,6 +921,130 @@
         }
       }
     },
+    "/api/v5/projects/{pid}/integrations/requests/{rid}": {
+      "patch": {
+        "summary": "Mark Check",
+        "operationId": "mark_check_api_v5_projects__pid__integrations_requests__rid__patch",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Rid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "Request Detail",
+        "operationId": "request_detail_api_v5_projects__pid__integrations_requests__rid__get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "rid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Rid"
+            }
+          },
+          {
+            "name": "children_cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 110,
+              "default": "",
+              "title": "Children Cursor"
+            }
+          },
+          {
+            "name": "changes_cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 110,
+              "default": "",
+              "title": "Changes Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v5/projects/{pid}/integrations/requests": {
       "get": {
         "summary": "List Requests",
@@ -1030,6 +1154,66 @@
             }
           },
           {
+            "name": "origin",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "site",
+                    "gateway",
+                    "rest",
+                    "mcp"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Origin"
+            }
+          },
+          {
+            "name": "access",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "read",
+                    "write",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Access"
+            }
+          },
+          {
+            "name": "purpose",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "regular",
+                "health",
+                "deployment",
+                "checks",
+                "all"
+              ],
+              "type": "string",
+              "default": "regular",
+              "title": "Purpose"
+            }
+          },
+          {
             "name": "since",
             "in": "query",
             "required": false,
@@ -1072,75 +1256,6 @@
               "minimum": 1,
               "default": 30,
               "title": "Limit"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v5/projects/{pid}/integrations/requests/{rid}": {
-      "get": {
-        "summary": "Request Detail",
-        "operationId": "request_detail_api_v5_projects__pid__integrations_requests__rid__get",
-        "parameters": [
-          {
-            "name": "pid",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Pid"
-            }
-          },
-          {
-            "name": "rid",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid",
-              "title": "Rid"
-            }
-          },
-          {
-            "name": "children_cursor",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "maxLength": 110,
-              "default": "",
-              "title": "Children Cursor"
-            }
-          },
-          {
-            "name": "changes_cursor",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "maxLength": 110,
-              "default": "",
-              "title": "Changes Cursor"
             }
           }
         ],
@@ -8646,6 +8761,47 @@
         ],
         "title": "ChangeView"
       },
+      "CheckUpdate": {
+        "properties": {
+          "check_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "health",
+                  "deployment"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Check Kind"
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "health",
+                  "deployment"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "check_kind",
+          "previous"
+        ],
+        "title": "CheckUpdate"
+      },
       "ClientCreate": {
         "properties": {
           "label": {
@@ -8698,6 +8854,21 @@
       },
       "ClientUpdate": {
         "properties": {
+          "check_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "health",
+                  "deployment"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Check Kind"
+          },
           "label": {
             "anyOf": [
               {

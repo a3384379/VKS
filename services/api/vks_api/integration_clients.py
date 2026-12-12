@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import aliased
 
 from .identity import create_token as issue_token
+from .integration_activity import Access, CheckKind, access_expression, access_mode, check_eligible
 from .integration_catalog import PREFIX
 from .integration_models import AccessHour, AccessRequest, ClientBinding, ExternalClient, OperationLink, SyncSession
 from .integration_requests import iso_before
@@ -34,7 +35,13 @@ class ClientCreate(SyncInput):
         return self
 
 
+class CheckUpdate(SyncInput):
+    check_kind: CheckKind | None
+    previous: CheckKind | None
+
+
 class ClientUpdate(SyncInput):
+    check_kind: CheckKind | None = None
     label: str | None = Field(default=None, min_length=1, max_length=100)
     disable: bool = False
     rotate_token: TokenInput | None = None
@@ -93,7 +100,7 @@ def managed_client(service, session, actor, pid, cid):
 def client_view(row, last_seen=None, kind=None):
     return {
         "id": row.id, "label": row.label, "created_at": row.created_at, "row_version": row.row_version,
-        "disabled": row.disabled, "last_seen": last_seen, "identity_kind": kind,
+        "check_kind": row.check_kind, "disabled": row.disabled, "last_seen": last_seen, "identity_kind": kind,
     }
 
 
@@ -101,6 +108,7 @@ def request_view(row, client_label=None):
     return {
         "id": row.id, "created_at": row.created_at, "client_id": row.client_id, "sync_id": row.sync_id,
         "client_label": client_label,
+        "access": access_mode(row.operation), "check_kind": row.check_kind,
         "origin": row.origin, "operation": row.operation, "parent_id": row.parent_id, "state": row.state,
         "duration_ms": row.duration_ms, "http_status": row.http_status, "error_code": row.error_code,
     }
@@ -128,6 +136,17 @@ def install_client_routes(app, service, actor, envelope, collector):
                 .group_by(AccessHour.hour, AccessHour.state)
                 .order_by(AccessHour.hour, AccessHour.state)
             ))
+            # Keep the original hourly counters intact. Only the sparse check index
+            # needs to be read when a previous request is marked or restored.
+            hour = func.substr(AccessRequest.created_at, 1, 13)
+            excluded = {(h, state): n for h, state, n in session.execute(
+                select(hour, AccessRequest.state, func.count()).where(
+                    AccessRequest.project_id == pid, AccessRequest.check_kind.is_not(None),
+                    AccessRequest.created_at.between(since, until), AccessRequest.parent_id.is_(None),
+                ).group_by(hour, AccessRequest.state)
+            )}
+            bins = [(h, state, n - excluded.get((h, state), 0)) for h, state, n in bins
+                    if n > excluded.get((h, state), 0)]
             clients_active = session.scalar(select(func.count()).select_from(ExternalClient).where(
                 ExternalClient.project_id == pid, ExternalClient.disabled.is_(False),
             ))
@@ -143,13 +162,14 @@ def install_client_routes(app, service, actor, envelope, collector):
                 .join(AccessRequest, (AccessRequest.project_id == ExternalClient.project_id) &
                       (AccessRequest.client_id == ExternalClient.id))
                 .where(ExternalClient.project_id == pid, ExternalClient.disabled.is_(False),
-                       AccessRequest.parent_id.is_(None),
+                       AccessRequest.parent_id.is_(None), AccessRequest.check_kind.is_(None),
                        AccessRequest.created_at >= iso_before(timedelta(hours=24)))
                 .group_by(ExternalClient.id, ExternalClient.label)
                 .order_by(func.max(AccessRequest.created_at).desc(), ExternalClient.id).limit(5)
             )
             return envelope(request, {
                 "clients": clients_active, "active_tasks": tasks, "checked_at": checked_at.isoformat().replace("+00:00", "Z"),
+                "check_count": sum(excluded.values()),
                 "request_window": {"since": since, "until": until},
                 "recent_clients": [{"id": cid, "label": label, "last_seen": seen} for cid, label, seen in activity],
                 "bins": [{"hour": hour + ":00:00Z", "state": state, "count": count} for hour, state, count in bins],
@@ -222,9 +242,41 @@ def install_client_routes(app, service, actor, envelope, collector):
                 row.disabled = True
             if payload.label:
                 row.label = payload.label
+            metadata = {}
+            if "check_kind" in payload.model_fields_set:
+                if not a.human:
+                    raise DomainError("VKS_FORBIDDEN", "请在 Studio 中设置检查用途", 403)
+                service.require(session, a, pid, "audit:read")
+                metadata = {"previous": row.check_kind, "check_kind": payload.check_kind}
+                row.check_kind = payload.check_kind
             row.row_version += 1
-            service.audit(session, a, pid, "integration.client.update", row.id)
+            service.audit(session, a, pid, "integration.client.update", row.id, metadata=metadata)
             return envelope(request, {**client_view(row), **({"token": token["token"]} if token else {})})
+
+    @app.patch(requests + "/{rid}")
+    def mark_check(pid: str, rid: UUID, payload: CheckUpdate, request: Request, a=actor_dependency):
+        with service.db() as session:
+            service.require(session, a, pid, "audit:read")
+            service.require(session, a, pid, "project:manage")
+            if not a.human:
+                raise DomainError("VKS_FORBIDDEN", "请在 Studio 中标记检查用途", 403)
+            row = session.scalar(select(AccessRequest).where(
+                AccessRequest.project_id == pid, AccessRequest.id == str(rid),
+            ).with_for_update())
+            if not row:
+                raise not_found()
+            if row.check_kind != payload.previous:
+                raise DomainError("VKS_VERSION_CONFLICT", "用途已更新，请刷新后重试", 409)
+            if payload.check_kind and (not check_eligible(row.operation, row.parent_id, row.sync_id)
+                                       or session.scalar(select(AccessRequest.id).where(
+                                           AccessRequest.project_id == pid, AccessRequest.parent_id == row.id,
+                                           AccessRequest.sync_id.is_not(None),
+                                       ).limit(1))):
+                raise DomainError("VKS_INVALID_INPUT", "仅可标记未关联同步的只读主请求", 422)
+            if row.check_kind != payload.check_kind:
+                row.check_kind = payload.check_kind
+                service.audit(session, a, pid, "integration.request.classify", row.id, metadata=payload.model_dump())
+            return envelope(request, {"id": row.id, "check_kind": row.check_kind})
 
     @app.get(requests)
     def list_requests(
@@ -232,12 +284,26 @@ def install_client_routes(app, service, actor, envelope, collector):
         state: Literal["succeeded", "failed", "accepted"] | None = None,
         sync_id: UUID | None = None, request_id: UUID | None = None,
         search: str = Query("", max_length=180),
+        origin: Literal["site", "gateway", "rest", "mcp"] | None = None,
+        access: Access | None = None,
+        purpose: Literal["regular", "health", "deployment", "checks", "all"] = "regular",
         since: str = Query("", max_length=40), until: str = Query("", max_length=40),
         cursor: str = Query("", max_length=110), limit: int = Query(30, ge=1, le=100), a=actor_dependency,
     ):
         with reading.db() as session:
             service.require(session, a, pid, "audit:read")
             query = select(AccessRequest).where(AccessRequest.project_id == pid, AccessRequest.parent_id.is_(None))
+            if origin:
+                query = query.where(AccessRequest.origin.in_(("site", "gateway")) if origin == "mcp"
+                                    else AccessRequest.origin == origin)
+            if access:
+                query = query.where(access_expression(AccessRequest.operation) == access)
+            if purpose == "regular":
+                query = query.where(AccessRequest.check_kind.is_(None))
+            elif purpose == "checks":
+                query = query.where(AccessRequest.check_kind.is_not(None))
+            elif purpose != "all":
+                query = query.where(AccessRequest.check_kind == purpose)
             if client:
                 query = query.where(AccessRequest.client_id == str(client))
             if request_id:
@@ -257,7 +323,7 @@ def install_client_routes(app, service, actor, envelope, collector):
                 query = query.where(AccessRequest.created_at >= since)
             if until:
                 query = query.where(AccessRequest.created_at <= until)
-            scope = cursor_scope(pid, a.id, "requests", client, tool, state, since, until,
+            scope = cursor_scope(pid, a.id, "requests", client, tool, state, since, until, origin, access, purpose,
                                  *((sync_id, request_id) if sync_id or request_id or search else ()),
                                  *((search,) if search else ()))
             if sync_id:
@@ -340,6 +406,8 @@ def install_client_routes(app, service, actor, envelope, collector):
             label = client_row.label if client_row and client_row.project_id == pid else None
             return envelope(request, {
                 **request_view(row, label), "sync_id": sync_id,
+                "can_classify": a.human and (bool(row.check_kind) or check_eligible(row.operation, row.parent_id, sync_id))
+                and service._can(session, a, pid, "project:manage"),
                 "children": [request_view(child, label) for child in children[:child_limit]],
                 "changes": [change_view(service, session, a, link) for link in visible[:change_limit]],
                 "children_next_cursor": next_cursor(children, child_limit, children_scope),

@@ -602,3 +602,26 @@ def test_tracked_empty_directory_removes_active_paths_and_keeps_saved_history(st
         assert recovered["analysis_set_id"] == aid and restored["id"] == article["id"]
     finally:
         client.close()
+
+
+def test_watch_interval_throttles_filesystem_but_not_explicit_checks(store, tmp_path, monkeypatch):
+    from packages.collector import directory_watch
+
+    agent, profile, _, client, *_ = setup(store, tmp_path)
+    clock = [1.0]
+    watch = directory_watch.DirectoryWatch(agent, replace(profile, interval_seconds=60), client, clock=lambda: clock[0])
+    calls = []
+    monkeypatch.setattr(directory_watch, "directory_stamp", lambda _: calls.append(clock[0]) or 42)
+    monkeypatch.setattr(agent, "sync_once", lambda *args, **kwargs: {"state": "unchanged"})
+    try:
+        watch.scan_once(force=True)
+        clock[0] = 32
+        watch.scan_once()
+        assert calls == [1.0]
+        clock[0] = 61
+        watch.scan_once()
+        watch.scan_once(force=True)
+        assert calls == [1.0, 61, 61]
+    finally:
+        watch.close()
+        client.close()
