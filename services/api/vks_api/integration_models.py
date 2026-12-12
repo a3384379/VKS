@@ -11,6 +11,7 @@ class ExternalClient(Identified, Base):
     __table_args__ = (UniqueConstraint("project_id", "id"),)
     project_id: Mapped[str] = mapped_column(ForeignKey("project.id"), index=True)
     label: Mapped[str] = mapped_column(String(100))
+    check_kind: Mapped[str | None] = mapped_column(String(16))
     created_by: Mapped[str] = mapped_column(String(36))
     disabled: Mapped[bool] = mapped_column(default=False)
     row_version: Mapped[int] = mapped_column(default=1)
@@ -110,6 +111,10 @@ class AccessRequest(Identified, Base):
         ForeignKeyConstraint(["project_id", "client_id"], ["integration_client.project_id", "integration_client.id"]),
         ForeignKeyConstraint(["project_id", "sync_id"], ["integration_sync.project_id", "integration_sync.id"]),
         Index("ix_integration_request_project_time", "project_id", "created_at", "id"),
+        Index(
+            "ix_integration_request_checks", "project_id", "created_at",
+            sqlite_where=text("check_kind IS NOT NULL"), postgresql_where=text("check_kind IS NOT NULL"),
+        ),
         Index("ix_integration_request_retention", "created_at", "id"),
         Index("ix_integration_request_client_time", "project_id", "client_id", "created_at", "id"),
         Index("ix_integration_request_parent", "project_id", "parent_id"),
@@ -123,6 +128,7 @@ class AccessRequest(Identified, Base):
     sync_id: Mapped[str | None] = mapped_column(String(36))
     parent_id: Mapped[str | None] = mapped_column(String(36))
     origin: Mapped[str] = mapped_column(String(16))
+    check_kind: Mapped[str | None] = mapped_column(String(16))
     operation: Mapped[str] = mapped_column(String(180))
     duration_ms: Mapped[int]
     state: Mapped[str] = mapped_column(String(20))

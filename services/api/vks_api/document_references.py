@@ -1743,7 +1743,7 @@ class DocumentReferenceService:
             self.service.require(s, actor, pid)
             if not self.service._can(s, actor, pid, "knowledge:edit"):
                 fail("VKS_SAVED_SCOPE_REQUIRED", "当前身份需要选择保存版本", 403)
-        analysis, release = self.reading.baseline(s, actor, pid, aid, rid)
+        analysis, release = self.reading.baseline(s, actor, pid, aid, rid, versioned=True)
         if aid and release:
             fail("VKS_INVALID_INPUT", "此分析集合已经固定，请使用保存版本 ID")
         if not analysis:

@@ -47,6 +47,14 @@ FRAME_PATH = TypeAdapter(Annotated[list[Annotated[str, Field(min_length=1, max_l
 LOG = logging.getLogger(__name__)
 
 
+def graph_snapshot(s, actor, pid, aid):
+    """Opaque comparison token for the same editor's workspace reads."""
+    from .versioning.graphs import graph_read_root
+
+    root = graph_read_root(s, pid, None, aid)
+    return sha(canonical([actor.id, pid, aid, root])) if root else None
+
+
 def missing():
     return DomainError("VKS_NOT_FOUND", "当前保存版本未找到可读取的业务图谱", 404)
 
@@ -245,6 +253,17 @@ class BusinessGraphProjection:
         module = self.modules[key]
         refs = [resolved for ref in module.prototype_refs if (resolved := resolve_prototype(ref))]
         return module.model_copy(update={"prototype_refs": refs})
+
+
+def _graph_read_sequence(service, s, actor, pid):
+    from .versioning.models import ProjectCommit, ProjectHead
+
+    if service._can(s, actor, pid, "knowledge:edit"):
+        head = s.get(ProjectHead, pid)
+        commit = s.get(ProjectCommit, head.head_commit_id) if head else None
+        if commit and commit.project_id == pid:
+            return commit.sequence
+    return None
 
 
 class BusinessGraphService:
@@ -712,10 +731,13 @@ class BusinessGraphService:
             raise missing()
         return tree, commit.root_hash
 
-    def summary(self, actor, pid, release_id, graph_key, *, aid=None, revision_id=None, update_job_id=None):
+    def summary(self, actor, pid, release_id, graph_key, *, aid=None, revision_id=None,
+                 update_job_id=None, meta=None):
         with self.reading.db() as s:
             selection = (self._task_graph_selection(s, actor, pid, aid, graph_key, revision_id, update_job_id)
                          if update_job_id else None if revision_id else self._selected_graphs(s, actor, pid, release_id, aid))
+            if meta is not None and aid and not revision_id:
+                meta["graph_read_sequence"] = _graph_read_sequence(self.links.service, s, actor, pid)
             if revision_id and not update_job_id:
                 loaded = self._exact_graph(s, actor, pid, release_id, graph_key, revision_id)
             elif selection:
@@ -765,12 +787,15 @@ class BusinessGraphService:
                 scenarios=[GraphScenarioSummary(key=scene.key, label=scene.label) for scene in scenarios],
             )
 
-    def scenario(self, actor, pid, release_id, graph_key, scenario_key, *, aid=None, revision_id=None, update_job_id=None):
+    def scenario(self, actor, pid, release_id, graph_key, scenario_key, *, aid=None, revision_id=None,
+                 update_job_id=None, meta=None):
         from .business_graph_supplements import GraphSupplements, GraphSupplementTarget
 
         with self.reading.db() as s:
             selection = (self._task_graph_selection(s, actor, pid, aid, graph_key, revision_id, update_job_id)
                          if update_job_id else None if revision_id else self._selected_graphs(s, actor, pid, release_id, aid))
+            if meta is not None and aid and not revision_id:
+                meta["graph_read_sequence"] = _graph_read_sequence(self.links.service, s, actor, pid)
             if revision_id and not update_job_id:
                 loaded = self._exact_graph(s, actor, pid, release_id, graph_key, revision_id)
             elif selection:
@@ -887,17 +912,15 @@ def install_business_graphs(app, service, actor, envelope):
     ):
         rid, aid = require_scope(release_id, analysis_set_id)
         service = graphs.links.service
-        with graphs.reading.db() as s:
-            facts = None
-            if construction and summary and s.bind.dialect.name == "sqlite":
-                from .graph_read_facts import GraphReadFacts
+        from .graph_read_facts import read_facts
 
-                facts = GraphReadFacts(s, str(pid))
-                s.info["vks_graph_read_facts"] = facts
+        with graphs.reading.db() as s, read_facts(s, str(pid), enabled=summary) as facts:
             result = gap_overview(graphs, a, str(pid), rid, aid, construction=construction, summary=summary, session=s)
+            sequence = _graph_read_sequence(service, s, a, str(pid)) if aid else None
+            snapshot = graph_snapshot(s, a, str(pid), aid) if summary and result.can_analyze else None
         if facts and facts.dirty:
             background_tasks.add_task(facts.publish, service)
-        return envelope(request, result)
+        return envelope(request, result, graph_read_sequence=sequence, **({"graph_snapshot": snapshot} if snapshot else {}))
 
     @app.get(prefix + "/entry", response_model=PrototypeEnvelope[GraphEntryResult], response_model_exclude_none=True)
     def business_graph_entry(
@@ -930,9 +953,13 @@ def install_business_graphs(app, service, actor, envelope):
         rid, aid = require_scope(release_id, analysis_set_id)
         if update_job_id and (not aid or not revision_id) or revision_id and not (rid or update_job_id):
             raise missing()
-        return envelope(request, graphs.summary(a, str(pid), rid, graph_key, aid=aid,
-                                                revision_id=str(revision_id) if revision_id else None,
-                                                update_job_id=str(update_job_id) if update_job_id else None))
+        meta = {}
+        result = graphs.summary(
+            a, str(pid), rid, graph_key, aid=aid,
+            revision_id=str(revision_id) if revision_id else None,
+            update_job_id=str(update_job_id) if update_job_id else None, meta=meta,
+        )
+        return envelope(request, result, **meta)
 
     @app.get(
         prefix + "/{graph_key}/scenarios/{scenario_key}",
@@ -947,6 +974,10 @@ def install_business_graphs(app, service, actor, envelope):
         rid, aid = require_scope(release_id, analysis_set_id)
         if update_job_id and (not aid or not revision_id) or revision_id and not (rid or update_job_id):
             raise missing()
-        return envelope(request, graphs.scenario(a, str(pid), rid, graph_key, scenario_key, aid=aid,
-                                                 revision_id=str(revision_id) if revision_id else None,
-                                                 update_job_id=str(update_job_id) if update_job_id else None))
+        meta = {}
+        result = graphs.scenario(
+            a, str(pid), rid, graph_key, scenario_key, aid=aid,
+            revision_id=str(revision_id) if revision_id else None,
+            update_job_id=str(update_job_id) if update_job_id else None, meta=meta,
+        )
+        return envelope(request, result, **meta)

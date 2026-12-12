@@ -3026,7 +3026,7 @@ export default function VersionCenter({
                 setHistoryQuery(queryText.trim());
                 resetSelection();
               }}>
-                <label className="version-search-input">
+                <label className="version-search-input studio-search-field">
                   <Search size={15} aria-hidden="true" />
                   <input type="search" aria-label="搜索版本名称" placeholder="搜索命名版本"
                     value={queryText} maxLength={100} onChange={(event) => {

@@ -4,12 +4,12 @@
   justify-content: space-between;
   gap: 6px;
   padding: 4px 12px 8px;
-  color: #506759;
+  color: var(--vks-muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 .document-pagination button {
-  border: 1px solid #d7e4dc;
+  border: 1px solid var(--vks-line);
   border-radius: 5px;
   background: white;
   color: inherit;

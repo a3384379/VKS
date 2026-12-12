@@ -117,6 +117,13 @@ def resource_packet(rows, use_brotli):
     return sha256(raw).hexdigest(), brotli.compress(raw, quality=6) if use_brotli else raw
 
 
+@lru_cache(maxsize=2)
+def compressed_entry(packet: bytes) -> bytes | None:
+    """Reuse only the encoding of identical, already authorized entry bytes."""
+    encoded = gzip.compress(packet, compresslevel=1, mtime=0)
+    return encoded if len(encoded) * 10 <= len(packet) * 9 else None
+
+
 def _read_gzip(encoded, limit):
     try:
         with gzip.GzipFile(fileobj=BytesIO(base64.b64decode(encoded, validate=True))) as source:

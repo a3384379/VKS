@@ -117,7 +117,8 @@ def test_overview_counts_exact_visible_diagram_blocks_for_drafts_and_releases(ma
     assert links.catalog(limited, pid, release_id=frozen["id"])["diagram_count"] == 0
 
 
-def test_studio_handbook_overview_reads_diagram_count_without_opening_documents(materials, tmp_path, monkeypatch):
+@pytest.mark.parametrize("hosted", [False, True])
+def test_studio_handbook_overview_reads_diagram_count_without_opening_documents(materials, tmp_path, monkeypatch, hosted):
     web, service, owner, manager, projects = materials
     pid, aid = projects[0]
     package = test_materials.stage(service, owner, manager, pid, aid, "documents", "# Guide\n\n```mermaid\ngraph LR\nA --> B\n```")
@@ -131,12 +132,30 @@ def test_studio_handbook_overview_reads_diagram_count_without_opening_documents(
         reads = []
         page.on("request", lambda request: reads.append(request.url))
         with page.expect_response(lambda response: "/interactive/catalog?" in response.url) as catalog:
-            login(page, url, pid, aid, "&reader=handbook")
+            if hosted:
+                page.add_init_script("""const marker = document.createElement('meta');
+                    marker.name = 'vks-hosted-studio';
+                    document.addEventListener('readystatechange', () => document.head?.append(marker), {once: true});""")
+                page.goto(url + f"/#project={pid}")
+                page.get_by_label("密码", exact=True).fill("owner")
+                page.get_by_role("button", name="打开交互工作台", exact=True).click()
+            else:
+                login(page, url, pid, aid)
         assert catalog.value.json()["data"]["diagram_count"] == 1
         cover = page.get_by_role("region", name="手册阅读总览")
         expect(cover.locator(".hb-stats strong")).to_have_text(["1", "1", "1"])
         expect(cover.get_by_text("个资料包", exact=True)).to_have_count(0)
         assert not any("/interactive/documents/" in url or "/document-presentation/overview" in url for url in reads)
+        assert "doc=" not in page.url
+        cover.get_by_role("button", name="开始阅读").click()
+        expect(page.locator(".document-reader")).to_contain_text("Guide")
+        page.get_by_role("button", name="工作台", exact=True).click()
+        page.get_by_role("button", name="知识文档", exact=True).click()
+        expect(page.locator(".document-reader")).to_contain_text("Guide")
+        page.reload()
+        expect(page.locator(".document-reader")).to_contain_text("Guide")
+        page.get_by_role("button", name="总览", exact=True).click()
+        expect(cover).to_be_visible()
 
 
 def test_studio_previews_document_and_attachment_links_and_restores_reading_position(materials, tmp_path, monkeypatch):

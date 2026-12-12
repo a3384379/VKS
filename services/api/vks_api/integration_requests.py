@@ -7,8 +7,8 @@ from collections import Counter, OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from hashlib import sha256
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from queue import Empty, Full, Queue
 from threading import Event, Lock, Thread
 from time import monotonic
@@ -25,8 +25,9 @@ from vks_connect.observation import CALL_HEADER, HostedCall, from_header, secret
 from vks_connect.sync import SYNC_OPERATION_PATTERN
 
 # isort: split
+from .integration_activity import check_eligible
 from .integration_identity import observe_binding
-from .integration_models import AccessHour, AccessRequest, ClientBinding
+from .integration_models import AccessHour, AccessRequest, ClientBinding, ExternalClient
 from .models import now, uid
 from .reading import ReadingService
 from .service import Actor, DomainError
@@ -232,7 +233,7 @@ def prepare_record_batch(session, rows):
     bindings = {key: observe_binding(session, *key) for key in sorted(identities)}
     result = {}
     for row in rows:
-        values = {"sync_id": None, **row}
+        values = {"sync_id": None, **row, "check_kind": None}
         identity = values.pop("_identity_ref", None)
         if identity:
             assigned = bindings[row["project_id"], identity]
@@ -241,6 +242,19 @@ def prepare_record_batch(session, rows):
             ):
                 values["client_id"] = assigned.client_id
         result[row["id"]] = values
+    # Only an explicitly configured client can mark future reads. Ignore caller-provided
+    # hints, the client display name and loopback addresses (also used by proxies).
+    candidates = [
+        row for row in result.values()
+        if row.get("client_id") and check_eligible(row["operation"], row["parent_id"], row["sync_id"])
+    ]
+    if candidates:
+        defaults = dict(session.execute(select(ExternalClient.id, ExternalClient.check_kind).where(
+            ExternalClient.id.in_({row["client_id"] for row in candidates}),
+            ExternalClient.check_kind.is_not(None),
+        )).all())
+        for row in candidates:
+            row["check_kind"] = defaults.get(row["client_id"])
     return result
 
 
@@ -276,7 +290,7 @@ def persist_observations(session, rows):
         session.execute(update(table).where(
             table.c.id.in_(parents), table.c.origin == "gateway", table.c.parent_id.is_(None),
             table.c.sync_id.is_(None), verified.is_not(None),
-        ).values(sync_id=verified))
+        ).values(sync_id=verified, check_kind=None))
 
 
 def aggregate_attempts(session, rows):

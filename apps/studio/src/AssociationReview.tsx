@@ -52,7 +52,7 @@ export type AssociationReviewProps = {
   blockedReason?: string;
   addedChapter?: { name: string; document: string };
   onClose: () => void;
-  onSaved: () => unknown | Promise<unknown>;
+  onSaved: (bindingId?: string) => unknown | Promise<unknown>;
 };
 type ReviewRow = {
   item_id: string;
@@ -540,15 +540,17 @@ export function AssociationReview({
     setSaving(true);
     setError("");
     try {
+      let savedId: string | undefined;
       if (single) {
         if (!current?.preview_id || !current.can_confirm)
           throw new Error("本项依据不足，暂不能保存。");
-        const result = await request<{ saved: boolean }>(
+        const result = await request<{ saved: boolean; binding_id?: string }>(
           `${base}/confirm`,
           mutation("POST", { preview_id: current.preview_id, ...(currentEdit && { edit: currentEdit }) }),
         );
         if (!result.saved)
           throw new Error("服务器尚未确认保存，原关联保持不变。");
+        savedId = result.binding_id;
       } else {
         if (!job || !settled(job.state))
           throw new Error("请等待本次预览生成完成。");
@@ -591,7 +593,7 @@ export function AssociationReview({
       if (!active.current) return;
       setSaved(true);
       try {
-        await onSaved();
+        await onSaved(savedId);
       } catch {
         if (active.current)
           setError("关联已保存，列表刷新失败，可关闭后刷新页面查看。");

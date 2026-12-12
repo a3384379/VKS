@@ -3,8 +3,27 @@ import react from "@vitejs/plugin-react";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { posix } from "node:path";
+import { createRequire } from "node:module";
 
-export default defineConfig(({ mode }) => ({
+// Micromark's browser decoder creates a DOM element at module load. Its
+// standard Node/worker entry uses the same named entities without a DOM.
+const decoder = "decode-named-character-reference";
+const workerDecoder = createRequire(import.meta.url).resolve(decoder);
+
+export default defineConfig(({ mode, command }) => ({
+  // Dev shares optimized dependencies between the app and its workers.
+  resolve: command === "serve" ? { alias: { [decoder]: workerDecoder } } : {},
+  worker: {
+    plugins: () => [
+      {
+        name: "studio-worker-markdown-decoder",
+        enforce: "pre",
+        resolveId(id) {
+          if (id === decoder) return workerDecoder;
+        },
+      },
+    ],
+  },
   plugins: [
     react(),
     {

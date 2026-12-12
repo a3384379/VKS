@@ -346,3 +346,33 @@ def test_explicit_explanation_takes_priority_over_automatic_association(assistan
         assert explanation.value.post_data_json["target"]["label"] == "Close"
         expect(panel.get_by_role("region", name="AI 功能讲解")).to_contain_text("Synthetic explanation for Close")
         assert len(held) == 1
+
+
+def test_knowledge_markers_follow_control_state_without_invoking_actions(assistant, tmp_path, monkeypatch):
+    with control_studio(assistant, tmp_path, monkeypatch, saved_binding=True) as (page, panel, source, field, requests):
+        page.get_by_role("button", name="收起助手面板", exact=True).click()
+        page.get_by_role("button", name="查看知识", exact=True).click()
+        marker = page.get_by_role("button", name="查看控件知识 1 · Add", exact=True)
+        expect(marker).to_have_count(0)
+        source.get_by_role("button", name="Close", exact=True).click()
+        expect(marker).to_be_visible()
+        marker.click()
+        expect(panel).to_contain_text("Synthetic manual Add explanation")
+        expect(field).not_to_be_visible()
+        assert not requests
+        page.get_by_role("button", name="操作原型", exact=True).click()
+        expect(marker).to_have_count(0)
+        expect(panel).not_to_be_visible()
+        source.get_by_role("button", name="Add", exact=True).click()
+        field.fill("keep on return")
+        page.get_by_role("button", name="原型全屏", exact=True).click()
+        expect(page.get_by_role("navigation", name="项目工作区")).not_to_be_visible()
+        field.press("Escape")
+        page.get_by_role("button", name="工作台", exact=True).click()
+        expect(page.get_by_role("region", name="项目工作台")).to_contain_text("1 个原型包")
+        page.get_by_role("button", name="进入原型", exact=True).click()
+        expect(field).to_have_value("keep on return")
+        field.press("Control+k")
+        expect(page.get_by_role("dialog", name="检索知识")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(field).to_have_value("keep on return")

@@ -25,6 +25,9 @@ const options = {
 const assistant = await build({
   ...options,
   entryPoints: [path.join(root, "scripts/reader_assistant.mjs")],
+  define: {
+    __VKS_MARKER_SOURCE__: JSON.stringify(await fs.readFile(path.join(root, "apps/runtime/knowledgeMarkers.js"), "utf8")),
+  },
 });
 await fs.writeFile(
   path.join(output, "assistant-runtime.js"),
@@ -81,6 +84,7 @@ for (const match of fonts) {
     `url(data:font/woff2;base64,${raw.toString("base64")})`,
   );
 }
+css += await fs.readFile(path.join(root, "packages/assistant-runtime/src/studio.css"), "utf8");
 css += await fs.readFile(
   path.join(root, "scripts/reader_markdown.css"),
   "utf8",

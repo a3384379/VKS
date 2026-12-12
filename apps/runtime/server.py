@@ -265,7 +265,7 @@ class RuntimeHandler(BaseHTTPRequestHandler):
             return
         if file == "bridge.js":
             # Only public fixed JavaScript is available without a capability.
-            raw = (ROOT / file).read_bytes()
+            raw = (ROOT / "knowledgeMarkers.js").read_bytes() + b"\n" + (ROOT / file).read_bytes()
             policy = POLICY
         else:
             from urllib.parse import parse_qs

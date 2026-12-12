@@ -230,7 +230,9 @@ def _collect(reader, s, actor, pid, payload, query, view, control, *, legacy=Fal
             literals.add(rid, (name, stable, path, content, *reader._search_metadata(metadata, locator, canonical)))
         if legacy and release and kind == "document":
             content = _visible_document_contents(s, rid, eid, endpoints)
-        match = reader._search_match(query, name, stable, path, content, metadata, locator, canonical)
+        match = None if literals is not None else reader._search_match(
+            query, name, stable, path, content, metadata, locator, canonical,
+        )
         if legacy and not match:
             continue
         if kind != "section" and not match and not (kind == "document" and (project_documents or literals is not None)):
@@ -346,9 +348,9 @@ class KeywordLiterals:
     def add(self, rid, fields):
         name, stable, path, content, *metadata = fields
         direct = tuple(value.casefold() for value in (name, stable, path))
-        other = tuple(value.casefold() for value in metadata)
+        other = tuple(value.casefold().encode("utf-8") for value in metadata)
         body = zlib.compress(content.casefold().encode("utf-8"), level=1)
-        size = len(body) + 4 * sum(map(len, (*direct, *other)))
+        size = len(body) + 4 * sum(map(len, direct)) + sum(map(len, other))
         if self.size + size > KEYWORD_LITERAL_BYTES:
             self.unindexed.add(rid)
         else:
@@ -362,12 +364,12 @@ class KeywordLiterals:
             check()
             if any(query in value for value in direct):
                 matches[rid] = "exact"
-            elif any(query in value for value in other) or needle in zlib.decompress(body):
+            elif any(needle in value for value in other) or needle in zlib.decompress(body):
                 matches[rid] = "fulltext"
         return matches
 
 
-def _keyword_collect(reader, s, actor, pid, payload, query, terms, view, baseline, assistant, control, *, depth):
+def _keyword_collect(reader, s, actor, pid, payload, query, terms, view, baseline, assistant, control):
     kinds = set(payload.get("kinds") or ())
     # Keep document-only projection, business point citations and mutable
     # source-service filters on their existing selection path.
@@ -388,14 +390,15 @@ def _keyword_collect(reader, s, actor, pid, payload, query, terms, view, baselin
     lexical = [row["revision_id"] for row in index.rank(terms, label=query, check=control.check)]
     matches = literals.matches(folded, control.check)
     candidates = set(matches).union(lexical)
-    if not depth and not literals.unindexed:
-        rows = {rid: replace(literals.rows[rid], direct=matches.get(rid))
-                for rid in candidates if rid in literals.rows}
-        return rows, lexical, True
-    candidates.update(literals.unindexed)
-    scoped = (*view[:4], {eid: rid for eid, rid in visible.items() if rid in candidates}, view[5])
-    rows, _ = _collect(reader, s, actor, pid, payload, folded, scoped, control)
-    return rows, lexical, False
+    rows = {rid: replace(literals.rows[rid], direct=matches.get(rid))
+            for rid in candidates - literals.unindexed if rid in literals.rows}
+    if literals.unindexed:
+        # Only revisions that did not fit the budget need a new literal scan.
+        unindexed = {eid: rid for eid, rid in visible.items() if rid in literals.unindexed}
+        scoped = (*view[:4], unindexed, view[5])
+        overflow, _ = _collect(reader, s, actor, pid, payload, folded, scoped, control)
+        rows.update(overflow)
+    return rows, lexical
 
 
 def _term_positions(content, terms):
@@ -932,7 +935,7 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
         baseline = _scope_key(reader, s, actor, pid, view)
         scoped = _apply_filter(view, selected)
         keyword = _keyword_collect(
-            reader, s, actor, pid, args, query, terms, scoped, baseline, assistant, control, depth=depth,
+            reader, s, actor, pid, args, query, terms, scoped, baseline, assistant, control,
         ) if mode == "keyword" else None
         if keyword is None:
             rows, chapters = _collect(reader, s, actor, pid, args, query.casefold(), scoped, control, legacy=legacy)
@@ -941,7 +944,7 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
                 for c in chapters
             ]]))
         else:
-            rows, lexical, hydrate = keyword
+            rows, lexical = keyword
 
     def check_baseline(s, fresh):
         control.check()
@@ -1007,6 +1010,17 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
         analysis, release, choices, index, _, endpoints = fresh
         reference_state = generation = None
         traversal = {}
+
+        def load_contents(found):
+            scope = {rows[rid].entity["entity_id"]: rid for rid, _ in found}
+            return {rid: content for rid, _, _, content, *_ in
+                    reader._search_rows(s, pid, scope, args, None, check=control.check)}
+
+        if depth and keyword is not None:
+            # Only ranked direct hits can seed a reference walk or supply an excerpt.
+            direct, _ = _ranked_hits(rows, ranked, payload.get("limit", 8))
+            for rid, content in load_contents(direct).items():
+                rows[rid] = replace(rows[rid], content=content)
         if workbench and depth:
             found, truncated, reference_state, generation, traversal = _expand_traversal(
                 reader, s, actor, pid, fresh, selected, rows, ranked, query, terms, semantic, payload, control,
@@ -1017,13 +1031,8 @@ def search(reader, actor, pid, payload, *, metadata=None, control=None):
                 reader, s, actor, pid, fresh, rows, ranked, query, terms, semantic, payload, control
             )
         else:
-            def load_contents(found):
-                scope = {rows[rid].entity["entity_id"]: rid for rid, _ in found}
-                return {rid: content for rid, _, _, content, *_ in
-                        reader._search_rows(s, pid, scope, args, None, check=control.check)}
-
             found, truncated = _budget(rows, ranked, query, terms, semantic, payload,
-                                       load_contents if keyword is not None and hydrate else None)
+                                       load_contents if keyword is not None else None)
         root_hits = [(rid, hit) for rid, hit in found if "target_scope" not in hit]
         reader._search_references(s, actor, pid, analysis, release, choices, index, endpoints, root_hits)
         hits = [hit for _, hit in found]

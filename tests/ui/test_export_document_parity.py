@@ -72,6 +72,13 @@ def test_same_revision_keeps_article_styles_and_reading_controls(materials, tmp_
             for width in (1440, 390):
                 for page in (studio, offline):
                     page.set_viewport_size({"width": width, "height": 900})
+                if view == "handbook" and width == 1440:
+                    for page in (studio, offline):
+                        sidebar = page.locator(".hb-sidebar")
+                        page.get_by_role("button", name="收起文档目录", exact=True).click()
+                        expect(sidebar).not_to_be_visible()
+                        page.get_by_role("button", name="展开文档目录", exact=True).click()
+                        expect(sidebar).to_be_visible()
                 if view == "standard" and width == 390:
                     directory = offline.get_by_role("button", name="文档目录", exact=True)
                     directory.click()
@@ -83,7 +90,7 @@ def test_same_revision_keeps_article_styles_and_reading_controls(materials, tmp_
                 expect(titles[0]).to_have_text("对照手册")
                 expect(titles[1]).to_have_css("font-size", titles[0].evaluate("el => getComputedStyle(el).fontSize"))
                 expect(titles[1]).to_have_css("font-family", titles[0].evaluate("el => getComputedStyle(el).fontFamily"))
-                body_size = "14px" if mode == "handbook" or width == 390 else "15px"
+                body_size = "16px" if mode == "handbook" else "14px" if width == 390 else "15px"
                 for page, article, pane in (
                     (studio, online_article, studio_scroll), (offline, offline_article, offline.locator(".doc-scroll")),
                 ):

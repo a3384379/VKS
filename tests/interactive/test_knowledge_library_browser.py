@@ -225,6 +225,7 @@ def test_view_switch_keeps_editable_filter_and_display_columns_in_sync(materials
         module = query.get_by_role("checkbox", name="业务模块", exact=True)
         expect(module).to_have_count(1)
         expect(module).to_be_checked()
+        expect(module.locator("..")).to_have_css("flex-direction", "row")
         module.uncheck()
         query.get_by_role("button", name="应用筛选").press("Enter")
         expect(table.get_by_role("columnheader", name="业务模块")).to_have_count(0)

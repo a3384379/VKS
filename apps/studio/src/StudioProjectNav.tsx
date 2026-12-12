@@ -1,33 +1,32 @@
 import { useEffect, useRef } from "react";
-import { ChevronDown } from "lucide-react";
+import { Bot, ChevronDown, Database, FolderClosed, Layers, Library, Link2, ListTree, Plug, Waypoints } from "lucide-react";
 import "./StudioProjectNav.css";
 
 const primary = [
-  ["prototype", "原型"],
-  ["documents", "文档"],
-  ["business-graphs", "图谱"],
-  ["links", "关联管理"],
+  ["prototype", "交互原型"],
+  ["documents", "知识文档"],
+  ["business-graphs", "业务图谱"],
+  ["dashboard", "工作台"],
 ] as const;
 
 const groups = [
   {
-    id: "management",
-    title: "项目管理",
-    compact: "管理",
+    title: "内容管理",
     items: [
-      ["materials", "资料管理"],
-      ["integrations", "接入中心"],
-      ["versions", "版本管理"],
-      ["knowledge-workbench", "知识工作台"],
+      ["prototypes", "原型导览", ListTree],
+      ["materials", "资料管理", FolderClosed],
+      ["links", "关联管理", Link2],
+      ["graph-gaps", "图谱管理", Waypoints],
+      ["knowledge-workbench", "知识工作台", Library],
     ],
   },
   {
-    id: "settings",
-    title: "设置",
-    compact: "设置",
+    title: "版本与设置",
     items: [
-      ["ai", "AI 设置"],
-      ["storage", "存储与备份"],
+      ["versions", "版本管理", Layers],
+      ["integrations", "接入中心", Plug],
+      ["ai", "AI 设置", Bot],
+      ["storage", "存储与备份", Database],
     ],
   },
 ] as const;
@@ -59,7 +58,7 @@ export function StudioProjectNav({
     return () => document.removeEventListener("pointerdown", dismiss);
   }, []);
 
-  function item(id: ProjectNavigationDestination, label: string) {
+  function item(id: ProjectNavigationDestination, label: string, Icon?: typeof Bot) {
     return (
       <button key={id} type="button"
         disabled={!hasProject}
@@ -72,6 +71,7 @@ export function StudioProjectNav({
           }
           onNavigate(id);
         }}>
+        {Icon && <Icon size={16} aria-hidden="true" />}
         {label}
       </button>
     );
@@ -83,31 +83,33 @@ export function StudioProjectNav({
         {primary.map(([id, label]) => item(id, label))}
       </div>
       <div className="studio-project-tools">
-        {groups.map(({ id, title, compact, items }) => (
-          <details key={id} name="studio-project-tools" className="studio-project-menu"
-            onBlur={(event) => {
-              if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
-                event.currentTarget.open = false;
-              }
-            }}
-            onKeyDown={(event) => {
-              if (event.key !== "Escape" || !event.currentTarget.open) return;
-              event.preventDefault();
+        <details className="studio-project-menu"
+          onBlur={(event) => {
+            if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
               event.currentTarget.open = false;
-              event.currentTarget.querySelector("summary")?.focus();
-            }}>
-            <summary id={id === "management" ? "studio-project-management" : undefined} aria-label={title} data-current={items.some(([item]) => current === item) || undefined}>
-              {title === compact ? title : <>
-                <span className="studio-menu-title">{title}</span>
-                <span className="studio-menu-compact">{compact}</span>
-              </>}
-              <ChevronDown size={13} aria-hidden="true" />
-            </summary>
-            <div className="studio-project-menu-panel">
-              {items.map(([key, label]) => item(key, label))}
-            </div>
-          </details>
-        ))}
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || !event.currentTarget.open) return;
+            event.preventDefault();
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector("summary")?.focus();
+          }}>
+          <summary id="studio-project-management" aria-label="项目管理"
+            data-current={groups.some(({ items }) => items.some(([id]) => current === id)) || undefined}>
+            <span className="studio-menu-title">项目管理</span>
+            <span className="studio-menu-compact">管理</span>
+            <ChevronDown size={13} aria-hidden="true" />
+          </summary>
+          <div className="studio-project-menu-panel">
+            {groups.map(({ title, items }) => (
+              <div key={title} role="group" aria-label={title}>
+                <strong>{title}</strong>
+                {items.map(([key, label, icon]) => item(key, label, icon))}
+              </div>
+            ))}
+          </div>
+        </details>
       </div>
     </nav>
   );

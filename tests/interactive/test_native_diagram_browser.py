@@ -74,14 +74,16 @@ def test_native_fit_scrollbars_settle_and_original_zoom_pan_continue(
     with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as p:
         # Headless Chromium normally hides scrollbars, masking this defect.
         browser = p.chromium.launch(
-            executable_path=chromium_path(p), headless=True, ignore_default_args=["--hide-scrollbars"]
+            executable_path=chromium_path(p), headless=True, ignore_default_args=["--hide-scrollbars"],
+            # Match the browser and page scale for pointer hit-testing in nested frames.
+            args=[f"--force-device-scale-factor={pixel_ratio}"],
         )
         context = browser.new_context(viewport={"width": 1450, "height": 1000}, device_scale_factor=pixel_ratio)
         page = context.new_page()
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         try:
-            login(page, url, pid, aid)
+            login(page, url, pid, aid, "&reader=source")
             source = source_frame(page)
             expect(source.get_by_role("heading", name="Native diagram handbook", exact=True)).to_be_visible(
                 timeout=30000

@@ -1,5 +1,5 @@
 import BusinessGraphEvolution, { evolutionPath, type EvolutionFacts } from "./BusinessGraphEvolution";
-import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowLeft,
@@ -12,6 +12,7 @@ import {
   GitBranch,
   ListChecks,
   Network,
+  PanelRight,
   PanelsTopLeft,
   Server,
   Sparkles,
@@ -47,7 +48,9 @@ import {
   type GraphPanel,
   type Route,
 } from "./studioNavigation";
+import { GraphCanvas } from "./graphChunks";
 import "./BusinessGraphView.css";
+import { GraphQuickLook } from "./GraphQuickLook";
 
 export type GraphLocation = Pick<Route, "view"> & Partial<Pick<Route, "release" | "analysis">> &
   (
@@ -56,7 +59,6 @@ export type GraphLocation = Pick<Route, "view"> & Partial<Pick<Route, "release" 
     | Pick<Route, "graph" | "scenario" | "panel" | "package">
   );
 
-const BusinessGraphCanvas = lazy(() => import("./BusinessGraphCanvas"));
 const compactGraphQuery = "(max-width: 759px)";
 
 function subscribeToCompactGraph(update: () => void) {
@@ -383,6 +385,22 @@ function Impact({
   );
 }
 
+// Collapsed sources can contain hundreds of excerpts and Markdown tables.
+// Mount on first expansion and retain the user's position on subsequent toggles.
+function MoreDetails({ title, children, className }: {
+  title: string;
+  children: () => ReactNode;
+  className?: string;
+}) {
+  const [visited, setVisited] = useState(false);
+  return <details className={className} onToggle={event => {
+    if (event.currentTarget.open) setVisited(true);
+  }}>
+    <summary>{title}</summary>
+    {visited && children()}
+  </details>;
+}
+
 function Details({
   scene,
   step,
@@ -420,7 +438,7 @@ function Details({
     .map((key) => sources.get(key))
     .filter((source) => source !== undefined);
   const hasStepSelection = !!step && !(edge || effect || impact);
-  const knowledge = hasStepSelection && step.knowledge ? visibleKnowledge(step.knowledge, sources) : [];
+  const knowledge = hasStepSelection ? step.knowledge ?? [] : [];
   const effects = hasStepSelection ? scene.effects.filter((row) => row.step_key === step?.key) : [];
   const writes = effects.filter(documentedWrite);
   const reads = effects.filter((row) => row.operation === "read");
@@ -518,10 +536,9 @@ function Details({
           {mainDocuments.map((source) => (
             <SourceButton key={source.key} source={source} compact={hasStepSelection} onPreview={onPreview} />
           ))}
-          {moreDocuments.length > 0 && <details>
-            <summary>更多文档依据（{moreDocuments.length}）</summary>
-            {moreDocuments.map((source) => <SourceButton key={source.key} source={source} compact onPreview={onPreview} />)}
-          </details>}
+          {moreDocuments.length > 0 && <MoreDetails title={`更多文档依据（${moreDocuments.length}）`}>
+            {() => moreDocuments.map((source) => <SourceButton key={source.key} source={source} compact onPreview={onPreview} />)}
+          </MoreDetails>}
         </section>
       )}
       {edge?.condition && (
@@ -566,17 +583,18 @@ function Details({
         </dl>
       )}
       {hasStepSelection ? (hasMoreIntro || knowledge.length > 0 || branches.length > 0 || impacts.length > 0) &&
-        <details className="business-graph-detail-group">
-          <summary>更多节点详情</summary>
-          {hasMoreIntro && <div className="business-graph-node-text"><GraphExcerpt text={step.action} /></div>}
-          {knowledge.length > 0 && <dl aria-label="业务知识">
-            {knowledge.map((item) => <div key={`${item.kind}:${item.evidence_key}:${item.condition || ""}`}>
-              <dt>{knowledgeLabels[item.kind]}</dt>
-              <dd><GraphExcerpt text={item.text} /></dd>
-            </div>)}
-          </dl>}
-          {related}
-        </details> : related}
+        <MoreDetails className="business-graph-detail-group" title="更多节点详情">
+          {() => <>
+            {hasMoreIntro && <div className="business-graph-node-text"><GraphExcerpt text={step.action} /></div>}
+            {knowledge.length > 0 && <dl aria-label="业务知识">
+              {visibleKnowledge(knowledge, sources).map((item) => <div key={`${item.kind}:${item.evidence_key}:${item.condition || ""}`}>
+                <dt>{knowledgeLabels[item.kind]}</dt>
+                <dd><GraphExcerpt text={item.text} /></dd>
+              </div>)}
+            </dl>}
+            {related}
+          </>}
+        </MoreDetails> : related}
     </>
   );
 }
@@ -726,6 +744,7 @@ export default function BusinessGraphView({
   onEvolutionApplied,
   refreshKey = 0,
   assessmentRevision,
+  onRead,
   onNavigate,
   onRememberPosition,
   onGaps,
@@ -736,6 +755,7 @@ export default function BusinessGraphView({
   onPreview,
   onSaved,
   restorePosition,
+  quickLook,
 }: {
   route: Route;
   generationAnalysis: string;
@@ -743,6 +763,7 @@ export default function BusinessGraphView({
   onEvolutionApplied?: () => void;
   refreshKey?: number;
   assessmentRevision?: number;
+  onRead?: (sequence: number) => void;
   onNavigate: (patch: Partial<Route>, position: GraphReadPosition) => void;
   onRememberPosition: (position: GraphReadPosition) => void;
   onGaps: (position: GraphReadPosition) => void;
@@ -753,6 +774,7 @@ export default function BusinessGraphView({
   onPreview: (source: GraphSource, target: GraphLocation, position: GraphReadPosition) => void;
   onSaved: (saved: SavedGraph, menu: GraphMenu) => void;
   restorePosition?: GraphReadPosition;
+  quickLook?: { onClose: () => void; onEnter: () => void };
 }) {
   const [retry, setRetry] = useState(0);
   const [exportResult, setExportResult] = useState<{ target: string; status: "loading" | "complete" | "failed" }>();
@@ -785,7 +807,7 @@ export default function BusinessGraphView({
   const initialGraphPath = useRef(graphPath);
   const settledPosition = useRef("");
   const requestKey = `${refreshKey}:${retry}`;
-  const summaryRequest = useGraphResource<GraphSummary>(graphPath, requestKey);
+  const summaryRequest = useGraphResource<GraphSummary>(graphPath, requestKey, 0, onRead);
   const summary =
     summaryRequest.phase === "ready" &&
     summaryRequest.data.graph_key === route.graph &&
@@ -796,7 +818,7 @@ export default function BusinessGraphView({
   const generationScope: GraphScope = generationAnalysis
     ? { analysis_set_id: generationAnalysis }
     : scope;
-  const canCheckGeneration = !route.graph_revision && !!summary && (diagnostic || !summary.scenarios.length)
+  const canCheckGeneration = !quickLook && !route.graph_revision && !!summary && (diagnostic || !summary.scenarios.length)
     && !(route.release && summary.source_release_id);
   const generationRequest = useGraphResource<GraphGenerationAvailability>(
     canCheckGeneration ? `${generationEndpoint}?${new URLSearchParams(generationScope)}` : "",
@@ -828,6 +850,7 @@ export default function BusinessGraphView({
       : "",
     requestKey,
     assessmentRevision,
+    onRead,
   );
   const scene =
     scenarioKnown && scenarioRequest.phase === "ready" &&
@@ -837,6 +860,7 @@ export default function BusinessGraphView({
   const openGaps = scene?.gaps.filter(({ status }) => status !== "已核实") ?? [];
   const viewportKey = `${graphPath}:${encodeURIComponent(scenarioKey)}:${showImpacts}`;
   const detailSlot = useGraphDetailsSlot();
+  const [hideDetails, setHideDetails] = useState(false);
   const panelPosition = `${viewportKey}:${panel}`;
   const exportStatus = exportResult?.target === panelPosition ? exportResult.status : undefined;
   const listMode = compact ? !compactCanvas : readingMode === "list";
@@ -949,6 +973,110 @@ export default function BusinessGraphView({
     if (!more.current) return;
     more.current.open = false;
     more.current.querySelector("summary")?.focus();
+  }
+
+  const canvas = scene && (
+    <Suspense fallback={<p role="status">正在载入流程画布…</p>}>
+      <GraphCanvas
+        key={viewportKey}
+        inPreview={!!quickLook}
+        scene={scene}
+        stepKey={selectedStep?.key || ""}
+        edgeKey={route.edge}
+        effectKey={route.effect}
+        impactKey={route.impact}
+        showImpacts={showImpacts}
+        onSelectStep={selectStep}
+        onSelectEdge={selectEdge}
+        onSelectEffect={selectEffect}
+        onSelectImpact={selectImpact}
+        restoreViewport={selectedViewport}
+        onViewportChange={rememberViewport}
+        onViewportChangeEnd={() => onRememberPosition(readingPosition())}
+        detailsContent={detailSlot.content}
+      />
+    </Suspense>
+  );
+  const detailView = createPortal(<aside
+    className="business-graph-details"
+    aria-label="选中项详情"
+    ref={details}
+    tabIndex={-1}
+    hidden={!scene && !loadingGraph}
+  >
+    {scene && (missingTarget ? (
+      <p role="status">
+        当前版本中无法读取该位置。可选择其他步骤。
+      </p>
+    ) : (
+      <Details
+        key={`${scene.key}:${(selectedImpact || selectedEffect || selectedEdge || selectedStep)?.key || ""}`}
+        scene={scene}
+        step={selectedStep}
+        edge={selectedEdge}
+        effect={selectedEffect}
+        impact={selectedImpact}
+        onSelectStep={selectStep}
+        onSelectEdge={selectEdge}
+        onSelectEffect={selectEffect}
+        onSelectImpact={selectImpact}
+        onOpen={open}
+        onPreview={preview}
+      />
+    ))}
+    {selectedStep && !route.graph_revision && (
+      <details onToggle={(event) => setFactsGraph(event.currentTarget.open ? graphPath : "")}>
+        <summary>节点变更记录</summary>
+        {factResult.phase === "loading" && <p role="status">正在读取变更…</p>}
+        {factResult.phase === "failed" && <p role="alert">当前无法读取变更记录。</p>}
+        {factResult.phase === "ready" && (() => {
+          const groups = factResult.data?.groups?.filter(({ change, evidence_review: review }) =>
+            ("step_key" in change && change.step_key === selectedStep.key) ||
+            review?.affected.some((field) => field.kind === "step" && field.key === selectedStep.key));
+          if (!groups?.length) return <p>当前图谱修订没有此节点的增量变更记录。</p>;
+          const records = groups.map((group) => (
+            <section key={group.id}>
+              <h4>{group.document_label} · {group.section_label}</h4>
+              <p>{group.after}</p>
+              <blockquote>{group.change.source?.quote || group.evidence_review?.quote}</blockquote>
+              {factResult.data?.conflict_resolutions?.filter((decision) => decision.group_id === group.id)
+                .map((decision) => <div key={decision.group_id}>
+                  <p>适用依据及理由：{decision.reason}</p>
+                  {factResult.data?.alternative_groups?.filter((alternative) =>
+                    group.conflict_with.includes(alternative.id)).map((alternative) => <blockquote key={alternative.id}>
+                    <strong>{alternative.document_label} · {alternative.section_label}</strong>
+                    <p>{alternative.change.source?.quote}</p>
+                  </blockquote>)}
+                </div>)}
+            </section>
+          ));
+          if (groups.length <= 3) return records;
+          const chapterCount = new Set(groups.map((group) =>
+            JSON.stringify([group.document_label, group.section_label]))).size;
+          return <>
+            <p>本次变更涉及 {chapterCount} 个关联章节。</p>
+            <details>
+              <summary>查看完整变更依据</summary>
+              {records}
+            </details>
+          </>;
+        })()}
+      </details>
+    )}
+  </aside>, detailSlot.content);
+  if (quickLook) {
+    return <section className="business-graph business-graph-preview-host">
+      <GraphQuickLook {...quickLook}
+        title={summary?.title || "关联图谱预览"}
+        scenes={summary?.scenarios || []} scene={scenarioKey} impact={showImpacts}
+        onScene={scenario => onNavigate({ scenario, panel }, readingPosition())}
+        onImpact={impact => switchPanel(impact ? "impact" : "flow")}>
+        {loadingGraph ? <p role="status">正在读取关联图谱…</p> : scene ? canvas :
+          summary && !hasScenarioTabs ? <p role="status">当前图谱尚无可预览的业务场景。</p> :
+          <p role="alert">暂时无法读取关联图谱。 <button type="button" onClick={() => setRetry(value => value + 1)}>重试</button></p>}
+        {detailView}
+      </GraphQuickLook>
+    </section>;
   }
 
   return (
@@ -1095,7 +1223,7 @@ export default function BusinessGraphView({
             </nav>
           </>
         )}
-        <div className="business-graph-layout" ref={sceneLayout}
+        <div className="business-graph-layout" data-hide-details={hideDetails} ref={sceneLayout}
           hidden={!hasScenarioTabs && !loadingSummary}
           style={loadingGraph && lastLayoutHeight.current ? { minHeight: lastLayoutHeight.current } : undefined}>
           <section className="business-graph-content" aria-label={panelNames[panel]}>
@@ -1105,6 +1233,12 @@ export default function BusinessGraphView({
                 {panel === "flow" ? listMode ? "主路径" : "流程画布" : panelNames[panel]}
               </h2>
               <div className="business-graph-canvas-actions">
+                {scene && <button type="button" aria-expanded={!hideDetails}
+                  aria-label={hideDetails ? "展开节点详情" : "收起节点详情"}
+                  title={hideDetails ? "展开节点详情" : "收起节点详情"}
+                  onClick={() => setHideDetails(!hideDetails)}>
+                  <PanelRight size={16} />
+                </button>}
                 {scene && (scene.effects.length > 0 || panel === "data") && (
                   <button type="button" onClick={() => switchPanel(panel === "data" ? "flow" : "data")}>
                     {panel === "data" ? "返回业务流程" : "查看全部数据变化"}
@@ -1143,25 +1277,7 @@ export default function BusinessGraphView({
               <>
                 <p className="business-graph-muted">{scene.applicability}</p>
                 {panel !== "data" && !listMode && (
-                  <Suspense fallback={<p role="status">正在载入流程画布…</p>}>
-                    <BusinessGraphCanvas
-                      key={viewportKey}
-                      scene={scene}
-                      stepKey={selectedStep?.key || ""}
-                      edgeKey={route.edge}
-                      effectKey={route.effect}
-                      impactKey={route.impact}
-                      showImpacts={showImpacts}
-                      onSelectStep={selectStep}
-                      onSelectEdge={selectEdge}
-                      onSelectEffect={selectEffect}
-                      onSelectImpact={selectImpact}
-                      restoreViewport={selectedViewport}
-                      onViewportChange={rememberViewport}
-                      onViewportChangeEnd={() => onRememberPosition(readingPosition())}
-                      detailsContent={detailSlot.content}
-                    />
-                  </Suspense>
+                  canvas
                 )}
                 {panel === "flow" && listMode && (
                   <Flow
@@ -1185,73 +1301,7 @@ export default function BusinessGraphView({
             )}
           </section>
           <div className="business-graph-details-slot" ref={detailSlot.attach} />
-          {createPortal(<aside
-            className="business-graph-details"
-            aria-label="选中项详情"
-            ref={details}
-            tabIndex={-1}
-            hidden={!scene && !loadingGraph}
-          >
-            {scene && (missingTarget ? (
-              <p role="status">
-                当前版本中无法读取该位置。可选择其他步骤。
-              </p>
-            ) : (
-              <Details
-                key={`${scene.key}:${(selectedImpact || selectedEffect || selectedEdge || selectedStep)?.key || ""}`}
-                scene={scene}
-                step={selectedStep}
-                edge={selectedEdge}
-                effect={selectedEffect}
-                impact={selectedImpact}
-                onSelectStep={selectStep}
-                onSelectEdge={selectEdge}
-                onSelectEffect={selectEffect}
-                onSelectImpact={selectImpact}
-                onOpen={open}
-                onPreview={preview}
-              />
-            ))}
-            {selectedStep && !route.graph_revision && (
-              <details onToggle={(event) => setFactsGraph(event.currentTarget.open ? graphPath : "")}>
-                <summary>节点变更记录</summary>
-                {factResult.phase === "loading" && <p role="status">正在读取变更…</p>}
-                {factResult.phase === "failed" && <p role="alert">当前无法读取变更记录。</p>}
-                {factResult.phase === "ready" && (() => {
-                  const groups = factResult.data?.groups?.filter(({ change, evidence_review: review }) =>
-                    ("step_key" in change && change.step_key === selectedStep.key) ||
-                    review?.affected.some((field) => field.kind === "step" && field.key === selectedStep.key));
-                  if (!groups?.length) return <p>当前图谱修订没有此节点的增量变更记录。</p>;
-                  const records = groups.map((group) => (
-                    <section key={group.id}>
-                      <h4>{group.document_label} · {group.section_label}</h4>
-                      <p>{group.after}</p>
-                      <blockquote>{group.change.source?.quote || group.evidence_review?.quote}</blockquote>
-                      {factResult.data?.conflict_resolutions?.filter((decision) => decision.group_id === group.id)
-                        .map((decision) => <div key={decision.group_id}>
-                          <p>适用依据及理由：{decision.reason}</p>
-                          {factResult.data?.alternative_groups?.filter((alternative) =>
-                            group.conflict_with.includes(alternative.id)).map((alternative) => <blockquote key={alternative.id}>
-                            <strong>{alternative.document_label} · {alternative.section_label}</strong>
-                            <p>{alternative.change.source?.quote}</p>
-                          </blockquote>)}
-                        </div>)}
-                    </section>
-                  ));
-                  if (groups.length <= 3) return records;
-                  const chapterCount = new Set(groups.map((group) =>
-                    JSON.stringify([group.document_label, group.section_label]))).size;
-                  return <>
-                    <p>本次变更涉及 {chapterCount} 个关联章节。</p>
-                    <details>
-                      <summary>查看完整变更依据</summary>
-                      {records}
-                    </details>
-                  </>;
-                })()}
-              </details>
-            )}
-          </aside>, detailSlot.content)}
+          {detailView}
         </div>
         {canEvolve && evolutionGraph === graphPath && scene && (
           <BusinessGraphEvolution key={`${graphPath}:${scene.key}`} project={route.project} analysis={route.analysis}

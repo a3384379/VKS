@@ -17,13 +17,11 @@ import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
 } from "react-markdown";
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
-import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
-import remarkCjkFriendlyGfmStrikethrough from "remark-cjk-friendly-gfm-strikethrough/parseOnly";
+import { isDefinition, mergeDefinitions, referenceSyntax, type ReferenceDefinition } from "./referenceDefinitions";
+import { loadReferenceDefinitions } from "./referenceCache";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
-import type { Root, RootContent, Definition, FootnoteDefinition, PhrasingContent } from "mdast";
+import type { Root, RootContent, PhrasingContent } from "mdast";
 import type { PluggableList, Plugin, Processor } from "unified";
 import { parseDocument } from "htmlparser2";
 import { isTag, type AnyNode } from "domhandler";
@@ -38,6 +36,11 @@ import { sourceOccurrencePlugin, type EmbedCardPlacement } from "./sourceOccurre
 import { findMarkdownAnchor, MarkdownReadingContext } from "./readingContext";
 export { findMarkdownAnchor, MarkdownReadingContext } from "./readingContext";
 export type { EmbedCardPlacement } from "./sourceOccurrences";
+
+function mightContainImage(node: RootContent): boolean {
+  return node.type === "image" || node.type === "imageReference" || node.type === "html" ||
+    ("children" in node && node.children.some(mightContainImage));
+}
 
 const noEmbedCards: readonly EmbedCardPlacement[] = [];
 
@@ -278,48 +281,43 @@ export const RichMarkdown = memo(function RichMarkdown({
   const referenceIds = [
     ...new Set(references.map((reference) => reference.document_revision_id)),
   ].sort();
-  const referenceKey = JSON.stringify([
+  const readingScope = JSON.stringify([
     reading.projectId,
     reading.analysisSetId,
     reading.releaseId,
     reading.selectionVersion,
-    referenceIds,
+    reading.historicalVersion,
   ]);
+  const referenceKey = JSON.stringify([readingScope, referenceIds]);
   const needsDefinitions =
     !documentId &&
     references.length > 0 &&
     /\[(?:\^[^\]\n]+|[^\]\n]+)\](?:\[[^\]\n]*\])?/.test(children);
   const [referenceState, setReferenceState] = useState<{
     key: string;
-    documents: Record<string, string>;
-  }>({ key: "", documents: {} });
-  const referenceDocuments =
-    referenceState.key === referenceKey ? referenceState.documents : {};
+    load: ReadingContext["loadDocument"];
+    definitions: Map<string, ReferenceDefinition[]>;
+  }>();
+  const load = reading.loadDocument;
+  const referenceDefinitions =
+    needsDefinitions && referenceState?.key === referenceKey && referenceState.load === load
+      ? referenceState.definitions : undefined;
   useEffect(() => {
-    if (!needsDefinitions || !reading.loadDocument || !referenceIds.length)
+    if (!needsDefinitions || !load) {
+      setReferenceState(undefined);
       return;
+    }
     const abort = new AbortController();
-    let live = true;
-    void Promise.all(
-      referenceIds.map(async (id) => {
-        try {
-          return [id, await reading.loadDocument!(id, abort.signal)] as const;
-        } catch {
-          return [id, ""] as const;
-        }
-      }),
-    ).then((entries) => {
-      if (live)
-        setReferenceState({
-          key: referenceKey,
-          documents: Object.fromEntries(entries),
-        });
-    });
-    return () => {
-      live = false;
-      abort.abort();
-    };
-  }, [referenceKey, needsDefinitions]);
+    void loadReferenceDefinitions(load, readingScope, referenceIds, abort.signal)
+      .then((definitions) => {
+        if (!abort.signal.aborted)
+          setReferenceState(definitions.size ? { key: referenceKey, load, definitions } : undefined);
+      })
+      .catch(() => {
+        if (!abort.signal.aborted) setReferenceState(undefined);
+      });
+    return () => abort.abort();
+  }, [load, referenceKey, needsDefinitions]);
   const latest = useRef({
     reading,
     documentId,
@@ -332,7 +330,6 @@ export const RichMarkdown = memo(function RichMarkdown({
     sectionActions,
     sectionHeadingActions,
     omitInitialTitle,
-    referenceDocuments,
     cardsById,
     streaming,
     preview,
@@ -349,7 +346,6 @@ export const RichMarkdown = memo(function RichMarkdown({
     sectionActions,
     sectionHeadingActions,
     omitInitialTitle,
-    referenceDocuments,
     cardsById,
     streaming,
     preview,
@@ -360,38 +356,6 @@ export const RichMarkdown = memo(function RichMarkdown({
       function referencePlugin(this: Processor) {
         const processor = this;
         const parse = (source: string) => processor.parse(source) as Root;
-        const isDefinition = (
-          node: RootContent,
-        ): node is Definition | FootnoteDefinition =>
-          node.type === "definition" || node.type === "footnoteDefinition";
-        const definitionsFrom = (sources: string[]) => {
-          const definitions = new Map<
-            string,
-            { source: string; signature: string; ambiguous: boolean }
-          >();
-          for (const source of sources)
-            for (const node of parse(source).children.filter(isDefinition)) {
-              const start = node.position?.start.offset,
-                end = node.position?.end.offset;
-              if (start === undefined || end === undefined) continue;
-              const key = node.type + ":" + node.identifier;
-              const signature = JSON.stringify(node, (key, value) =>
-                key === "position" ? undefined : value,
-              );
-              const old = definitions.get(key);
-              if (old) old.ambiguous ||= old.signature !== signature;
-              else
-                definitions.set(key, {
-                  source: source.slice(start, end),
-                  signature,
-                  ambiguous: false,
-                });
-            }
-          return [...definitions.values()]
-            .filter((item) => !item.ambiguous)
-            .map((item) => item.source)
-            .join("\n\n");
-        };
         const augment = (source: string, definitions: string) => {
           const root = parse(source + "\n\n" + definitions);
           // An unfinished code/HTML block must not swallow appended source notes.
@@ -413,6 +377,16 @@ export const RichMarkdown = memo(function RichMarkdown({
         };
         return (tree: Root) => {
           const images = new Map<string, Set<string>>();
+          sourceImages.current = images;
+          const merged = referenceDefinitions && mergeDefinitions(referenceDefinitions.values());
+          if (merged) tree.children = augment(children, merged).children;
+          // Source chapters are only needed to verify images in the rendered
+          // Markdown (including footnotes, HTML and reference-style images).
+          if (!references.length || !tree.children.some(mightContainImage)) return;
+          const perDocument = new Map<string, string>();
+          referenceDefinitions?.forEach((group, revision) => {
+            perDocument.set(revision, mergeDefinitions([group]));
+          });
           const add = (url: string, document: string) => {
             if (!images.has(url)) images.set(url, new Set());
             images.get(url)!.add(document);
@@ -420,9 +394,7 @@ export const RichMarkdown = memo(function RichMarkdown({
           for (const reference of references) {
             const root = augment(
               reference.content,
-              definitionsFrom([
-                referenceDocuments[reference.document_revision_id] || "",
-              ]),
+              perDocument.get(reference.document_revision_id) || "",
             );
             const definitions = new Map(
               root.children
@@ -475,15 +447,9 @@ export const RichMarkdown = memo(function RichMarkdown({
             };
             root.children.filter((node) => !isDefinition(node)).forEach(walk);
           }
-          sourceImages.current = images;
-          if (Object.keys(referenceDocuments).length)
-            tree.children = augment(
-              children,
-              definitionsFrom(Object.values(referenceDocuments)),
-            ).children;
         };
       },
-    [referenceDocuments, references, children],
+    [referenceDefinitions, references, children],
   );
   const chapterPlugin = useMemo(
     () =>
@@ -950,10 +916,7 @@ export const RichMarkdown = memo(function RichMarkdown({
     <div className="markdown" ref={root}>
       <ReactMarkdown
         remarkPlugins={[
-          remarkGfm,
-          remarkCjkFriendly,
-          remarkCjkFriendlyGfmStrikethrough,
-          remarkMath,
+          ...referenceSyntax,
           remarkMathAliases,
           referencePlugin,
           ...(associationDocument ? [remarkPreserveCitationLines] : []),

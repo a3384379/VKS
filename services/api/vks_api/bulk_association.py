@@ -504,53 +504,57 @@ class BulkAssociationService:
     def status(self, actor, pid, aid):
         with ReadingService(self.service).db() as s:
             analysis, digest, _items, _groups, coverage = self.scan(s, actor, pid, aid)
-            jobs = []
-            recent = list(
-                s.scalars(
-                    select(Job)
-                    .where(Job.project_id == pid, Job.kind == "associate_all", Job.created_by == actor.id)
-                    .order_by(Job.created_at.desc())
-                    .limit(8)
-                )
-            )
-            # Per-page jobs must not evict the current whole-batch result and
-            # its controls merely because they were created more recently.
-            whole_batch = s.scalar(
+            return self.status_for_scan(s, actor, pid, analysis, digest, coverage)
+
+    def status_for_scan(self, s, actor, pid, analysis, digest, coverage):
+        aid = analysis.id
+        jobs = []
+        recent = list(
+            s.scalars(
                 select(Job)
-                .where(
-                    Job.project_id == pid,
-                    Job.kind == "associate_all",
-                    Job.created_by == actor.id,
-                    Job.input_json["analysis_set_id"].as_string() == aid,
-                    Job.input_json["composition"].as_string() == digest,
-                    func.coalesce(Job.input_json["scan_pipeline"].as_boolean(), False).is_(False),
-                )
+                .where(Job.project_id == pid, Job.kind == "associate_all", Job.created_by == actor.id)
                 .order_by(Job.created_at.desc())
-                .limit(1)
+                .limit(8)
             )
-            if whole_batch and all(job.id != whole_batch.id for job in recent):
-                recent.append(whole_batch)
-            for job in recent:
-                jobs.append(
-                    {
-                        **ReadingService(self.service).job_dto(s, actor, job),
-                        "mode": job.input_json["mode"],
-                        "scan_run_id": job.input_json.get("scan_run_id"),
-                        "scan_pipeline": bool(job.input_json.get("scan_pipeline")),
-                        "concurrency": job.input_json.get("concurrency", 3),
-                        "current_scope": job.input_json["analysis_set_id"] == aid
-                        and job.input_json["composition"] == digest,
-                    }
-                )
-            return {
-                "analysis_set_id": analysis.id,
-                "selection_version": analysis.selection_version,
-                "editable": analysis.state != "frozen" and self.service._can(s, actor, pid, "knowledge:edit"),
-                "composition": digest,
-                "coverage": coverage,
-                "jobs": jobs,
-                "model_request_limit": GLOBAL_REQUEST_LIMIT,
-            }
+        )
+        # Per-page jobs must not evict the current whole-batch result and
+        # its controls merely because they were created more recently.
+        whole_batch = s.scalar(
+            select(Job)
+            .where(
+                Job.project_id == pid,
+                Job.kind == "associate_all",
+                Job.created_by == actor.id,
+                Job.input_json["analysis_set_id"].as_string() == aid,
+                Job.input_json["composition"].as_string() == digest,
+                func.coalesce(Job.input_json["scan_pipeline"].as_boolean(), False).is_(False),
+            )
+            .order_by(Job.created_at.desc())
+            .limit(1)
+        )
+        if whole_batch and all(job.id != whole_batch.id for job in recent):
+            recent.append(whole_batch)
+        for job in recent:
+            jobs.append(
+                {
+                    **ReadingService(self.service).job_dto(s, actor, job),
+                    "mode": job.input_json["mode"],
+                    "scan_run_id": job.input_json.get("scan_run_id"),
+                    "scan_pipeline": bool(job.input_json.get("scan_pipeline")),
+                    "concurrency": job.input_json.get("concurrency", 3),
+                    "current_scope": job.input_json["analysis_set_id"] == aid
+                    and job.input_json["composition"] == digest,
+                }
+            )
+        return {
+            "analysis_set_id": analysis.id,
+            "selection_version": analysis.selection_version,
+            "editable": analysis.state != "frozen" and self.service._can(s, actor, pid, "knowledge:edit"),
+            "composition": digest,
+            "coverage": coverage,
+            "jobs": jobs,
+            "model_request_limit": GLOBAL_REQUEST_LIMIT,
+        }
 
     def enqueue(self, actor, pid, form, expected, key):
         with self.service.db() as s:

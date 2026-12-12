@@ -72,8 +72,16 @@ def test_studio_prepares_applies_and_restores_document_batch(materials, tmp_path
         expect(panel.get_by_role("button", name="生成变更计划")).to_be_disabled()
         expect(panel.get_by_role("button", name="加入批次：业务说明")).to_be_visible()
         nav = page.get_by_role("navigation", name="知识工作台功能")
-        for label in ("资料库", "证据检索", "自动维护", "批量编辑", "目录同步"):
+        for label in ("资料库", "证据检索", "自动维护", "批量编辑", "资料同步"):
             expect(nav.get_by_role("button", name=label)).to_be_in_viewport(ratio=0.99)
+        for width in (390, 1024, 1900):
+            page.set_viewport_size({"width": width, "height": 844})
+            icon = panel.locator(".document-change-filter svg").bounding_box()
+            field = panel.get_by_label("筛选文档").bounding_box()
+            assert abs(icon["y"] + icon["height"] / 2 - field["y"] - field["height"] / 2) < 1
+            assert icon["x"] + icon["width"] < field["x"] + 34
+            assert field["height"] >= 36
+        page.set_viewport_size({"width": 390, "height": 844})
         page.screenshot(path=tmp_path / "batch-edit-mobile-initial.png", animations="disabled")
         page.set_viewport_size({"width": 1440, "height": 900})
         page.screenshot(path=tmp_path / "batch-edit-desktop.png", animations="disabled")
@@ -137,6 +145,7 @@ def test_studio_prepares_applies_and_restores_document_batch(materials, tmp_path
         opener = page.get_by_role("button", name="批量编辑", exact=True)
         expect(opener).to_have_count(0)
         more.press("Enter")
+        expect(opener).to_be_enabled()
         opener.press("Enter")
         dialog = page.get_by_role("dialog", name="批量编辑")
         expect(dialog).to_be_visible()

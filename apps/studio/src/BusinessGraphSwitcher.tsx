@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronRight, Network, Search } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Network, PanelLeft, Search } from "lucide-react";
 import {
   graphDestination,
   groupGraphModules,
@@ -17,6 +17,7 @@ export default function BusinessGraphSwitcher({ currentGraphKey, response, onRet
   onSelect: (destination: Partial<Route>) => void;
 }) {
   const [query, setQuery] = useState("");
+  const [collapsed, setCollapsed] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [groupOpen, setGroupOpen] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const [searchCollapsed, setSearchCollapsed] = useState<ReadonlySet<string>>(() => new Set());
@@ -45,13 +46,19 @@ export default function BusinessGraphSwitcher({ currentGraphKey, response, onRet
     const row = selected.current.getBoundingClientRect();
     if (row.top < viewport.top) list.current.scrollTop += row.top - viewport.top;
     else if (row.bottom > viewport.bottom) list.current.scrollTop += row.bottom - viewport.bottom;
-  }, [currentGraphKey, expanded, overview, selectedGroupOpen]);
+  }, [currentGraphKey, collapsed, expanded, overview, selectedGroupOpen]);
 
   return (
-    <aside className="business-graph-switcher" aria-label="图谱模块" data-expanded={expanded}>
+    <aside className="business-graph-switcher" aria-label="图谱模块" data-expanded={expanded} data-collapsed={collapsed}>
       <div className="business-graph-switcher-heading">
         <Network size={16} aria-hidden="true" />
         <h2>图谱模块</h2>
+        <button type="button" className="icon" aria-expanded={!collapsed} aria-controls={contentId}
+          aria-label={collapsed ? "展开图谱模块" : "收起图谱模块"}
+          title={collapsed ? "展开图谱模块" : "收起图谱模块"}
+          onClick={() => setCollapsed(!collapsed)}>
+          <PanelLeft size={16} />
+        </button>
       </div>
       <button
         type="button"

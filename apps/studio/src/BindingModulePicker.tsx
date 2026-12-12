@@ -1,8 +1,10 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   Folder,
+  Puzzle,
   FileText,
   Search,
 } from "lucide-react";
@@ -10,12 +12,20 @@ import type { BindingModuleNode } from "./bindingModuleTree";
 
 export function BindingModulePicker({
   roots,
+  prototypeMenu = false,
+  loading = false,
+  fallback = false,
+  availableIds,
   selected,
   onSelect,
   onOpen,
   label: pickerLabel = "筛选关联模块",
 }: {
   roots: BindingModuleNode[];
+  prototypeMenu?: boolean;
+  loading?: boolean;
+  fallback?: boolean;
+  availableIds?: Set<string>;
   selected?: BindingModuleNode;
   onSelect: (id: string) => void;
   onOpen?: () => void;
@@ -31,9 +41,26 @@ export function BindingModulePicker({
     tree = useRef<HTMLDivElement>(null);
   const treeId = useId();
   const label = selected?.path.join(" / ") || "全部模块";
+  useLayoutEffect(() => {
+    if (!open) return;
+    const anchor = trigger.current!;
+    const panel = wrapper.current!.querySelector<HTMLElement>(".binding-module-popover")!;
+    function place() {
+      const { top, bottom } = anchor.getBoundingClientRect();
+      const below = window.innerHeight - bottom;
+      const above = top > below && below < 490;
+      panel.dataset.above = String(above);
+      panel.style.maxHeight = Math.max(190, (above ? top : below) - 16) + "px";
+    }
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [open]);
   useEffect(() => {
     if (!open) return;
-    input.current?.focus();
+    input.current?.focus({ preventScroll: true });
+    const active = tree.current?.querySelector<HTMLElement>('[aria-selected="true"] > .binding-module-node');
+    active?.scrollIntoView({ block: "nearest" });
     const outside = (event: PointerEvent) => {
       if (!wrapper.current?.contains(event.target as Node)) setOpen(false);
     };
@@ -50,6 +77,7 @@ export function BindingModulePicker({
     if (!open) {
       onOpen?.();
       setQuery("");
+      setFocused(selected?.id || "");
       if (selected)
         setExpanded((previous) => {
           const next = new Set(previous);
@@ -68,17 +96,23 @@ export function BindingModulePicker({
     setOpen(!open);
   }
   const needle = query.trim().toLocaleLowerCase();
-  function matching(
-    rows: BindingModuleNode[],
-    parentMatches = false,
-  ): BindingModuleNode[] {
-    if (!needle) return rows;
+  const terms = needle.split(/[\s/]+/).filter(Boolean);
+  function matching(rows: BindingModuleNode[]): BindingModuleNode[] {
+    if (!terms.length && !availableIds) return rows;
     return rows.flatMap((node) => {
-      const matches =
-        parentMatches || node.label.toLocaleLowerCase().includes(needle);
-      const children = matching(node.children, matches);
-      return matches || children.length ? [{ ...node, children }] : [];
+      const bindingIds = availableIds
+        ? new Set([...node.bindingIds].filter((id) => availableIds.has(id)))
+        : node.bindingIds;
+      if (!bindingIds.size) return [];
+      const path = node.path.join(" ").toLocaleLowerCase();
+      const children = matching(node.children);
+      if (!children.length && !terms.every((term) => path.includes(term))) return [];
+      return [{ ...node, bindingIds, children }];
     });
+  }
+  function activate(id: string, folder: boolean) {
+    if (prototypeMenu && folder && !needle) toggle(id);
+    else select(id);
   }
   function toggle(id: string) {
     setExpanded((previous) => {
@@ -122,7 +156,8 @@ export function BindingModulePicker({
     if (event.key === "ArrowUp") rows[Math.max(0, index - 1)]?.focus();
     if (event.key === "Home") rows[0]?.focus();
     if (event.key === "End") rows.at(-1)?.focus();
-    if (event.key === "Enter" || event.key === " ") select(key);
+    if (event.key === "Enter" || event.key === " ")
+      activate(key, hasChildren && current.dataset.kind !== "page");
     if (event.key === "ArrowRight" && hasChildren) {
       if (!isExpanded && !needle) toggle(key);
       else rows[index + 1]?.focus();
@@ -140,6 +175,7 @@ export function BindingModulePicker({
       <ul role="group">
         {rows.map((node) => {
           const folder = !!node.children.length,
+            pageWithComponents = node.kind === "page" && folder,
             isExpanded = !!needle || expanded.has(node.id);
           return (
             <li
@@ -151,6 +187,7 @@ export function BindingModulePicker({
               aria-expanded={folder ? isExpanded : undefined}
               tabIndex={node.id === tabStop ? 0 : -1}
               data-node-id={node.id}
+              data-kind={node.kind}
               onFocus={(event) => {
                 if (event.target === event.currentTarget) setFocused(node.id);
               }}
@@ -160,31 +197,46 @@ export function BindingModulePicker({
                 title={node.path.join(" / ")}
                 onClick={(event) => {
                   event.stopPropagation();
-                  select(node.id);
+                  activate(node.id, folder && !pageWithComponents);
                 }}
               >
-                {folder ? (
+                {folder && !needle ? (
                   <button
                     type="button"
                     tabIndex={-1}
                     className="binding-module-toggle"
+                    title={pageWithComponents ? (isExpanded ? "收起组件" : "展开组件") : undefined}
                     aria-label={`${isExpanded ? "收起" : "展开"}${node.label}`}
                     onClick={(event) => {
                       event.stopPropagation();
                       toggle(node.id);
                     }}
                   >
+                    {pageWithComponents && <span>{node.children.length} 个组件</span>}
                     {isExpanded ? (
                       <ChevronDown size={14} />
                     ) : (
                       <ChevronRight size={14} />
                     )}
                   </button>
-                ) : (
-                  <span className="binding-module-spacer" />
-                )}
-                {folder ? <Folder size={15} /> : <FileText size={15} />}
+                ) : !prototypeMenu && <span className="binding-module-spacer" />}
+                {node.kind === "component" ? <Puzzle size={15} /> :
+                  folder && !pageWithComponents ? <Folder size={15} /> : <FileText size={15} />}
                 <span className="binding-module-name">{node.label}</span>
+                {selected?.id === node.id && <Check size={14} aria-hidden="true" />}
+                {prototypeMenu && folder && !pageWithComponents && isExpanded && !needle && (
+                  <button
+                    type="button"
+                    className="binding-module-group"
+                    aria-label={`选择整个分组：${node.label}`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      select(node.id);
+                    }}
+                  >
+                    选整组
+                  </button>
+                )}
                 <small aria-hidden="true">{node.bindingIds.size}</small>
               </div>
               {folder && isExpanded && branch(node.children, depth + 1)}
@@ -194,7 +246,7 @@ export function BindingModulePicker({
       </ul>
     );
   }
-  const filtered = matching(roots);
+  const filtered = open && !loading ? matching(roots) : [];
   const visibleIds: string[] = [];
   function collect(rows: BindingModuleNode[]) {
     for (const node of rows) {
@@ -211,6 +263,7 @@ export function BindingModulePicker({
   return (
     <div
       className="binding-module-picker"
+      data-prototype-menu={prototypeMenu || undefined}
       ref={wrapper}
       onKeyDown={(event) => {
         if (event.key === "Escape" && open) {
@@ -242,12 +295,13 @@ export function BindingModulePicker({
       </button>
       {open && (
         <div className="binding-module-popover">
+          {fallback && <p role="status" className="binding-module-empty">原型菜单暂不可用，按页面路径显示</p>}
           <label className="binding-module-search">
             <Search size={14} />
             <input
               ref={input}
               aria-label="搜索模块或功能"
-              placeholder="搜索模块或功能…"
+              placeholder={prototypeMenu ? "搜索分组、页面或组件" : "搜索模块或功能…"}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(event) => {
@@ -264,6 +318,7 @@ export function BindingModulePicker({
             onClick={() => select("")}
           >
             全部模块
+            {availableIds && <small aria-hidden="true">{availableIds.size}</small>}
           </button>
           <div
             ref={tree}
@@ -275,7 +330,10 @@ export function BindingModulePicker({
             {branch(filtered)}
           </div>
           {!filtered.length && (
-            <p className="binding-module-empty">没有匹配的模块或功能</p>
+            <p role="status" className="binding-module-empty">
+              {loading ? "正在读取原型菜单…" : availableIds?.size === 0
+                ? "当前筛选条件下没有可选页面，请调整其他筛选条件。" : "没有匹配的模块或功能"}
+            </p>
           )}
         </div>
       )}

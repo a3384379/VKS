@@ -1,6 +1,14 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { apiResponse, mutation } from "../../web/src/api";
 import { ReferenceDialog } from "./ReferencePreview";
+import type { Route } from "./studioNavigation";
+import {
+  graphDestination,
+  graphOverviewPath,
+  matchGraphModules,
+  useGraphResource,
+  type GraphGapOverview,
+} from "./businessGraph";
 import {
   errorMessage,
   indexStatus,
@@ -34,18 +42,94 @@ type SearchResults = {
   };
 };
 
+type SearchMode = "documents" | "controls" | "graphs";
+type SearchControl = { id: string; title: string; target: { label: string } };
+
+function SearchGraphs({
+  context,
+  query,
+  onOpen,
+}: {
+  context: ReferenceContext;
+  query: string;
+  onOpen: (destination: Partial<Route>) => void;
+}) {
+  const [retry, setRetry] = useState(0);
+  const result = useGraphResource<GraphGapOverview>(
+    graphOverviewPath(context.project, context.scope, true),
+    retry,
+  );
+  if (result.phase === "loading") return <p role="status">正在读取图谱目录…</p>;
+  if (result.phase !== "ready")
+    return (
+      <p role="status">
+        暂时无法读取图谱目录。
+        <button type="button" onClick={() => setRetry((n) => n + 1)}>
+          重试
+        </button>
+      </p>
+    );
+  const matches = matchGraphModules(
+    result.data.modules.filter((module) => module.has_graph),
+    query,
+  );
+  return matches.length ? (
+    <ul className="reference-choice-list">
+      {matches.length > 20 && (
+        <li>显示前 20 个模块，可输入更多关键词缩小范围。</li>
+      )}
+      {matches.slice(0, 20).map(({ module, scenes, scenario }) => (
+        <li key={module.graph_key}>
+          <button
+            type="button"
+            onClick={() =>
+              onOpen(graphDestination(result.data, module, scenario))
+            }
+          >
+            {module.module_label}
+            <small>
+              {[module.menu_group?.label, ...scenes.map((scene) => scene.label)]
+                .filter(Boolean)
+                .join(" · ")}
+            </small>
+          </button>
+        </li>
+      ))}
+    </ul>
+  ) : (
+    <p role="status">当前范围没有匹配的可读图谱。</p>
+  );
+}
+
 export function DocumentSearch({
   context,
   documents,
+  controls,
+  onControl,
+  onGraph,
   onClose,
   onOpen,
 }: {
   context: ReferenceContext;
   documents: ReferenceDocument[];
+  controls?: SearchControl[];
+  onControl?: (id: string) => void;
+  onGraph?: (destination: Partial<Route>) => void;
   onClose: () => void;
   onOpen: (location: ReferenceLocation) => void;
 }) {
   const [query, setQuery] = useState("");
+  const [mode, setMode] = useState<SearchMode>("documents");
+  const terms = query.normalize("NFKC").toLowerCase().trim().split(/\s+/);
+  const matchedControls =
+    mode === "controls"
+      ? controls?.filter(({ title, target }) => {
+          const name = (target.label + " " + title)
+            .normalize("NFKC")
+            .toLowerCase();
+          return terms.every((term) => name.includes(term));
+        })
+      : [];
   const [include, setInclude] = useState(false);
   const [request, setRequest] = useState({ query: "", sequence: 0 });
   const [result, setResult] = useState<{
@@ -59,7 +143,7 @@ export function DocumentSearch({
       ? result
       : undefined;
   useEffect(() => {
-    if (!request.query) return;
+    if (mode !== "documents" || !request.query) return;
     const controller = new AbortController();
     void apiResponse(`/api/v1/projects/${context.project}/search`, {
       ...mutation("POST", {
@@ -93,10 +177,10 @@ export function DocumentSearch({
         },
       );
     return () => controller.abort();
-  }, [request, include, context]);
+  }, [request, include, context, mode]);
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (query.trim())
+    if (mode === "documents" && query.trim())
       setRequest({ query: query.trim(), sequence: request.sequence + 1 });
   };
   const hits = current?.response?.data || [];
@@ -169,59 +253,127 @@ export function DocumentSearch({
   return (
     <ReferenceDialog title="检索知识" onClose={onClose}>
       <p className="reference-scope">{context.label}</p>
+      <div
+        className="vks-modes search-modes"
+        role="group"
+        aria-label="检索范围"
+      >
+        <button
+          type="button"
+          aria-pressed={mode === "documents"}
+          onClick={() => setMode("documents")}
+        >
+          文档与章节
+        </button>
+        {onControl && (
+          <button
+            type="button"
+            aria-pressed={mode === "controls"}
+            onClick={() => setMode("controls")}
+          >
+            本页控件
+          </button>
+        )}
+        {onGraph && (
+          <button
+            type="button"
+            aria-pressed={mode === "graphs"}
+            onClick={() => setMode("graphs")}
+          >
+            业务图谱
+          </button>
+        )}
+      </div>
       <form className="reference-search-form" onSubmit={submit}>
         <input
           type="search"
+          data-initial-focus
           aria-label="检索词"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           maxLength={1000}
           required
-          placeholder="输入标题、术语或问题"
+          placeholder={
+            mode === "controls"
+              ? "筛选本页关联控件"
+              : mode === "graphs"
+                ? "筛选菜单、模块或场景"
+                : "输入标题、术语或问题"
+          }
         />
-        <button type="submit" className="primary">
-          检索
-        </button>
+        {mode === "documents" && (
+          <button type="submit" className="primary">
+            检索
+          </button>
+        )}
       </form>
-      <label className="reference-toggle">
-        <input
-          type="checkbox"
-          checked={include}
-          onChange={(e) => setInclude(e.target.checked)}
-        />
-        补充引用内容
-      </label>
-      {request.query && !current && <p role="status">正在检索…</p>}
-      {current?.error && <p role="alert">{current.error}</p>}
-      {current?.response && (
+      {mode === "graphs" && onGraph && (
+        <SearchGraphs query={query} context={context} onOpen={onGraph} />
+      )}
+      {mode === "controls" &&
+        onControl &&
+        (!matchedControls ? (
+          <p role="status">正在读取控件关联…</p>
+        ) : !matchedControls.length ? (
+          <p role="status">当前页面没有匹配的关联控件。</p>
+        ) : (
+          <ul className="reference-choice-list">
+            {matchedControls.length > 20 && (
+              <li>显示前 20 个控件，可输入更多关键词缩小范围。</li>
+            )}
+            {matchedControls.slice(0, 20).map((item) => (
+              <li key={item.id}>
+                <button type="button" onClick={() => onControl(item.id)}>
+                  {item.target.label}
+                  <small>{item.title}</small>
+                </button>
+              </li>
+            ))}
+          </ul>
+        ))}
+      {mode === "documents" && (
         <>
-          <h3>直接命中</h3>
-          {hits.length ? (
-            show(hits.filter((hit) => !related(hit)))
-          ) : (
-            <p role="status">没有匹配的可读文档或章节。</p>
-          )}
-          {include && (
+          <label className="reference-toggle">
+            <input
+              type="checkbox"
+              checked={include}
+              onChange={(e) => setInclude(e.target.checked)}
+            />
+            补充引用内容
+          </label>
+          {request.query && !current && <p role="status">正在检索…</p>}
+          {current?.error && <p role="alert">{current.error}</p>}
+          {current?.response && (
             <>
-              <h3>沿引用补充</h3>
-              {retrieval?.reference_index_state &&
-                retrieval.reference_index_state !== "ready" && (
-                  <p className="reference-warning" role="status">
-                    {indexStatus[retrieval.reference_index_state]}
-                  </p>
-                )}
-              {hits.some(related)
-                ? show(hits.filter(related))
-                : retrieval?.reference_index_state === "ready" && (
-                    <p>本次直接命中没有可补充的显式引用。</p>
-                  )}
+              <h3>直接命中</h3>
+              {hits.length ? (
+                show(hits.filter((hit) => !related(hit)))
+              ) : (
+                <p role="status">没有匹配的可读文档或章节。</p>
+              )}
+              {include && (
+                <>
+                  <h3>沿引用补充</h3>
+                  {retrieval?.reference_index_state &&
+                    retrieval.reference_index_state !== "ready" && (
+                      <p className="reference-warning" role="status">
+                        {indexStatus[retrieval.reference_index_state]}
+                      </p>
+                    )}
+                  {hits.some(related)
+                    ? show(hits.filter(related))
+                    : retrieval?.reference_index_state === "ready" && (
+                        <p>本次直接命中没有可补充的显式引用。</p>
+                      )}
+                </>
+              )}
+              {retrieval?.truncated && (
+                <p className="reference-muted">
+                  已显示本次范围内的 {hits.length}{" "}
+                  项，使用更准确的检索词可缩小范围。
+                </p>
+              )}
             </>
-          )}
-          {retrieval?.truncated && (
-            <p className="reference-muted">
-              已显示本次范围内的 {hits.length}{" "}
-              项，使用更准确的检索词可缩小范围。
-            </p>
           )}
         </>
       )}

@@ -228,7 +228,7 @@ function CatalogPage({ prefix, route, navigate }: Props & { prefix: string }) {
     </header>
     <div className="integration-sheet-body">
       <div className="integration-toolbar">
-        <label className="integration-list-search">
+        <label className="integration-list-search studio-search-field">
           <Search size={17} aria-hidden="true" />
           <input type="search" aria-label="搜索工具名或中文用途" placeholder="搜索工具名或中文用途" maxLength={160}
             value={query} onChange={(event) => {

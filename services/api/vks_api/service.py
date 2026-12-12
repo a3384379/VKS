@@ -174,6 +174,7 @@ class Service:
             modules,
             project_profile,
             materials,
+            material_sync,
             document_presentation,
             diagram_statistics,
             bulk_association,
@@ -1120,24 +1121,29 @@ class Service:
                 },
             }
 
-    def create_upload(self, actor, pid, payload):
+    def create_upload(self, actor, pid, payload, *, resumable=False):
+        from .upload_parts import progress, resume
+
         with self.db() as s:
             self.require(s, actor, pid, "source:import")
-            u = Upload(
-                id=uid(),
-                artifact_id=uid(),
-                project_id=pid,
-                created_by=actor.id,
-                expires_at=future(3600),
-                complete=False,
-                **payload,
-            )
-            s.add(u)
+            u = resume(self, s, actor, pid, payload) if resumable else None
+            if u is None:
+                u = Upload(
+                    id=uid(),
+                    artifact_id=uid(),
+                    project_id=pid,
+                    created_by=actor.id,
+                    expires_at=future(3600),
+                    complete=False,
+                    **payload,
+                )
+                s.add(u)
             return {
                 "upload_session_id": u.id,
                 "artifact_id": u.artifact_id,
                 "upload_url": f"/api/v1/projects/{pid}/uploads/{u.id}",
                 "expires_at": u.expires_at,
+                **(progress(self, u) if resumable else {}),
             }
 
     def _put_object(self, data):

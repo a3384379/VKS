@@ -8,9 +8,9 @@ import { keepModalFocus } from "./dialogFocus";
 import { FileDownloadLink } from "./FileDownloadLink";
 import { FixedLibraryExport } from "./FixedLibraryExport";
 import { GraphMaterialPanel } from "./GraphMaterialPanel";
-import { LocalDirectorySync } from "./LocalDirectorySync";
 import { MigrationRecord, migrating, type MaterialJob } from "./MaterialMigrationRecord";
 import { uploadMaterialFiles } from "./materialUpload";
+import { useDirectories } from "./DirectorySession";
 import { useMaterialPages } from "./useMaterialPages";
 import "./Materials.css";
 
@@ -50,6 +50,10 @@ type Material = {
   revision?: Revision | null;
   can_reactivate: boolean;
   source?: { label: string };
+  sync?: {
+    source_id?: string; paired: boolean; paused: boolean; pending: number;
+    applied?: string; applied_revision?: string; original_pending?: boolean;
+  } | null;
 };
 type Current = {
   analysis_set_id: string;
@@ -90,6 +94,7 @@ type Props = {
   graphDocuments?: { id: string; revision_id: string; name: string; path: string; package_id?: string | null }[];
   onReadGraphDocument: (revision: string, position: Position) => void;
   onChanged: (result: Result) => Promise<void>;
+  onSync: (target: { id: string; kind: Kind; sourceId?: string }) => void;
   onAI: () => void;
   onAssociations: () => void;
   onStorage: () => void;
@@ -212,7 +217,10 @@ export function Materials(props: Props) {
   const filteredPath = `${currentPath}&category=${category}${
     category === "graph" ? "" : `&status=${status}&q=${encodeURIComponent(query)}`
   }`;
-  const version = `${refresh}:${selectionVersion ?? ""}`;
+  const { jobs } = useDirectories();
+  const local = Object.values(jobs).filter(j => j.grant.project === project && j.grant.analysis === analysis);
+  const saved = Math.max(0, ...local.map(j => j.saved ?? 0));
+  const version = `${refresh}:${selectionVersion ?? ""}:${saved}`;
   const current = useMaterialPages<Current>(filteredPath, version, returnPages);
   const data = current.pages[0] || current.last;
   const pending = useMaterialPages<PendingPage>(data?.can_import && tab === "pending" ? `${prefix}/pending?${params}` : "", version);
@@ -229,6 +237,20 @@ export function Materials(props: Props) {
   const scopeWritable = data?.workspace_generation != null;
   const editable = scopeWritable && !!data?.editable;
   const canImport = editable && (data.can_import ?? true);
+  const watching = tab === "current" && packages.some(p => p.sync?.paired && !p.sync.paused);
+  const transferring = local.some(j => j.phase === "checking");
+  useEffect(() => {
+    if (!watching || transferring || busy || importTarget || choice) return;
+    const check = () => {
+      if (!document.hidden && !working.current) setRefresh(v => v + 1);
+    };
+    document.addEventListener("visibilitychange", check);
+    const timer = window.setInterval(check, 30000);
+    return () => {
+      document.removeEventListener("visibilitychange", check);
+      window.clearInterval(timer);
+    };
+  }, [watching, transferring, busy, importTarget, choice]);
   const canHistory = data?.can_view_history ?? !!data?.commit_id;
   const origin = () => ({
     tab, category, search, status, pages: current.pages.length || 1,
@@ -542,6 +564,15 @@ export function Materials(props: Props) {
             <tbody>{packages.map(item => {
               const active = !!item.active_revision_id;
               const primary = data.primary_package_id === item.id;
+              const link = item.sync;
+              const job = link?.source_id && jobs[link.source_id];
+              const progress = job && job.phase === "checking" ? job.info : "";
+              const syncLabel = !link?.paired ? "设置同步" : link.paused ? "同步已暂停" :
+                progress ? progress : job && job.phase === "error" ? "同步失败" :
+                link.pending ? `${link.pending} 项待同步` :
+                link.original_pending && link.applied_revision === item.active_revision_id ? "正文已同步 · 原件未更新" :
+                link.applied_revision === item.active_revision_id ?
+                "已同步 · " + date(link.applied) : link.applied_revision ? "已另行更新" : "已配对";
               return <tr key={item.id}>
                 <th scope="row" id={"material-package-" + item.id} tabIndex={-1}><div className="materials-name"><PackageIcon kind={item.kind} />
                   <div><strong>{item.name}</strong><small>{item.kind === "prototype" ? "交互原型" : "知识文档"}
@@ -551,7 +582,11 @@ export function Materials(props: Props) {
                 <td><span className={`materials-badge ${active ? "active" : ""}`}>{active ? "已启用" : "已停用"}</span>
                   {primary && <small>主原型</small>}</td>
                 <td><code title={item.revision?.revision_id}>{active || item.last_effective_revision_id ? revisionLabel(item.revision) : "未记录"}</code>
-                  <small>{item.source?.label || "来源未记录"}</small></td>
+                  {link && canImport ? <button type="button" className="materials-sync-link" disabled={!!busy}
+                    aria-label={`资料同步 ${item.name} · ${syncLabel}`} title={syncLabel}
+                    onClick={() => props.onSync({ id: item.id, kind: item.kind, sourceId: link.source_id })}>
+                    <FolderSync size={14} aria-hidden="true" /><span>{syncLabel}</span>
+                  </button> : <small>{item.source?.label || "来源未记录"}</small>}</td>
                 <td><div className="materials-row-actions">
                   <button type="button" disabled={!!busy || !canImport} aria-label={`更新资料 ${item.name}`} onClick={() => openImport(item)}>更新</button>
                   <button type="button" id={`material-history-${item.id}`} aria-label={`查看历史 ${item.name}`} disabled={!canHistory} onClick={() => openHistory(item)}>历史</button>
@@ -670,8 +705,7 @@ export function Materials(props: Props) {
             {!!data.pending_count && <button type="button" onClick={() => selectTab("pending")}>查看预检 <ChevronRight size={15} aria-hidden="true" /></button>}
           </section>
           <section className="materials-card materials-side-card">
-            <h2><Link2 size={18} aria-hidden="true" />来源与引用</h2>
-            {editable && <LocalDirectorySync project={project} analysis={analysis} />}
+            <h2><Link2 size={18} aria-hidden="true" />引用与版本</h2>
             <button type="button" aria-expanded={taskOpen} onClick={() => setTaskOpen(value => !value)}>
               <RefreshCw size={16} aria-hidden="true" />引用检查与任务
             </button>

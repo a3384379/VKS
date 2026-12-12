@@ -80,7 +80,9 @@ def _base64(text, limit):
 
 
 def _inflate(text):
-    raw = _base64(text, MAX_FILE_BYTES)
+    # This is the compressed envelope of the whole HTML package. Individual
+    # members still use MAX_FILE_BYTES and the decompressed budget is unchanged.
+    raw = _base64(text, MAX_INFLATED)
     result = bytearray()
     try:
         with gzip.GzipFile(fileobj=BytesIO(raw)) as source:
@@ -200,7 +202,8 @@ def prototype_members(data):
     return list(members.items()), unresolved
 
 
-def offline_bundle(raw, project_key, baseline_key):
+def offline_bundle(raw, project_key, baseline_key, *, include_original=True):
+    """The general importer needs the original. Studio stores it separately from extracted members."""
     if not any(marker.encode() in raw for marker in (HANDBOOK, PROTOTYPE, "fh-pack-meta")):
         return None
     data = _scripts(
@@ -247,11 +250,12 @@ def offline_bundle(raw, project_key, baseline_key):
             archive.writestr(path, content)
             return {"path": path, "sha256": digest}
 
-        add("offline/original.html", raw, "fixture", "text/html")
+        if include_original:
+            add("offline/original.html", raw, "fixture", "text/html")
         if is_handbook:
             for path, content in _handbook(_inflate(data[HANDBOOK]), _json(data["fh-pack-meta"].encode())):
                 add(path, content, "markdown", "text/markdown")
-            report = {"format": "charge-handbook", "documents": len(records) - 1}
+            report = {"format": "charge-handbook", "documents": len(records) - int(include_original)}
         else:
             decoded = _json(_inflate(data[PROTOTYPE]))
             pages = list(_prototype(decoded))

@@ -7,13 +7,13 @@
 }
 
 .business-graph {
-  --graph-ink: #20372b;
-  --graph-muted: #567164;
-  --graph-line: #dce7df;
-  --graph-accent: #176752;
-  --graph-selected: #e6f3eb;
+  --graph-ink: var(--vks-ink);
+  --graph-muted: var(--vks-muted);
+  --graph-line: var(--vks-line);
+  --graph-accent: var(--vks-primary);
+  --graph-selected: var(--vks-active);
   color: var(--graph-ink);
-  background: #f4f7f5;
+  background: var(--vks-hover);
   height: 100%;
   overflow: auto;
   overscroll-behavior: contain;
@@ -182,7 +182,7 @@
   align-items: start;
   justify-content: space-between;
   gap: 12px;
-  background: #f8faf9;
+  background: var(--vks-page);
 }
 
 .business-graph-generation > header {
@@ -293,7 +293,7 @@
   padding: 3px;
   border: 1px solid var(--graph-line);
   border-radius: 10px;
-  background: #eaf1ed;
+  background: var(--vks-rule);
 }
 
 .business-graph-scenario-placeholder {
@@ -316,7 +316,7 @@
 }
 
 .business-graph-scenarios > button:hover {
-  background: #f7faf8;
+  background: var(--vks-page);
   color: var(--graph-ink);
 }
 
@@ -376,7 +376,7 @@
   min-block-size: 125px;
   margin-top: 12px;
   border-radius: 10px;
-  background: #f5f8f6;
+  background: var(--vks-hover);
   color: var(--graph-muted);
   font-size: 13px;
 }
@@ -468,7 +468,7 @@
   padding: 11px;
   border: 1px solid var(--graph-line);
   border-radius: 9px;
-  background: #f5f8f6;
+  background: var(--vks-hover);
   display: flex;
   overflow-x: auto;
 }
@@ -549,7 +549,7 @@
 }
 
 .business-graph .business-graph-arrow:hover {
-  background: #edf5ef;
+  background: var(--vks-active);
 }
 
 .business-graph .business-graph-arrow[aria-pressed="true"] {
@@ -702,7 +702,7 @@
   vertical-align: top;
 }
 .business-graph-excerpt th {
-  background: #f0f6f2;
+  background: var(--vks-hover);
 }
 .business-graph-details [aria-label="业务知识"] > div + div {
   margin-top: 12px;
@@ -970,3 +970,7 @@
     min-height: 44px;
   }
 }
+
+.business-graph-layout[data-hide-details="true"],
+.business-graph-workspace:not(:has(> .business-graph-switcher)) { grid-template-columns: minmax(0, 1fr); }
+.business-graph-layout[data-hide-details="true"] > .business-graph-details-slot { display: none; }

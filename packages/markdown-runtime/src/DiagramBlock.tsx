@@ -1,3 +1,4 @@
+import { Download } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { validateDiagramSource, type DiagramKind } from "./diagram-policy";
 import "./diagrams.css";
@@ -107,18 +108,15 @@ export function DiagramBlock({
           </button>
         )}
         {image && (
-          <span className="diagram-tools">
-            <button
-              type="button"
-              aria-label="查看图表大图"
-              onClick={showPreview}
-            >
-              放大查看 ↗
-            </button>
-            <a href={image} download={`${kind}-diagram.svg`}>
-              下载 SVG
-            </a>
-          </span>
+          <a
+            className="diagram-download"
+            href={image}
+            download={`${kind}-diagram.svg`}
+            title="下载 SVG"
+            aria-label="下载 SVG"
+          >
+            <Download size={17} aria-hidden="true" />
+          </a>
         )}
       </figcaption>
       {image ? (

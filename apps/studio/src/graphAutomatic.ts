@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiError, api, mutation } from "../../web/src/api";
+import { ApiError, api, apiPage, mutation } from "../../web/src/api";
+import type { GraphGapOverview, GraphResult } from "./businessGraph";
 import type { Timing } from "./TaskTiming";
 
 export type GraphAutoPreview = {
@@ -59,9 +60,19 @@ export function graphRunActive(run?: GraphAutoRun) {
   return !!run && ["queued", "analyzing", "updating"].includes(run.state);
 }
 
-export function useGraphAutomatic(project: string, analysis: string, enabled: boolean, changed: () => void, requestedRun = "") {
+export function useGraphAutomatic(
+  project: string,
+  analysis: string,
+  enabled: boolean,
+  changed: () => void,
+  requestedRun = "",
+  account = "",
+  navigation?: GraphResult<GraphGapOverview>,
+) {
   const path = enabled && project && analysis ? `/api/v5/projects/${encodeURIComponent(project)}/graphs/automatic` : "";
-  const scope = path && `${path}:${analysis}:${requestedRun}`;
+  const scope = path && `${account}:${path}:${analysis}:${requestedRun}`;
+  const compact = !!navigation && !requestedRun;
+  const [checkpoint, setCheckpoint] = useState<{ scope: string; snapshot: string }>();
   const [run, setRun] = useState<{ scope: string; value: GraphAutoRun }>();
   const [startedAnalysis, setStartedAnalysis] = useState<{ scope: string; id: string }>();
   const [failure, setFailure] = useState<{ scope: string; message: string }>();
@@ -74,20 +85,75 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
   const submission = useRef(0);
   const pollingPaused = useRef(false);
   const handled = useRef(new Set<string>());
+  const observation = useRef<{
+    scope: string;
+    firstStatus: boolean;
+    initialDelivery?: string;
+    initialSequence?: number;
+    readSequence?: number;
+  }>({ scope, firstStatus: true });
   const onChanged = useRef(changed);
   useEffect(() => { onChanged.current = changed; }, [changed]);
   const current = run?.scope === scope ? run.value : undefined;
   const latestRunId = current?.id;
 
-  function receive(value: GraphAutoRun) {
-    if (!value?.id) return;
-    latest.current = { scope, value };
-    setRun(latest.current);
-    const delivery = `${scope}:${value.id}:${value.updates.map(({ revision_id }) => revision_id).join(",")}`;
-    if (value.updates.length > 0 && !graphRunActive(value) && !handled.current.has(delivery)) {
+  // Status and navigation start concurrently. Consume each status once, only
+  // after the corresponding overview arrives. A newer workspace can have been
+  // committed between the two reads, even before the first poll was started.
+  useEffect(() => {
+    if (!checkpoint || navigation?.phase === "loading") return;
+    setCheckpoint(undefined);
+    if (checkpoint.scope === scope && navigation?.phase === "ready" &&
+        navigation.data.analysis_set_id === analysis && navigation.snapshot !== checkpoint.snapshot) onChanged.current();
+  }, [checkpoint, scope, navigation, analysis]);
+
+  useEffect(() => () => {
+    controller.current?.abort();
+    controller.current = undefined;
+  }, [scope]);
+
+  function observed() {
+    if (observation.current.scope !== scope) observation.current = { scope, firstStatus: true };
+    return observation.current;
+  }
+
+  function refreshGraphs(delivery: string) {
+    if (!handled.current.has(delivery)) {
       handled.current.add(delivery);
       onChanged.current();
     }
+  }
+
+  function refreshIfInitialUpdateIsNew(snapshot: typeof observation.current) {
+    if (snapshot.initialDelivery && snapshot.initialSequence !== undefined && snapshot.readSequence !== undefined
+      && snapshot.initialSequence > snapshot.readSequence) {
+      refreshGraphs(snapshot.initialDelivery);
+    }
+  }
+
+  function observeRead(sequence: number) {
+    if (!scope) return;
+    const snapshot = observed();
+    snapshot.readSequence = Math.min(sequence, snapshot.readSequence ?? sequence);
+    refreshIfInitialUpdateIsNew(snapshot);
+  }
+
+  function receive(value: GraphAutoRun | null, passive = false, writtenSequence?: number) {
+    const snapshot = observed();
+    const firstStatus = snapshot.firstStatus;
+    snapshot.firstStatus = false;
+    if (!value?.id) return;
+    setCheckpoint(undefined);
+    latest.current = { scope, value };
+    setRun(latest.current);
+    const delivery = `${scope}:${value.id}:${value.updates.map(({ revision_id }) => revision_id).join(",")}`;
+    if (!value.updates.length || graphRunActive(value)) return;
+    if (passive && firstStatus) {
+      // An existing task is history unless it wrote after a snapshot already read by this view.
+      snapshot.initialDelivery = delivery;
+      snapshot.initialSequence = writtenSequence;
+      refreshIfInitialUpdateIsNew(snapshot);
+    } else if (!passive || delivery !== snapshot.initialDelivery) refreshGraphs(delivery);
   }
 
   useEffect(() => {
@@ -100,28 +166,32 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
       refreshRequest.current?.abort();
       const request = new AbortController();
       refreshRequest.current = request;
-      const id = requestedRun || (active || tracked?.state === "preview_ready" || tracked?.analyze_only ? tracked?.id : "");
+      const watchRun = active || (!compact && (tracked?.state === "preview_ready" || tracked?.analyze_only));
+      const id = requestedRun || (watchRun ? tracked?.id : "");
       const requestPath = id ? `${path}/${id}` : `${path}?analysis_set_id=${encodeURIComponent(analysis)}`;
-      void api<GraphAutoRun | null>(requestPath, {
-        signal: request.signal,
-      }).then((value) => {
-        if (!value || request.signal.aborted) return;
-        receive(value);
+      void apiPage<GraphAutoRun | null>(requestPath, {
+        signal: request.signal, cache: "no-store",
+        headers: compact && !id ? { Prefer: "return=minimal" } : undefined,
+      }).then(({ data: value, meta }) => {
+        if (request.signal.aborted) return;
+        if (compact && !id && typeof meta.graph_snapshot === "string") {
+          setCheckpoint({ scope, snapshot: meta.graph_snapshot });
+          return;
+        }
+        receive(value, true, typeof meta.graph_updates_sequence === "number" ? meta.graph_updates_sequence : undefined);
         setFailure(undefined);
-        if (active && pollingPaused.current && graphRunActive(value)) setPollRetry((retry) => retry + 1);
+        if (active && pollingPaused.current && graphRunActive(value ?? undefined)) setPollRetry((retry) => retry + 1);
       }).catch(() => {});
     };
     refresh();
     window.addEventListener("focus", refresh);
     return () => {
       refreshRequest.current?.abort();
-      controller.current?.abort();
-      controller.current = undefined;
       window.removeEventListener("focus", refresh);
     };
   // Scope includes the request identity. The current callback is read through a ref.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [path, analysis, requestedRun]);
+  }, [scope, compact]);
 
   useEffect(() => {
     if (!path || !latestRunId || !graphRunActive(current)) return;
@@ -224,5 +294,5 @@ export function useGraphAutomatic(project: string, analysis: string, enabled: bo
   return { run: current, error: failure?.scope === scope ? failure.message : undefined,
     startedAnalysisId: startedAnalysis?.scope === scope ? startedAnalysis.id : undefined,
     pending: sending === scope && !!controller.current, saving: saving === scope && !!controller.current,
-    analyze, startSupplement, startPreviews, resolve, savePreviews };
+    analyze, startSupplement, startPreviews, resolve, savePreviews, observeRead };
 }

@@ -228,3 +228,64 @@ def test_sync_receipt_navigation_keeps_exact_revision_and_request_filter(materia
             expect(page.get_by_role("article", name="保存文档")).to_be_visible()
         finally:
             browser.close()
+
+
+def test_request_filters_restore_and_long_client_layout(materials, tmp_path, monkeypatch):
+    from vks_api.integration_models import AccessRequest, ExternalClient
+    from vks_api.models import uid
+
+    web, service, owner, _, projects = materials
+    pid, aid = projects[0]
+    cid = uid()
+    with service.db() as session:
+        session.add(ExternalClient(id=cid, project_id=pid, label="私有 Sites · " + "长客户端名称" * 12, created_by=owner.id))
+        session.flush()
+        for operation in ("list_workspace_documents", "save_workspace_document", "GET /" + "long_route" * 15):
+            session.add(AccessRequest(
+                id=uid(), client_id=cid, project_id=pid, origin="rest" if operation.startswith("GET") else "site",
+                operation=operation, duration_ms=1239, state="succeeded", http_status=200,
+            ))
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as playwright,
+        playwright.chromium.launch(executable_path=chromium_path(playwright)) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        page.goto(url + "/#" + urlencode({
+            "project": pid, "analysis": aid, "view": "integrations", "integration_tab": "requests",
+        }))
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        table = page.locator(".integration-request-table")
+        rows = table.locator("tbody tr")
+        expect(rows).to_have_count(3)
+        more = page.get_by_role("button", name="筛选", exact=True)
+        more.click()
+        expect(page.get_by_label("筛选客户端")).to_be_visible()
+        for width in (1900, 1024, 800, 736, 390):
+            page.set_viewport_size({"width": width, "height": 900})
+            assert page.locator(".integration-history, .integration-toolbar, .integration-request-table").evaluate_all(
+                "els => els.every(el => el.scrollWidth <= el.clientWidth + 1)"
+            ), width
+            if width >= 800:
+                assert rows.evaluate_all("els => els.every(el => el.offsetHeight <= 80)"), width
+        page.set_viewport_size({"width": 1200, "height": 900})
+        page.get_by_label("筛选客户端").select_option(cid)
+        page.get_by_label("筛选来源").select_option("site")
+        page.get_by_label("筛选读写类型").select_option("read")
+        expect(rows).to_have_count(1)
+        expect(rows).to_contain_text("查找工作区文档")
+        rows.locator(".integration-caller").click()
+        page.get_by_label("标记本次用途").select_option("deployment")
+        page.get_by_role("button", name="保存用途").click()
+        expect(page.locator("dd").get_by_text("部署验证", exact=True)).to_be_visible()
+        page.get_by_role("button", name="返回请求列表").click()
+        expect(page.get_by_label("筛选来源")).to_have_value("site")
+        expect(page.get_by_text("没有匹配的请求记录")).to_be_visible()
+        page.get_by_role("button", name="检查与验证", exact=True).click()
+        expect(rows).to_have_count(1)
+        expect(rows).to_contain_text("部署验证")
+        page.get_by_role("button", name="重置", exact=True).click()
+        expect(rows).to_have_count(2)
+        page.get_by_role("button", name="全部", exact=True).click()
+        expect(rows).to_have_count(3)

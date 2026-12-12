@@ -88,7 +88,7 @@ def test_studio_categories_source_order_lazy_heading_tree_and_global_search(mate
                         errors, requests = [], []
                         page.on("pageerror", lambda error: errors.append(str(error)))
                         page.on("request", lambda request: requests.append(request.url))
-                        page.goto(url + f"/#project={pid}&analysis={aid}&view=documents")
+                        page.goto(url + f"/#project={pid}&analysis={aid}&view=documents&reader=standard")
                         page.get_by_label("密码", exact=True).fill("owner")
                         page.get_by_role("button", name="打开交互工作台").click()
                         article = page.locator(".document-reader")
@@ -176,7 +176,7 @@ def test_studio_categories_source_order_lazy_heading_tree_and_global_search(mate
                         page.unroute("**/interactive/documents/" + z_doc["revision_id"] + "?*", temporary_failure)
                         page.get_by_label("文档资料包", exact=True).select_option(label="附录资料")
                         expect(article.get_by_role("heading", name="附录说明", exact=True)).to_be_visible()
-                        page.goto(url + f"/#project={second_pid}&analysis={second_aid}&view=documents")
+                        page.goto(url + f"/#project={second_pid}&analysis={second_aid}&view=documents&reader=standard")
                         expect(article.get_by_role("heading", name="新项目说明", exact=True)).to_be_visible()
                         assert "业务概览 Z" not in sidebar.inner_text()
                         expect(sidebar.locator(".document-open")).to_have_count(40)

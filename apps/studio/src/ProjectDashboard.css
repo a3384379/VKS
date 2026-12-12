@@ -1,0 +1,206 @@
+.project-dashboard {
+  max-width: 1280px;
+  margin-inline: auto;
+  padding: clamp(14px, 3vw, 40px);
+  display: grid;
+  gap: 22px;
+  color: var(--vks-ink);
+}
+.project-dashboard > header {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  padding: clamp(20px, 3vw, 42px);
+  border: 1px solid #dce1ff;
+  border-radius: 15px;
+  background: linear-gradient(115deg, #f4f6ff, #e4e8ff);
+}
+.project-dashboard > header > div { max-width: 60%; }
+.project-dashboard .art {
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 0 auto;
+  width: 43%;
+  height: 100%;
+}
+.project-dashboard h1 { margin: 8px 0 12px; font-size: clamp(22px, 2.2vw, 32px); overflow-wrap: anywhere; }
+.project-dashboard h2 { font-size: 16px; margin-bottom: 14px; }
+.dashboard-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.dashboard-cards, .dashboard-lists { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+.dashboard-cards button, .dashboard-lists section {
+  border: 1px solid var(--vks-line);
+  border-radius: 12px;
+  padding: 22px;
+  background: white;
+  min-width: 0;
+}
+.dashboard-cards button {
+  display: grid;
+  text-align: start;
+  padding: 0 18px 16px;
+  overflow: hidden;
+  gap: 5px 12px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+.dashboard-cards strong { font-size: 15px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dashboard-cards .dashboard-preview {
+  grid-column: 1 / -1;
+  width: calc(100% + 36px);
+  height: 108px;
+  margin: 0 -18px 10px;
+  background: radial-gradient(#8591ef40 .8px, transparent 1px) 0 0 / 10px 10px, #eef0ff;
+}
+.dashboard-cards .dashboard-preview.prototype { background: linear-gradient(110deg, #f0ecff, #e2ddff); }
+.dashboard-cards .dashboard-preview.documents { background: linear-gradient(110deg, #e8f4ff, #d7ebff); }
+.dashboard-cards button:hover { border-color: #adbafc; box-shadow: 0 6px 18px #2533760e; }
+.dashboard-counts { display: flex; flex-wrap: wrap; gap: 6px 0; margin-bottom: 20px; }
+.dashboard-counts span + span { border-left: 1px solid #c8cdf0; margin-left: 12px; padding-left: 12px; }
+.dashboard-cards svg, .dashboard-lists svg { color: var(--vks-primary); }
+.dashboard-cards small { grid-column: 2; }
+.dashboard-cards small, .dashboard-lists span, .project-dashboard header span { color: var(--vks-muted); font-size: 13px; }
+.dashboard-cards small, .dashboard-lists b { overflow: hidden; text-overflow: ellipsis; }
+.dashboard-lists { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.dashboard-lists button {
+  width: 100%; gap: 12px; border: 0; justify-content: start;
+  padding: 12px 4px; font-size: 14px;
+}
+.dashboard-lists button :last-child { margin-left: auto; }
+.dashboard-lists b { font-weight: 500; }
+.dashboard-task-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.dashboard-task-heading button { width: auto; padding: 0; gap: 4px; font-size: 13px; }
+.dashboard-tasks { padding: 0; margin: 0; }
+.dashboard-tasks li {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 7px minmax(0, 1fr) auto auto;
+  gap: 10px;
+  padding: 8px 0;
+  font-size: 14px;
+}
+.dashboard-tasks li::before { content: ""; width: 7px; height: 7px; background: #7786fa; border-radius: 50%; }
+.dashboard-tasks time { color: var(--vks-muted); font-size: 12px; }
+@media (max-width: 740px) {
+  .project-dashboard .art { opacity: .24; }
+  .project-dashboard > header > div { max-width: 100%; }
+  .dashboard-cards, .dashboard-lists { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .dashboard-cards button { padding: 14px; }
+  .dashboard-cards .dashboard-preview { display: none; }
+  .dashboard-tasks time { grid-column: 2 / -1; }
+  .dashboard-counts span + span { padding: 0; margin-left: 8px; border: none; }
+  .dashboard-lists span { white-space: normal; text-align: end; }
+}
+
+.project-token-usage {
+  min-width: 0;
+  padding: 14px 22px 10px;
+  background: #fff;
+  border: 1px solid var(--vks-line);
+  border-radius: 12px;
+}
+.project-token-usage > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.project-token-usage h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 16px;
+}
+.token-report-message,
+.token-report-metrics dt {
+  color: var(--vks-muted);
+  font-size: 12px;
+}
+.token-report-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.token-report-actions button,
+.token-report-actions input {
+  padding: 5px 8px;
+  min-height: 30px;
+  font-size: 12px;
+}
+.token-report-date {
+  inline-size: 10rem;
+  max-inline-size: 100%;
+  block-size: 30px;
+}
+.token-report-metrics {
+  display: grid;
+  grid-template-columns: minmax(110px, 1.5fr) repeat(3, minmax(0, 1fr));
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 0;
+}
+.token-report-metrics dd {
+  margin: 4px 0 0;
+  font-size: clamp(14px, 1.5vw, 20px);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.token-report-total dd {
+  font-size: clamp(18px, 1.75vw, 25px);
+  letter-spacing: -0.04em;
+}
+.token-report-views {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  background: var(--vks-hover);
+  border-radius: 7px;
+}
+.token-report-views button {
+  flex: 1;
+  padding: 4px 6px;
+  min-height: 24px;
+  border-color: transparent;
+  background: transparent;
+  font-size: 12px;
+}
+.token-report-views button[aria-pressed="true"] {
+  background: white;
+  border-color: var(--vks-line);
+  color: var(--vks-strong);
+}
+.token-report-message {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: start;
+  column-gap: 12px;
+  margin: 6px 0 0;
+  line-height: 1.4;
+  block-size: 1.4em;
+  overflow: auto;
+}
+.project-token-usage h2 svg,
+.token-report-total dd {
+  color: var(--vks-primary);
+}
+@media (min-width: 701px) {
+  .token-report-metrics > div + div {
+    border-inline-start: 1px solid var(--vks-rule);
+    padding-inline-start: clamp(16px, 3vw, 40px);
+  }
+}
+@media (max-width: 700px) {
+  .project-token-usage {
+    padding-inline: 14px;
+  }
+  .token-report-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .token-report-message {
+    block-size: 2.8em;
+  }
+}

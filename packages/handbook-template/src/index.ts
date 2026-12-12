@@ -31,7 +31,7 @@ export const defaultHandbookConfig: Readonly<HandbookConfig> = Object.freeze({
   subtitle: "PROJECT KNOWLEDGE BASE",
   introduction:
     "选择上方分类，在左侧找到文章。一次专注一篇，随时通过搜索、引用和目录继续阅读。",
-  accent: "#087e76",
+  accent: "#4f5bff",
   brand: "知",
 });
 

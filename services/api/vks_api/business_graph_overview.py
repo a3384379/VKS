@@ -121,7 +121,7 @@ def project_gaps(projection, resolve_impact=None, *, summary=False):
 
 
 def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_status=True, construction=False,
-                 summary=False, session=None, graph_keys=None):
+                 summary=False, session=None, graph_keys=None, issue_limit=None):
     with nullcontext(session) if session is not None else graphs.reading.db() as s:
         analysis, release = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=release_id, graph=True)
         if aid:
@@ -145,10 +145,10 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 pinned = {key: values[ref] for key, ref in refs.items()}
         payloads = {record["payload_hash"] for record in pinned.values()}
         outlines = {}
-        index = s.info.get("vks_graph_read_facts") if summary and construction else None
+        index = s.info.get("vks_graph_read_facts") if summary else None
         full_source_access = index and all(graphs.links.service._can(s, actor, pid, scope)
                                            for scope in ("source:read", "trace:read"))
-        if index:
+        if index and summary:
             from .graph_progress_outline import batch as outline_batch
 
             outlines = outline_batch(s, payloads)
@@ -214,7 +214,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 return (
                     graph_revision(graphs.links.service, s, pid, record,
                                    catalog_row=archived_graphs.get(record["payload_hash"]),
-                                   outline=outlines.get(record["payload_hash"]))
+                                   outline=outlines.get(record["payload_hash"]), collect_outline=summary)
                     if record and record["release_id"] == rid else None, None,
                 )
             _, saved = saved_baseline(rid)
@@ -442,8 +442,18 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             )
             return loaded[1] if loaded else None
 
+        @cache
+        def load_target(key):
+            # A scoped maintenance rule may refer to another graph's scenario.
+            # Verify that target on demand without adding it to the returned menus.
+            if managed and graph_keys is not None and key not in pinned:
+                ref = tree.find(pid, root, "graphs", key)
+                if ref:
+                    pinned[key] = tree.record(ref)
+            return pinned.get(key)
+
         def visible_impact(rid, impact):
-            if managed and (target := pinned.get(impact.target_graph_key)):
+            if managed and (target := load_target(impact.target_graph_key)):
                 rid = target["release_id"]
             return can_read_impact_target(impact, impact_target(rid, impact.target_graph_key))
 
@@ -455,6 +465,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         targets = []
         named = s.get(Release, release_id) if managed and release_id else None
         named_label = (named.change_note or named.release_no) if named else None
+        visible_count = 0
         for plan in plans:
             linked = None
             saved = None
@@ -500,6 +511,12 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 dependency_status=dependency_status(plan, projection) if saved else None,
                 **menu_position(plan.page),
             ))
+            # Internal maintenance reads only need a prefix, not overall counts.
+            # Count after projection so hidden or duplicate gaps cannot fill a page.
+            if issue_limit is not None and saved:
+                visible_count += len(gaps)
+                if visible_count >= issue_limit:
+                    break
         if targets:
             from .knowledge_assessments import project_assessment_states
 

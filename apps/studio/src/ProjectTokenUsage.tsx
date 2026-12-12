@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { ChartNoAxesColumn, RefreshCw } from "lucide-react";
 import { api, ApiError } from "../../web/src/api";
 
 type Period = "day" | "month";
@@ -75,7 +75,10 @@ export function ProjectTokenUsage({
       aria-busy={busy || !current}
     >
       <header>
-        <h2>项目 Token 用量</h2>
+        <h2>
+          <ChartNoAxesColumn size={18} aria-hidden="true" />
+          项目 Token 用量
+        </h2>
         <div className="token-report-actions">
           <div
             className="token-report-views"

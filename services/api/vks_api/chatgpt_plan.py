@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 
 from . import connector_source  # Register the shared connector source in editable checkouts.
 from .service import DomainError
@@ -41,10 +42,63 @@ def local_session(service, request, actor, *, allow_read=False):
     )
 
 
-def selection_key(service, actor, project):
+def _key(namespace, actor, project):
     from .service import sha
 
-    return "studio:" + sha(f"{service.data_dir.resolve()}\n{actor.id}\n{project}")
+    return "studio:" + sha(f"{namespace}\n{actor.id}\n{project}")
+
+
+def selection_key(service, actor, project):
+    return _key("instance:" + service.connector_instance_id, actor, project)
+
+
+def _legacy_directory(service, actor, assigned):
+    """An old path alone never proves that a different installation owns the binding."""
+    from .service import sha
+
+    if assigned == _key(service.data_dir, actor, ""):
+        return service.data_dir
+    previous = os.getenv("VKS_CHATGPT_PREVIOUS_DATA_DIR")
+    if not previous and sys.platform != "darwin":
+        return None
+    old = Path(previous) if previous else Path.home() / "Library/Application Support/VKS/daily-studio/data"
+    if not old.is_absolute() or assigned != _key(old, actor, ""):
+        return None
+    marker = old / "connector-instance-id"
+    try:
+        if not marker.is_symlink() and marker.is_file() and marker.stat().st_size <= 128:
+            value = marker.read_text(encoding="ascii").strip()
+            if value and sha(value) == service.connector_instance_id:
+                return old
+    except (OSError, UnicodeError):
+        pass
+    return None
+
+
+def _upgrade_studio_owner(session, service, actor):
+    """Upgrade only an exact match. Keep all project preferences and the shared account intact."""
+    from .models import Project
+
+    assigned = session.setting("studio-owner").get("owner")
+    owner = selection_key(service, actor, "")
+    if not assigned or assigned == owner:
+        return assigned
+    old = _legacy_directory(service, actor, assigned)
+    if old is None:
+        return assigned
+    with service.db() as db:
+        keys = [(_key(old, actor, pid), selection_key(service, actor, pid))
+                for pid in db.scalars(select(Project.id))]
+    with session.database(write=True) as db:
+        current = session.read(db, "studio-owner", {})
+        if current.get("owner") != assigned:
+            return current.get("owner")
+        for previous, key in keys:
+            value = session.read(db, previous)
+            if value is not None and session.read(db, key) is None:
+                session.write(db, key, value)
+        session.write(db, "studio-owner", {**current, "owner": owner})
+    return owner
 
 
 def domain_error(error):
@@ -56,29 +110,38 @@ def ready(selection, status):
     return bool(selection.get("model") and status["connected"] and selection.get("profile_id") == status["profile_id"])
 
 
+def _binding_keys(session, service, actor, project):
+    assigned = session.setting("studio-owner").get("owner")
+    if assigned == selection_key(service, actor, ""):
+        return assigned, selection_key(service, actor, project)
+    # A request may arrive before the settings page upgrades this installation.
+    # Read through the proven old key without writing on a read-only route.
+    if assigned:
+        old = _legacy_directory(service, actor, assigned)
+        if old is not None:
+            return assigned, _key(old, actor, project)
+    return None, None
+
+
 def _local_setting(service, request, actor, project, *, allow_read=False):
     if not local_session(service, request, actor, allow_read=allow_read):
-        return None, None, {}
+        return None, None, None, {}
     session = runtime(os.getenv("VKS_CONNECT_CONFIG_DIR"))
-    key = selection_key(service, actor, project)
-    return session, key, session.setting(key)
-
-
-def _owns_studio(session, service, actor):
-    return session.setting("studio-owner").get("owner") == selection_key(service, actor, "")
+    owner, key = _binding_keys(session, service, actor, project)
+    return session, owner, key, session.setting(key) if key else {}
 
 
 def studio_plan_readiness(service, request, actor, project):
-    session, _, selection = _local_setting(service, request, actor, project)
+    session, _, _, selection = _local_setting(service, request, actor, project)
     if selection.get("provider") != PLAN_PROVIDER:
         return False, False
     with service.db() as db:
         service.require(db, actor, project, "knowledge:read")
-    return True, _owns_studio(session, service, actor) and ready(selection, session.status())
+    return True, ready(selection, session.status())
 
 
 def require_api_key_batch(service, request, actor, project, label):
-    _, _, selection = _local_setting(service, request, actor, project)
+    _, _, _, selection = _local_setting(service, request, actor, project)
     if selection.get("provider") == PLAN_PROVIDER:
         raise DomainError("VKS_CHATGPT_BATCH_REQUIRES_API_KEY", f"{label}使用 API Key，请先在 AI 设置切换", 409)
 
@@ -88,7 +151,7 @@ def studio_plan(service, request, actor, project, *, allow_read=False):
     legacy_request = request.headers.get("x-vks-model-access") == PLAN_PROVIDER
     if allow_read and request.method == "GET" and request.headers.get("sec-fetch-site") == "cross-site":
         raise DomainError("VKS_FORBIDDEN", "跨站点读取模型状态被拒绝", 403)
-    session, key, selection = _local_setting(service, request, actor, project, allow_read=allow_read)
+    session, owner, key, selection = _local_setting(service, request, actor, project, allow_read=allow_read)
     if session is None:
         if legacy_request:
             raise DomainError("VKS_FORBIDDEN", "ChatGPT 订阅仅供本机 Studio 用户使用", 403)
@@ -102,11 +165,11 @@ def studio_plan(service, request, actor, project, *, allow_read=False):
         service.require(db, actor, project, "knowledge:read")
     if (
         provider == KEY_PROVIDER
-        or not _owns_studio(session, service, actor)
+        or not owner
         or not ready(selection, session.status())
     ):
         raise DomainError("VKS_CHATGPT_RECONNECT", "请在 AI 设置选择并启用当前 ChatGPT 连接", 409)
-    reset = CURRENT_PLAN.set((actor.id, project, selection, key))
+    reset = CURRENT_PLAN.set((actor.id, project, selection, key, owner))
     try:
         yield
     finally:
@@ -117,9 +180,12 @@ def current_selection(actor, project):
     context = CURRENT_PLAN.get()
     if not context or context[:2] != (actor.id, project):
         return None
-    selection, key = context[2:]
+    selection, key, owner = context[2:]
     session = runtime(os.getenv("VKS_CONNECT_CONFIG_DIR"))
-    if session.setting(key) != selection or not ready(selection, session.status()):
+    if (
+        session.setting("studio-owner").get("owner") != owner
+        or session.setting(key) != selection or not ready(selection, session.status())
+    ):
         raise DomainError("VKS_CHATGPT_RECONNECT", "ChatGPT 连接或项目设置已变化，请重新发起", 409)
     return selection
 
@@ -188,14 +254,16 @@ def install_chatgpt_plan(app, service, actor, envelope):
         key = selection_key(service, user, pid)
         owner = selection_key(service, user, "")
         try:
+            assigned_owner = _upgrade_studio_owner(session, service, user)
             # The person who connects the local Studio owns its subscriptions
             # across projects. Other Studio users cannot select that account.
             if form.action == "connect":
-                assigned = session.claim_studio(owner)
-                if not assigned:
-                    raise DomainError("VKS_FORBIDDEN", "本机 Studio 已由另一个用户绑定 ChatGPT", 403)
+                if not session.claim_studio(owner):
+                    raise DomainError("VKS_FORBIDDEN", "无法核对本机授权归属，请检查原 Studio 实例和登录账号", 403)
+                assigned_owner = owner
                 session.begin()
-            owns = session.setting("studio-owner").get("owner") == owner
+            owns = assigned_owner == owner
+            conflict = bool(assigned_owner and not owns)
             if form.action in {"models", "save", "enable", "resume", "disconnect"} and not owns:
                 raise DomainError("VKS_FORBIDDEN", "请先连接本机 ChatGPT", 403)
             if form.action == "disconnect":
@@ -230,8 +298,11 @@ def install_chatgpt_plan(app, service, actor, envelope):
         selected = selection.get("provider") == PLAN_PROVIDER
         can_resume = owns and ready(selection, status)
         return envelope(request, {
-            "available": True, "can_connect": can_connect, "connected": status["connected"], "account": status["account"],
-            "pending": status["pending"], "message": status["message"],
+            "available": True, "can_connect": can_connect and not conflict, "connected": status["connected"], "account": status["account"],
+            "pending": status["pending"], "message": (
+                "本机已有授权，无法确认属于当前实例和用户。请核对原 Studio 数据目录和登录账号。"
+                if conflict and can_connect else status["message"]
+            ),
             "selected": selected, "enabled": selected and can_resume, "can_resume": can_resume,
             "model": selection.get("model", "") if owns else "", "models": models,
         })

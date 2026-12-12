@@ -2,10 +2,10 @@
   width: min(760px, calc(100vw - 24px));
   max-height: calc(100dvh - 24px);
   padding: 0;
-  border: 1px solid #dce7df;
+  border: 1px solid var(--vks-line);
   border-radius: 12px;
-  background: #f8faf8;
-  color: #20372b;
+  background: var(--vks-page);
+  color: var(--vks-ink);
   overflow-y: auto;
 }
 
@@ -34,7 +34,7 @@
 
 .business-graph-import-header {
   justify-content: space-between;
-  border-bottom: 1px solid #dce7df;
+  border-bottom: 1px solid var(--vks-line);
 }
 
 .business-graph-import-header h2 {
@@ -64,13 +64,13 @@
 }
 
 .business-graph-import-modes button[aria-pressed="true"] {
-  border-color: #5b9c84;
-  background: #edf6f0;
-  color: #165940;
+  border-color: var(--vks-subtle);
+  background: var(--vks-active);
+  color: var(--vks-strong);
 }
 
 .business-graph-import :is(small, .business-graph-import-note) {
-  color: #48685a;
+  color: var(--vks-muted);
   font-size: 13px;
 }
 
@@ -81,7 +81,7 @@
 .business-graph-import-version {
   display: grid;
   gap: 6px;
-  color: #345448;
+  color: var(--vks-text);
   font-size: 13px;
   font-weight: 600;
 }
@@ -99,15 +99,15 @@
   gap: 12px;
   min-height: 60px;
   padding: 10px 12px;
-  border: 1px dashed #88b2a1;
+  border: 1px dashed var(--vks-subtle);
   border-radius: 8px;
   background: #fff;
-  color: #176752;
+  color: var(--vks-primary);
   cursor: pointer;
 }
 
 .business-graph-import-picker:focus-within {
-  outline: 2px solid #176752;
+  outline: 2px solid var(--vks-primary);
   outline-offset: 2px;
 }
 
@@ -133,7 +133,7 @@
 
 .business-graph-import-file-list summary {
   cursor: pointer;
-  color: #176752;
+  color: var(--vks-primary);
 }
 
 .business-graph-import-file-list ul {
@@ -151,7 +151,7 @@
   display: grid;
   gap: 6px;
   padding: 12px;
-  border: 1px solid #dce7df;
+  border: 1px solid var(--vks-line);
   border-radius: 8px;
   background: #fff;
 }
@@ -164,7 +164,7 @@
 }
 
 .business-graph-import-results h3 svg {
-  color: #176752;
+  color: var(--vks-primary);
   flex: none;
 }
 
@@ -182,7 +182,7 @@
   align-items: start;
   gap: 8px;
   padding: 8px 3px;
-  border-top: 1px solid #e8eee9;
+  border-top: 1px solid var(--vks-rule);
   overflow-wrap: anywhere;
 }
 
@@ -191,8 +191,8 @@
   padding: 3px 7px;
   border-radius: 5px;
   font-size: 12px;
-  color: #365a48;
-  background: #eef3ef;
+  color: var(--vks-text);
+  background: var(--vks-hover);
 }
 
 .business-graph-import-preview-rows [data-action="replace"] {
@@ -205,7 +205,7 @@
   bottom: 0;
   justify-content: end;
   flex-wrap: wrap;
-  border-top: 1px solid #dce7df;
+  border-top: 1px solid var(--vks-line);
 }
 
 .business-graph-import-footer button {

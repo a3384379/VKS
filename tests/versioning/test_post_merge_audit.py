@@ -9,7 +9,7 @@ from zipfile import ZipFile
 
 import pytest
 from sqlalchemy import func, select
-from vks_api.interactive import InteractiveKnowledgeService
+from vks_api.interactive import DOMTarget, InteractiveKnowledgeService
 from vks_api.knowledge_properties import PropertySchemaWrite, freeze_property_schema, save_property_schema
 from vks_api.knowledge_views import ViewWrite, save_view
 from vks_api.materials import PurgeMaterials, TrashMaterial
@@ -50,6 +50,8 @@ def test_material_named_versions_list_and_read_their_saved_catalog(materials):
     links = InteractiveKnowledgeService(service)
     draft = links.catalog(owner, pid, aid)
     bindings = links.bindings(owner, pid, aid)
+    package = prototype["artifact_id"]
+    raw = links.content(owner, pid, package, aid)
 
     login = data(web.post("/api/v1/auth/login", json={"username": "owner", "password": "owner"}))
     material = f"/api/v3/projects/{pid}/materials"
@@ -73,6 +75,33 @@ def test_material_named_versions_list_and_read_their_saved_catalog(materials):
     catalog = data(web.get(interactive + "/catalog", params=fixed))
     assert catalog["storage_format"] == "state_root" and catalog["documents"] == draft["documents"]
     assert data(web.get(interactive + "/bindings", params=fixed)) == bindings
+    target = DOMTarget.model_validate(bindings[0]["target"])
+    assert links.binding(owner, pid, None, rid, package, target) == bindings[0]
+    content = web.get(f"{interactive}/packages/{package}/content", params=fixed)
+    assert content.status_code == 200 and content.content == raw
+    assert web.get(f"{interactive}/packages/{package}/content", params={"analysis_set_id": aid}).status_code == 404
+    doc = catalog["documents"][0]["revision_id"]
+    original = data(web.get(f"{interactive}/documents/{doc}", params=fixed))
+    assert original["row_version"] is None and "新增收费项需要填写名称" in original["content"]
+    later = links.catalog(owner, pid, aid)["documents"][0]["revision_id"]
+    assert web.get(f"{interactive}/documents/{later}", params=fixed).status_code == 404
+    headers = {"X-CSRF-Token": login["csrf_token"]}
+    references = data(web.post(f"/api/v4/projects/{pid}/document-references/query", json={
+        **fixed, "document_id": original["id"], "revision_id": doc, "direction": "outgoing",
+    }, headers=headers))
+    assert references["scope"]["release_id"] == rid
+    for include in (False, True):
+        result = web.post(f"/api/v1/projects/{pid}/search", json={
+            **fixed, "query": "新增收费项需要填写名称", "retrieval_mode": "keyword",
+            "kinds": ["section", "document"], "limit": 8, "include_references": include,
+        }, headers=headers)
+        hits = data(result)
+        assert result.json()["scope"]["release_id"] == rid
+        assert any(hit.get("document_revision_id") == doc for hit in hits)
+    presentation = f"/api/v3/projects/{pid}/document-presentation"
+    settings = data(web.get(presentation, params=fixed))
+    assert settings["settings"] == catalog["presentation"] and not settings["editable"]
+    assert data(web.get(presentation + "/overview", params=fixed))["diagram_count"] == 0
     pages = data(web.get(interactive + "/previews/pages", params=fixed))
     assert pages["total"] == 1 and pages["items"][0]["locator"]["release_id"] == rid
 

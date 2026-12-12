@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from .business_graph_overview import gap_overview
 from .business_graphs import BusinessGraphService
-from .inference_pipeline import READ_SESSION
+from .graph_read_facts import read_facts
 from .knowledge_assessments import latest_assessments
 from .knowledge_maintenance_contracts import MaintenanceRuleFields
 from .knowledge_maintenance_models import KnowledgeMaintenanceRule, KnowledgeMaintenanceRun
@@ -427,8 +427,7 @@ def list_runs(service, actor, pid, *, before=None, limit=20):
 
 
 def list_issues(service, s, actor, pid, analysis_set_id, *, release_id=None, graph_key=None, gap_key=None, offset=0, limit=30):
-    token = READ_SESSION.set((service, s))
-    try:
+    with read_facts(s, pid):
         overview = gap_overview(
             BusinessGraphService(service),
             actor,
@@ -436,9 +435,10 @@ def list_issues(service, s, actor, pid, analysis_set_id, *, release_id=None, gra
             release_id,
             analysis_set_id,
             include_supplement_status=False,
+            session=s,
+            graph_keys={graph_key} if graph_key else None,
+            issue_limit=None if gap_key else offset + limit,
         )
-    finally:
-        READ_SESSION.reset(token)
     visible = (
         (str(source), module.graph_key, gap)
         for module in overview.modules

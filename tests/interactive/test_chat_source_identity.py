@@ -83,7 +83,9 @@ def test_source_fingerprint_filters_permissions_before_hashing_and_loads_no_chap
 
         event.listen(service.engine, "before_cursor_execute", capture)
         try:
-            links._source_fingerprint(db, owner, pid, choices, documents, packages)
+            cached = links._source_fingerprint(db, owner, pid, choices, documents, packages)
+            db.info.pop(("vks_mapped_chapters", pid), None)
+            assert links._source_fingerprint(db, owner, pid, choices, documents, packages) == cached
         finally:
             event.remove(service.engine, "before_cursor_execute", capture)
     assert statements and not any(re.search(r"\bentity_revision\.content\b", statement) for statement in statements)

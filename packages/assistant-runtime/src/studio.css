@@ -1,0 +1,97 @@
+/* Shell tokens shared by Studio and the single-file reader. Imported
+   materials render in their own documents and keep their original palette. */
+:root {
+  --vks-ink: #192139;
+  --vks-text: #384460;
+  --vks-muted: #626f8b;
+  --vks-subtle: #78839b;
+  --vks-page: #f6f7fb;
+  --vks-line: #dfe3ef;
+  --vks-rule: #ebedf5;
+  --vks-hover: #f3f5ff;
+  --vks-active: #e9edff;
+  --vks-primary: #4259df;
+  --vks-strong: #3045bc;
+  --vks-focus: #9faffd;
+  --vks-knowledge: #6b46d9;
+}
+.vks-modes {
+  display: inline-flex;
+  align-items: stretch;
+  background: #eff1f8;
+  border-radius: 9px;
+  padding: 3px;
+  gap: 2px;
+  flex: none;
+}
+.vks-modes button {
+  border: 0;
+  background: transparent;
+  color: var(--vks-muted);
+  font-weight: 500;
+  font-size: 13px;
+  padding: 6px 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.vks-modes button:hover { color: var(--vks-primary); }
+.vks-modes button[aria-pressed="true"] {
+  color: var(--vks-primary);
+  background: white;
+  font-weight: 650;
+  box-shadow: 0 1px 4px #19213918;
+}
+.vks-modes b {
+  font-size: 11px;
+  padding-inline: 5px;
+  border-radius: 5px;
+  background: var(--vks-active);
+}
+.vks-marker-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 2;
+}
+.vks-marker-layer .vks-marker {
+  position: absolute;
+  translate: -50% -50%;
+  margin: 0;
+  padding: 0;
+  pointer-events: auto;
+  border-radius: 50%;
+  color: white;
+  background: var(--vks-knowledge);
+  box-shadow: 0 0 0 4px #7655e329, 0 2px 6px #30287840;
+  border: 2px solid white;
+  font: 650 12px/1 system-ui, sans-serif;
+  min-width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+}
+.vks-marker-layer .vks-marker:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  box-shadow: 0 0 0 5px #7350df55;
+  background: #4726ba;
+  z-index: 1;
+}
+.vks-marker-help {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--vks-strong);
+  background: #f4f5ff;
+  border-radius: 8px;
+  border: 1px solid #ced4ff;
+  box-shadow: 0 3px 15px #24356c14;
+  font-size: 13px;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  padding: 8px 13px;
+}

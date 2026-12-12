@@ -33,7 +33,7 @@ def test_native_reading_does_not_wait_for_links_or_download_unvisited_prototype(
             requests, held = [], []
             page.on("request", lambda request: requests.append(request.url))
             page.route("**/interactive/bindings?*", lambda route: held.append(route))
-            login(page, url, pid, aid)
+            login(page, url, pid, aid, "&reader=source")
             native = source_frame(page)
             expect(native.get_by_text("Original entry home", exact=True)).to_be_visible(timeout=15000)
             assert not held, "The original handbook home does not need the project binding list"
@@ -94,7 +94,7 @@ def test_native_reading_does_not_wait_for_links_or_download_unvisited_prototype(
                 panel.get_by_role("button", name="保存关联", exact=True).click()
             assert saved.value.status == 200, saved.value.text()
             expect(panel.get_by_label("知识标题", exact=True)).to_have_count(0)
-            page.get_by_role("button", name="文档", exact=True).click()
+            page.get_by_role("button", name="知识文档", exact=True).click()
             expect(native.get_by_label("Original note", exact=True)).to_have_value("Preserved native state")
             open_prototype_package(page)
             expect(source.get_by_label("Prototype memo", exact=True)).to_have_value("Preserved prototype state")
@@ -128,6 +128,7 @@ def test_chosen_prototype_is_retained_after_leaving_view(materials, tmp_path, mo
             held = []
             page.on("request", lambda request: requests.append(request.url))
             page.route("**/interactive/bindings?*", lambda route: held.append(route))
+            page.route("**/associations/management?*", lambda route: held.append(route))
             page.goto(url + f"/#project={pid}&analysis={aid}")
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台", exact=True).click()
@@ -155,8 +156,9 @@ def test_chosen_prototype_is_retained_after_leaving_view(materials, tmp_path, mo
             panel = page.get_by_role("complementary", name="知识助手")
             expect(panel.get_by_label("知识标题", exact=True)).to_have_value("Default memo")
             panel.get_by_role("button", name="取消", exact=True).click()
-            page.get_by_role("button", name="文档", exact=True).click()
-            expect(source_frame(page).get_by_text("Original entry home", exact=True)).to_be_visible(timeout=15000)
+            page.get_by_role("button", name="知识文档", exact=True).click()
+            expect(page.get_by_role("region", name="手册阅读总览")).to_be_visible()
+            expect(page.locator('iframe[title="原 HTML 手册"]')).to_have_count(0)
             open_prototype_package(page)
             expect(source.get_by_label("Default memo", exact=True)).to_have_value("Keep default entry state")
             assert sum(f"/packages/{prototype['artifact_id']}/content" in request for request in requests) == 1
@@ -190,9 +192,11 @@ def test_selecting_documents_while_opening_another_project(materials, tmp_path, 
         page.route("**" + open_path, lambda route: held.append(route), times=1)
         with page.expect_request("**" + open_path):
             page.get_by_label("当前项目", exact=True).select_option(next_project)
-        page.get_by_role("button", name="文档", exact=True).click()
+        page.get_by_role("button", name="知识文档", exact=True).click()
         held[0].continue_()
+        cover = page.get_by_role("region", name="手册阅读总览")
+        cover.get_by_role("button", name="开始阅读").click()
         expect(page.locator(".document-reader")).to_contain_text("这是第二个项目的正文。")
         expect(page.get_by_role("navigation", name="项目工作区")
-                   .get_by_role("button", name="文档", exact=True)).to_have_attribute("aria-current", "page")
+                   .get_by_role("button", name="知识文档", exact=True)).to_have_attribute("aria-current", "page")
         assert len(opened) == 1

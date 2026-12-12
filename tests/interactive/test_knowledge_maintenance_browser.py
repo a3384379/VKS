@@ -332,5 +332,66 @@ def test_maintenance_rule_pages_and_saved_version_draft_shortcut(materials, tmp_
         page.get_by_role("button", name="打开工作草稿").click()
         expect(page.get_by_role("button", name="打开工作草稿")).to_have_count(0)
         expect(page.get_by_role("navigation", name="知识工作台功能")
-               .get_by_role("button", name="目录同步")).to_have_attribute("aria-current", "page")
+               .get_by_role("button", name="资料同步")).to_have_attribute("aria-current", "page")
         assert "analysis=" in page.url and "release=" not in page.url
+
+
+def test_issue_filter_and_exact_rule_shortcut(materials, tmp_path, monkeypatch):
+    web, _, _, _, [(pid, aid), _] = materials
+    records = [
+        {"graph_release_id": uid(), "graph_key": key, "gap_key": f"{key}-review",
+         "question": "数据更新时点", "missing_evidence": f"{key} 的更新时间需要核对。"}
+        for key in ("payment", "invoice", "refund", "billing", "notice")
+    ]
+    records[0]["assessment"] = {"answerability": "conflicting", "validity": "current", "assessment_id": uid()}
+    with (
+        native_studio(web.app, tmp_path, monkeypatch) as url,
+        sync_playwright() as pw,
+        pw.chromium.launch(executable_path=chromium_path(pw), headless=True) as browser,
+    ):
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        page.route("**/maintenance-issues?*", lambda route: route.fulfill(json={"data": records}))
+        page.route("**/assessments/*", lambda route: route.fulfill(json={"data": {
+            **records[0]["assessment"], "origin": "service_model", "evaluator_version": "1",
+            "created_at": "2026-12-01T10:00:00Z", "reason": "两个来源记录了不同时间。", "quotes": [],
+        }}))
+        page.goto(f"{url}/#project={pid}&analysis={aid}&view=knowledge-workbench&knowledge_tab=maintenance")
+        page.get_by_label("密码", exact=True).fill("owner")
+        page.get_by_role("button", name="打开交互工作台", exact=True).click()
+        panel = page.get_by_role("region", name="自动维护", exact=True)
+        rows = panel.locator(".maintenance-issue")
+        expect(rows).to_have_count(len(records))
+        page.screenshot(path=tmp_path / "maintenance-list.png")
+        panel.get_by_label("筛选本页判断").select_option("conflicting")
+        expect(rows).to_have_count(1)
+        expect(rows).to_contain_text(["payment"])
+        rows.locator("summary").press("Enter")
+        rows.get_by_role("button", name="查看判断依据").click()
+        detail = panel.get_by_role("article", name="判断依据")
+        expect(detail).to_be_focused()
+        expect(detail).to_contain_text("两个来源记录了不同时间。")
+        detail.get_by_role("button", name="收起").click()
+        expect(detail).to_be_hidden()
+        panel.get_by_role("button", name="重置").click()
+        panel.get_by_role("searchbox", name="搜索本页问题").fill("invoice")
+        expect(rows).to_have_count(1)
+        rows.locator("summary").press("Enter")
+        expect(rows.get_by_text("invoice 的更新时间需要核对。", exact=True).last).to_be_visible()
+        page.set_viewport_size({"width": 390, "height": 844})
+        assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
+        page.screenshot(path=tmp_path / "maintenance-narrow.png")
+        rows.get_by_role("button", name="以此问题建规则").press("Enter")
+        dialog = page.get_by_role("dialog", name="维护规则")
+        expect(dialog.get_by_label("规则名称")).to_have_value("数据更新时点 · invoice")
+        expect(dialog.get_by_label("启用规则")).not_to_be_checked()
+        expect(dialog.get_by_label("图谱问题").locator("option:checked")).to_contain_text("invoice / invoice-review")
+        assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+        page.route("**/maintenance-rules", lambda route: route.fulfill(json={"data": {}})
+                   if route.request.method == "PUT" else route.continue_())
+        with page.expect_request(lambda req: req.method == "PUT" and req.url.endswith("/maintenance-rules")) as write:
+            dialog.get_by_role("button", name="保存规则").press("Enter")
+        expect(dialog).to_be_hidden()
+        draft = write.value.post_data_json
+        assert not draft["enabled"] and draft["mode"] == "plan_only"
+        assert draft["scope"] == {"target_document_ids": [], "graph_release_id": records[1]["graph_release_id"],
+                                  "graph_key": "invoice", "gap_key": "invoice-review"}

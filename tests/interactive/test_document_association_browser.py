@@ -67,7 +67,7 @@ def test_document_chapter_selects_module_preview_cancel_and_confirm(assistant, t
             source = page.frame_locator('iframe[title="原 HTML 原型"]').frame_locator("#material")
             source.get_by_role("button", name="Add", exact=True).click()
             # Keep the old prototype target in this same React session.
-            page.get_by_role("button", name="文档", exact=True).click()
+            page.get_by_role("button", name="知识文档", exact=True).click()
             catalog = test_knowledge.current(web, pid, aid, grant)
             document = (
                 next(row for row in catalog["documents"] if row["revision_id"] == section["document_revision_id"])

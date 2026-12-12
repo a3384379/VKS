@@ -22,7 +22,7 @@
   padding: 12px;
   border: 1px solid var(--graph-line);
   border-radius: 7px;
-  background: #f8faf9;
+  background: var(--vks-page);
   overflow-wrap: anywhere;
 }
 
@@ -81,9 +81,9 @@
 }
 
 .graph-scenario-preview-views button[aria-pressed="true"] {
-  background: var(--graph-selected, #e6f3eb);
-  border-color: var(--graph-accent, #176752);
-  color: var(--graph-accent, #176752);
+  background: var(--graph-selected, var(--vks-active));
+  border-color: var(--graph-accent, var(--vks-primary));
+  color: var(--graph-accent, var(--vks-primary));
 }
 
 .business-graph-generation-flow .business-graph-table-wrap {

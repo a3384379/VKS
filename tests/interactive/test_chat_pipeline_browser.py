@@ -76,11 +76,12 @@ def test_pipeline_catalog_refresh_retains_draft_history_citation_and_inflight_an
                 inputs = [db.get(Job, jid).input_json for jid in jobs]
             targets = [item["id"] for payload in inputs for item in payload["items"]]
             assert len(targets) == len(set(targets)) == 12
-            page.get_by_role("button", name="文档", exact=True).click()
+            page.get_by_role("button", name="知识文档", exact=True).click()
             expect(page.get_by_label("文档阅读方式", exact=True)).to_have_count(0)
             book = page.get_by_role("region", name="知识手册阅读模板")
             page.locator(".contextbar").get_by_role("button", name="总览", exact=True).click()
-            book.get_by_role("button", name="向手册 AI 提问", exact=True).click()
+            expect(book.locator(".hb-actions .lucide-sparkles")).to_have_count(0)
+            page.locator("button.assistant-launcher").click()
             panel = page.frame_locator('iframe[title="知识手册 AI 助手"]')
             field = panel.locator("#fh-ai-question")
 

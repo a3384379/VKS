@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ArrowUpRight, FileText, Link2, Search } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowUp, ArrowUpRight, FileText, Link2, RotateCcw, Search, Sparkles } from "lucide-react";
 import { api } from "../../web/src/api";
+import { useAssociationDetail, useAssociationSearch, type AssociationIndex, type PendingRow } from "./useAssociationManagement";
 import type { ReviewTarget } from "./AssociationReview";
 import "./association-review.css";
 import { BindingModulePicker } from "./BindingModulePicker";
@@ -29,7 +30,7 @@ type ManagedBinding = {
   origin?: string;
   excluded: boolean;
   validity_status: string;
-  sections: { revision_id: string; document_name: string; name: string }[];
+  sections: { revision_id?: string; document_name: string; name?: string }[];
 };
 type Filter = "current" | "pending" | "linked" | "removed";
 const categoryLabels = {
@@ -68,10 +69,34 @@ const statusLabel = (b: ManagedBinding) =>
           ? "待定位"
           : "待重新关联";
 
+type DirectoryPage = Omit<ModulePage, "package_id"> & { package_artifact_id: string };
+
+async function prototypeMenu(path: string, packageId: string, signal: AbortSignal) {
+  const pages: ModulePage[] = [];
+  let offset = 0;
+  while (!signal.aborted) {
+    const params = new URLSearchParams({
+      directory: "true", package: packageId, limit: "100", offset: String(offset),
+    });
+    const result = await api<{ items: DirectoryPage[]; next_offset?: number | null }>(
+      path + "&" + params, { signal },
+    );
+    for (const { package_artifact_id, ...page } of result.items)
+      pages.push({ ...page, package_id: package_artifact_id });
+    if (result.next_offset == null || result.next_offset <= offset) break;
+    offset = result.next_offset;
+  }
+  return pages;
+}
+
 export function BindingsManager<T extends ManagedBinding>({
   bindings: savedBindings,
+  index,
+  indexError,
+  onReload,
   packages = [],
   inventoryUrl,
+  pagesPath,
   ready,
   editable,
   canCreate,
@@ -86,8 +111,12 @@ export function BindingsManager<T extends ManagedBinding>({
   associationBlocked = "",
 }: {
   bindings: T[];
+  index?: AssociationIndex<T>;
+  indexError?: string;
+  onReload?: () => void;
   packages?: { id: string; name: string; format?: string }[];
   inventoryUrl?: string;
+  pagesPath?: string;
   ready: boolean;
   editable: boolean;
   canCreate: boolean;
@@ -112,14 +141,9 @@ export function BindingsManager<T extends ManagedBinding>({
   const [reviewSelection, setReviewSelection] = useState(
     new Map<string, ReviewTarget>(),
   );
-  const [pendingTargets, setPendingTargets] = useState<
-    {
-      item_id: string;
-      label: string;
-      module_label: string;
-      request: ReviewTarget;
-    }[]
-  >([]);
+  const [legacyTargets, setPendingTargets] = useState<PendingRow[]>([]);
+  const pendingTargets = index?.pending ?? legacyTargets;
+  const search = useAssociationSearch(index, query);
   const [pendingLoading, setPendingLoading] = useState(false);
   const [pendingError, setPendingError] = useState("");
   const bindingIdentity = savedBindings
@@ -129,8 +153,10 @@ export function BindingsManager<T extends ManagedBinding>({
     )
     .join("|");
   useEffect(() => {
-    if (!inventoryUrl || !onReview || !editable || !ready) {
+    if (index || !inventoryUrl || !onReview || !editable || !ready) {
       setPendingTargets([]);
+      setPendingLoading(false);
+      setPendingError("");
       return;
     }
     const controller = new AbortController();
@@ -164,7 +190,7 @@ export function BindingsManager<T extends ManagedBinding>({
         if (!controller.signal.aborted) setPendingLoading(false);
       });
     return () => controller.abort();
-  }, [inventoryUrl, editable, ready, bindingIdentity, !!onReview]);
+  }, [index, inventoryUrl, editable, ready, bindingIdentity, !!onReview]);
   const pendingById = useMemo(
     () =>
       new Map(
@@ -174,9 +200,10 @@ export function BindingsManager<T extends ManagedBinding>({
       ),
     [pendingTargets],
   );
+  const rows = index?.bindings ?? savedBindings;
   const bindings: ManagedBinding[] = useMemo(
     () => [
-      ...savedBindings,
+      ...rows,
       ...[...pendingById].map(
         ([id, row]) =>
           ({
@@ -193,7 +220,7 @@ export function BindingsManager<T extends ManagedBinding>({
           }) satisfies ManagedBinding,
       ),
     ],
-    [savedBindings, pendingById],
+    [rows, pendingById],
   );
   function reviewTarget(binding: ManagedBinding): ReviewTarget {
     const pending = pendingById.get(binding.id);
@@ -232,14 +259,48 @@ export function BindingsManager<T extends ManagedBinding>({
       return next;
     });
   }
+  // Retain only unchanged targets across a refresh, including off-page rows.
+  useLayoutEffect(() => {
+    if (!index) return;
+    const byId = new Map(bindings.map(binding => [binding.id, binding]));
+    setReviewSelection(previous => {
+      if (!previous.size) return previous;
+      const next = new Map(previous);
+      for (const [id, target] of previous) {
+        const row = byId.get(id);
+        if (!row || row.excluded || (row.binding_version ?? null) !== (target.binding_version ?? null) ||
+            (row.point_revision_id ?? null) !== (target.point_revision_id ?? null) || row.package_id !== target.package_id)
+          next.delete(id);
+      }
+      return next.size === previous.size ? previous : next;
+    });
+  }, [index, bindings]);
   const [pages, setPages] = useState<ModulePage[]>([]);
   const [loadPages, setLoadPages] = useState(false);
-  const packageIdentity = packages
-    .map((pack) => pack.id)
-    .sort()
-    .join(":");
+  const packageIdentity = packages.map((pack) => pack.id).sort().join(":");
+  const menuIds = packages.filter((pack) => pack.format === "charge-prototype")
+    .map((pack) => pack.id).join(":");
+  const [directory, setDirectory] = useState<{ ids: string; pages: ModulePage[]; failed: boolean }>();
+  const menu = directory?.ids === menuIds ? directory : undefined;
+  const hasDirectory = !!pagesPath && !!menuIds;
+  // The first list and detail do not depend on the optional prototype directory.
   useEffect(() => {
-    if (!loadPages || !inventoryUrl) return;
+    if (!ready || !pagesPath || !menuIds) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void Promise.all(menuIds.split(":").map((id) => prototypeMenu(pagesPath, id, signal)))
+      .then((rows) => {
+        if (!signal.aborted) setDirectory({ ids: menuIds, pages: rows.flat(), failed: false });
+      })
+      .catch(() => {
+        if (!signal.aborted) setDirectory({ ids: menuIds, pages: [], failed: true });
+      });
+    return () => controller.abort();
+  }, [ready, pagesPath, menuIds]);
+  const needsInventory = !hasDirectory || menu?.failed ||
+    packages.some((pack) => pack.format && pack.format !== "charge-prototype");
+  useEffect(() => {
+    if (!loadPages || !inventoryUrl || !needsInventory) return;
     const controller = new AbortController();
     void api<{
       packages: {
@@ -260,10 +321,10 @@ export function BindingsManager<T extends ManagedBinding>({
       })
       .catch(() => {}); // Saved page titles remain available if optional metadata cannot load.
     return () => controller.abort();
-  }, [loadPages, inventoryUrl, packageIdentity]);
+  }, [loadPages, inventoryUrl, packageIdentity, needsInventory]);
   const tree = useMemo(
-    () => bindingModuleTree(bindings, packages, pages),
-    [bindings, packages, pages],
+    () => bindingModuleTree(bindings, packages, menu ? [...menu.pages, ...pages] : pages),
+    [bindings, packages, menu, pages],
   );
   const categories = useMemo(() => {
     const formats = new Map(packages.map((pack) => [pack.id, pack.format]));
@@ -282,13 +343,12 @@ export function BindingsManager<T extends ManagedBinding>({
       setReviewSelection(new Map());
     }
   }, [ready, module, tree]);
-  const matchingBindings = useMemo(() => {
+  const candidates = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
     return bindings.filter(
       (b) =>
         (!category || category === categories.get(b.id)) &&
-        (!selectedModule || selectedModule.bindingIds.has(b.id)) &&
-        (!needle ||
+        (!needle || search.matches?.has(b.id) ||
           [
             b.title,
             b.target.label,
@@ -301,18 +361,27 @@ export function BindingsManager<T extends ManagedBinding>({
             .toLocaleLowerCase()
             .includes(needle)),
     );
-  }, [bindings, category, categories, selectedModule, query, tree]);
+  }, [bindings, category, categories, query, tree, search.matches]);
+  const matchingBindings = useMemo(
+    () => selectedModule ? candidates.filter((b) => selectedModule.bindingIds.has(b.id)) : candidates,
+    [candidates, selectedModule],
+  );
+  // Counts reflect all filters except the module being chosen.
+  const availableIds = useMemo(() => new Set(
+    candidates.filter((b) => filter === "current" ? !b.excluded : status(b) === filter)
+      .map((b) => b.id),
+  ), [candidates, filter]);
   const counts = useMemo(() => {
-    const byStatus = { pending: 0, linked: 0, removed: 0 };
-    for (const binding of matchingBindings) byStatus[status(binding)]++;
+    const byStatus = { pending: 0, linked: 0, removed: 0, missing: 0 };
+    for (const binding of matchingBindings) {
+      byStatus[status(binding)]++;
+      if (binding.origin === "pending") byStatus.missing++;
+    }
     return { ...byStatus, current: byStatus.pending + byStatus.linked };
   }, [matchingBindings]);
   const visible = useMemo(
-    () =>
-      matchingBindings.filter((binding) =>
-        filter === "current" ? !binding.excluded : status(binding) === filter,
-      ),
-    [matchingBindings, filter],
+    () => matchingBindings.filter((binding) => availableIds.has(binding.id)),
+    [matchingBindings, availableIds],
   );
   const pageCount = Math.max(1, Math.ceil(visible.length / pageSize));
   const currentPage = Math.min(page, pageCount - 1);
@@ -328,13 +397,27 @@ export function BindingsManager<T extends ManagedBinding>({
     .map(([, target]) => target);
   const exceedsBatchLimit = selectedResults.length > batchPreviewLimit;
   const waitingForResults =
-    (filter === "current" || filter === "pending") &&
-    (pendingLoading || !!pendingError);
+    search.busy || !!search.error || ((filter === "current" || filter === "pending") &&
+    (pendingLoading || !!pendingError));
   const current =
     pageBindings.find((b) => b.id === selected) || pageBindings[0];
   useEffect(() => {
     if (ready) setPage((value) => Math.min(value, pageCount - 1));
   }, [pageCount, ready]);
+  const detail = useAssociationDetail(index, current && !pendingById.has(current.id) ? current : undefined);
+  const full = index ? detail.item : savedBindings.find(row => row.id === current?.id);
+  const detailPanel = useRef<HTMLElement>(null);
+  const selectedTitle = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (detailPanel.current) detailPanel.current.scrollTop = 0;
+  }, [current?.id]);
+  function openDetail(id: string) {
+    setSelected(id);
+    if (window.matchMedia("(max-width: 960px)").matches) {
+      detailPanel.current?.focus({ preventScroll: true });
+      detailPanel.current?.scrollIntoView({ block: "start" });
+    }
+  }
   function navigate(next: number) {
     setPage(next);
     setSelected("");
@@ -351,10 +434,25 @@ export function BindingsManager<T extends ManagedBinding>({
   }
   return (
     <section className="binding-manager" aria-label="关联管理">
-      <header className="binding-management-heading">
-        <h1>关联管理</h1>
-      </header>
       <div className="binding-filters">
+        <header className="binding-management-heading">
+          <h1>关联管理</h1>
+          {(filter !== "current" || query || module || category) && (
+            <button
+              type="button"
+              onClick={() => {
+                setFilter("current");
+                setQuery("");
+                setModule("");
+                setCategory("");
+                resetForFilter();
+              }}
+            >
+              <RotateCcw size={13} aria-hidden="true" />
+              重置筛选
+            </button>
+          )}
+        </header>
         <div
           className="binding-status-filters"
           role="group"
@@ -391,6 +489,7 @@ export function BindingsManager<T extends ManagedBinding>({
             <Search size={16} />
             <input
               aria-label="搜索关联"
+              maxLength={2000}
               placeholder="搜索模块、控件或说明"
               value={query}
               onChange={(e) => {
@@ -401,6 +500,10 @@ export function BindingsManager<T extends ManagedBinding>({
           </div>
           <BindingModulePicker
             roots={tree.roots}
+            prototypeMenu={tree.hasMenu}
+            loading={hasDirectory && !menu}
+            fallback={menu?.failed}
+            availableIds={availableIds}
             selected={selectedModule}
             onOpen={() => setLoadPages(true)}
             onSelect={(id) => {
@@ -437,6 +540,7 @@ export function BindingsManager<T extends ManagedBinding>({
             disabled={
               !editable ||
               !ready ||
+              search.busy || !!search.error ||
               !selectedResults.length ||
               exceedsBatchLimit ||
               !!associationBlocked
@@ -448,16 +552,15 @@ export function BindingsManager<T extends ManagedBinding>({
           {renderBatchExplanation?.(
             selectableResults
               .filter((binding) =>
-                reviewSelection.has(binding.id) && status(binding) === "linked" && binding.sections.length > 0,
+                !search.busy && !search.error && reviewSelection.has(binding.id) && status(binding) === "linked" && binding.sections.length > 0,
               )
               .map((binding) => binding.id),
           )}
-          <button
-            disabled={!selectedResults.length}
-            onClick={() => setReviewSelection(new Map())}
-          >
-            清空本次选择
-          </button>
+          {selectedResults.length > 0 && (
+            <button onClick={() => setReviewSelection(new Map())}>
+              清空本次选择
+            </button>
+          )}
           <small>
             {associationBlocked || (exceedsBatchLimit
               ? "一次最多预览 10,000 项，请缩小筛选范围。"
@@ -467,10 +570,13 @@ export function BindingsManager<T extends ManagedBinding>({
       )}
       <p
         className="binding-inventory-status"
-        role={pendingError ? "alert" : "status"}
+        role={pendingError || indexError || search.error ? "alert" : "status"}
         title={pendingError || undefined}
       >
-        {!ready
+        {indexError || search.error
+          ? <>{indexError || search.error} <button onClick={onReload}>重新加载</button></>
+          : search.busy ? "正在搜索说明…"
+          : !ready
           ? "正在加载关联…"
           : pendingLoading
             ? "正在读取未关联模块与控件…"
@@ -481,9 +587,14 @@ export function BindingsManager<T extends ManagedBinding>({
       <div className="binding-workspace">
         <div className="binding-list-panel">
           <div className="binding-list-caption">
-            {visible.length} 条关联
-            {!!visible.length &&
-              ` · 当前 ${currentPage * pageSize + 1}–${Math.min((currentPage + 1) * pageSize, visible.length)} 条`}
+            <span>
+              共 {visible.length} 项
+              {!!visible.length &&
+                ` · 当前 ${currentPage * pageSize + 1}–${Math.min((currentPage + 1) * pageSize, visible.length)} 项`}
+            </span>
+            {(filter === "current" || filter === "pending") && !waitingForResults && counts.pending > 0 && (
+              <span>待关联 {counts.missing} · 待修复 {counts.pending - counts.missing}</span>
+            )}
           </div>
           {onReview && (
             <div
@@ -537,7 +648,7 @@ export function BindingsManager<T extends ManagedBinding>({
                   <th>模块 / 操作</th>
                   <th>状态</th>
                   <th>引用</th>
-                  {onReview && <th>AI 关联</th>}
+                  {onReview && <th aria-label="AI 关联">AI</th>}
                 </tr>
               </thead>
               <tbody>
@@ -545,7 +656,7 @@ export function BindingsManager<T extends ManagedBinding>({
                   <tr
                     key={b.id}
                     className={current?.id === b.id ? "selected" : ""}
-                    onClick={() => setSelected(b.id)}
+                    onClick={() => openDetail(b.id)}
                   >
                     {onReview && (
                       <td>
@@ -566,7 +677,7 @@ export function BindingsManager<T extends ManagedBinding>({
                         className="binding-row-title"
                         aria-label={`查看关联详情：${b.title}`}
                         aria-pressed={current?.id === b.id}
-                        onClick={() => setSelected(b.id)}
+                        ref={current?.id === b.id ? selectedTitle : undefined}
                       >
                         <span title={b.title}>{b.title}</span>
                         <small>
@@ -589,13 +700,13 @@ export function BindingsManager<T extends ManagedBinding>({
                           className="binding-row-ai"
                           disabled={!editable || !ready || b.excluded || !!associationBlocked}
                           aria-label={`${pendingById.has(b.id) ? "AI关联" : "AI重新关联"}：${b.title}`}
-                          title={associationBlocked || undefined}
+                          title={associationBlocked || (pendingById.has(b.id) ? "AI 关联" : "AI 重新关联")}
                           onClick={(event) => {
                             event.stopPropagation();
                             onReview([reviewTarget(b)]);
                           }}
                         >
-                          {pendingById.has(b.id) ? "AI 关联" : "AI 重新关联"}
+                          <Sparkles size={16} aria-hidden="true" />
                         </button>
                       </td>
                     )}
@@ -701,7 +812,12 @@ export function BindingsManager<T extends ManagedBinding>({
           )}
         </div>
         <div className="binding-detail-frame">
-          <article className="binding-detail-panel" aria-label="关联详情">
+          <article
+            className="binding-detail-panel"
+            aria-label="关联详情"
+            ref={detailPanel}
+            tabIndex={-1}
+          >
             {current ? (
               <>
                 <header>
@@ -716,6 +832,17 @@ export function BindingsManager<T extends ManagedBinding>({
                           ? "AI 自动关联"
                           : "人工维护"}
                     </small>
+                    <button
+                      type="button"
+                      className="binding-return-to-list"
+                      onClick={() => {
+                        selectedTitle.current?.focus({ preventScroll: true });
+                        selectedTitle.current?.scrollIntoView({ block: "center" });
+                      }}
+                    >
+                      <ArrowUp size={14} aria-hidden="true" />
+                      返回列表
+                    </button>
                   </div>
                   <h2>{current.title}</h2>
                   <p>{current.target.label}</p>
@@ -729,15 +856,11 @@ export function BindingsManager<T extends ManagedBinding>({
                         {pendingById.has(current.id) ? "AI 关联" : "AI 重新关联"}
                       </button>
                     )}
-                    {!pendingById.has(current.id) && (
+                    {full && (
                       <>
                         <button
                           onClick={() =>
-                            onReveal(
-                              savedBindings.find(
-                                (binding) => binding.id === current.id,
-                              )!,
-                            )
+                            onReveal(full)
                           }
                         >
                           <ArrowUpRight size={15} /> 打开原型
@@ -745,23 +868,15 @@ export function BindingsManager<T extends ManagedBinding>({
                         <button
                           disabled={!editable || !ready}
                           onClick={() =>
-                            onEdit(
-                              savedBindings.find(
-                                (binding) => binding.id === current.id,
-                              )!,
-                            )
+                            onEdit(full)
                           }
                         >
                           编辑
                         </button>
                         <button
-                          disabled={!editable}
+                          disabled={!editable || !ready}
                           onClick={() =>
-                            onToggle(
-                              savedBindings.find(
-                                (binding) => binding.id === current.id,
-                              )!,
-                            )
+                            onToggle(full)
                           }
                         >
                           {current.excluded ? "恢复关联" : "移除关联"}
@@ -777,14 +892,11 @@ export function BindingsManager<T extends ManagedBinding>({
                         尚未关联知识。点击 AI
                         关联并填写方向后，先查看生成预览，确认才保存。
                       </p>
-                    ) : (
-                      renderSummary(
-                        savedBindings.find(
-                          (binding) => binding.id === current.id,
-                        )!,
-                      )
-                    )}
+                    ) : full ? renderSummary(full) : detail.error ? (
+                      <p role="alert">{detail.error} <button onClick={onReload}>重新加载</button></p>
+                    ) : <p role="status">正在读取关联详情…</p>}
                   </div>
+                  {(full || pendingById.has(current.id)) && (
                   <section
                     className="binding-detail-sources"
                     aria-label="引用原文"
@@ -792,19 +904,12 @@ export function BindingsManager<T extends ManagedBinding>({
                     <h3>
                       引用原文 <span>{current.sections.length}</span>
                     </h3>
-                    {current.sections.length ? (
-                      current.sections.map((c, i) => (
+                    {full?.sections.length ? (
+                      full.sections.map((c, i) => (
                         <button
                           className="citation"
                           key={c.revision_id}
-                          onClick={() =>
-                            onSource(
-                              savedBindings.find(
-                                (binding) => binding.id === current.id,
-                              )!,
-                              i,
-                            )
-                          }
+                          onClick={() => onSource(full, i)}
                         >
                           <FileText size={16} />
                           <span>
@@ -818,6 +923,7 @@ export function BindingsManager<T extends ManagedBinding>({
                       <p>暂未关联准确章节，可回到原型重新分析或补充资料。</p>
                     )}
                   </section>
+                  )}
                 </div>
               </>
             ) : (

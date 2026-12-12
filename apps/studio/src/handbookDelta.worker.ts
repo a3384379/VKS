@@ -1,0 +1,112 @@
+import { Parser } from "htmlparser2";
+
+// Read inert data blocks in a worker. Never load the HTML into a browser document.
+const limit = 80 * 1024 * 1024;
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+function blocks(html: string, types: Record<string, string>) {
+  const result = new Map<string, string>();
+  const names = new Set<string>();
+  let id: string | undefined;
+  let duplicate = false;
+  new Parser({
+    onopentagname() {
+      names.clear();
+      duplicate = false;
+    },
+    onattribute(name) {
+      if (names.has(name)) duplicate = true;
+      names.add(name);
+    },
+    onopentag(name, attrs) {
+      if (name !== "script" || !Object.hasOwn(types, attrs.id)) return;
+      id = attrs.id;
+      if (duplicate || names.has("src") || result.has(id) || attrs.type !== types[id])
+        throw new Error("手册数据节点重复或格式不正确。");
+      result.set(id, "");
+    },
+    ontext(value) {
+      if (id) result.set(id, result.get(id)! + value);
+    },
+    onclosetag(name, implied) {
+      if (name !== "script" || !id) return;
+      if (implied) throw new Error("手册数据不完整。");
+      result.set(id, result.get(id)!.trim());
+      id = undefined;
+    },
+  }, {decodeEntities:false}).end(html);
+  return result;
+}
+
+function decode(value: string, max: number) {
+  if (typeof value !== "string" || value.length > Math.ceil(max / 3) * 4) throw new Error("手册数据过大。");
+  const data = atob(value);
+  if (data.length > max) throw new Error("手册数据过大。");
+  const raw = new Uint8Array(data.length);
+  for (let i = 0; i < data.length; i++) raw[i] = data.charCodeAt(i);
+  return raw;
+}
+
+async function digest(raw: Uint8Array<ArrayBuffer>) {
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", raw));
+  return Array.from(hash, b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function extract(file: File) {
+  if (!file.size || file.size > limit) throw new Error("手册大小超出限制。");
+  const html = utf8.decode(await file.arrayBuffer());
+  const outer = blocks(html, {
+    "fh-pack-meta": "application/json",
+    "fh-pack-data": "application/octet-stream",
+    "vks-template-data": "application/json",
+    prototypePackPayload: "application/octet-stream",
+  });
+  const metadata = outer.get("fh-pack-meta");
+  const encoded = outer.get("fh-pack-data");
+  if (outer.has("prototypePackPayload")) throw new Error("请将原型连接到交互原型来源。");
+  if (!metadata && !encoded && outer.has("vks-template-data")) return null;
+  if (!metadata || !encoded) throw new Error("未找到云收费手册的内嵌文档。请核对所选文件，未上传原件。");
+  const meta = JSON.parse(metadata);
+  if (meta.format !== "fh-gzip-html-1" || !Number.isSafeInteger(meta.bytes) || meta.bytes < 1 || meta.bytes > limit)
+    throw new Error("手册格式无效或解压后超过 80 MiB。");
+  const stream = new Blob([decode(encoded, limit)]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const reader = stream.getReader();
+  const raw = new Uint8Array(meta.bytes);
+  let offset = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (offset + value.length > raw.length) throw new Error("手册展开长度与声明不符。");
+    raw.set(value, offset);
+    offset += value.length;
+  }
+  if (offset !== meta.bytes || await digest(raw) !== meta.sha256) throw new Error("手册完整性校验失败。");
+  const source = blocks(utf8.decode(raw), {"source-data": "application/json"}).get("source-data");
+  if (!source) throw new Error("手册缺少 Markdown 原文。");
+  const index = JSON.parse(source);
+  const rows = Object.values(index) as {path: string; sha256: string; base64: string}[];
+  if (Array.isArray(index) || !rows.length || rows.length > 4999) throw new Error("手册文档数量无效。");
+  const seen = new Set<string>();
+  const members = [];
+  for (const row of rows) {
+    const path = row.path;
+    if (typeof path !== "string" || !/\.(md|markdown)$/i.test(path) || path !== path.normalize() ||
+        /[\\\x00-\x1f\x7f]|^[A-Za-z]:/.test(path) || path.split("/").some(s => !s || s === "." || s === "..") ||
+        seen.has(path.toLowerCase())) throw new Error("手册路径重复或不合法。");
+    seen.add(path.toLowerCase());
+    const bytes = decode(row.base64, 32 * 1024 * 1024);
+    if (await digest(bytes) !== row.sha256 || utf8.decode(bytes).includes("\0")) throw new Error("手册正文校验失败。");
+    members.push({path: "handbook/" + path, size: bytes.length, digest: row.sha256, body: new Blob([bytes])});
+  }
+  return members;
+}
+
+self.onmessage = async (event: MessageEvent<File>) => {
+  try {
+    self.postMessage({ members: await extract(event.data) });
+  } catch (e) {
+    self.postMessage({ error: e instanceof Error && e.constructor === Error ? e.message : "手册无法解码，请检查文件格式和完整性。" });
+  }
+};
+
+export {};

@@ -40,6 +40,16 @@ class MaterialOrigin(BaseModel):
     label: str
 
 
+class PackageSync(BaseModel):
+    source_id: str | None = None
+    paired: bool = False
+    paused: bool = False
+    pending: int = 0
+    applied: str | None = None
+    applied_revision: str | None = None
+    original_pending: bool = False
+
+
 class CurrentMaterial(BaseModel):
     id: str
     name: str
@@ -48,6 +58,7 @@ class CurrentMaterial(BaseModel):
     last_effective_revision_id: str | None
     can_reactivate: bool
     source: MaterialOrigin
+    sync: PackageSync | None = None
     revision: MaterialSummaryRevision
 
 
@@ -381,6 +392,14 @@ class MaterialWorkspace:
                         Entity.id.in_(graph_package_ids(s, pid)),
                     )
                     query = query.where(meta["kind"].as_string() == "documents", graph if category == "graph" else ~graph)
+            complete = self._complete(s, actor, pid)
+            can_edit = context.is_current and self.service._can(s, actor, pid, "knowledge:edit")
+            legacy_compatible = can_edit and context.generation is None and not context.has_head
+            editable = can_edit and (context.generation is not None or legacy_compatible)
+            can_import = editable and self.service._can(s, actor, pid, "source:import")
+            show_sync = can_import and complete and category != "graph"
+            if show_sync:
+                query = self._with_sync_status(query, actor.id, pid, aid)
             rows, next_cursor = self._page(s, actor, pid, aid, query, limit, cursor)
             primary = MaterialService._primary_selection(s, pid, aid)
             if primary:
@@ -389,11 +408,6 @@ class MaterialWorkspace:
                 )).first()
                 if not visible or not self._package_visible(s, actor, pid, visible.revision_id, self._complete(s, actor, pid)):
                     primary = None
-            complete = self._complete(s, actor, pid)
-            can_edit = context.is_current and self.service._can(s, actor, pid, "knowledge:edit")
-            legacy_compatible = can_edit and context.generation is None and not context.has_head
-            editable = can_edit and (context.generation is not None or legacy_compatible)
-            can_import = editable and self.service._can(s, actor, pid, "source:import")
             return {
                 "analysis_set_id": aid,
                 "selection_version": analysis.selection_version,
@@ -405,7 +419,7 @@ class MaterialWorkspace:
                 "can_import": can_import,
                 "can_export": self.service._can(s, actor, pid, "knowledge:export"),
                 "can_view_history": context.has_head and complete,
-                "packages": [self._summary(row, can_import) for row in rows],
+                "packages": [self._summary(row, can_import, self._sync_status(row) if show_sync else None) for row in rows],
                 "next_cursor": next_cursor,
                 "pending_count": self._pending_count(s, actor, pid, aid) if can_import else 0,
             }
@@ -417,7 +431,43 @@ class MaterialWorkspace:
         return select(MaterialTrash.target_id).where(MaterialTrash.project_id == pid, MaterialTrash.kind == "package")
 
     @staticmethod
-    def _summary(row, can_import):
+    def _with_sync_status(query, owner, pid, aid):
+        from .material_sync import SyncSource
+        from .materials import ROOT
+
+        # Join one preferred source to the existing paginated query. Never load baselines,
+        # path lists or historical revisions just to show the current transfer status.
+        src = aliased(SyncSource)
+        latest = select(src.id).where(
+            src.owner_id == owner, src.project_id == pid, src.analysis_id == aid, src.package_id == Entity.id,
+        ).order_by((src.device != "").desc(), src.created_at.desc(), src.id).limit(1).correlate(Entity).scalar_subquery()
+        meta = Revision.metadata_json[ROOT]
+        state = SyncSource.state
+        return query.outerjoin(SyncSource, SyncSource.id == latest).add_columns(
+            meta["purpose"].as_string().label("purpose"),
+            meta["single_input_sha256"].as_string().label("single_input"),
+            meta["attachment_artifact_ids"].label("attachments"),
+            SyncSource.id.label("sync_id"), (SyncSource.device != "").label("paired"),
+            state["paused"].as_boolean().label("paused"), state["pending"].as_integer().label("pending"),
+            state["original_pending"].as_boolean().label("original_pending"),
+            state["applied"].as_string().label("applied"), state["applied_revision"].as_string().label("applied_revision"),
+        )
+
+    @staticmethod
+    def _sync_status(row):
+        from .material_sync import syncable
+
+        if not row.active_revision_id or not syncable(dict(
+            kind=row.kind, format=row.format, purpose=row.purpose, single_input_sha256=row.single_input,
+            document_count=row.documents, attachment_artifact_ids=row.attachments,
+        )):
+            return None
+        return dict(source_id=row.sync_id, paired=bool(row.paired), paused=bool(row.paused),
+                    pending=row.pending or 0, applied=row.applied, applied_revision=row.applied_revision,
+                    original_pending=bool(row.original_pending))
+
+    @staticmethod
+    def _summary(row, can_import, sync=None):
         source = {"kind": "legacy", "label": "既有资料"}
         if row.prepared_for:
             source = {"kind": "upload", "label": "文件导入"}
@@ -431,6 +481,7 @@ class MaterialWorkspace:
             "last_effective_revision_id": row.active_revision_id or row.last_effective_revision_id,
             "can_reactivate": bool(can_import and row.last_effective_revision_id and not row.active_revision_id),
             "source": source,
+            "sync": sync,
             "revision": {
                 key: getattr(row, key) for key in (
                     "package_id", "revision_id", "name", "kind", "format", "created_at",

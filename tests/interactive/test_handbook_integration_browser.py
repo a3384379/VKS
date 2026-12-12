@@ -89,7 +89,26 @@ def test_template_persistence_indexed_search_document_only_ai_and_update(materia
             assert any("/document-presentation/search" in request.url for request in requests)
             page.locator(".contextbar").get_by_role("button", name="总览", exact=True).click()
             expect(book.locator(".hb-cover")).to_be_visible()
-            book.get_by_role("button", name="向手册 AI 提问", exact=True).click()
+            expect(book.locator(".hb-actions .lucide-sparkles")).to_have_count(0)
+            expect(book.locator(".hb-actions .lucide-printer")).to_have_count(0)
+            page.evaluate("window.print = () => { window.printRequested = true }")
+            book.locator(".document-advanced-tools summary").click()
+            actions = book.get_by_role("group", name="文档高级操作")
+            expect(actions.get_by_role("button", name="批量编辑")).to_be_visible()
+            for width in (1600, 390, 320):
+                page.set_viewport_size({"width": width, "height": 1000})
+                positions = actions.evaluate("""panel => [...panel.querySelectorAll(':scope > button')].map(row => [
+                    row.querySelector('svg').getBoundingClientRect().x, row.querySelector('span').getBoundingClientRect().x,
+                    row.getBoundingClientRect().height, getComputedStyle(row).borderLeftWidth
+                ])""")
+                assert len(positions) >= 2
+                assert all(row == positions[0] and row[3] == "0px" for row in positions), positions
+                assert positions[0][2] >= (44 if width <= 700 else 36)
+            page.set_viewport_size({"width": 1600, "height": 1000})
+            book.get_by_role("button", name="打印 / PDF").click()
+            assert page.evaluate("window.printRequested")
+            expect(book.locator(".document-advanced-tools")).not_to_have_attribute("open", "")
+            page.get_by_role("button", name="AI 助手", exact=True).click()
             panel = page.frame_locator('iframe[title="知识手册 AI 助手"]')
             panel.locator("#fh-ai-question").fill("What should I verify before billing?")
             panel.locator("#fh-ai-send").click()

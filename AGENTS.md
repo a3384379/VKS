@@ -15,3 +15,10 @@
 - 需要读写私有文件的回归走 `/Volumes/VKS-TestFast/scratch/` 下独立的任务目录。这个挂载卷对应雷电盘上的 `/Volumes/雷电/Developer/Codex/test-storage/VKS-Tests-Fast.sparsebundle`。先用 `diskutil info /Volumes/VKS-TestFast` 确认 `Owners: Enabled`，再把 `TMPDIR`、pytest 的 `--basetemp` 和隔离实例数据目录都指向该任务目录。
 - 测试卷未挂载时，先用 `hdiutil attach` 挂载上述镜像并复查所有权。雷电原卷启用「忽略此宗卷的所有权」时，私有文件用例会被拒绝。外置盘不可用时先报告阻塞，回退到系统盘前须得到用户确认。
 - 日常 Studio 使用 `/Volumes/VKS-Daily/data`。该卷来自雷电盘的 `/Volumes/雷电/Developer/Codex/vks-data/VKS-Daily.sparsebundle`，须以 `hdiutil attach -owners on -nobrowse` 挂载。启动时显式传 `--data-dir /Volumes/VKS-Daily/data`，SQLite 的 `VKS_DATABASE_URL` 同样指向该目录。日常运行日志、模型、网关凭据和快照放在 `/Volumes/VKS-Daily/`，`TMPDIR` 使用其 `tmp/` 目录。
+
+## 每次迭代的空间检查与收尾
+
+- 更新这台 Mac 的日常 Studio 前后，运行 `python3 -B scripts/vks_daily_space.py`。用卷级可用空间差值报告增减。需要大量临时写入时，用 `--expected-gib N` 传入预计新增量与临时副本的合计峰值。低于 32 GiB 时检查占用，预计写入后不足 16 GiB 时先缩小写入范围或腾出空间。HFS+ 上按完整副本计算，不假定 `cp -c` 会节省空间。
+- 先判断回滚对象。日常内容回退使用项目保存版本。界面、样式、兼容接口和不迁移数据的代码更新只记录前一程序路径、配置、实例标识与验证结果，沿用已有可恢复备份，不重复快照数据库及对象目录。更新自用指南仍按上文执行。数据库结构迁移、对象格式变更或不可逆批量改写前，先准备并验证一致的恢复点，优先增量备份。
+- 切换前核对上传、后台任务和模型占用。不要在上传或入库期间重启、并发压缩或大规模扫描对象。备份去重仅针对已验证的历史副本，按内容摘要、权限和引用关系核实，禁止与在线对象建立硬链接。保留运行中和上一可回滚程序、当前发行记录所指备份、业务版本、配对、断点、模型、凭据和验收依赖。删除唯一恢复点须单独确认。
+- 每次为测试创建独立任务目录。结束后停止自己启动的预览及测试进程，保留必要报告、截图和复现材料，核对真实路径及引用后清理本次创建的临时数据库、浏览器配置副本、解压目录和重复构建包。不得清空共享缓存、其他任务目录或用户浏览器数据。复查可用空间、服务健康和工作树，报告保留项及未完成项。

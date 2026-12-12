@@ -105,7 +105,7 @@ def test_exported_article_uses_studio_typography_and_returns_to_top(reader_file)
             pane = page.locator(".doc-scroll")
             top = page.get_by_role("button", name="回到顶部", exact=True)
             expect(body).to_be_visible()
-            expect(body).to_have_css("color", "rgb(40, 61, 51)")
+            expect(body).to_have_css("color", "rgb(48, 61, 89)")
             expect(body).to_have_css("font-size", "15px")
             for width in (1280, 390):
                 page.set_viewport_size({"width": width, "height": 740})

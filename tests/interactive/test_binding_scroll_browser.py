@@ -38,6 +38,8 @@ def test_association_card_keeps_large_reading_area_and_one_scroll_owner(material
                 payload["data"].append(row)
             route.fulfill(response=response, json=payload)
 
+        # Simulate the previous server used by the separate bindings and targets fixtures.
+        page.route("**/associations/management?*", lambda route: route.fulfill(status=404, json={"detail": "Not Found"}))
         page.route("**/interactive/bindings?*", bindings)
         page.route(
             "**/interactive/reassociate/targets?*",
@@ -90,9 +92,18 @@ def test_association_card_keeps_large_reading_area_and_one_scroll_owner(material
             expect(card.get_by_role("heading", name="模块01", exact=True)).to_be_visible()
             expect(card.get_by_role("heading", name="业务段落 79", exact=True)).to_have_count(0)
             expect(card.get_by_role("heading", name="业务段落 2", exact=True)).to_be_attached(timeout=15000)
+            expect(card).to_have_js_property("scrollTop", 0)
             assert card.bounding_box()["height"] < bounds["height"]
             page.set_viewport_size({"width": 390, "height": 844})
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
             assert page.locator(".binding-workspace").evaluate("el=>el.scrollHeight<=el.clientHeight+1")
+            first = page.get_by_role("button", name="查看关联详情：模块00", exact=True)
+            first.press("Enter")
+            expect(card).to_be_focused()
+            back = card.get_by_role("button", name="返回列表", exact=True)
+            expect(back).to_be_in_viewport()
+            back.click()
+            expect(first).to_be_focused()
+            expect(first).to_be_in_viewport()
         finally:
             browser.close()

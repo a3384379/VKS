@@ -171,30 +171,44 @@ def test_report_layout_and_day_month_switch_use_the_real_endpoint(materials, tmp
         page.add_init_script("localStorage.setItem('vks.studio.auto-associate','off')")
         try:
             login(page, url, pid, aid)
+            usage_requests = []
+            page.on("request", lambda request: usage_requests.append(request.url) if "/model-usage/period?" in request.url else None)
             studio_menu_action(page, "关联管理").click()
-            report = page.get_by_role("complementary", name="项目 Token 用量", exact=True)
+            manager_panel = page.get_by_role("region", name="关联管理", exact=True)
+            expect(manager_panel.locator(".binding-table-wrap").get_by_text("新增收费项说明", exact=True)).to_be_visible()
+            batch = page.get_by_role("region", name="AI 预关联", exact=True)
+            manager_box, task_box = manager_panel.bounding_box(), batch.bounding_box()
+            assert abs(manager_box["x"] - task_box["x"]) < 2
+            assert abs(manager_box["width"] - task_box["width"]) < 2
+            assert manager_box["y"] > task_box["y"] + task_box["height"]
+            field_boxes = manager_panel.locator(".binding-filter-fields > *").evaluate_all(
+                "fields=>fields.map(field=>Math.round(field.getBoundingClientRect().top))"
+            )
+            assert len(field_boxes) == 3 and len(set(field_boxes)) == 1
+            table = manager_panel.locator(".binding-table-wrap")
+            assert table.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+            page.set_viewport_size({"width": 390, "height": 720})
+            assert page.locator("body").evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+            assert table.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+            expect(page.locator(".project-token-usage")).to_have_count(0)
+            assert not usage_requests
+            page.set_viewport_size({"width": 1440, "height": 1000})
+            page.get_by_role("navigation", name="项目工作区").get_by_role("button", name="工作台", exact=True).click()
+            dashboard = page.get_by_role("region", name="项目工作台", exact=True)
+            report = dashboard.get_by_role("complementary", name="项目 Token 用量", exact=True)
             expect(report.get_by_role("button", name="按月", exact=True)).to_have_attribute("aria-pressed", "true")
             report.get_by_label("统计月份").fill("2026-11")
             expect(report.locator(".token-report-metrics dd")).to_have_text(["1,474", "400", "1,000", "45"])
             expect(report.get_by_role("status")).to_have_text("其他 29")
-            manager_panel = page.get_by_role("region", name="关联管理", exact=True)
-            expect(manager_panel.locator(".binding-table-wrap").get_by_text("新增收费项说明", exact=True)).to_be_visible()
-            manager_box = manager_panel.bounding_box()
-            batch = page.get_by_role("region", name="AI 预关联", exact=True)
-            task_box, report_box = batch.bounding_box(), report.bounding_box()
+            assert usage_requests
 
             def layout():
-                return (report.bounding_box(), report.locator("input").bounding_box(), manager_panel.bounding_box()["y"])
+                return report.evaluate("""el=>[el, el.querySelector("input")].map(
+                    node=>[node.offsetLeft, node.offsetTop, node.offsetWidth, node.offsetHeight])""")
 
             desktop_layout = layout()
-            assert abs(task_box["y"] - report_box["y"]) < 2
-            assert abs(task_box["width"] - report_box["width"]) < 2
-            assert report_box["x"] > task_box["x"] + task_box["width"]
-            assert abs(manager_box["x"] - task_box["x"]) < 2
-            assert abs(manager_box["x"] + manager_box["width"] - report_box["x"] - report_box["width"]) < 2
-            assert manager_box["y"] > max(task_box["y"] + task_box["height"], report_box["y"] + report_box["height"])
-            assert report_box["height"] < 160
-            assert abs(batch.locator(".batch-actions").bounding_box()["x"] - manager_box["x"]) < 20
+            assert report.bounding_box()["height"] < 160
+            assert abs(report.bounding_box()["width"] - dashboard.locator(".dashboard-lists").bounding_box()["width"]) < 2
             delayed = []
             day_report = re.compile(r"/model-usage/period\?period=day&date=2026-11-01$")
             page.route(day_report, lambda route: delayed.append(route))
@@ -209,26 +223,9 @@ def test_report_layout_and_day_month_switch_use_the_real_endpoint(materials, tmp
             expect(report.locator(".token-report-metrics dd")).to_have_text(["445", "400", "0", "45"])
             expect(report.get_by_role("status")).to_be_empty()
             assert layout() == desktop_layout
-            after_report = manager_panel.bounding_box()
-            assert [after_report[dimension] for dimension in ("x", "y", "width")] == [
-                manager_box[dimension] for dimension in ("x", "y", "width")
-            ]
-            field_boxes = manager_panel.locator(".binding-filter-fields > *").evaluate_all(
-                "fields=>fields.map(field=>Math.round(field.getBoundingClientRect().top))"
-            )
-            assert len(field_boxes) == 3 and len(set(field_boxes)) == 1
-            table = manager_panel.locator(".binding-table-wrap")
-            assert table.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
             page.set_viewport_size({"width": 390, "height": 720})
-            manager_box, report_box, task_box = (
-                manager_panel.bounding_box(),
-                report.bounding_box(),
-                batch.bounding_box(),
-            )
-            assert report_box["y"] > task_box["y"] + task_box["height"]
-            assert manager_box["y"] > report_box["y"] + report_box["height"]
             assert page.locator("body").evaluate("el=>el.scrollWidth<=el.clientWidth+1")
-            assert table.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
+            assert report.evaluate("el=>el.scrollWidth<=el.clientWidth+1")
             mobile_layout = layout()
             refresh = report.get_by_role("button", name="刷新 Token 用量", exact=True)
             with page.expect_request(day_report):
@@ -242,5 +239,10 @@ def test_report_layout_and_day_month_switch_use_the_real_endpoint(materials, tmp
             expect(report.locator(".token-report-metrics dd")).to_have_text(["1,474", "400", "1,000", "45"])
             assert layout() == mobile_layout
             expect(report.get_by_role("button", name="用量排行", exact=True)).to_have_count(0)
+            page.route("**/model-usage/period?*", lambda route: route.fulfill(status=403, json={}))
+            refresh.click()
+            expect(report.get_by_role("status")).to_have_text("当前账号无权查看项目用量。")
+            expect(report.locator(".token-report-metrics dd")).to_have_text(["—"] * 4)
+            assert layout() == mobile_layout
         finally:
             browser.close()

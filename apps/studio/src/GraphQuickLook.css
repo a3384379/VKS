@@ -1,0 +1,32 @@
+.business-graph.business-graph-preview-host { height: 0; overflow: visible; }
+.graph-quick-look.business-graph-canvas { margin: 0; }
+.graph-quick-look .business-graph-fullscreen-header { flex-wrap: wrap; gap: 8px; }
+.graph-quick-look .business-graph-fullscreen-header h2 {
+  white-space: nowrap;
+  max-width: min(38vw, 500px);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  margin-right: 6px;
+}
+.graph-quick-look select { max-width: min(240px, 40vw); padding: 6px 8px; min-width: 0; }
+.graph-quick-look .business-graph-fullscreen-header button { min-height: 34px; font-size: 13px; }
+.graph-quick-look .graph-quick-enter { margin-left: auto; color: var(--vks-primary); }
+.graph-quick-panels { display: flex; padding: 3px; background: var(--vks-page); border-radius: 9px; }
+.graph-quick-look .graph-quick-panels button { border: 0; background: transparent; }
+.graph-quick-look .graph-quick-panels [aria-pressed=true] {
+  color: var(--vks-primary);
+  background: white;
+  box-shadow: 0 1px 4px #1827501a;
+  font-weight: 600;
+}
+.graph-quick-look .business-graph-fullscreen-body > .business-graph-canvas { margin: 0; }
+.graph-quick-look .business-graph-fullscreen-body > p { margin: auto; padding: 18px; }
+@media (max-width: 760px) {
+  .graph-quick-look .business-graph-fullscreen-header {
+    display: grid; grid-template-columns: minmax(0,1fr) auto auto; padding: 8px; gap: 4px 6px;
+  }
+  .graph-quick-look .business-graph-fullscreen-header h2 { min-width: 0; max-width: none; font-size: 14px; }
+  .graph-quick-look .business-graph-fullscreen-header button { padding: 6px; gap: 3px; font-size: 12px; }
+  .graph-quick-look .graph-quick-panels { grid-area: 2 / 2 / 3 / 4; justify-self: end; }
+  .graph-quick-look select { grid-area: 2 / 1; max-width: 100%; width: 100%; }
+}

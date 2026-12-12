@@ -681,3 +681,136 @@ def test_sync_request_pages_merge_current_and_historical_parents(pilot):
         received.extend(item["id"] for item in page["data"])
         cursor = page["meta"].get("next_cursor", "")
     assert received == parents and not cursor
+
+
+def test_check_labels_are_explicit_reversible_and_applied_before_pagination(materials):
+    from vks_api.integration_models import AccessHour
+    from vks_api.integration_requests import persist_observations
+    from vks_api.models import Audit, now, uid
+
+    web, service, _, _, projects = materials
+    pid, other = projects[0][0], projects[1][0]
+    prefix = f"/api/v5/projects/{pid}/integrations"
+    url = prefix + "/requests"
+    login = web.post("/api/v1/auth/session", json={"bootstrap_token": service.bootstrap_token})
+    csrf = {"X-CSRF-Token": login.json()["data"]["csrf_token"]}
+    client = web.post(prefix + "/clients", headers=csrf, json={
+        "label": "共用客户端 · 部署验证", "issue_token": {"name": "shared", "scopes": ["knowledge:read", "audit:read"]},
+    }).json()["data"]
+    credential = {"Authorization": "Bearer " + client["token"]}
+    # A shared credential, a suggestive label and a caller-supplied hint cannot hide a real read.
+    common = {
+        "project_id": pid, "client_id": client["id"], "origin": "site", "operation": "list_workspace_documents",
+        "parent_id": None, "state": "succeeded", "http_status": 200, "duration_ms": 293, "created_at": now(),
+    }
+    regular, probe, child, write, unknown = (uid() for _ in range(5))
+    with service.db() as db:
+        persist_observations(db, [
+            dict(common, id=regular, check_kind="health"), dict(common, id=probe),
+            dict(common, id=child, parent_id=probe, origin="site_child", operation="GET /api/v5/projects/{pid}/documents"),
+            dict(common, id=write, operation="save_workspace_document"),
+            dict(common, id=unknown, operation="legacy_tool"),
+        ])
+
+    def ids(**filters):
+        response = web.get(url, params=filters)
+        assert response.is_success, response.text
+        return {row["id"] for row in response.json()["data"]}
+
+    def totals():
+        overview = web.get(prefix + "/overview").json()["data"]
+        return sum(row["count"] for row in overview["bins"]), overview["check_count"]
+
+    # Reading the Studio list through its session must not create a request.
+    assert ids(purpose="all") == {regular, probe, write, unknown}
+    path = f"{url}/{probe}"
+    body = {"previous": None, "check_kind": "deployment"}
+    before = web.get(path).json()["data"]
+    assert before["can_classify"] and [row["id"] for row in before["children"]] == [child]
+    assert ids(access="read", origin="mcp") == {regular, probe}
+    assert totals() == (4, 0)
+    assert not web.get(path, headers=credential).json()["data"]["can_classify"]
+    assert web.patch(path, headers=credential, json=body).status_code == 403
+    assert web.patch(prefix + "/clients/" + client["id"], headers={**credential, "If-Match": "1"},
+                     json={"check_kind": "health"}).status_code == 403
+    assert web.patch(path.replace(pid, other), headers=csrf, json=body).status_code == 404
+    for rid in (child, write, unknown):
+        assert not web.get(f"{url}/{rid}").json()["data"]["can_classify"]
+        assert web.patch(f"{url}/{rid}", headers=csrf, json=body).status_code == 422
+    assert web.patch(path, headers=csrf, json=body).is_success
+    assert web.patch(path, headers=csrf, json=body).status_code == 409
+    assert web.get(path).json()["data"] == {**before, "check_kind": "deployment"}
+    assert ids() == {regular, write, unknown}
+    assert ids(purpose="checks", origin="site", access="read") == {probe}
+    assert ids(purpose="deployment", origin="rest") == set()
+    assert ids(access="unknown") == {unknown}
+    assert ids(access="write") == {write}
+    assert totals() == (3, 1)
+    query = {"purpose": "all", "origin": "mcp", "access": "read", "limit": 1}
+    page = web.get(url, params=query).json()
+    query["cursor"] = page["meta"]["next_cursor"]
+    assert ids(**query) == {regular, probe} - {page["data"][0]["id"]}
+    for change in ({"purpose": "regular"}, {"origin": "site"}, {"access": "write"}):
+        assert web.get(url, params={**query, **change}).status_code == 422
+
+    assert web.patch(path, headers=csrf, json={"previous": "deployment", "check_kind": None}).is_success
+    assert web.get(path).json()["data"] == before
+    assert totals() == (4, 0)
+    with service.db() as db:
+        assert db.scalar(select(AccessHour.attempts).where(AccessHour.project_id == pid)) == 4
+        events = db.scalars(
+            select(Audit).where(Audit.action == "integration.request.classify", Audit.resource_id == probe)
+            .order_by(Audit.created_at)
+        )
+        assert [event.metadata_json["check_kind"] for event in events] == ["deployment", None]
+
+
+def test_client_check_default_only_classifies_new_standalone_reads(materials):
+    from vks_api.integration_models import AccessRequest
+    from vks_api.integration_requests import persist_observations
+    from vks_api.models import now, uid
+
+    web, service, owner, _, projects = materials
+    pid = projects[0][0]
+    prefix = f"/api/v5/projects/{pid}/integrations"
+    token = service.create_token(owner, pid, {"name": "probe", "scopes": ["knowledge:read", "knowledge:edit"]})
+    sync = web.post(prefix + "/sync-sessions", json={"title": "probe"}, headers={
+        "Authorization": "Bearer " + token["token"], "Idempotency-Key": "probe-sync",
+    }).json()["data"]
+    login = web.post("/api/v1/auth/session", json={"bootstrap_token": service.bootstrap_token})
+    csrf = {"X-CSRF-Token": login.json()["data"]["csrf_token"]}
+    cid = sync["client_id"]
+    client = next(row for row in web.get(prefix + "/clients").json()["data"] if row["id"] == cid)
+    common = {
+        "project_id": pid, "client_id": cid, "origin": "gateway", "operation": "list_business_graphs",
+        "parent_id": None, "state": "succeeded", "http_status": 200, "duration_ms": 12,
+    }
+    old, probe, query, write, linked, late, child = (uid() for _ in range(7))
+    with service.db() as db:
+        persist_observations(db, [dict(common, id=old, created_at=now())])
+
+    endpoint = f"{prefix}/clients/{cid}"
+    update = web.patch(endpoint, headers={**csrf, "If-Match": str(client["row_version"])}, json={"check_kind": "health"})
+    assert update.is_success and update.json()["data"]["check_kind"] == "health"
+    common["created_at"] = now()
+    with service.db() as db:
+        persist_observations(db, [
+            dict(common, id=probe), dict(common, id=late),
+            dict(common, id=query, origin="rest", operation="POST /api/v1/projects/{pid}/search"),
+            dict(common, id=write, origin="rest", operation="PATCH /api/v5/projects/{pid}/documents"),
+            dict(common, id=linked, sync_id=sync["id"]),
+        ])
+        assert db.get(AccessRequest, late).check_kind == "health"
+    with service.db() as db:
+        persist_observations(db, [dict(common, id=child, origin="gateway_child", parent_id=late, sync_id=sync["id"])])
+    url = prefix + "/requests"
+    assert {row["id"] for row in web.get(url).json()["data"]} == {old, write, linked, late}
+    checks = web.get(url, params={"purpose": "health", "access": "read"}).json()["data"]
+    assert {row["id"] for row in checks} == {probe, query}
+    with service.db() as db:
+        assert db.get(AccessRequest, child).check_kind is None
+        db.get(AccessRequest, late).sync_id = None  # Legacy gateway parents have the sync only on the child.
+    for rid in (linked, late):
+        assert not web.get(f"{url}/{rid}").json()["data"]["can_classify"]
+        rejected = web.patch(f"{url}/{rid}", headers=csrf, json={"check_kind": "deployment", "previous": None})
+        assert rejected.status_code == 422

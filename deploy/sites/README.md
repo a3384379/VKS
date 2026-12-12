@@ -32,7 +32,7 @@ env_http_headers = { "OAI-Sites-Authorization" = "VKS_SITE_ACCESS_HEADER" }
 
 `node --test deploy/sites/worker.test.mjs deploy/sites/stage.test.mjs` 检查身份校验、跨来源写保护、静态资源缓存和跨版本打包、Cookie 与条件请求转发。`uv run pytest -q tests/interactive/test_prototype_revalidation.py` 使用独立回环 API 和 Mac 网关验证条件响应的正文大小、权限及完整性。
 
-站点默认打开标准文档视图。原型标签通过站点会话读取并校验原始资料，在浏览器中使用独立的不透明来源运行。原型可以操作界面和本地嵌套页面，其网络请求受浏览器策略限制。原型运行所需的文件随 Studio 构建部署。原样手册在本机 Studio 打开。
+站点首次打开知识文档时显示总览。文档和章节链接直接定位到指定内容。原型标签通过站点会话读取并校验原始资料，在浏览器中使用独立的不透明来源运行。原型可以操作界面和本地嵌套页面，其网络请求受浏览器策略限制。原型运行所需的文件随 Studio 构建部署。原样手册在本机 Studio 打开。
 
 有导入权限的账号可以在「资料管理」使用「上传新版本」更新交互原型或知识文档，完成「解析并预览」后启用。回源 API 创建上传会话后，Sites Worker 将上传地址转换成同站点的项目上传路径，文件仍由 Mac 上的 VKS 校验和保存。上传遇到临时连接故障时，页面在原上传会话中最多自动重传四次。
 

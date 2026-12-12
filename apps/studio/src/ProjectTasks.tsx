@@ -170,6 +170,22 @@ export function useTaskPage(
   return snapshot?.key === key ? snapshot : undefined;
 }
 
+export function RecentProjectTasks({ project }: { project: string }) {
+  const result = useTaskPage(project, "active=false&limit=4", true, false, 0);
+  if (!result) return <p role="status">正在读取任务…</p>;
+  if (result.error) return <p role="status">{result.error}</p>;
+  if (!result.rows.length) return <p>当前项目还没有任务记录。</p>;
+  return <ol className="dashboard-tasks">
+    {result.rows.map((task) => (
+      <li key={task.id}>
+        <b>{task.graph_operation ? graphOperationLabels[task.graph_operation] : kindLabels[task.kind] || task.kind}</b>
+        <span>{stateLabels[task.state] || task.state}</span>
+        <time dateTime={task.updated_at}>{date(task.updated_at)}</time>
+      </li>
+    ))}
+  </ol>;
+}
+
 export function taskDestination(task: Task): Partial<Route> {
   if (task.automatic_graph && task.analysis_set_id) {
     return { view: "links", reference_tab: "graph-gaps", analysis: task.analysis_set_id, release: "", graph_tab: "", graph_update: task.id };
@@ -449,9 +465,9 @@ export function ProjectTasks({ project, onOpen, onNavigate, openRequest }: {
   }
   return <>
     <button type="button" ref={trigger} className="studio-task-trigger" aria-haspopup="dialog"
-      aria-label={`项目任务${count ? `，${count}${summary?.next ? "以上" : ""}个执行中` : ""}`}
+      title="项目任务" aria-label={`项目任务${count ? `，${count}${summary?.next ? "以上" : ""}个执行中` : ""}`}
       onClick={() => { setOpen(true); dialog.current?.showModal(); }}>
-      <ListChecks size={16} aria-hidden="true" /> 任务 {count > 0 && <span>{count}{summary?.next ? "+" : ""}</span>}
+      <ListChecks size={19} aria-hidden="true" />{count > 0 && <span>{count}{summary?.next ? "+" : ""}</span>}
     </button>
     <dialog ref={dialog} className="studio-task-dialog" aria-labelledby="studio-task-title"
       onCancel={(event) => { event.preventDefault(); close(); }}>

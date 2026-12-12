@@ -130,6 +130,30 @@ def bind(service, owner, pid, aid, package, *, model=False):
     )
 
 
+def test_page_lookup_limits_relation_reads_to_matching_anchors(materials, monkeypatch):
+    _, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    package, _ = install(service, owner, manager, pid, aid)
+    bind(service, owner, pid, aid, package)
+    links = InteractiveKnowledgeService(service)
+    expected = links.bindings(owner, pid, aid)
+    assert len(expected) == 1
+    read = links._binding_relations
+    calls = []
+
+    def bounded(s, analysis, release, action_ids=None, **kwargs):
+        assert action_ids and len(action_ids) == 1
+        calls.append(action_ids)
+        return read(s, analysis, release, action_ids, **kwargs)
+
+    monkeypatch.setattr(links, "_binding_relations", bounded)
+    for location in [(package["artifact_id"], "/", ["other"]), (package["artifact_id"], "/other", []), (uid(), "/", [])]:
+        assert links.bindings(owner, pid, aid, prototype_page=location) == []
+    assert not calls
+    assert links.bindings(owner, pid, aid, prototype_page=(package["artifact_id"], "/", [])) == expected
+    assert len(calls) == 1
+
+
 def test_project_packages_stage_replace_disable_and_exact_snapshot(materials):
     _web, service, owner, manager, projects = materials
     pid, aid = projects[0]
@@ -156,6 +180,11 @@ def test_project_packages_stage_replace_disable_and_exact_snapshot(materials):
     assert all(r["kind"] != "prototype" for r in selected(service, owner, pid, aid)["packages"])
     frozen = InteractiveKnowledgeService(service).catalog(owner, pid, release_id=snapshot["id"])
     assert frozen["documents"] == original["documents"]
+    assert frozen["primary_package_id"] == original["primary_package_id"]
+    links_service = InteractiveKnowledgeService(service)
+    assert links_service.bindings(
+        owner, pid, release_id=snapshot["id"], prototype_page=(p["artifact_id"], "/", []),
+    ) == links_service.bindings(owner, pid, release_id=snapshot["id"])
     result = manager.restore(
         owner,
         pid,

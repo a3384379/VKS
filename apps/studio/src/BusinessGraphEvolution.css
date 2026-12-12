@@ -53,7 +53,7 @@
 }
 
 .graph-evolution-catalog > button span, .graph-evolution-group span {
-  color: #526862;
+  color: var(--vks-muted);
   font-size: .85em;
 }
 
@@ -63,20 +63,20 @@
   gap: .35rem;
   padding: .25rem .5rem;
   align-items: center;
-  border: 1px solid #d5dfd9;
+  border: 1px solid var(--vks-line);
   border-radius: 6px;
 }
 
 .graph-evolution-group[data-active="true"], .graph-evolution-catalog > button[aria-pressed="true"] {
-  background: #edf5ef;
-  border-color: #5d8974;
+  background: var(--vks-active);
+  border-color: var(--vks-muted);
 }
 
 .graph-evolution-detail {
   min-width: 0;
   overflow-wrap: anywhere;
   padding: .75rem;
-  border: 1px solid #d5dfd9;
+  border: 1px solid var(--vks-line);
   border-radius: 8px;
 }
 
@@ -107,13 +107,13 @@
 }
 
 .graph-evolution-diff section, .graph-evolution-message {
-  background: #f4f6f2;
+  background: var(--vks-hover);
   border-radius: 6px;
   padding: .65rem;
 }
 
 .graph-evolution-diff section + section {
-  background: #edf5ef;
+  background: var(--vks-active);
 }
 
 .graph-evolution blockquote, .graph-evolution-diff p {
@@ -121,9 +121,9 @@
 }
 
 .graph-evolution blockquote {
-  border-inline-start: 3px solid #5d8974;
+  border-inline-start: 3px solid var(--vks-muted);
   padding: .45rem .65rem;
-  background: #f4f6f2;
+  background: var(--vks-hover);
 }
 
 .graph-evolution-pending > div {

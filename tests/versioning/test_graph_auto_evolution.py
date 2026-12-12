@@ -192,15 +192,15 @@ def test_graph_progress_reuses_facts_after_reopening_and_rechecks_invalidated_ma
 
 
 @pytest.mark.parametrize("auto", ["gap"], indirect=True)
-def test_graph_progress_outline_survives_reopen_and_rechecks_evidence_permissions(auto, monkeypatch):
+@pytest.mark.parametrize("construction", [False, True])
+def test_graph_summary_outline_survives_reopen_and_rechecks_evidence_permissions(auto, monkeypatch, construction):
     from sqlalchemy import text
-
     from vks_api import business_graph_generation, graph_progress_outline
 
     pilot, pid, _, _, _, _, frozen = auto
     web, service = pilot["web"], pilot["service"]
     path = f"/api/v3/projects/{pid}/business-graphs/gaps/overview"
-    params = {"release_id": frozen["release_id"], "summary": True, "construction": True}
+    params = {"release_id": frozen["release_id"], "summary": True, "construction": construction}
     with service.Session() as s:
         assert s.scalar(text("SELECT count(*) FROM graph_read_outline")) == 1
 
@@ -209,7 +209,7 @@ def test_graph_progress_outline_survives_reopen_and_rechecks_evidence_permission
     assert "private_scenario" in {row["key"] for row in full["modules"][0]["scenarios"]}
 
     def archive_read(*args, **kwargs):
-        pytest.fail("a stored outline should suffice for build progress")
+        pytest.fail("a stored outline should suffice for a graph summary")
 
     service.engine.dispose()
     graph_progress_outline._decode_outline.cache_clear()
@@ -240,12 +240,15 @@ def test_document_import_updates_formal_graph_without_manual_mapping(auto):
     automatic = import_document(auto, text)
     assert automatic
     service.process_job(automatic)
-    status = data(web.get(base + "/automatic/" + automatic))
+    response = web.get(base + "/automatic/" + automatic)
+    status = data(response)
     assert status["state"] == "applied", status
     [update] = status["updates"]
     assert update["graph_key"] == "example" and update["step_key"] == "secret_step"
     assert update["new_steps"] and update["effects"] == 1
-    current = data(web.get(pilot["prefix"] + "/example/scenarios/normal", params={"analysis_set_id": aid}))
+    graph = web.get(pilot["prefix"] + "/example/scenarios/normal", params={"analysis_set_id": aid})
+    current = data(graph)
+    assert 0 < response.json()["meta"]["graph_updates_sequence"] <= graph.json()["meta"]["graph_read_sequence"]
     node = next(row for row in current["steps"] if row["key"] == "secret_step")
     assert node["action"] == "审批退款" and {item["kind"] for item in node["knowledge"]} >= {"rule", "idempotency"}
     assert any(row["from_step"] == "secret_step" and row["outcome"] == "人工复核" for row in current["transitions"])
@@ -1049,7 +1052,7 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             page.goto(url + f"/#project={pid}&analysis={aid}&view=business-graphs&graph_tab=records")
             expect(tabs.get_by_role("button", name="构建记录")).to_have_attribute("aria-current", "page")
             expect(page).to_have_url(re.compile("reference_tab=graph-gaps&graph_tab=records"))
-            page.get_by_role("navigation", name="项目工作区").get_by_role("button", name="图谱", exact=True).click()
+            page.get_by_role("navigation", name="项目工作区").get_by_role("button", name="业务图谱", exact=True).click()
             expect(graph.get_by_role("region", name="业务流程节点画布")).to_be_visible()
             graph.get_by_text("更多", exact=True).click()
             graph.get_by_role("button", name="资料缺口", exact=True).click()
@@ -1359,11 +1362,20 @@ def test_late_focus_refresh_cannot_replace_a_new_run_and_history_opens_its_own_r
     with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
         with playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser:
             page = browser.new_page()
+            overview_reads = []
+
+            def count_overview(request):
+                if "/business-graphs/gaps/overview?" in request.url and "summary=true" not in request.url:
+                    overview_reads.append(request.url)
+
+            page.on("request", count_overview)
             page.goto(url + "/#" + location)
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台").click()
             status = page.get_by_role("region", name="图谱更新结果")
             expect(status.get_by_text("图谱已更新", exact=True)).to_be_visible()
+            page.wait_for_load_state("networkidle")
+            assert len(overview_reads) == 1
             held = []
 
             def delay_latest(route):

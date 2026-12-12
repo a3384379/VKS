@@ -29,7 +29,7 @@ def test_selected_article_survives_document_cache_eviction(materials, tmp_path, 
         browser = p.chromium.launch(executable_path=chromium_path(p), headless=True)
         try:
             page = browser.new_page(viewport={"width": 1600, "height": 1000})
-            login(page, url, pid, aid)
+            login(page, url, pid, aid, "&reader=standard")
             article = page.locator(".document-reader")
             sidebar = page.locator(".doc-sidebar")
             expect(article).to_contain_text("Body 00.")

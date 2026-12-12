@@ -5765,6 +5765,259 @@
         }
       }
     },
+    "/api/v3/projects/{pid}/materials/sync": {
+      "get": {
+        "summary": "List Sync Sources",
+        "operationId": "list_sync_sources_api_v3_projects__pid__materials_sync_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Analysis Set Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/projects/{pid}/materials/sync/settings": {
+      "post": {
+        "summary": "Save Sync Source",
+        "operationId": "save_sync_source_api_v3_projects__pid__materials_sync_settings_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/projects/{pid}/materials/sync/command": {
+      "post": {
+        "summary": "Sync Source Command",
+        "operationId": "sync_source_command_api_v3_projects__pid__materials_sync_command_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/projects/{pid}/materials/sync/preview": {
+      "post": {
+        "summary": "Preview File Sync",
+        "operationId": "preview_file_sync_api_v3_projects__pid__materials_sync_preview_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncManifest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/projects/{pid}/materials/sync/apply": {
+      "post": {
+        "summary": "Apply File Sync",
+        "operationId": "apply_file_sync_api_v3_projects__pid__materials_sync_apply_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncDelta"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v3/projects/{pid}/associations/inventory": {
       "get": {
         "summary": "Inventory Status",
@@ -6125,6 +6378,16 @@
               "maxLength": 96,
               "title": "Analysis Set Id"
             }
+          },
+          {
+            "name": "include_selection",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Include Selection"
+            }
           }
         ],
         "responses": {
@@ -6163,6 +6426,107 @@
             "schema": {
               "type": "string",
               "title": "Pid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_dict_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/projects/{pid}/associations/management": {
+      "get": {
+        "summary": "Management",
+        "operationId": "management_api_v3_projects__pid__associations_management_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 96,
+              "title": "Analysis Set Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 500,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Version"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 2000,
+              "default": "",
+              "title": "Q"
             }
           }
         ],
@@ -8839,6 +9203,16 @@
           },
           "source": {
             "$ref": "#/components/schemas/MaterialOrigin"
+          },
+          "sync": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PackageSync"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "revision": {
             "$ref": "#/components/schemas/MaterialSummaryRevision"
@@ -13194,6 +13568,35 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "HandbookMember": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "size": {
+            "type": "integer",
+            "maximum": 33554432.0,
+            "minimum": 0.0,
+            "title": "Size"
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Digest"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "size",
+          "digest"
+        ],
+        "title": "HandbookMember"
+      },
       "HistoryRange": {
         "properties": {
           "lower_seconds": {
@@ -14895,6 +15298,65 @@
           "title"
         ],
         "title": "OperationReceipt"
+      },
+      "PackageSync": {
+        "properties": {
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "paired": {
+            "type": "boolean",
+            "title": "Paired",
+            "default": false
+          },
+          "paused": {
+            "type": "boolean",
+            "title": "Paused",
+            "default": false
+          },
+          "pending": {
+            "type": "integer",
+            "title": "Pending",
+            "default": 0
+          },
+          "applied": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applied"
+          },
+          "applied_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Applied Revision"
+          },
+          "original_pending": {
+            "type": "boolean",
+            "title": "Original Pending",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "PackageSync"
       },
       "PendingMaterialAction": {
         "properties": {
@@ -19505,6 +19967,483 @@
           "frame_path"
         ],
         "title": "StudioPreviewPage"
+      },
+      "SyncCommand": {
+        "properties": {
+          "analysis_set_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Analysis Set Id"
+          },
+          "source_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Source Id"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "pair",
+              "connect",
+              "heartbeat",
+              "pause",
+              "resume",
+              "scan",
+              "disconnect",
+              "remove",
+              "schedule",
+              "original"
+            ],
+            "title": "Action"
+          },
+          "timing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SyncTiming"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "code": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Code",
+            "default": ""
+          },
+          "device": {
+            "type": "string",
+            "maxLength": 128,
+            "title": "Device",
+            "default": ""
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Label",
+            "default": ""
+          },
+          "source_wins": {
+            "type": "boolean",
+            "title": "Source Wins",
+            "default": false
+          },
+          "handbook": {
+            "type": "boolean",
+            "title": "Handbook",
+            "default": false
+          },
+          "prototype": {
+            "type": "boolean",
+            "title": "Prototype",
+            "default": false
+          },
+          "next_check": {
+            "type": "string",
+            "maxLength": 40,
+            "title": "Next Check",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id",
+          "source_id",
+          "action"
+        ],
+        "title": "SyncCommand"
+      },
+      "SyncDelta": {
+        "properties": {
+          "analysis_set_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Analysis Set Id"
+          },
+          "source_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Source Id"
+          },
+          "device": {
+            "type": "string",
+            "maxLength": 128,
+            "title": "Device",
+            "default": ""
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/SyncFile"
+            },
+            "type": "array",
+            "maxItems": 5000,
+            "minItems": 1,
+            "title": "Files"
+          },
+          "members": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/HandbookMember"
+                },
+                "type": "array",
+                "maxItems": 4999,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Members"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Version"
+          },
+          "uploads": {
+            "additionalProperties": {
+              "type": "string",
+              "maxLength": 96,
+              "minLength": 1
+            },
+            "type": "object",
+            "maxProperties": 5000,
+            "title": "Uploads"
+          },
+          "member_upload": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 96,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Upload"
+          },
+          "conflicts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 5000,
+            "title": "Conflicts"
+          },
+          "automatic": {
+            "type": "boolean",
+            "title": "Automatic",
+            "default": false
+          },
+          "keep": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 5000,
+            "title": "Keep"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id",
+          "source_id",
+          "files",
+          "version",
+          "uploads"
+        ],
+        "title": "SyncDelta"
+      },
+      "SyncFile": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "target": {
+            "type": "string",
+            "maxLength": 512,
+            "title": "Target",
+            "default": ""
+          },
+          "size": {
+            "type": "integer",
+            "maximum": 83886080.0,
+            "exclusiveMinimum": 0.0,
+            "title": "Size"
+          },
+          "digest": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Digest"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "size",
+          "digest"
+        ],
+        "title": "SyncFile"
+      },
+      "SyncManifest": {
+        "properties": {
+          "analysis_set_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Analysis Set Id"
+          },
+          "source_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Source Id"
+          },
+          "device": {
+            "type": "string",
+            "maxLength": 128,
+            "title": "Device",
+            "default": ""
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/SyncFile"
+            },
+            "type": "array",
+            "maxItems": 5000,
+            "minItems": 1,
+            "title": "Files"
+          },
+          "members": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/HandbookMember"
+                },
+                "type": "array",
+                "maxItems": 4999,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Members"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id",
+          "source_id",
+          "files"
+        ],
+        "title": "SyncManifest"
+      },
+      "SyncSettings": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Name"
+          },
+          "recursive": {
+            "type": "boolean",
+            "title": "Recursive",
+            "default": true
+          },
+          "text": {
+            "type": "boolean",
+            "title": "Text",
+            "default": false
+          },
+          "images": {
+            "type": "boolean",
+            "title": "Images",
+            "default": true
+          },
+          "exclude": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Exclude",
+            "default": "归档,草稿"
+          },
+          "file_mb": {
+            "type": "integer",
+            "maximum": 32.0,
+            "minimum": 1.0,
+            "title": "File Mb",
+            "default": 8
+          },
+          "batch_mb": {
+            "type": "integer",
+            "maximum": 80.0,
+            "minimum": 1.0,
+            "title": "Batch Mb",
+            "default": 32
+          },
+          "html_mb": {
+            "type": "integer",
+            "maximum": 80.0,
+            "minimum": 1.0,
+            "title": "Html Mb",
+            "default": 80
+          },
+          "schedule": {
+            "type": "string",
+            "enum": [
+              "manual",
+              "interval",
+              "daily",
+              "weekly",
+              "monthly",
+              "watch"
+            ],
+            "title": "Schedule",
+            "default": "manual"
+          },
+          "minutes": {
+            "type": "integer",
+            "maximum": 1440.0,
+            "minimum": 1.0,
+            "title": "Minutes",
+            "default": 15
+          },
+          "weekday": {
+            "type": "integer",
+            "maximum": 7.0,
+            "minimum": 1.0,
+            "title": "Weekday",
+            "default": 1
+          },
+          "monthday": {
+            "type": "integer",
+            "maximum": 31.0,
+            "minimum": 1.0,
+            "title": "Monthday",
+            "default": 1
+          },
+          "daily": {
+            "type": "string",
+            "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
+            "title": "Daily",
+            "default": "09:00"
+          },
+          "automatic": {
+            "type": "boolean",
+            "title": "Automatic",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "SyncSettings"
+      },
+      "SyncTiming": {
+        "properties": {
+          "schedule": {
+            "type": "string",
+            "enum": [
+              "interval",
+              "daily",
+              "weekly",
+              "monthly",
+              "watch"
+            ],
+            "title": "Schedule"
+          },
+          "minutes": {
+            "type": "integer",
+            "maximum": 1440.0,
+            "minimum": 1.0,
+            "title": "Minutes"
+          },
+          "weekday": {
+            "type": "integer",
+            "maximum": 7.0,
+            "minimum": 1.0,
+            "title": "Weekday",
+            "default": 1
+          },
+          "monthday": {
+            "type": "integer",
+            "maximum": 31.0,
+            "minimum": 1.0,
+            "title": "Monthday",
+            "default": 1
+          },
+          "daily": {
+            "type": "string",
+            "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
+            "title": "Daily"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "schedule",
+          "minutes",
+          "daily"
+        ],
+        "title": "SyncTiming"
+      },
+      "SyncUpdate": {
+        "properties": {
+          "analysis_set_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Analysis Set Id"
+          },
+          "package_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Package Id"
+          },
+          "source_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 96,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Id"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/SyncSettings"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id",
+          "package_id",
+          "settings"
+        ],
+        "title": "SyncUpdate"
       },
       "TokenCounts": {
         "properties": {

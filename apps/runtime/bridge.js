@@ -276,7 +276,7 @@
       outlineOffset: el.style.outlineOffset,
     };
     clearTimeout(highlight.timer);
-    el.style.outline = "3px solid #13a58d";
+    el.style.outline = "3px solid #7350df";
     el.style.outlineOffset = "3px";
     el.scrollIntoView({ block: "nearest", inline: "nearest" });
     highlight.timer = setTimeout(() => {
@@ -525,7 +525,15 @@
       doc.addEventListener(
         "keydown",
         (event) => {
-          if (event.key === "Escape") send("context.dismiss");
+          if (event.key === "Escape") {
+            send("context.dismiss");
+            if (!picking) send("prototype.escape");
+          }
+          if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey &&
+              event.key.toLowerCase() === "k" && !event.repeat && !picking && !event.defaultPrevented) {
+            event.preventDefault();
+            send("prototype.search");
+          }
           if (event.key === "Escape" && picking) {
             picking = false;
             event.preventDefault();
@@ -1057,12 +1065,14 @@
         get() ? "page" : undefined);
     }
   }
+  let markers;
   let lastPosition = "";
   function scan(activateModule = false) {
     if (loaded) {
       windows.clear();
       ambiguousFrames.clear();
       install(frame.contentWindow, [], "/");
+      markers?.refresh();
       if (!documentMode) {
         let active = null;
         for (const { win, path, route } of windows.values()) {
@@ -1527,6 +1537,13 @@
         document.querySelector("#status").hidden = true;
         loaded = true;
         send("material.loaded");
+      } else if (data.type === "knowledge.markers" && !documentMode) {
+        markers?.stop();
+        markers = data.payload?.enabled ? observeKnowledgeMarkers(
+          () => Array.from(windows.entries()).filter(([key, item]) =>
+            !ambiguousFrames.has(key) && shownWindow(item.win)).map(([, item]) => item),
+          selector, label, stateOf, (points) => send("knowledge.positions", points, data.request_id),
+        ) : undefined;
       } else if (data.type === "inventory.configure") {
         const p = data.payload;
         if (

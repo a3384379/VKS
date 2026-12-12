@@ -116,6 +116,11 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
             influence = graph.get_by_role("region", name="影响范围")
             influence.get_by_role("button", name=re.compile("Projected metric")).click()
             details = graph.get_by_role("complementary", name="选中项详情")
+            for title, region in [("图谱模块", sidebar), ("节点详情", details)]:
+                graph.get_by_role("button", name="收起" + title, exact=True).click()
+                expect(region).not_to_be_visible()
+                graph.get_by_role("button", name="展开" + title, exact=True).click()
+                expect(region).to_be_visible()
             expect(details.get_by_text("Per account period", exact=True)).to_be_visible()
             details.get_by_role("button", name="查看下游图谱", exact=True).click()
             expect(graph.get_by_role("heading", name="Downstream report graph", exact=True)).to_be_visible()
@@ -239,6 +244,18 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
                 assert viewport.evaluate("node => node.style.transform") == transform
             graph.get_by_role("button", name="打开模块原型", exact=True).click()
             expect(page.locator("iframe.prototype-frame")).to_be_visible()
+            entry = page.get_by_role("button", name="预览图谱", exact=True)
+            expect(entry).to_be_visible()
+            prototype_url = page.url
+            frame = page.locator("iframe.prototype-frame").element_handle()
+            entry.click()
+            quick = page.get_by_role("dialog", name="关联图谱预览")
+            expect(quick.locator(".react-flow__node").first).to_be_visible()
+            quick.get_by_role("button", name="打开节点详情").click()
+            expect(quick.get_by_role("heading", name="step start", exact=True)).to_be_visible()
+            quick.get_by_role("button", name="关闭预览").click()
+            expect(quick).to_have_count(0)
+            assert page.url == prototype_url and frame.evaluate("node => node.isConnected")
             page.go_back()
             expect(graph.get_by_role("heading", name="Example graph", exact=True)).to_be_visible()
             assert not online_requests

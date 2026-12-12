@@ -235,6 +235,7 @@ class CollectorWindow:
                         self.client.close()
                     self.client = AgentClient(profile.base_url, self.fields["token"].get())
                     self.watch = DirectoryWatch(self.agent, profile, self.client)
+                self.watch.interval = profile.interval_seconds
                 self.future = self.pool.submit(self.watch.scan_once, force=not scheduled, replay=not scheduled)
             else:
                 if upload:

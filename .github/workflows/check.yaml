@@ -72,7 +72,13 @@ jobs:
         with: {node-version: '22', cache: npm}
       - run: uv sync --frozen
       - run: npm ci
-      - run: uv run playwright install --with-deps chromium
+      - name: Install Chromium and retry transient package mirror failures
+        run: |
+          for delay in 10 30; do
+            uv run playwright install --with-deps chromium && exit 0
+            sleep "$delay"
+          done
+          uv run playwright install --with-deps chromium
       - name: Allow the isolated Chromium user namespace sandbox
         shell: bash
         run: |

@@ -2,10 +2,10 @@
   width: min(1040px, calc(100vw - 28px));
   max-height: calc(100dvh - 28px);
   padding: 0;
-  border: 1px solid #dce7df;
+  border: 1px solid var(--vks-line);
   border-radius: 12px;
-  background: #f4f7f5;
-  color: #20372b;
+  background: var(--vks-hover);
+  color: var(--vks-ink);
   overflow: auto;
 }
 
@@ -43,7 +43,7 @@
 }
 
 .graph-gap-overview-heading {
-  border-bottom: 1px solid #dce7df;
+  border-bottom: 1px solid var(--vks-line);
   background: white;
 }
 
@@ -53,7 +53,7 @@
 
 .graph-gap-overview-heading p {
   margin-top: 4px;
-  color: #567164;
+  color: var(--vks-muted);
   font-size: 13px;
 }
 
@@ -64,7 +64,7 @@
 }
 
 .graph-gap-overview-toolbar {
-  border-bottom: 1px solid #dce7df;
+  border-bottom: 1px solid var(--vks-line);
   background: #fbfcfb;
 }
 
@@ -89,13 +89,13 @@
 }
 
 .graph-gap-overview-totals strong {
-  color: #155744;
+  color: var(--vks-strong);
   font-size: 24px;
   line-height: 1;
 }
 
 .graph-gap-overview-totals p + p {
-  color: #476459;
+  color: var(--vks-muted);
   font-size: 13px;
 }
 
@@ -110,9 +110,9 @@
   gap: 6px;
   min-height: 38px;
   padding: 6px 10px;
-  border: 1px solid #dce7df;
+  border: 1px solid var(--vks-line);
   border-radius: 7px;
-  color: #36564c;
+  color: var(--vks-text);
   cursor: pointer;
 }
 
@@ -122,7 +122,7 @@
 
 .graph-gap-action-menu summary:hover,
 .graph-gap-action-menu[open] summary {
-  background: #edf5f0;
+  background: var(--vks-active);
 }
 
 .graph-gap-action-menu[open] summary > svg:last-child {
@@ -130,7 +130,7 @@
 }
 
 .graph-gap-action-menu summary:focus-visible {
-  outline: 3px solid #83c5af;
+  outline: 3px solid var(--vks-subtle);
   outline-offset: 2px;
 }
 
@@ -144,9 +144,9 @@
   min-width: 188px;
   padding: 8px;
   background: white;
-  border: 1px solid #d6e5dc;
+  border: 1px solid var(--vks-line);
   border-radius: 8px;
-  box-shadow: 0 8px 24px #143b2822;
+  box-shadow: 0 8px 24px #24326322;
 }
 
 .graph-gap-menu-content > button {
@@ -166,7 +166,7 @@
 
 .graph-gap-overview-evidence summary {
   width: fit-content;
-  color: #176752;
+  color: var(--vks-primary);
   cursor: pointer;
 }
 
@@ -182,7 +182,7 @@
 
 .graph-gap-management > .graph-gap-overview-toolbar {
   padding: 12px 14px;
-  border: 1px solid #dce7df;
+  border: 1px solid var(--vks-line);
   border-radius: 9px;
   background: white;
 }
@@ -198,7 +198,7 @@
   align-items: center;
   gap: 4px 12px;
   padding-inline: 1px;
-  color: #476459;
+  color: var(--vks-muted);
   font-size: 13px;
 }
 
@@ -210,7 +210,7 @@
   min-height: 36px;
   padding-inline: 12px;
   border-radius: inherit;
-  color: #20372b;
+  color: var(--vks-ink);
   cursor: pointer;
 }
 
@@ -219,7 +219,7 @@
 }
 
 .graph-gap-scope-checkbox:hover:has(input:enabled) {
-  background: #e8f3ec;
+  background: var(--vks-active);
 }
 
 .graph-gap-module-list-selectable .graph-module-group-header > .graph-gap-scope-checkbox + button {
@@ -229,9 +229,9 @@
 .graph-gap-overview-results > p:last-child,
 .graph-gap-empty-results {
   padding: 14px;
-  border: 1px dashed #cfdfd5;
+  border: 1px dashed var(--vks-line);
   border-radius: 8px;
-  color: #476459;
+  color: var(--vks-muted);
 }
 
 .graph-gap-empty-results {
@@ -252,7 +252,7 @@
 .graph-gap-selection {
   justify-content: space-between;
   padding-top: 8px;
-  border-top: 1px solid #e7eee9;
+  border-top: 1px solid var(--vks-rule);
 }
 
 .graph-gap-selection-info {
@@ -264,7 +264,7 @@
 }
 
 .graph-gap-selection-info > p[role="status"] {
-  color: #476459;
+  color: var(--vks-muted);
   font-size: 13px;
 }
 
@@ -280,7 +280,7 @@
 
 .graph-gap-analysis-receipt {
   padding-top: 8px;
-  border-top: 1px solid #e7eee9;
+  border-top: 1px solid var(--vks-rule);
   overflow-wrap: anywhere;
 }
 
@@ -308,7 +308,7 @@
 }
 
 .graph-gap-analysis-summary > span {
-  color: #476459;
+  color: var(--vks-muted);
   font-size: 13px;
 }
 
@@ -339,7 +339,7 @@
 .graph-gap-auto-result,
 .graph-gap-analysis-review {
   padding: 8px;
-  border: 1px solid #dbe8de;
+  border: 1px solid var(--vks-line);
   border-radius: 7px;
   background: white;
 }
@@ -347,13 +347,13 @@
 .graph-gap-auto-result p,
 .graph-gap-analysis-review blockquote {
   margin: 4px 0 0;
-  color: #476459;
+  color: var(--vks-muted);
   font-size: 13px;
 }
 
 .graph-gap-analysis-review blockquote {
   padding-inline-start: 8px;
-  border-inline-start: 2px solid #cbded2;
+  border-inline-start: 2px solid var(--vks-line);
 }
 
 .graph-gap-analysis-review button {
@@ -363,14 +363,14 @@
 .graph-gap-analysis-progress {
   display: grid;
   gap: 3px;
-  color: #476459;
+  color: var(--vks-muted);
   font-size: 13px;
 }
 
 .graph-gap-analysis-progress progress {
   width: 100%;
   height: 7px;
-  accent-color: #237a5e;
+  accent-color: var(--vks-primary);
 }
 
 .graph-gap-overview-filters > label {
@@ -382,14 +382,14 @@
   min-width: 0;
   min-height: 40px;
   padding-inline-start: 10px;
-  border: 1px solid #dce7df;
+  border: 1px solid var(--vks-line);
   border-radius: 7px;
   background: white;
 }
 
 .graph-gap-overview-filters > label:focus-within {
-  outline: 2px solid #c6e3d8;
-  border-color: #5b9c84;
+  outline: 2px solid var(--vks-line);
+  border-color: var(--vks-subtle);
 }
 
 .graph-gap-overview-filters input {
@@ -460,7 +460,7 @@
 }
 
 .graph-gap-module-row[data-selected] {
-  background: #eaf5ef;
+  background: var(--vks-active);
 }
 
 .graph-gap-scope-checkbox input,
@@ -470,7 +470,7 @@
   height: 18px;
   margin: 0;
   padding: 0;
-  accent-color: #237a5e;
+  accent-color: var(--vks-primary);
 }
 
 .graph-gap-module-row input[type="checkbox"] {
@@ -492,14 +492,14 @@
   padding: 4px;
   border-color: transparent;
   background: transparent;
-  color: #176752;
+  color: var(--vks-primary);
   font-weight: 650;
   text-align: left;
   white-space: normal;
 }
 
 .graph-gap-module-row h3 button:hover {
-  background: #eff7f2;
+  background: var(--vks-hover);
 }
 
 .graph-gap-module-row h3 button svg {
@@ -518,7 +518,7 @@
 .graph-gap-module-row p {
   grid-column: -3;
   grid-row: 1;
-  color: #476459;
+  color: var(--vks-muted);
   font-size: 13px;
 }
 
@@ -584,13 +584,13 @@
 
 .graph-gap-overview-items > li {
   padding: 10px 14px;
-  border-top: 1px solid #e7eee9;
-  background: #f8fbf9;
+  border-top: 1px solid var(--vks-rule);
+  background: var(--vks-page);
 }
 
 .graph-gap-overview-items small,
 .graph-gap-overview-evidence summary span {
-  color: #567164;
+  color: var(--vks-muted);
 }
 
 .graph-gap-overview-locations,
@@ -617,7 +617,7 @@
   margin-block: 12px;
   padding: 14px;
   background: #fff;
-  border: 1px solid #dce7df;
+  border: 1px solid var(--vks-line);
   border-radius: 8px;
   overflow-wrap: anywhere;
 }
@@ -644,15 +644,15 @@
 
 .graph-gap-findings > details {
   margin-top: 10px;
-  border-top: 1px solid #dce7df;
+  border-top: 1px solid var(--vks-line);
 }
 
 .graph-gap-findings > details > summary { display: list-item; padding: 10px 0; cursor: pointer; }
 .graph-gap-findings > details > summary > span { margin-inline-start: 10px; }
 .graph-gap-findings > :is(details, .graph-gap-findings-module) > ul { list-style: none; padding: 0; margin: 0; }
-.graph-gap-findings > :is(details, .graph-gap-findings-module) > ul > li { padding: 10px 8px; border-top: 1px solid #dce7df; }
+.graph-gap-findings > :is(details, .graph-gap-findings-module) > ul > li { padding: 10px 8px; border-top: 1px solid var(--vks-line); }
 .graph-gap-findings li > label { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
 .graph-gap-findings li > label > input { flex: none; margin-top: 3px; }
 .graph-gap-findings li > small, .graph-gap-findings li > p, .graph-gap-findings li > details { margin-inline-start: 22px; }
 .graph-gap-findings li > details > summary { cursor: pointer; }
-.graph-gap-findings blockquote { margin: 6px 0; padding-inline-start: 8px; border-inline-start: 2px solid #dce7df; }
+.graph-gap-findings blockquote { margin: 6px 0; padding-inline-start: 8px; border-inline-start: 2px solid var(--vks-line); }

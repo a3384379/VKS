@@ -175,10 +175,10 @@ def test_saved_history_keeps_context_and_pages_past_fifty_references(materials, 
             paging.get_by_role("button", name="下一页引用").click()
         assert pending.value.ok and len(pending.value.json()["data"]["items"]) == 2
         expect(paging.get_by_role("button", name="下一页引用")).to_be_disabled()
-        page.get_by_role("button", name="原型", exact=True).first.click()
+        page.get_by_role("button", name="交互原型", exact=True).first.click()
         expect(page.get_by_text("历史版本（只读）", exact=True)).to_be_visible()
         assert parse_qs(urlsplit(page.url).fragment)["selected_release"] == [named["release_id"]]
-        page.get_by_role("button", name="文档", exact=True).first.click()
+        page.get_by_role("button", name="知识文档", exact=True).first.click()
         assert parse_qs(urlsplit(page.url).fragment)["selected_release"] == [named["release_id"]]
 
 

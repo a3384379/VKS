@@ -296,6 +296,18 @@ def readable(service, s, actor, pid, row):
 def primary(s, pid, choices):
     from .reading import chunks
 
+    # Resolve the composition in the caller's exact selection, including
+    # historical selections. Older imports can have a different stable key.
+    eid = s.scalar(select(Entity.id).where(
+        Entity.project_id == pid, Entity.type == "page", Entity.stable_key == "studio.composition",
+    ))
+    if eid and (rid := choices.get(eid)):
+        composition = s.scalar(select(Revision.metadata_json[COMPOSITION]).where(
+            Revision.id == rid, Revision.entity_id == eid, Revision.project_id == pid,
+        ))
+        if isinstance(composition, dict):
+            return composition.get("primary_package_id")
+
     # Most choices are chapters. Inspect only the tiny composition JSON value,
     # preserving selection order without materializing every revision body.
     for batch in chunks(choices.values()):
@@ -332,6 +344,15 @@ def descriptor(s, row):
         "target_count": len(meta.get("targets", [])),
         "warnings": meta.get("warnings", []),
     }
+
+
+def material_document_path(s, pid, revision):
+    if path := revision.metadata_json.get("material_path"):
+        return path
+    # Adopted imports predate material_path. Preserve their exact logical
+    # documents, including manual drafts pointing back to their source.
+    artifact = s.get(Artifact, revision.metadata_json.get("imported_artifact_id") or revision.artifact_id)
+    return artifact.relative_path if artifact and artifact.project_id == pid else None
 
 
 class MaterialService:
@@ -881,12 +902,44 @@ class MaterialService:
                 s, actor, pid, "material.trash.purge", key, {**form.model_dump(), "expected": expected}, apply
             )
 
-    def prepare(self, actor, pid, form, expected, key, *, replace_item_id=None):
-        from .material_parser import parse
+    def _inventory_base(self, s, pid, analysis, form):
         from .versioning.models import ProjectHead
-        from .versioning.prototype_files import MANIFEST_FIELD, RENDERERS, manifest_from_record, prepare_files
+        from .versioning.prototype_files import MANIFEST_FIELD, manifest_from_record
         from .versioning.state_tree import StateTree
 
+        versioned = form.kind == "prototype" and (
+            self.service.catalogue_writes or s.get(ProjectHead, pid) is not None
+        )
+        previous_inventory = None
+        if versioned and form.package_id:
+            selected = s.get(Selection, (analysis.id, form.package_id))
+            current = s.get(Revision, selected.entity_revision_id) if selected else None
+            artifact = s.get(Artifact, current.artifact_id) if current and current.artifact_id else None
+            if artifact and (manifest := artifact.metadata_json.get(MANIFEST_FIELD)):
+                previous_inventory = manifest_from_record(StateTree(self.service.objects, s), manifest)
+        return versioned, previous_inventory
+
+    def _stage_inputs(self, staging, form, files, versioned, previous_inventory):
+        from .material_parser import parse
+        from .versioning.prototype_files import RENDERERS, prepare_files
+
+        parsed = parse(form.kind, files, form.entry, include_prototype_files=versioned)
+        if parsed["format"] == "charge-prototype":
+            from .prototype_portal import prepare_portal
+
+            prepare_portal(parsed["original"])
+        prepared_files = (
+            staging.enter_context(prepare_files(self.service.objects, parsed, previous_inventory))
+            if versioned else None
+        )
+        runtime = self._runtime_bytes(parsed, prepared_files)
+        prepared_runtime = (
+            staging.enter_context(self.service.objects.prepare(BytesIO(runtime), limit=len(runtime)))
+            if versioned and prepared_files[0].get("renderer") not in RENDERERS else None
+        )
+        return parsed, dict(prepared_files=prepared_files, runtime=runtime, prepared_runtime=prepared_runtime)
+
+    def prepare(self, actor, pid, form, expected, key, *, replace_item_id=None):
         payload = form.model_dump(exclude={"stage", "workspace_generation"})
         if form.stage:
             payload.update(
@@ -927,31 +980,9 @@ class MaterialService:
                 return self.service.idem(s, actor, pid, operation, key, payload, reuse)
             if form.stage and not replacing:
                 self._check_preparation_capacity(s, actor, pid, analysis)
-            versioned = form.kind == "prototype" and (
-                self.service.catalogue_writes or s.get(ProjectHead, pid) is not None
-            )
-            previous_inventory = None
-            if versioned and form.package_id:
-                selected = s.get(Selection, (analysis.id, form.package_id))
-                current = s.get(Revision, selected.entity_revision_id) if selected else None
-                artifact = s.get(Artifact, current.artifact_id) if current and current.artifact_id else None
-                if artifact and (manifest := artifact.metadata_json.get(MANIFEST_FIELD)):
-                    previous_inventory = manifest_from_record(StateTree(self.service.objects, s), manifest)
-        parsed = parse(form.kind, files, form.entry, include_prototype_files=versioned)
-        if parsed["format"] == "charge-prototype":
-            from .prototype_portal import prepare_portal
-
-            prepare_portal(parsed["original"])
+            base = self._inventory_base(s, pid, analysis, form)
         with ExitStack() as staging:
-            prepared_files = (
-                staging.enter_context(prepare_files(self.service.objects, parsed, previous_inventory))
-                if versioned else None
-            )
-            runtime = self._runtime_bytes(parsed, prepared_files)
-            prepared_runtime = (
-                staging.enter_context(self.service.objects.prepare(BytesIO(runtime), limit=len(runtime)))
-                if versioned and prepared_files[0].get("renderer") not in RENDERERS else None
-            )
+            parsed, staged = self._stage_inputs(staging, form, files, *base)
             s = staging.enter_context(self.service.db())
             analysis = self._draft(s, actor, pid, form.analysis_set_id)
             version(analysis.selection_version, expected)
@@ -974,10 +1005,7 @@ class MaterialService:
                     if cached:
                         return cached
                 before = s.info.get("vks_catalogue_added_bytes", 0)
-                row = self._prepare(
-                    s, actor, pid, analysis, form, parsed, files,
-                    prepared_files=prepared_files, runtime=runtime, prepared_runtime=prepared_runtime,
-                )
+                row = self._prepare(s, actor, pid, analysis, form, parsed, files, **staged)
                 if self.service.catalogue_writes and not row.get("unchanged"):
                     row["storage_write"] = {
                         "preparation_key": key,
@@ -1256,13 +1284,16 @@ class MaterialService:
 
     def _prepare(
         self, s, actor, pid, analysis, form, parsed, files, *, prepared_files=None, runtime=None, prepared_runtime=None,
-        purpose=None, original_files=(),
+        purpose=None, original_files=(), sync_paths=None,
     ):
         from .graph_material import GRAPH_MATERIAL_KEY
 
-        duplicate = self._duplicate_input(s, actor, pid, analysis, form, files, purpose)
-        if duplicate:
-            return duplicate
+        # Sync has already compared the actual draft. The original upload can
+        # match even when the selected document has since been edited.
+        if not sync_paths:
+            duplicate = self._duplicate_input(s, actor, pid, analysis, form, files, purpose)
+            if duplicate:
+                return duplicate
         if form.kind == "documents" and not form.package_id and not purpose:
             self._check_document_overlap(s, actor, pid, analysis.id, parsed)
         package = (
@@ -1355,19 +1386,11 @@ class MaterialService:
         previous_rows = ReadingService(self.service).revision_rows(s, previous_meta.get("members", []))
         s.info.setdefault("vks_prefetched", {}).update({(Revision, row.id): row for row in previous_rows})
 
-        def document_path(revision):
-            if path := revision.metadata_json.get("material_path"):
-                return path
-            # Adopted imports predate material_path. Preserve their exact logical
-            # documents, including manual drafts pointing back to their source.
-            artifact = s.get(Artifact, revision.metadata_json.get("imported_artifact_id") or revision.artifact_id)
-            return artifact.relative_path if artifact and artifact.project_id == pid else None
-
         old_docs = {}
         for previous_row in previous_rows:
             if s.get(Entity, previous_row.entity_id).type != "document":
                 continue
-            path = document_path(previous_row)
+            path = material_document_path(s, pid, previous_row)
             if path in old_docs and old_docs[path].entity_id != previous_row.entity_id:
                 raise DomainError("VKS_INTEGRITY_ERROR", "旧资料包存在重复文档路径，无法唯一更新。", 409)
             old_docs[path] = previous_row
@@ -1377,7 +1400,7 @@ class MaterialService:
             source_body_sha256 = sha(markdown)
             preserved_manual = False
             prior = old_docs.get(path)
-            if not prior:
+            if not prior and sync_paths is None:
                 matches = [
                     r
                     for r in old_docs.values()
@@ -1398,8 +1421,11 @@ class MaterialService:
                 source_unchanged = not native_changed and (
                     prior.content == markdown or prior.metadata_json.get("source_body_sha256") == source_body_sha256
                 )
-                if current and source_unchanged and (current.id != prior.id or current.content != markdown):
-                    if document_path(current) == path:
+                # A sync delta explicitly selected this path, including a source
+                # version that matches the import before an in-Studio edit.
+                if (current and source_unchanged and (sync_paths is None or path not in sync_paths)
+                        and (current.id != prior.id or current.content != markdown)):
+                    if material_document_path(s, pid, current) == path:
                         members.extend(
                             [
                                 current.id,
@@ -1411,11 +1437,15 @@ class MaterialService:
                     markdown = current.content
                     preserved_manual = True
                 prior = current or prior
+            if sync_paths is not None and path not in sync_paths and prior:
+                members.extend([prior.id, *[c.id for c in self.docs._sections(s, s.get(Entity, prior.entity_id), prior)]])
+                counts["reused"] += 1
+                continue
             if (
                 prior
                 and not native_changed
                 and prior.content == markdown
-                and document_path(prior) == path
+                and material_document_path(s, pid, prior) == path
                 and (not parsed.get("document_names", {}).get(path) or parsed["document_names"][path] == prior.name)
             ):
                 members.extend(
@@ -1821,7 +1851,8 @@ class MaterialService:
                     totals[phase] += data["storage_write"][phase]
         return totals
 
-    def _activate(self, s, actor, pid, analysis, form, expected, checkpoint, *, staged=frozenset()):
+    def _activate(self, s, actor, pid, analysis, form, expected, checkpoint, *, staged=frozenset(),
+                  unchanged_pages=frozenset()):
         version(analysis.selection_version, expected)
         old = {r.entity_id: r for r in roots(s, pid, analysis.id)}
         incoming = [root(s, pid, rid) for rid in form.revision_ids]
@@ -1936,7 +1967,9 @@ class MaterialService:
                     analysis_set_id=analysis.id, settings=PresentationSettings(mode="handbook").model_dump()
                 )
             )
-        report, targets, issues = self._migrate_graph(s, actor, pid, analysis, old, desired, selected_before)
+        report, targets, issues = self._migrate_graph(
+            s, actor, pid, analysis, old, desired, selected_before, unchanged_pages=unchanged_pages,
+        )
         sources = list(analysis.sources)
         recorded_sources = {row.get("source_snapshot_id") for row in sources}
         for package in desired.values():
@@ -2054,7 +2087,7 @@ class MaterialService:
             )
         }
 
-    def _migrate_graph(self, s, actor, pid, analysis, before, after, selected_before):
+    def _migrate_graph(self, s, actor, pid, analysis, before, after, selected_before, *, unchanged_pages=frozenset()):
         selected = {r.entity_id: r for r in self.service._revisions(s, analysis.id)}
         edges = list(s.scalars(select(Relation).where(
             Relation.analysis_set_id == analysis.id, Relation.relation_type != "references",
@@ -2082,9 +2115,14 @@ class MaterialService:
                 report["removed"] += len(bindings)
                 continue
             target = deepcopy(anchor["target"])
+            # A byte-equivalent portal page can retain dynamic controls that are
+            # absent from the static inventory. Changed pages still require matching.
+            same_page = (package_id, None) in unchanged_pages or (
+                target.get("frame_path") == ["actualPage"] and (package_id, target["route"]) in unchanged_pages
+            )
             if updated.id != old_package.id:
                 candidates = updated.metadata_json[ROOT].get("targets", [])
-                matching = match_target(target, candidates)
+                matching = target if same_page else match_target(target, candidates)
                 if not matching:
                     # Keep the historical action but do not expose it under the new package.
                     for binding in bindings:
@@ -2131,7 +2169,7 @@ class MaterialService:
                     report["reattached"] += 1
                     continue
                 citations = reattachment.citations(point.id)
-                affected = binding.validity_status != "valid" or updated.id != old_package.id
+                affected = binding.validity_status != "valid" or (updated.id != old_package.id and not same_page)
                 for citation in citations:
                     prior = s.get(Revision, citation.to_revision_id)
                     current = selected.get(prior.entity_id)

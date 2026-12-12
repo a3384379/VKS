@@ -156,3 +156,80 @@ test("page selection identity survives metadata loading and the shallow page win
   assert.equal(first.roots[0].children[0].id, later.roots[0].children[0].id);
   assert.equal(later.roots[0].children[0].label, "完整功能名称");
 });
+
+test("prototype menu order, scope and readable pages take precedence over file paths", () => {
+  const bindings = [
+    row("item", "/actual/物业缴费/items.html", "原始文件名"),
+    row("child", "/actual/物业缴费/items.html", "确定", "#ok", "pack", ["actualPage", "dialog"]),
+    row("cash", "/actual/物业缴费/cash.html", "收费台"),
+    row("config", "/actual/物业缴费/config.html", "配置"),
+    row("extra", "/actual/物业缴费/components/dialog.html", "收费对话框"),
+    row("legacy", "/detail.html", "旧详情"),
+    row("other", "/actual/物业缴费/items.html", "其他包", "body", "other"),
+  ];
+  const menu = (route, label, menu_group) => ({ package_id: "pack", label, menu_group, route });
+  const tree = bindingModuleTree(bindings, [], [
+    menu("/actual/hidden.html", "不可读页面", "隐藏模块"),
+    menu(bindings[2].target.route, "收费台", "账单中心"),
+    menu(bindings[3].target.route, "物业收费配置", "收费设置"),
+    menu(bindings[0].target.route, "收费项目管理", "收费设置"),
+  ]);
+  assert.deepEqual(tree.roots.slice(0, 2).map(n => n.label), ["账单中心", "收费设置"]);
+  assert.deepEqual(tree.roots[1].children.map(n => n.label), ["物业收费配置", "收费项目管理"]);
+  assert.deepEqual([...tree.roots[1].bindingIds], ["item", "child", "config"]);
+  assert.equal(tree.roots.some(n => n.label === "隐藏模块"), false);
+  const path = (i) => tree.byPage.get(bindingPageKey(bindings[i])).path;
+  assert.deepEqual(path(1), ["收费设置", "收费项目管理"]);
+  assert.deepEqual(path(4), ["未归类组件", "物业缴费", "收费对话框"]);
+  assert.deepEqual(path(5), ["其他页面", "旧详情"]);
+  assert.deepEqual(path(6), ["物业缴费", "其他包"]);
+});
+
+test("charge menu owns only its exact component routes and their controls, regardless of row order", () => {
+  const base = "/actual/物业缴费/";
+  const prefix = base + "components/pages__BillingCenter__components__";
+  const rows = [
+    row("open", prefix + "add.html", "创建账单"),
+    row("button", prefix + "add.html", "保存", "#save"),
+    row("drawer", prefix + "DrawerDetailPage.html", "账单详情"),
+    row("detail", prefix + "detailPage.html", "账单详情"),
+    row("global", base + "components/components__BillingCenter__shared.html", "共享"),
+    row("other", "/actual/物业报表/components/BillingCenter__components__edit.html", "另一个目录"),
+    row("similar", base + "components/pages__BillingCenterDetail__components__save.html", "其他模块"),
+    row("menu", base + "BillingCenter.html", "账单中心"),
+    row("invoice", base + "invoice.html", "开票"),
+    row("external", prefix + "add.html", "其他包", "body", "another"),
+  ];
+  const menu = rows.slice(7, 9).map(({ package_id, target: { route, label } }) =>
+    ({ package_id, route, label, menu_group: "智能计费" }));
+  const tree = bindingModuleTree(rows, [], menu);
+  const group = tree.roots[0], page = group.children[0];
+  assert.equal(page.label, "账单中心");
+  assert.equal(page.children.length, 3);
+  assert.deepEqual(new Set(page.bindingIds), new Set(["menu", "open", "button", "drawer", "detail"]));
+  assert.equal(group.bindingIds.size, 6);
+  const nested = tree.byPage.get(bindingPageKey(rows[0]));
+  assert.deepEqual(nested.path, ["智能计费", "账单中心", "创建账单"]);
+  assert.deepEqual([...nested.bindingIds], ["open", "button"]);
+  assert.equal(new Set(page.children.map(n => n.label)).size, 3);
+  assert.equal(tree.nodes.get(page.id), page);
+  assert.equal(tree.roots.reduce((sum, n) => sum + n.bindingIds.size, 0), rows.length);
+});
+
+test("unreadable and ambiguous parents never receive components; nested and plain charge exports are supported", () => {
+  const rows = [
+    row("reconcile", "/actual/A/reconcile.html", "对账"),
+    row("dialog", "/actual/A/components/pages__batch__reconcile__components__confirm.html", "确认"),
+    row("export", "/actual/A/components/reconcile__components__export.html", "导出"),
+    row("nested", "/actual/A/components/pages__batch__reconcile__preview.html", "预览"),
+    row("hidden", "/actual/A/components/secret__components__edit.html", "编辑"),
+    row("ambiguous", "/actual/A/components/pages__reconcile__check__components__dialog.html", "待核实"),
+    row("check", "/actual/A/check.html", "核对"),
+  ];
+  const tree = bindingModuleTree(rows, [], ["reconcile", "secret", "check"].map(key =>
+    ({package_id: "pack", route: "/actual/A/" + key + ".html", label: key, menu_group: "台账"})));
+  const parent = tree.byPage.get(bindingPageKey(rows[0]));
+  assert.deepEqual([...parent.bindingIds], ["reconcile", "dialog", "export", "nested"]);
+  assert.deepEqual(tree.roots[0].children.map(n => n.label), ["reconcile", "check"]);
+  assert.deepEqual([...tree.roots.find(n => n.label === "未归类组件").bindingIds], ["hidden", "ambiguous"]);
+});

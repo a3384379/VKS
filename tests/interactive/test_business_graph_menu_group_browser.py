@@ -125,6 +125,7 @@ def test_graph_views_follow_server_menu_groups(materials, tmp_path, monkeypatch)
             expect(page.get_by_role("region", name="关联图谱目录", exact=True)).to_have_count(0)
 
             nav = page.get_by_role("navigation", name="项目工作区")
+            nav.get_by_label("项目管理", exact=True).click()
             nav.get_by_role("button", name="关联管理", exact=True).click()
             page.get_by_role("navigation", name="关联管理分类").get_by_role("button", name="图谱管理", exact=True).click()
             gaps_panel = page.get_by_role("region", name="资料缺口", exact=True)

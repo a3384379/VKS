@@ -1,14 +1,14 @@
 .business-graph-switcher {
-  --switcher-line: #dce7df;
-  --switcher-accent: #176752;
+  --switcher-line: var(--vks-line);
+  --switcher-accent: var(--vks-primary);
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
   padding: 18px 14px 12px;
   border-right: 1px solid var(--switcher-line);
-  background: #fbfdfb;
-  color: #20372b;
+  background: #fcfcff;
+  color: var(--vks-ink);
 }
 
 .business-graph-switcher-heading,
@@ -50,7 +50,7 @@
 .business-graph-switcher-content p,
 .business-graph-switcher-error {
   margin: 8px 4px;
-  color: #567164;
+  color: var(--vks-muted);
   font-size: 12px;
 }
 
@@ -72,7 +72,7 @@
   border: 1px solid var(--switcher-line);
   border-radius: 6px;
   background: white;
-  color: #567164;
+  color: var(--vks-muted);
 }
 
 .business-graph-switcher-search:focus-within {
@@ -140,13 +140,13 @@
 }
 
 .business-graph-switcher li button:hover {
-  background: #eff6f1;
+  background: var(--vks-active);
 }
 
 .business-graph-switcher li button[aria-current="page"] {
-  border-color: #c6ded0;
-  background: #e6f3eb;
-  color: #135740;
+  border-color: var(--vks-line);
+  background: var(--vks-active);
+  color: var(--vks-strong);
   font-weight: 600;
 }
 
@@ -166,7 +166,7 @@
 
 .business-graph-switcher li small {
   flex: none;
-  color: #567164;
+  color: var(--vks-muted);
   font-size: 11px;
   white-space: nowrap;
 }
@@ -195,7 +195,7 @@
     padding: 5px 8px;
     border: 1px solid var(--switcher-line);
     background: white;
-    color: #20372b;
+    color: var(--vks-ink);
   }
 
   .business-graph-switcher-disclosure[aria-expanded="true"] svg:last-child {
@@ -210,4 +210,14 @@
   .business-graph-switcher-content > ul {
     max-height: min(38dvh, 300px);
   }
+}
+
+@media (min-width: 1100px) {
+  .business-graph-switcher-heading button { margin-left: auto; }
+  .business-graph-workspace:has(> .business-graph-switcher[data-collapsed="true"]) {
+    grid-template-columns: 48px minmax(0, 1fr);
+  }
+  .business-graph-switcher[data-collapsed="true"] { padding-inline: 4px; }
+  .business-graph-switcher[data-collapsed="true"] :is(.business-graph-switcher-content, h2),
+  .business-graph-switcher[data-collapsed="true"] .business-graph-switcher-heading > svg { display: none; }
 }
