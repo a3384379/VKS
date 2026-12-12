@@ -1,7 +1,8 @@
 """Bounded reads of the graph projection embedded in a saved library."""
 
-from collections import Counter, defaultdict, deque
+from collections import Counter, OrderedDict, defaultdict, deque
 from hashlib import sha256
+from threading import Lock
 from urllib.parse import urlencode
 
 from .library import SHA256, LibraryError, identity, items, normalized, string
@@ -12,6 +13,10 @@ from .reference_definitions import chapter_definitions, definition_context
 GRAPH_ERROR = "VKS_LIBRARY_GRAPH_UNAVAILABLE"
 INTEGRITY = "VKS_LIBRARY_GRAPH_INTEGRITY"
 EVIDENCE_REFERENCE_CHARS = 4000
+DEFINITION_DOCUMENT_CACHE_SIZE = 8
+DEFINITION_INDEX_ENTRY_LIMIT = 1024
+DEFINITION_INDEX_CHAR_LIMIT = 128 * 1024
+EVIDENCE_CONTEXT_CACHE_SIZE = 128
 
 
 def digest_text(value):
@@ -110,6 +115,9 @@ class LibraryGraphs:
         self.library = library
         self.graphs, self.by_key, self.archived = {}, defaultdict(list), {}
         self.archive_conflicts = set()
+        self._document_definitions = OrderedDict()
+        self._evidence_contexts = OrderedDict()
+        self._definition_lock = Lock()
         self.invalid = 0
         self.version = payload.get("business_graphs_version")
         self.legacy = "business_graphs_version" not in payload
@@ -307,6 +315,53 @@ class LibraryGraphs:
         documents, sections = self.library.workbench.selection(view_id=view_id, view_row_version=view_row_version)
         return (documents, sections) if dependency_scope == "within_view" else (None, None)
 
+    def _cached_definition(self, cache, key, build, limit, *, retain=None):
+        with self._definition_lock:
+            if key in cache:
+                cache.move_to_end(key)
+                return cache[key]
+        # Markdown parsing can be expensive. Keep cache hits and other
+        # documents independent of a concurrent parse.
+        result = build()
+        if retain is None or retain(result):
+            with self._definition_lock:
+                cache[key] = result
+                cache.move_to_end(key)
+                if len(cache) > limit:
+                    cache.popitem(last=False)
+        return result
+
+    def _current_definition_context(self, pair, scope_key, allowed_sections):
+        document_id, section_id = pair
+
+        def build_index():
+            return chapter_definitions(
+                (sid, self.library.sections[sid].content)
+                for sid in self.library.documents[document_id].section_ids
+            )
+
+        def retain_index(definitions):
+            return len(definitions) <= DEFINITION_INDEX_ENTRY_LIMIT and sum(
+                len(label) + len(text) for (_, label), (_, text) in definitions.items()
+            ) <= DEFINITION_INDEX_CHAR_LIMIT
+
+        def build_context():
+            definitions = self._cached_definition(
+                self._document_definitions, document_id, build_index, DEFINITION_DOCUMENT_CACHE_SIZE,
+                retain=retain_index,
+            )
+            if allowed_sections is not None:
+                definitions = {key: item for key, item in definitions.items() if item[0] in allowed_sections}
+            source, _, incomplete = definition_context(
+                section_id, self.library.sections[section_id].content, definitions, max_chars=EVIDENCE_REFERENCE_CHARS,
+            )
+            return source, incomplete
+
+        # An exact saved-view revision has fixed membership within this library.
+        return self._cached_definition(
+            self._evidence_contexts, (pair, scope_key), build_context, EVIDENCE_CONTEXT_CACHE_SIZE,
+        )
+
     def read_evidence(self, record, scene, data, evidence_key, cursor=None, max_chars=4000,
                       view_id=None, view_row_version=None, dependency_scope="within_release"):
         allowed_docs, allowed_sections = self.view_scope(view_id, view_row_version, dependency_scope)
@@ -362,14 +417,8 @@ class LibraryGraphs:
                 "reference_source_truncated": len(reference_source) > EVIDENCE_REFERENCE_CHARS,
             }
         if relation == "current" and "[" in body:
-            document = self.library.documents[pair[0]]
-            definitions = chapter_definitions(
-                (sid, self.library.sections[sid].content) for sid in document.section_ids
-            )
-            if allowed_sections is not None:
-                definitions = {key: item for key, item in definitions.items() if item[0] in allowed_sections}
-            reference_source, _, incomplete = definition_context(
-                pair[1], body, definitions, max_chars=EVIDENCE_REFERENCE_CHARS,
+            reference_source, incomplete = self._current_definition_context(
+                pair, (dependency_scope, view_id, view_row_version), allowed_sections,
             )
             if reference_source:
                 definition_fields["reference_source"] = reference_source

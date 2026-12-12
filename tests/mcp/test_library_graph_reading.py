@@ -9,6 +9,7 @@ import sys
 from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from jsonschema import Draft202012Validator
@@ -16,7 +17,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.shared.memory import create_connected_server_and_client_session
 from vks_api import mcp_gateway  # noqa: F401  # Loads the source connector package.
-from vks_connect import library, library_mcp
+from vks_connect import library, library_graphs, library_mcp
 from vks_connect.library_graph_contracts import INPUTS, OUTPUTS
 from vks_connect.library_graphs import digest_text
 
@@ -264,6 +265,99 @@ def test_evidence_definitions_stay_with_the_exact_packed_revision(tmp_path, grap
     assert "reference_source" not in equivalent_result
 
 
+def test_evidence_pages_reuse_definitions_within_the_same_scope(tmp_path, graph_payload, monkeypatch):
+    index = Mock(wraps=library_graphs.chapter_definitions)
+    context = Mock(wraps=library_graphs.definition_context)
+    monkeypatch.setattr(library_graphs, "chapter_definitions", index)
+    monkeypatch.setattr(library_graphs, "definition_context", context)
+    path = write_payload(tmp_path / "library.html", graph_payload)
+    fixed = library.read_library(path)[0]
+    graph = next(iter(fixed.graphs.graphs))
+    original = graph_payload["documents"][0]["sections"][0]["content"]
+
+    def read(**options):
+        return fixed.graphs.read_graph(graph, "evidence", "normal", evidence_key="policy", max_chars=100, **options)
+
+    pages = []
+    cursor = None
+    for offset in (0, 100, 200):
+        result = read(cursor=cursor)
+        assert result["offset"] == offset
+        assert result["content"] == original[offset:offset + 100]
+        assert result["body_sha256"] == digest_text(original)
+        assert result["total_chars"] == len(original)
+        assert result["reference_source"] == CURRENT_DEFINITIONS
+        assert result["reference_source_truncated"] is False
+        pages.append(result)
+        cursor = result["next_cursor"]
+    assert (index.call_count, context.call_count) == (1, 1)
+    assert read() == pages[0]
+
+    scopes = {1: {"rules"}, 2: {"rules", "outside"}}
+    monkeypatch.setattr(
+        fixed.workbench, "selection", lambda *, view_id, view_row_version: ({"doc"}, scopes[view_row_version]),
+    )
+    view = {"view_id": "pinned", "view_row_version": 1}
+    wide = read(**view)
+    narrow = read(**view, dependency_scope="within_view")
+    expanded = read(view_id="pinned", view_row_version=2, dependency_scope="within_view")
+    assert wide["reference_source"] == expanded["reference_source"] == CURRENT_DEFINITIONS
+    assert "reference_source" not in narrow and narrow["reference_source_truncated"] is True
+    assert read(**view, dependency_scope="within_view") == narrow
+    assert read(**view) == wide
+    assert (index.call_count, context.call_count) == (1, 4)
+
+    reopened = library.read_library(path)[0]
+    assert reopened.graphs.read_graph(
+        graph, "evidence", "normal", evidence_key="policy", max_chars=100, cursor=pages[0]["next_cursor"],
+    ) == pages[1]
+    assert (index.call_count, context.call_count) == (2, 5)
+
+
+def test_evidence_definition_caches_evict_entries_and_skip_large_indexes(tmp_path, graph_payload, monkeypatch):
+    index = Mock(wraps=library_graphs.chapter_definitions)
+    monkeypatch.setattr(library_graphs, "chapter_definitions", index)
+    monkeypatch.setattr(library_graphs, "DEFINITION_DOCUMENT_CACHE_SIZE", 2)
+    monkeypatch.setattr(library_graphs, "EVIDENCE_CONTEXT_CACHE_SIZE", 2)
+    monkeypatch.setattr(library_graphs, "DEFINITION_INDEX_CHAR_LIMIT", 200)
+    document = graph_payload["documents"][0]
+    graph = graph_payload["business_graphs"][0]
+    graph_payload["documents"] = []
+    graph_payload["business_graphs"] = []
+    for ordinal in range(4):
+        doc, record = deepcopy((document, graph))
+        doc["id"] = f"doc-{ordinal}"
+        record["graph_key"] = f"graph-{ordinal}"
+        for item in doc["sections"]:
+            item["id"] += f"-{ordinal}"
+        if ordinal == 3:
+            doc["sections"][1]["content"] += "\n\n[^oversized]: " + "甲" * 300
+        evidence = record["scenarios"][0]["evidence"][0]
+        evidence.update(document_revision_id=doc["id"], section_revision_id=doc["sections"][0]["id"])
+        evidence["origin"].update(document_revision_id=doc["id"], section_revision_id=doc["sections"][0]["id"])
+        graph_payload["documents"].append(doc)
+        graph_payload["business_graphs"].append(record)
+
+    fixed = library.read_library(write_payload(tmp_path / "library.html", graph_payload))[0]
+    refs = list(fixed.graphs.graphs)
+
+    def read(ref):
+        return fixed.graphs.read_graph(ref, "evidence", "normal", evidence_key="policy")
+
+    first = read(refs[0])
+    for ref in refs[1:3]:
+        assert read(ref)["reference_source"] == CURRENT_DEFINITIONS
+    assert list(fixed.graphs._document_definitions) == ["doc-1", "doc-2"]
+    assert len(fixed.graphs._evidence_contexts) == 2
+    assert read(refs[0]) == first and index.call_count == 4
+
+    oversized = read(refs[3])
+    assert oversized["reference_source"] == CURRENT_DEFINITIONS
+    assert read(refs[3]) == oversized and index.call_count == 5
+    assert "doc-3" not in fixed.graphs._document_definitions
+    assert len(fixed.graphs._evidence_contexts) == 2
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("parallel", [False, True])
 async def test_two_byte_checks_and_cross_process_selection_generation(tmp_path, graph_payload, monkeypatch, parallel):
@@ -294,6 +388,15 @@ async def test_two_byte_checks_and_cross_process_selection_generation(tmp_path, 
         params = {"library_ref": first.ref, "query": "现行正文"}
         result = await client.call_tool("search_vks_library", params)
         assert not result.isError and checks == [path, path]
+        checks.clear()
+        graph = next(iter(first.graphs.graphs))
+        evidence_params = {"library_ref": first.ref, "graph_ref": graph, "operation": "evidence",
+                           "scenario_key": "normal", "evidence_key": "policy", "max_chars": 100}
+        for _ in range(2):
+            page = await client.call_tool("read_vks_library_graph", evidence_params)
+            assert not page.isError and page.structuredContent["data"]["reference_source"] == CURRENT_DEFINITIONS
+            evidence_params["cursor"] = page.structuredContent["data"]["next_cursor"]
+        assert checks == [path] * 4
         captured = store.begin(first.ref)
         assert external.select(relocated).ref == first.ref
         with pytest.raises(library.LibraryError) as error:
