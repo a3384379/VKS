@@ -145,6 +145,7 @@ def test_studio_prepares_applies_and_restores_document_batch(materials, tmp_path
         opener = page.get_by_role("button", name="批量编辑", exact=True)
         expect(opener).to_have_count(0)
         more.press("Enter")
+        expect(opener).to_be_enabled()
         opener.press("Enter")
         dialog = page.get_by_role("dialog", name="批量编辑")
         expect(dialog).to_be_visible()

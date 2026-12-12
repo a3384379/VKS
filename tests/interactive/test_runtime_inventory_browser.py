@@ -252,6 +252,7 @@ def test_navigation_keeps_scan_and_does_not_restart_completed_pages(materials, t
             assert calls, "Mocked AI must process captured content before the scan finishes"
             run_id = current["id"]
             page.get_by_role("button", name="知识文档", exact=True).click()
+            page.get_by_role("region", name="手册阅读总览").get_by_role("button", name="开始阅读").click()
             expect(page.locator(".document-reader").get_by_role("heading", name="收费管理", level=1, exact=True)).to_be_visible()
             studio_menu_action(page, "AI 设置").click()
             studio_menu_action(page, "关联管理").click()
