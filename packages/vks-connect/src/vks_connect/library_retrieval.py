@@ -28,6 +28,8 @@ def _title_phrases(library, fragments, eligible):
         for text in CJK_TERMS.findall(fragment):
             for start in range(len(text) - 1):
                 candidates.update(text[start:end] for end in range(start + 2, min(len(text), start + 9) + 1))
+    if eligible is None and hasattr(library, "heading_counts"):
+        return library.heading_counts(candidates - GENERIC_WORDS)
     starts = defaultdict(list)
     for phrase in sorted(candidates - GENERIC_WORDS, key=lambda value: (-len(value), value)):
         starts[phrase[:2]].append(phrase)

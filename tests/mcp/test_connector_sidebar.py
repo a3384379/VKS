@@ -204,7 +204,8 @@ def test_codex_sidebar_retrieves_locally_without_opening_a_conversation(host_sup
         assert not page.evaluate("window.messages.some(m => m.method === 'ui/message')")
 
 
-def test_codex_preview_renders_saved_definitions_and_reads_beyond_the_window(tmp_path, graph_payload):
+@pytest.mark.parametrize("chapter_size", [64000, 64001])
+def test_codex_preview_renders_saved_definitions_and_reads_beyond_the_window(tmp_path, graph_payload, chapter_size):
     fixed, _ = read_library(test_library_graph_reading.write_payload(tmp_path / "library.html", graph_payload))
     current_graph = next(iter(fixed.graphs.graphs))
     current_evidence = fixed.graphs.read_graph(current_graph, "evidence", "normal", evidence_key="policy")
@@ -215,7 +216,7 @@ def test_codex_preview_renders_saved_definitions_and_reads_beyond_the_window(tmp
         page = browser.new_page(viewport={"width": 440, "height": 900}, offline=True)
         page.set_content('<iframe title="VKS" sandbox="allow-scripts" style="width:100%;height:95vh"></iframe>')
         page.evaluate(
-            """({html, currentEvidence}) => {
+            """({html, currentEvidence, chapterSize}) => {
               const frame = document.querySelector("iframe");
               const send = (payload) => frame.contentWindow.postMessage({jsonrpc:"2.0", ...payload}, "*");
               const library_ref = "f".repeat(64), file_url = "file:///tmp/export.html";
@@ -226,6 +227,7 @@ def test_codex_preview_renders_saved_definitions_and_reads_beyond_the_window(tmp
               const evidence = Array.from(evidenceStart + "资".repeat(32000 - Array.from(evidenceStart).length)
                 + "\\n\\n**后段证据**");
               const doc = Array.from("🧾".repeat(32000) + "\\n\\n**后段全文**");
+              const chapter = Array.from("🧾".repeat(64000) + (chapterSize > 64000 ? "末" : ""));
               const visiblePage = (value, offset) => ({
                 offset, total_chars:value.length, content:value.slice(offset, offset + 4000).join(""),
               });
@@ -274,7 +276,9 @@ def test_codex_preview_renders_saved_definitions_and_reads_beyond_the_window(tmp
                       document_revision_id:"doc",file_url:file_url + "#section=rules"}];
                     break;
                   case "read_vks_library_section":
-                    result = {section_id:"rules",offset:0,next_offset:null,content:"章节内容"};
+                    result = {section_id:"rules",offset:args.offset,
+                      next_offset:args.offset + 8000 < chapter.length ? args.offset + 8000 : null,
+                      content:chapter.slice(args.offset, args.offset + 8000).join("")};
                     break;
                   case "read_vks_library_document":
                     result = args.operation === "toc"
@@ -287,7 +291,7 @@ def test_codex_preview_renders_saved_definitions_and_reads_beyond_the_window(tmp
               });
               frame.srcdoc = html;
             }""",
-            {"html": sidebar_page(), "currentEvidence": current_evidence},
+            {"html": sidebar_page(), "currentEvidence": current_evidence, "chapterSize": chapter_size},
         )
         app = page.frame_locator('iframe[title="VKS"]')
         app.get_by_text("业务流程", exact=True).click()
@@ -330,6 +334,21 @@ def test_codex_preview_renders_saved_definitions_and_reads_beyond_the_window(tmp
         app.get_by_role("button", name="本地检索").click()
         app.get_by_role("button", name="计费章节").click()
         dialog = app.get_by_role("dialog")
+        calls = ("window.requested.filter(p => p.name === 'read_vks_library_section')"
+                 ".map(p => p.arguments.offset)")
+        expect(dialog.get_by_text("显示第 1–8000 字。", exact=True)).to_be_visible()
+        assert page.evaluate(calls) == [0]
+        more = dialog.get_by_role("button", name="继续阅读")
+        for offset in range(8000, chapter_size, 8000):
+            more.click()
+            start = offset // 32000 * 32000 + 1
+            end = min(chapter_size, offset + 8000)
+            expect(dialog.get_by_text(f"显示第 {start}–{end} 字。", exact=True)).to_be_visible()
+        expect(more).to_have_count(0)
+        assert page.evaluate(calls) == list(range(0, chapter_size, 8000))
+        if chapter_size > 64000:
+            expect(dialog.get_by_text("末", exact=True)).to_be_visible()
+        assert "�" not in dialog.inner_text()
         dialog.get_by_role("button", name="文档目录").click()
         dialog.get_by_role("button", name="读取已导出的全文").click()
         for _ in range(8):

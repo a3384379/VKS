@@ -23,7 +23,7 @@ from .config import read_library_selection, save_private_json
 from .library_cache import MIN_SECTIONS, LibraryTermCache
 from .library_integrity import file_signature, matches_segments, path_signature, source_segments
 from .library_integrity import verify_digest as _verify_digest
-from .library_search_text import keyword_score, normalized, quote_start, terms
+from .library_search_text import fuse_candidates, keyword_score, normalized, quote_start, terms
 from .library_vectors import LibraryVectors
 from .local_embeddings import DIMENSIONS, MODEL, PROFILE
 from .sidebar import IMAGE_MAX_BYTES, RASTER_TYPES
@@ -91,7 +91,7 @@ class Document:
 
 
 class Library:
-    def __init__(self, path, digest, payload, *, segments=(), cache_root=None, checkpoint=lambda: None):
+    def __init__(self, path, digest, payload, *, segments=(), cache_root=None, reference_root=None, checkpoint=lambda: None):
         if payload["schema_version"] not in (1, 2):
             raise ValueError("schema_version")
         self.path = path
@@ -181,7 +181,7 @@ class Library:
         from .library_references import ReferenceIndex
 
         self.references = ReferenceIndex(self, payload, exact_documents=exact_documents,
-                                         cache_root=cache_root, checkpoint=checkpoint)
+                                         cache_root=reference_root or cache_root, checkpoint=checkpoint)
         from .library_workbench import LibraryWorkbench
 
         self.workbench = LibraryWorkbench(self, payload)
@@ -195,6 +195,7 @@ class Library:
             if cache_root is not None and len(self.sections) >= MIN_SECTIONS else None
         )
         counts = cache.load(list(self.sections)) if cache is not None else None
+        self.reused_counts = counts is not None
         for index, (sid, section) in enumerate(self.sections.items()):
             if index % 128 == 0:
                 checkpoint()
@@ -321,15 +322,7 @@ class Library:
             lexical = tuple(sid for _, sid in nsmallest(candidates, scored))
             if key:
                 index.remember_ranking(key, lexical)
-        ranking = lexical
-        if semantic:
-            fusion = defaultdict(float)
-            for matches in (lexical, semantic):
-                for rank, sid in enumerate(matches, 1):
-                    fusion[sid] += 1 / (60 + rank)
-            ranking = sorted(fusion, key=lambda sid: (-fusion[sid], sid))
-        return [(sid, "hybrid" if sid in semantic and sid in lexical else "semantic" if sid in semantic else "keyword")
-                for sid in ranking[:limit]]
+        return fuse_candidates(lexical, semantic, limit)
 
     def search_result(self, sid, query, match):
         content = self.sections[sid].content
@@ -452,7 +445,7 @@ def decode_envelope(raw, *, checkpoint=lambda: None):
     return first.span(1), json.loads(decoded)
 
 
-def read_library(path, *, previous=None, cache_root=None, query_root=None, checkpoint=lambda: None):
+def read_library(path, *, previous=None, cache_root=None, query_root=None, reference_root=None, checkpoint=lambda: None):
     with library_errors():
         path, raw, signature = read_source(path, checkpoint=checkpoint)
         digest = sha256(raw).hexdigest()
@@ -461,7 +454,8 @@ def read_library(path, *, previous=None, cache_root=None, query_root=None, check
             return previous, signature
         _, payload = decode_envelope(raw, checkpoint=checkpoint)
         segments = source_segments(raw, checkpoint) if must_hash(signature) else ()
-        library = Library(path, digest, payload, segments=segments, cache_root=cache_root, checkpoint=checkpoint)
+        library = Library(path, digest, payload, segments=segments, cache_root=cache_root,
+                          reference_root=reference_root, checkpoint=checkpoint)
         if query_root is not None:
             from .library_query_cache import save_projection
 
@@ -499,9 +493,10 @@ def changed_library():
 class LibraryStore:
     def __init__(self, preference_path):
         self.preference_path = preference_path
-        self.cache_root = (
-            preference_path.parent / "library-cache" if os.getenv("VKS_CONNECT_LIBRARY_CACHE") == "on" else None
-        )
+        cache = os.getenv("VKS_CONNECT_LIBRARY_CACHE")
+        root = preference_path.parent / "library-cache"
+        self.cache_root = root if cache in ("on", "terms") else None
+        self.reference_root = root if cache in ("on", "terms", "references") else None
         from .library_query_cache import cache_root as query_cache_root
 
         self.query_root = query_cache_root(preference_path)
@@ -511,7 +506,7 @@ class LibraryStore:
 
     def select(self, path, *, checkpoint=lambda: None):
         library, signature = read_library(Path(path), cache_root=self.cache_root, query_root=self.query_root,
-                                          checkpoint=checkpoint)
+                                          reference_root=self.reference_root, checkpoint=checkpoint)
         with self.lock:
             checkpoint()
             save_private_json(self.preference_path, {
@@ -560,17 +555,15 @@ class LibraryStore:
             digest = sha256(raw).hexdigest()
             with self.lock:
                 cached = self.cached
-            if cached is not None and cached[0].path == path and cached[0].ref == digest:
+            reused = cached is not None and cached[0].path == path and cached[0].ref == digest
+            if reused:
                 library = cached[0]
             else:
                 _, payload = decode_envelope(raw, checkpoint=checkpoint)
                 segments = source_segments(raw, checkpoint) if must_hash(signature) else ()
                 library = Library(path, digest, payload, segments=segments, cache_root=self.cache_root,
-                                  checkpoint=checkpoint)
-                if self.query_root is not None:
-                    from .library_query_cache import save_projection
-
-                    save_projection(library, raw, self.query_root, checkpoint)
+                                  reference_root=self.reference_root, checkpoint=checkpoint)
+                del payload
             if path_signature(path, file_signature) != signature:
                 raise changed_library()
             with self.lock:
@@ -578,6 +571,10 @@ class LibraryStore:
                 if self.selection() != selection:
                     raise changed_library()
                 self.cached = (library, signature)
+            if not reused and self.query_root is not None:
+                from .library_query_cache import save_projection
+
+                save_projection(library, raw, self.query_root, checkpoint, background=True)
             return library, signature
         finally:
             # Drop the full buffer before the next cold reader can acquire the lock.

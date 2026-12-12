@@ -7,11 +7,15 @@ import json
 import os
 import shutil
 import sys
-import tomllib
 from pathlib import Path
 
 from .config import (
-    DEFAULT_ENDPOINT, REQUIREMENTS_READONLY, Connection, connection_path, default_directory, load_connection,
+    DEFAULT_ENDPOINT,
+    REQUIREMENTS_READONLY,
+    Connection,
+    connection_path,
+    default_directory,
+    load_connection,
     save_connection,
 )
 from .library_tool_contract import CONNECTOR_VERSION, LIBRARY_HOSTS
@@ -50,7 +54,12 @@ def output_config(args, connection):
             raw = stream.read(256 * 1024 + 1)
         if len(raw) > 256 * 1024:
             raise ValueError("现有 TOML 文件超出配置比较大小限制")
-        existing = tomllib.loads(raw)
+        import tomllib
+
+        try:
+            existing = tomllib.loads(raw)
+        except tomllib.TOMLDecodeError:
+            raise ValueError("现有配置不是有效的 UTF-8 TOML 文件。") from None
         servers = existing.get("mcp_servers", {})
         plugins = existing.get("plugins", {})
         if not isinstance(servers, dict) or not isinstance(plugins, dict):
@@ -173,11 +182,23 @@ def print_library_config(args, root):
             print(json.dumps({"mcpServers": {SERVER_NAME: entry}}, ensure_ascii=False, indent=2))
 
 
-def build_parser():
+def build_parser(*, mcp_only=False):
     parser = argparse.ArgumentParser(prog="vks-connect")
     parser.add_argument("--version", action="version", version=CONNECTOR_VERSION)
     parser.add_argument("--config-dir", type=Path)
     commands = parser.add_subparsers(dest="action", required=True)
+
+    mcp = commands.add_parser("mcp", help="启动只读 MCP stdio")
+    mcp.add_argument("--profile", choices=(REQUIREMENTS_READONLY,), default=REQUIREMENTS_READONLY)
+    source = mcp.add_mutually_exclusive_group()
+    source.add_argument("--codex-sidebar", action="store_true", help="通过 VKS API 启用 Codex 左栏工作台")
+    source.add_argument("--codex-library", action="store_true", help="读取本机成品库并启用 Codex 左栏")
+    source.add_argument("--library", action="store_true", help="读取本机成品库")
+    connection_arguments(mcp)
+    library_arguments(mcp)
+
+    if mcp_only:
+        return parser
 
     configure = commands.add_parser("configure", help="保存连接地址与默认项目")
     connection_arguments(configure)
@@ -198,15 +219,6 @@ def build_parser():
     diagnosis = commands.add_parser("doctor", help="检查 VKS 实例、连接和可读版本")
     diagnosis.add_argument("--transport", choices=("stdio", "http"), default="stdio")
     connection_arguments(diagnosis)
-
-    mcp = commands.add_parser("mcp", help="启动只读 MCP stdio")
-    mcp.add_argument("--profile", choices=(REQUIREMENTS_READONLY,), default=REQUIREMENTS_READONLY)
-    source = mcp.add_mutually_exclusive_group()
-    source.add_argument("--codex-sidebar", action="store_true", help="通过 VKS API 启用 Codex 左栏工作台")
-    source.add_argument("--codex-library", action="store_true", help="读取本机成品库并启用 Codex 左栏")
-    source.add_argument("--library", action="store_true", help="读取本机成品库")
-    connection_arguments(mcp)
-    library_arguments(mcp)
 
     library = commands.add_parser("library", help="选择、查看或打开本机成品库")
     library.add_argument("operation", choices=("use", "status", "open", "doctor"))
@@ -269,7 +281,11 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
-    args = build_parser().parse_args(argv)
+    if argv is None:
+        argv = sys.argv[1:]
+    # The stdio launcher can skip building all unrelated subcommands. Still
+    # parse the very same MCP options, defaults, groups and validation rules.
+    args = build_parser(mcp_only=bool(argv and argv[0] == "mcp")).parse_args(argv)
     root = args.config_dir or os.getenv("VKS_CONNECT_CONFIG_DIR") or default_directory()
     try:
         if args.action == "library-config":
@@ -440,8 +456,6 @@ def main(argv=None):
         return 0
     except (OSError, UnicodeError):
         print("VKS 连接器无法读取文件或访问系统密钥库，请检查本机路径与权限。", file=sys.stderr)
-    except tomllib.TOMLDecodeError:
-        print("现有配置不是有效的 UTF-8 TOML 文件。", file=sys.stderr)
     except (TypeError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
     return 1

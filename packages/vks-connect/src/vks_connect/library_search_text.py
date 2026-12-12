@@ -3,6 +3,7 @@
 import math
 import re
 import unicodedata
+from collections import defaultdict
 
 ASCII_TERMS = re.compile(r"[a-z0-9_]+")
 CJK_TERMS = re.compile(r"[\u3400-\u9fff]+")
@@ -51,3 +52,15 @@ def quote_start(content, query_terms):
             break
         offset += len(raw)
     return start
+
+
+def fuse_candidates(lexical, semantic, limit):
+    ranking = lexical
+    if semantic:
+        fusion = defaultdict(float)
+        for matches in (lexical, semantic):
+            for rank, sid in enumerate(matches, 1):
+                fusion[sid] += 1 / (60 + rank)
+        ranking = sorted(fusion, key=lambda sid: (-fusion[sid], sid))
+    return [(sid, "hybrid" if sid in semantic and sid in lexical else "semantic" if sid in semantic else "keyword")
+            for sid in ranking[:limit]]

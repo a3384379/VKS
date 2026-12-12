@@ -755,3 +755,24 @@ def test_previous_frozen_math_requires_the_entire_previous_document(tmp_path, in
     rows.append(removed)
     rows[0]["source_range"]["start_offset"] += 1
     assert read().error == "VKS_REFERENCE_INDEX_INVALID"
+
+
+def test_reference_only_cache_does_not_write_terms_or_sections(tmp_path, indexed_library, monkeypatch):
+    from vks_connect import library, library_query_cache, library_references
+
+    for module in (library, library_query_cache, library_references):
+        monkeypatch.setattr(module, "MIN_SECTIONS", 1)
+    source = tmp_path / "library.html"
+    source.write_bytes(html_library(indexed_library))
+    preference = tmp_path / "profile/default.library.json"
+    root = preference.parent / "library-cache"
+    monkeypatch.delenv("VKS_CONNECT_LIBRARY_CACHE", raising=False)
+    first = library.LibraryStore(preference).select(source)
+    assert not root.exists()
+    monkeypatch.setenv("VKS_CONNECT_LIBRARY_CACHE", "references")
+    cached = library.LibraryStore(preference).current()
+    assert cached.references.state == "ready"
+    assert cached.references.rows == first.references.rows
+    monkeypatch.setattr(library_references, "SourceOccurrences", lambda *_: pytest.fail("parsed twice"))
+    assert library.LibraryStore(preference).current().references.rows == first.references.rows
+    assert {file.name for file in root.iterdir()} == {"reference-syntax.json", "reference-syntax.key"}
