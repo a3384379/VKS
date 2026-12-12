@@ -1029,12 +1029,17 @@ def test_projected_local_vectors_keep_hybrid_order_and_unicode(projected_library
     graph_payload["documents"][0]["sections"][-1]["content"] = "🧾中" * 102
     source = write_payload(preference.parent / "local.html", graph_payload)
     fixed = library.LibraryStore(preference).select(source)
-    monkeypatch.setattr(local_embeddings, "local_query", lambda text: vector)
+    embed = Mock(return_value=vector)
+    monkeypatch.setattr(local_embeddings, "local_query", embed)
     route = QueryRoute(preference, entry.parent)
     args = {"library_ref": fixed.ref, "query": "核对续费"}
     try:
         result = route.call(library_mcp.SEARCH, args, "codex", False, lambda: None)
         assert result["retrieval"]["vector_source"] == "local"
+        assert route.call(library_mcp.SEARCH, args, "codex", False, lambda: None) == result
+        assert embed.call_count == 1
+        route.call(library_mcp.SEARCH, {**args, "limit": 2}, "codex", False, lambda: None)
+        assert embed.call_count == 2
         assert result["data"] == local_search(fixed, args["query"])
         sid = graph_payload["documents"][0]["sections"][-1]["id"]
         page = route.call(library_mcp.SECTION, {
@@ -1082,3 +1087,35 @@ def test_cold_read_does_not_wait_for_projection_build(projected_library, monkeyp
             resume.set()
             assert done.wait(5)
     assert entry.exists()
+
+
+def test_projection_hint_never_selects_a_different_same_size_library(projected_library):
+    from vks_connect.library_query_route import ProjectionFallback, QueryRoute
+
+    preference, first, entry = projected_library
+    other = first.path.with_name("same-size.html")
+    other.write_bytes(first.path.read_bytes()[:-1] + b"\n")
+    store = library.LibraryStore(preference)
+    second = store.select(other)
+    assert second.ref != first.ref and first.path.stat().st_size == other.stat().st_size
+    hint = entry.parent / "latest.json"
+    stale = hint.read_bytes()
+    assert json.loads(stale)["ref"] == second.ref
+    route = QueryRoute(preference, entry.parent)
+
+    def context():
+        return route.call(library_mcp.CONTEXT, {}, "codex", False, lambda: None)["data"]
+
+    try:
+        assert context()["library_ref"] == second.ref
+        store.select(first.path)
+        hint.write_bytes(stale)
+        assert context()["library_ref"] == first.ref
+        with pytest.raises(ProjectionFallback):
+            route.call(library_mcp.SECTION, {"library_ref": second.ref, "section_id": "rules"},
+                       "codex", False, lambda: None)
+        route.close()
+        hint.write_text('{"ref":"../untrusted","size":1}')
+        assert context()["library_ref"] == first.ref
+    finally:
+        route.close()

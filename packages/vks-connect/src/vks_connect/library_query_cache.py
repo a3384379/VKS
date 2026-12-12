@@ -22,7 +22,7 @@ from .library_integrity import Segment, source_segments
 from .library_search_text import CJK_TERMS, fuse_candidates, keyword_score, normalized, quote_start, terms
 
 # Bump with parser semantics, cached context, or the physical search format.
-FORMAT = ("vks-query-v2", unicodedata.unidata_version, "facts")
+FORMAT = ("vks-query-v2", unicodedata.unidata_version, "compact")
 PAGE_BYTES = 4096
 MAX_DB_BYTES = 32 * 1024 * 1024
 MAX_CONTEXT_BYTES = 16 * 1024
@@ -64,7 +64,21 @@ def read_private(path, limit, checkpoint):
         return view
 
 
-def load_projection(root, ref, file_size, checkpoint):
+def latest_ref(root, file_size, checkpoint):
+    """A speculative read hint only. Never used to identify the selected library."""
+    try:
+        if private_info(root.stat(follow_symlinks=False), stat.S_ISDIR):
+            hint = json.loads(bytes(read_private(root / "latest.json", 256, checkpoint)))
+            ref = hint["ref"]
+            if (hint["size"] == file_size and isinstance(ref, str) and len(ref) == 64
+                    and all(c in "0123456789abcdef" for c in ref)):
+                return ref
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return None
+
+
+def load_projection(root, ref, file_size, checkpoint, *, source_digest=None):
     if not private_info(root.stat(follow_symlinks=False), stat.S_ISDIR):
         raise ValueError("invalid cache directory")
     key = read_private(root / "key", 32, checkpoint)
@@ -79,6 +93,8 @@ def load_projection(root, ref, file_size, checkpoint):
     checkpoint()
     if not hmac.compare_digest(tag.digest(), raw[:32]):
         raise ValueError("invalid cache authentication")
+    if source_digest is not None and source_digest.result() != ref:
+        raise ValueError("stale projection hint")
     manifest = json.loads(bytes(raw[36:36 + size]))
     if (tuple(manifest["format"]) != FORMAT or manifest["context"]["library_ref"] != ref
             or manifest["source_size"] != file_size):
@@ -206,6 +222,7 @@ def _save_projection(library, source_size, segments, root, checkpoint):
         checkpoint()
         if _prune(root, target, size + 36 + len(manifest)):
             entry.replace(target)
+            save_private_json(root / "latest.json", {"ref": library.ref, "size": source_size})
 
 
 def _private_opener(path, flags):
@@ -244,7 +261,7 @@ def _write_index(library, checkpoint):
             CREATE TABLE section(
                 position INTEGER PRIMARY KEY, sid TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
                 document_title TEXT NOT NULL, document_id TEXT, body TEXT NOT NULL,
-                indexed_title TEXT NOT NULL, indexed_body TEXT NOT NULL, text_length INTEGER NOT NULL,
+                indexed_title TEXT NOT NULL, indexed_body TEXT, text_length INTEGER NOT NULL,
                 binding_count INTEGER NOT NULL
             );
             CREATE INDEX facts ON section(position, sid, text_length);
@@ -258,7 +275,8 @@ def _write_index(library, checkpoint):
                 checkpoint()
                 db.execute("INSERT INTO section VALUES (?,?,?,?,?,?,?,?,?,?)", (
                     position, sid, section.title, section.document_title, section.document_id, section.content,
-                    section.indexed_title, section.indexed_text, len(section.indexed_text),
+                    section.indexed_title, None if section.content == section.indexed_text else section.indexed_text,
+                    len(section.indexed_text),
                     len(library.section_bindings.get(sid, ())),
                 ))
                 # Never sign counts loaded from the legacy, unkeyed term cache.
@@ -365,8 +383,8 @@ class QueryProjection:
             # Single characters, ASCII substrings and punctuation need a full scan.
             return {
                 pos: (title, body) for pos, title, body in self.db.execute(
-                    "SELECT position, instr(indexed_title,:q), instr(indexed_body,:q) FROM section "
-                    "WHERE instr(indexed_title,:q) OR instr(indexed_body,:q)", {"q": query},
+                    "SELECT position, instr(indexed_title,:q), instr(coalesce(indexed_body,body),:q) FROM section "
+                    "WHERE instr(indexed_title,:q) OR instr(coalesce(indexed_body,body),:q)", {"q": query},
                 )
             }
         matches = {}
@@ -374,10 +392,11 @@ class QueryProjection:
             if i % 256 == 0:
                 checkpoint()
             title, body = self.db.execute(
-                "SELECT indexed_title, indexed_body FROM section WHERE position=?", (pos,),
+                "SELECT indexed_title, coalesce(indexed_body,body) FROM section WHERE position=?", (pos,),
             ).fetchone()
-            if query in title or query in body:
-                matches[pos] = query in title, query in body
+            in_title, in_body = query in title, query in body
+            if in_title or in_body:
+                matches[pos] = in_title, in_body
         return matches
 
     def search_candidates(self, query, limit, *, semantic=(), eligible=None, checkpoint):
