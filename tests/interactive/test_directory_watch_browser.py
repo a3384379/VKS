@@ -125,7 +125,7 @@ def test_paired_browser_syncs_immediately_and_reschedules_without_repairing(mate
         panel.get_by_label("检查方式").select_option("interval")
         panel.get_by_text("保存来源").click()
         panel.get_by_text("自动同步", exact=True).click()
-        device = browser.new_page(viewport={"width": 1280, "height": 960})
+        device = browser.new_page(viewport={"width": 1280, "height": 960}, timezone_id="UTC")
         login(device, url, pid, aid)
         studio_menu_action(device, "知识工作台").click()
         device.get_by_role("button", name="资料同步").click()

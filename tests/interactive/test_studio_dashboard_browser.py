@@ -73,6 +73,7 @@ def test_desk_markers_and_recent_entries_keep_the_same_prototype(materials, tmp_
             page.get_by_role("button", name="收起助手面板", exact=True).click()
             search.fill("XB-1042")
             nav.get_by_role("button", name="知识文档", exact=True).click()
+            page.get_by_role("region", name="手册阅读总览").get_by_role("button", name="开始阅读").click()
             expect(page.get_by_role("heading", name="服务台工单指南", exact=True)).to_be_visible()
             nav.get_by_role("button", name="工作台", exact=True).click()
             dashboard = page.get_by_role("region", name="项目工作台")

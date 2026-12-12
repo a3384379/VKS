@@ -81,6 +81,11 @@ type Change = {
 };
 type Plan = { version: string; changes: Change[]; retained: string[]; paths: string[] };
 type Form = { package_id: string; source_id?: string; settings: Settings };
+// Scheduled checks follow the browser's local calendar, including outside China.
+const scanTime = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+
 const schedules = { watch: "文件稳定后", interval: "定时检查", daily: "每天指定时间", weekly: "每周", monthly: "每月" };
 const days = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"];
 function deviceSettings(settings: Settings) {
@@ -879,7 +884,7 @@ function SourcePanel({
                     <h2>{device ? job?.grant.folder.name : "选择同步来源"}</h2>
                     {device ? (
                       <p>
-                        {!paused && !busy && next ? "下次检查 " + date(new Date(next).toISOString()) : status}
+                        {!paused && !busy && next ? "下次检查 " + scanTime.format(next) : status}
                       </p>
                     ) : (
                       <p>
@@ -1040,7 +1045,7 @@ function SourcePanel({
                   ? "约每 15 秒检查一次，文件稳定后同步。"
                   : "按资料电脑的当地时间执行。"}
                 {monthlyOrWeekly && device && calendar.daily && editTiming &&
-                  "保存后首次检查 " + date(new Date(nextScan(calendar)).toISOString()) + "。"}
+                  "保存后首次检查 " + scanTime.format(nextScan(calendar)) + "。"}
                 关闭所有本站页面后暂停采集。用同一浏览器和账号重新打开本站，授权有效时会自动补扫并按计划继续。
                 {monthlyOrWeekly && "每周和每月仅补扫错过的计划，暂停后需手动恢复。"}
               </p>
@@ -1091,7 +1096,7 @@ function SourcePanel({
                   {state.source_wins ? schedules[schedule.schedule] : "旧设备"}
                   {schedule.schedule === "weekly" && " · " + days[schedule.weekday - 1] + " " + schedule.daily}
                   {schedule.schedule === "monthly" && " · " + schedule.monthday + " 日 " + schedule.daily}
-                  {state.next_check && <>　下次检查 {date(state.next_check)}</>}
+                  {state.next_check && <>　下次检查 {scanTime.format(new Date(state.next_check))}</>}
                   {"　"}
                   {state.source_wins ? "自动同步 · 来源优先" : "重新配对可启用来源优先"}
                 </p>
