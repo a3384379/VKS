@@ -85,6 +85,13 @@ export function useGraphAutomatic(
   const submission = useRef(0);
   const pollingPaused = useRef(false);
   const handled = useRef(new Set<string>());
+  const observation = useRef<{
+    scope: string;
+    firstStatus: boolean;
+    initialDelivery?: string;
+    initialSequence?: number;
+    readSequence?: number;
+  }>({ scope, firstStatus: true });
   const onChanged = useRef(changed);
   useEffect(() => { onChanged.current = changed; }, [changed]);
   const current = run?.scope === scope ? run.value : undefined;
@@ -105,16 +112,48 @@ export function useGraphAutomatic(
     controller.current = undefined;
   }, [scope]);
 
-  function receive(value: GraphAutoRun) {
+  function observed() {
+    if (observation.current.scope !== scope) observation.current = { scope, firstStatus: true };
+    return observation.current;
+  }
+
+  function refreshGraphs(delivery: string) {
+    if (!handled.current.has(delivery)) {
+      handled.current.add(delivery);
+      onChanged.current();
+    }
+  }
+
+  function refreshIfInitialUpdateIsNew(snapshot: typeof observation.current) {
+    if (snapshot.initialDelivery && snapshot.initialSequence !== undefined && snapshot.readSequence !== undefined
+      && snapshot.initialSequence > snapshot.readSequence) {
+      refreshGraphs(snapshot.initialDelivery);
+    }
+  }
+
+  function observeRead(sequence: number) {
+    if (!scope) return;
+    const snapshot = observed();
+    snapshot.readSequence = Math.min(sequence, snapshot.readSequence ?? sequence);
+    refreshIfInitialUpdateIsNew(snapshot);
+  }
+
+  function receive(value: GraphAutoRun | null, passive = false, writtenSequence?: number) {
+    const snapshot = observed();
+    const firstStatus = snapshot.firstStatus;
+    snapshot.firstStatus = false;
     if (!value?.id) return;
     setCheckpoint(undefined);
     latest.current = { scope, value };
     setRun(latest.current);
     const delivery = `${scope}:${value.id}:${value.updates.map(({ revision_id }) => revision_id).join(",")}`;
-    if (value.updates.length > 0 && !graphRunActive(value) && !handled.current.has(delivery)) {
-      handled.current.add(delivery);
-      onChanged.current();
-    }
+    if (!value.updates.length || graphRunActive(value)) return;
+    if (passive && firstStatus) {
+      // An existing task is history unless it wrote after a snapshot already read by this view.
+      snapshot.initialDelivery = delivery;
+      snapshot.initialSequence = writtenSequence;
+      refreshIfInitialUpdateIsNew(snapshot);
+    } else if (!passive || delivery !== snapshot.initialDelivery) refreshGraphs(delivery);
   }
 
   useEffect(() => {
@@ -139,10 +178,9 @@ export function useGraphAutomatic(
           setCheckpoint({ scope, snapshot: meta.graph_snapshot });
           return;
         }
-        if (!value?.id) return;
-        receive(value);
+        receive(value, true, typeof meta.graph_updates_sequence === "number" ? meta.graph_updates_sequence : undefined);
         setFailure(undefined);
-        if (active && pollingPaused.current && graphRunActive(value)) setPollRetry((retry) => retry + 1);
+        if (active && pollingPaused.current && graphRunActive(value ?? undefined)) setPollRetry((retry) => retry + 1);
       }).catch(() => {});
     };
     refresh();
@@ -256,5 +294,5 @@ export function useGraphAutomatic(
   return { run: current, error: failure?.scope === scope ? failure.message : undefined,
     startedAnalysisId: startedAnalysis?.scope === scope ? startedAnalysis.id : undefined,
     pending: sending === scope && !!controller.current, saving: saving === scope && !!controller.current,
-    analyze, startSupplement, startPreviews, resolve, savePreviews };
+    analyze, startSupplement, startPreviews, resolve, savePreviews, observeRead };
 }

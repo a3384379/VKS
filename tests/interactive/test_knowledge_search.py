@@ -143,6 +143,29 @@ def test_keyword_candidates_preserve_results_without_reading_unrelated_bodies(co
             assert len(reads) == 1 < cold_rows and 0 < sum(reads) <= cold_bytes
 
 
+def test_keyword_budget_overflow_preserves_literal_and_reference_results(corpus, monkeypatch):
+    from vks_api import knowledge_search
+
+    _, api, service, _, pid, _, release, token = corpus
+    options = {"retrieval_mode": "keyword", "kinds": ["document", "section"], "include_references": True}
+    queries = ("岛例", "通用条款", "不存在的字面词", "登记过程先保存")
+
+    def results():
+        return [
+            {key: value for key, value in search(api, pid, release, token, query, **options).json().items()
+             if key != "meta"}
+            for query in queries
+        ]
+
+    expected = results()
+    assert expected[0]["data"] and expected[1]["data"] and not expected[2]["data"]
+    service._search_assistant.keyword_indexes.clear()
+    monkeypatch.setattr(knowledge_search, "KEYWORD_LITERAL_BYTES", 800)
+    assert results() == expected
+    literals, _ = next(iter(service._search_assistant.keyword_indexes.values()))
+    assert literals.fields and literals.unindexed
+
+
 def test_keyword_excerpt_finds_the_dense_rule_after_earlier_isolated_terms(workspace):
     _, api, service, owner, pid, aid, _, _ = workspace
     original = service.workspace(owner, pid, aid)["documents"][0]

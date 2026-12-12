@@ -744,6 +744,7 @@ export default function BusinessGraphView({
   onEvolutionApplied,
   refreshKey = 0,
   assessmentRevision,
+  onRead,
   onNavigate,
   onRememberPosition,
   onGaps,
@@ -762,6 +763,7 @@ export default function BusinessGraphView({
   onEvolutionApplied?: () => void;
   refreshKey?: number;
   assessmentRevision?: number;
+  onRead?: (sequence: number) => void;
   onNavigate: (patch: Partial<Route>, position: GraphReadPosition) => void;
   onRememberPosition: (position: GraphReadPosition) => void;
   onGaps: (position: GraphReadPosition) => void;
@@ -805,7 +807,7 @@ export default function BusinessGraphView({
   const initialGraphPath = useRef(graphPath);
   const settledPosition = useRef("");
   const requestKey = `${refreshKey}:${retry}`;
-  const summaryRequest = useGraphResource<GraphSummary>(graphPath, requestKey);
+  const summaryRequest = useGraphResource<GraphSummary>(graphPath, requestKey, 0, onRead);
   const summary =
     summaryRequest.phase === "ready" &&
     summaryRequest.data.graph_key === route.graph &&
@@ -848,6 +850,7 @@ export default function BusinessGraphView({
       : "",
     requestKey,
     assessmentRevision,
+    onRead,
   );
   const scene =
     scenarioKnown && scenarioRequest.phase === "ready" &&

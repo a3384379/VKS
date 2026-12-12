@@ -123,14 +123,17 @@ class StateTree:
     def record(self, key):
         return self._record_value(self._load(key))
 
-    def _record_value(self, loaded):
+    def _record_value(self, loaded, *, evidence_text=None):
         if not isinstance(loaded, dict) or "value" not in loaded:
             raise CorruptObject("Invalid state record")
         if loaded.get("format") == "vks.record.v1":
             return loaded["value"]
         if loaded.get("format") == EVIDENCE_FORMAT:
             try:
-                texts = {name: self._raw(key).decode("utf-8") for name, key in loaded["text"].items()}
+                texts = {
+                    name: (evidence_text[key] if evidence_text is not None else self._raw(key)).decode("utf-8")
+                    for name, key in loaded["text"].items()
+                }
             except UnicodeError as exc:
                 raise CorruptObject("Invalid evidence text") from exc
             return {**loaded["value"], **texts}
@@ -353,18 +356,32 @@ class StateTree:
 
     def record_values(self, keys):
         values = {}
+        budget = 16 * 1024 * 1024
         for batch in batched(dict.fromkeys(keys), 32):
             missing = [key for key in batch if key not in self._cache]
             try:
-                payloads = self.store.read_many(self.session, missing, limit=16 * 1024 * 1024)
+                payloads = self.store.read_many(self.session, missing, limit=budget)
             except ObjectLimitExceeded:
                 # Individual records can exceed the prefetch budget.
                 payloads = {}
-            for key in batch:
-                if key in payloads:
-                    values[key] = self._record_value(self._cache_bytes(key, payloads[key]))
-                else:
-                    values[key] = self.record(key)
+            loaded = {
+                key: self._cache_bytes(key, payloads[key]) if key in payloads else self._load(key)
+                for key in batch
+            }
+            evidence_text = None
+            if self._pending_inline is None:
+                text_keys = {
+                    key for row in loaded.values() if isinstance(row, dict) and row.get("format") == EVIDENCE_FORMAT
+                    for key in row["text"].values()
+                }
+                if text_keys:
+                    try:
+                        evidence_text = self.store.read_many(self.session, text_keys, limit=budget)
+                    except ObjectLimitExceeded:
+                        # Large evidence still uses the ordinary verified object reads.
+                        pass
+            for key, row in loaded.items():
+                values[key] = self._record_value(row, evidence_text=evidence_text)
         return values
 
     def find(self, project_id, root, collection, stable_id):

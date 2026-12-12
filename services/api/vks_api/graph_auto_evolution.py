@@ -1007,7 +1007,7 @@ def _require_current_gap_sources(evolution, s, actor, pid, job):
         raise DomainError("VKS_VERSION_CONFLICT", "当前资料已更新，请重新分析缺口后再生成或保存图谱", 412)
 
 
-def _status(service, s, actor, pid, job):
+def _status(service, s, actor, pid, job, *, meta=None):
     authorized = _authorize_auto_job(service, s, actor, pid, job)
     run = s.get(GraphEvolutionRun, job.id)
     timing = job_timing(job)
@@ -1048,6 +1048,10 @@ def _status(service, s, actor, pid, job):
             else:
                 if str(revision) == str(update.revision_id):
                     updates.append(update)
+                    if meta is not None:
+                        meta["graph_updates_sequence"] = max(
+                            meta.get("graph_updates_sequence", 0), commit.sequence,
+                        )
     if any(item.choice_id for item in review):
         proofs = run.scope.get("auto_conflicts", {}) if run else {}
         choices = graph._source_scope(s, authorized, pid, job.input_json["analysis_set_id"], None)
@@ -1123,7 +1127,9 @@ def install_auto_evolution(app, graph_service, actor, envelope):
                 snapshot = graph_snapshot(s, a, str(pid), str(analysis_set_id))
                 if snapshot:
                     return envelope(request, None, graph_snapshot=snapshot)
-            return envelope(request, _status(service, s, a, str(pid), row) if row else None)
+            meta = {}
+            status = _status(service, s, a, str(pid), row, meta=meta) if row else None
+            return envelope(request, status, **meta)
 
     def saved_findings(s, actor, pid, identity, module_key=None):
         _, authorized, data = _finding_batch(service, s, actor, pid, identity)
@@ -1175,7 +1181,9 @@ def install_auto_evolution(app, graph_service, actor, envelope):
             row = s.get(Job, str(identity))
             if not row:
                 raise missing()
-            return envelope(request, _status(service, s, a, str(pid), row))
+            meta = {}
+            status = _status(service, s, a, str(pid), row, meta=meta)
+            return envelope(request, status, **meta)
 
     @app.get(prefix + "/{identity}/findings", response_model=PrototypeEnvelope[list[AutoGapFindings]])
     def read_gap_findings(pid: UUID, identity: UUID, request: Request, a: principal):

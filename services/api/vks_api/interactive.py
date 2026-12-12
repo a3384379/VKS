@@ -489,6 +489,13 @@ class InteractiveKnowledgeService:
         full_access = source and trace
         readable_artifacts = {None: True}
         candidates = choices.values() if legacy else mapped.keys()
+        if full_access and not legacy:
+            checked = s.info.get(("vks_mapped_chapters", pid), {})
+            for rid in mapped.keys() & checked.keys():
+                eid, artifact, digest, document_key = checked[rid]
+                if choices.get(eid) == rid and isinstance(document_key, str) and (artifact, document_key) in mapped[rid]:
+                    chapters[rid] = (digest, artifact, document_key)
+            candidates = mapped.keys() - checked.keys()
         for batch in chunks(candidates):
             query = (
                 select(Revision.id, Revision.entity_id, Revision.artifact_id, Revision.content_sha256,

@@ -853,6 +853,13 @@ class ReadingService:
 
     def visible_ids(self, s, actor, pid, selections, *, scope=None):
         source, trace = self.permissions(s, actor, pid)
+        if s.info.get("vks_read_only") and not (source and trace):
+            artifact_ids = set()
+            for batch in chunks(selections.values()):
+                artifact_ids.update(s.scalars(select(Revision.artifact_id).where(
+                    Revision.id.in_(batch), Revision.project_id == pid, Revision.artifact_id.is_not(None),
+                )))
+            self._preload_policy_records(s, pid, artifact_ids)
         visible = {}
         policies = {}
         prototype_pages, prototype_actions = set(), {}
@@ -1121,17 +1128,20 @@ class ReadingService:
                 func.substr(Relation.reason, 1, len(prefix)) == prefix,
             ).where(Relation.project_id == pid, Relation.analysis_set_id == aid, Relation.id.in_(batch))
             rows = list(s.execute(query))
-            self._preload_relation_provenance(s, pid, (provenance for _, provenance, _, _ in rows if provenance))
+            self._preload_policy_records(s, pid, {
+                artifact_id for _, provenance, _, _ in rows for artifact_id in (provenance or ())
+                if isinstance(artifact_id, str)
+            })
             cache.update(dict.fromkeys(batch, False))
             for key, provenance, generation_kind, legacy_model in rows:
                 policy = _relation_policy(s, pid, provenance, generation_kind == "model" or legacy_model)
                 cache[key] = self.policy_visible("knowledge", "internal", policy, source_allowed, trace_allowed)
         return {key for key in ids if cache[key]}
 
-    def _preload_relation_provenance(self, s, pid, provenances):
+    def _preload_policy_records(self, s, pid, artifact_ids):
         records = s.info.setdefault("vks_relation_policy_records", {})
-        pending = {Artifact: {key for ids in provenances for key in (ids or ()) if isinstance(key, str)}}
-        # Explicit dependencies may be shared by many generated relations.
+        pending = {Artifact: artifact_ids}
+        # Explicit dependencies may be shared across related and selected revisions.
         # Leave legacy snapshot-based discovery to the same policy evaluator.
         for _ in range(64):
             following = defaultdict(set)
@@ -1139,7 +1149,13 @@ class ReadingService:
                 missing = {key for key in keys if isinstance(key, str) and (pid, model, key) not in records}
                 for batch in chunks(missing):
                     records.update({(pid, model, key): None for key in batch})
-                    rows = s.scalars(select(model).where(model.id.in_(batch)))
+                    query = select(model).where(model.id.in_(batch))
+                    if model is Revision:
+                        query = query.options(load_only(
+                            Revision.id, Revision.project_id, Revision.entity_id, Revision.artifact_id,
+                            Revision.content_sha256, Revision.metadata_json,
+                        ))
+                    rows = s.scalars(query)
                     for row in rows:
                         records[(pid, model, row.id)] = row
                         if model is Revision:

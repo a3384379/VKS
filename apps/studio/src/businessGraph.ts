@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ApiError, apiPage } from "../../web/src/api";
 import type { Route } from "./studioNavigation";
 
@@ -319,7 +319,10 @@ export function useGraphResource<T>(
   path: string,
   retry: string | number = 0,
   backgroundRevision: number | string = 0,
+    onRead?: (sequence: number) => void,
 ): GraphResult<T> {
+  const read = useRef(onRead);
+  useEffect(() => { read.current = onRead; }, [onRead]);
   const [request, setRequest] = useState<{
     path: string;
     retry: string | number;
@@ -340,10 +343,12 @@ export function useGraphResource<T>(
       );
     };
     void apiPage<T>(path, { cache: "no-store", signal: controller.signal })
-      .then(({ data, meta }) => resolve({
-        phase: "ready", data,
-        snapshot: typeof meta.graph_snapshot === "string" ? meta.graph_snapshot : undefined,
-      }))
+      .then(({ data, meta }) => {
+        resolve({ phase: "ready", data, snapshot: typeof meta.graph_snapshot === "string" ? meta.graph_snapshot : undefined });
+        if (!controller.signal.aborted && typeof meta.graph_read_sequence === "number") {
+          read.current?.(meta.graph_read_sequence);
+        }
+      })
       .catch((error: unknown) => {
         const unavailable =
           error instanceof ApiError && [403, 404].includes(error.status);

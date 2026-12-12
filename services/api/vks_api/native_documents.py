@@ -156,6 +156,7 @@ def _complete_mapped_selection(s, pid, choices, document_ids, *, permissions=Non
                 Revision.project_id,
                 Revision.artifact_id,
                 Revision.metadata_json["document_key"],
+                Revision.content_sha256,
                 Entity.project_id,
                 Entity.type,
                 Artifact.project_id,
@@ -172,7 +173,7 @@ def _complete_mapped_selection(s, pid, choices, document_ids, *, permissions=Non
             row = chapters.get(rid)
             if not row:
                 return False
-            _rid, entity_id, rpid, artifact_id, document_key, epid, kind, apid = row
+            _rid, entity_id, rpid, artifact_id, document_key, _digest, epid, kind, apid = row
             if (
                 rpid != pid
                 or epid != pid
@@ -185,6 +186,12 @@ def _complete_mapped_selection(s, pid, choices, document_ids, *, permissions=Non
             ):
                 return False
             identities.add(entity_id)
+    if s.info.get("vks_read_only") and permissions and all(permissions):
+        checked = s.info.setdefault(("vks_mapped_chapters", pid), {})
+        checked.update({
+            rid: (eid, artifact_id, digest, key)
+            for rid, eid, _, artifact_id, key, digest, *_ in chapters.values()
+        })
     return True
 
 

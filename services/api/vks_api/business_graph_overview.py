@@ -148,7 +148,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         index = s.info.get("vks_graph_read_facts") if summary else None
         full_source_access = index and all(graphs.links.service._can(s, actor, pid, scope)
                                            for scope in ("source:read", "trace:read"))
-        if index:
+        if index and summary:
             from .graph_progress_outline import batch as outline_batch
 
             outlines = outline_batch(s, payloads)

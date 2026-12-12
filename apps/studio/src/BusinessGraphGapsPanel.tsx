@@ -300,6 +300,7 @@ export default function BusinessGraphGapsPanel({
   scope,
   refreshKey = 0,
   assessmentRevision,
+  onRead,
   assessmentNotice,
   automatic,
   startedAnalysisId,
@@ -319,6 +320,7 @@ export default function BusinessGraphGapsPanel({
   scope: GraphScope;
   refreshKey?: number;
   assessmentRevision?: number;
+  onRead?: (sequence: number) => void;
   assessmentNotice?: string;
   automatic?: GraphAutoRun;
   startedAnalysisId?: string;
@@ -353,6 +355,7 @@ export default function BusinessGraphGapsPanel({
     graphOverviewPath(project, scope),
     retry,
     `${refreshKey}:${assessmentRevision}`,
+    onRead,
   );
   const overview = response.phase === "ready" ? response.data : undefined;
   const labels = useMemo(() => new Map(overview?.modules.map((module) => [module.graph_key, module.module_label])), [overview]);

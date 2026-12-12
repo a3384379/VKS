@@ -3511,6 +3511,7 @@ export default function Workspace({
     !checkingSession && (readsGraphSummary || inGraphGaps && lastNavigationScope.current === navigationScope) ? graphSummaryPath : "",
     `${accountId}:${graphCatalogRevision}:${graphNavigationRetry}`,
     graphAssessmentRevision,
+    (sequence) => graphAuto.observeRead(sequence),
   );
   const retryGraphNavigation = () => setGraphNavigationRetry((attempt) => attempt + 1);
   const canEditGraphs = graphNavigation.phase === "ready" && graphManagementTab === "progress"
@@ -4807,6 +4808,7 @@ export default function Workspace({
                 }}
                 refreshKey={graphCatalogRevision}
                 assessmentRevision={graphAssessmentRevision}
+                onRead={route.analysis === graphGapsAnalysis ? graphAuto.observeRead : undefined}
                 onNavigate={(patch, position) => {
                   if (!isCurrent(generation)) return;
                   rememberGraphPosition(position);
@@ -4964,6 +4966,7 @@ export default function Workspace({
                   scope={graphGapsScope}
                   refreshKey={graphCatalogRevision}
                   assessmentRevision={graphAssessmentRevision}
+                  onRead={graphAuto.observeRead}
                   automatic={graphAuto.run}
                   startedAnalysisId={graphAuto.startedAnalysisId}
                   assessmentNotice={graphAuto.error}
@@ -6328,6 +6331,7 @@ export default function Workspace({
             scope={graphGapsScope}
             refreshKey={graphCatalogRevision}
             assessmentRevision={graphAssessmentRevision}
+            onRead={graphAuto.observeRead}
             assessmentNotice={graphDiagnostic
               ? graphAssessmentError?.scope === assessmentIdentity ? graphAssessmentError.message : undefined
               : undefined}
