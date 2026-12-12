@@ -759,11 +759,15 @@ sys.meta_path.insert(0, FullServerGuard())
                     )
                     for query in queries
                 ]
-                sdk_ready.touch()
                 section = await client.call_tool(
                     library_mcp.SECTION, {"library_ref": selected.ref, "section_id": "rules"},
                 )
                 assert not section.isError
+                sdk_ready.touch()
+                bindings = await client.call_tool(
+                    library_mcp.BINDINGS, {"library_ref": selected.ref, "section_id": "rules"},
+                )
+                assert not bindings.isError
                 assert await client.list_tools() == tools
                 assert await client.call_tool(library_mcp.CONTEXT, {}) == context
         assert all(not reply.isError for reply in [context, *results])
@@ -864,3 +868,217 @@ async def test_projected_qoder_app_preserves_sidebar_reply(projected_library):
         })
         assert not readback.isError
         assert await client.call_tool("open_vks_workspace", {}) == sidebar
+
+
+def test_parallel_evidence_shares_work_cancels_waiters_and_retries(tmp_path, graph_payload, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    fixed = library.read_library(write_payload(tmp_path / "library.html", graph_payload))[0]
+    graphs = fixed.graphs
+    graph = next(iter(graphs.graphs))
+    paused, resume, waiting = Event(), Event(), Event()
+    original = library_graphs.chapter_definitions
+
+    def slow(*args):
+        paused.set()
+        assert resume.wait(5)
+        return original(*args)
+
+    def read(checkpoint=lambda: None):
+        return graphs.read_graph(graph, "evidence", "normal", evidence_key="policy", checkpoint=checkpoint)
+
+    def cancel():
+        raise InterruptedError
+
+    index = Mock(side_effect=[ValueError("retry")])
+    monkeypatch.setattr(library_graphs, "chapter_definitions", index)
+    with pytest.raises(ValueError, match="retry"):
+        read()
+    assert not graphs._pending_definitions
+    index.reset_mock()
+    index.side_effect = slow
+    contexts = Mock(wraps=library_graphs.definition_context)
+    monkeypatch.setattr(library_graphs, "definition_context", contexts)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        leader = pool.submit(read)
+        assert paused.wait(5)
+        try:
+            follower = pool.submit(read, waiting.set)
+            assert waiting.wait(5)
+            with pytest.raises(InterruptedError):
+                pool.submit(read, cancel).result(timeout=3)
+            last = pool.submit(read)
+        finally:
+            resume.set()
+        assert leader.result() == follower.result() == last.result()
+    assert index.call_count == contexts.call_count == 1
+    assert not graphs._pending_definitions
+
+
+def test_document_toc_renders_only_page_within_scope_and_budget(projected_library, monkeypatch):
+    _, fixed, _ = projected_library
+    url = Mock(wraps=fixed.url)
+    monkeypatch.setattr(fixed, "url", url)
+    toc = fixed.graphs.read_document
+    middle = toc("doc", "toc", offset=200, limit=20)
+    assert middle["total_items"] == len(fixed.documents["doc"].section_ids)
+    assert middle["next_offset"] == 220
+    assert [call.args[0] for call in url.call_args_list if call.args] == fixed.documents["doc"].section_ids[200:220]
+    view = "only", 1
+    allowed = {f"rules-{i}" for i in range(0, 100, 2)}
+    monkeypatch.setattr(fixed.workbench, "selection", lambda **kwargs: ({"doc"}, allowed))
+    monkeypatch.setattr(fixed.workbench, "views", {view: {"definition": {"object_kind": "section"}}})
+    url.reset_mock()
+    url.side_effect = lambda sid: "file:///" + "a" * 1500 + sid
+    page = toc("doc", "toc", offset=2, limit=20, view_id=view[0], view_row_version=1, dependency_scope="within_view")
+    assert page["total_items"] == 50 and page["file_url"] is None
+    assert page["next_offset"] == 2 + len(page["items"]) < 22
+    assert "response_budget" in page["stop_reasons"] and library_graphs.size(page) <= 16 * 1024
+    assert url.call_count == len(page["items"]) + 1
+    assert all(call.args[0] in allowed for call in url.call_args_list)
+
+
+def test_projection_remembers_only_deterministic_overflow(projected_library, monkeypatch):
+    import fcntl
+
+    from vks_connect import library_query_cache as cache
+
+    _, fixed, entry = projected_library
+    root, raw = entry.parent, fixed.path.read_bytes()
+    entry.unlink()
+    budget = cache.MAX_DB_BYTES
+    build = Mock(wraps=cache._write_index)
+    monkeypatch.setattr(cache, "_write_index", build)
+
+    def save():
+        cache.save_projection(fixed, raw, root, lambda: None)
+
+    with (root / "write.lock").open("rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        save()
+    assert not build.called and not entry.exists()
+    with monkeypatch.context() as patch:
+        patch.setattr(cache, "_private_opener", Mock(side_effect=OSError(28, "no space")))
+        save()
+    assert not entry.exists() and not (root / "oversize.json").exists()
+    assert build.call_count == 1
+    monkeypatch.setattr(cache, "MAX_DB_BYTES", cache.PAGE_BYTES * 4)
+    save()
+    save()
+    assert (root / "oversize.json").is_file() and build.call_count == 2 and not entry.exists()
+    with monkeypatch.context() as patch:
+        patch.setattr(cache, "FORMAT", (*cache.FORMAT, "next"))
+        save()
+    assert build.call_count == 3
+    monkeypatch.setattr(cache, "MAX_DB_BYTES", budget)
+    save()
+    assert entry.is_file() and build.call_count == 4
+
+
+def test_projected_read_checks_offsets_fingerprint_and_source(projected_library, monkeypatch):
+    from vks_connect.library_query_route import ProjectionFallback, QueryRoute
+
+    preference, fixed, entry = projected_library
+    route = QueryRoute(preference, entry.parent)
+    args = {"library_ref": fixed.ref, "section_id": "rules", "max_chars": 100}
+    length = len(fixed.sections["rules"].content)
+
+    def read(**extra):
+        return route.call(library_mcp.SECTION, {**args, **extra}, "codex", False, lambda: None)["data"]
+
+    try:
+        for offset in (0, 1, length - 1, length):
+            assert read(offset=offset) == fixed.read("rules", offset, 100)
+        for invalid in ({"offset": length + 1}, {"max_chars": 99}, {"offset": True}, {"offset": -1},
+                        {"library_ref": "0" * 64}, {"view_id": "private"}, {"section_id": "absent"}):
+            with pytest.raises(ProjectionFallback):
+                read(**invalid)
+        original = route.projection.read
+
+        def change(*args):
+            result = original(*args)
+            with fixed.path.open("ab") as stream:
+                stream.write(b" ")
+            return result
+
+        monkeypatch.setattr(route.projection, "read", change)
+        with pytest.raises(ProjectionFallback):
+            read()
+    finally:
+        route.close()
+
+
+def test_projected_local_vectors_keep_hybrid_order_and_unicode(projected_library, graph_payload, monkeypatch):
+    import base64
+    import struct
+
+    from vks_connect import library_query_cache, local_embeddings
+    from vks_connect.library_query_route import ProjectionFallback, QueryRoute
+    from vks_connect.library_retrieval import local_search
+
+    preference, _, entry = projected_library
+    vector = [1.0] + [0.0] * 511
+    graph_payload["local_rag"] = {
+        "encoding": "float32-le-base64", "profile": local_embeddings.PROFILE, "model": local_embeddings.MODEL,
+        "dimensions": 512, "chunks": [
+            {"section_id": sid, "vector": base64.b64encode(struct.pack("<512f", a, b, *vector[2:])).decode()}
+            for sid, a, b in (("rules", 0.5, 0.6), ("rules-2", 0.1, 0.3), ("rules-2", 1, 0))
+        ],
+    }
+    graph_payload["documents"][0]["sections"][-1]["content"] = "🧾中" * 102
+    source = write_payload(preference.parent / "local.html", graph_payload)
+    fixed = library.LibraryStore(preference).select(source)
+    monkeypatch.setattr(local_embeddings, "local_query", lambda text: vector)
+    route = QueryRoute(preference, entry.parent)
+    args = {"library_ref": fixed.ref, "query": "核对续费"}
+    try:
+        result = route.call(library_mcp.SEARCH, args, "codex", False, lambda: None)
+        assert result["retrieval"]["vector_source"] == "local"
+        assert result["data"] == local_search(fixed, args["query"])
+        sid = graph_payload["documents"][0]["sections"][-1]["id"]
+        page = route.call(library_mcp.SECTION, {
+            "library_ref": fixed.ref, "section_id": sid, "offset": 1, "max_chars": 101,
+        }, "codex", False, lambda: None)
+        assert page["data"] == fixed.read(sid, 1, 101)
+        assert page["data"]["content"].startswith("中🧾") and page["data"]["next_offset"] == 102
+        route.close()
+        (entry.parent / (fixed.ref + ".query")).unlink()
+        monkeypatch.setattr(library_query_cache, "MAX_VECTOR_BYTES", 1)
+        library.LibraryStore(preference).select(source)
+        with pytest.raises(ProjectionFallback):
+            route.call(library_mcp.SEARCH, args, "codex", False, lambda: None)
+    finally:
+        route.close()
+
+
+def test_cold_read_does_not_wait_for_projection_build(projected_library, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from vks_connect import library_query_cache as cache
+
+    preference, fixed, entry = projected_library
+    entry.unlink()
+    started, resume, done = Event(), Event(), Event()
+    publish = cache._publish
+
+    def paused(*args):
+        started.set()
+        try:
+            if resume.wait(10):
+                publish(*args)
+        finally:
+            done.set()
+
+    monkeypatch.setattr(cache, "_publish", paused)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        request = worker.submit(library.LibraryStore(preference).current)
+        try:
+            assert started.wait(5)
+            assert request.result(timeout=2).ref == fixed.ref
+            assert not entry.exists()
+        finally:
+            resume.set()
+            assert done.wait(5)
+    assert entry.exists()

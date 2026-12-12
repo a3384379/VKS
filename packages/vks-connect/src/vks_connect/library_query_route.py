@@ -1,13 +1,12 @@
-"""Run unscoped keyword searches against a verified projection."""
+"""Run unscoped searches and section reads against a verified projection."""
 
 import re
-from pathlib import Path
 
 from .config import read_library_selection
 from .library_integrity import file_signature, matches_segments, verify_digest
 from .library_query_cache import MAX_SOURCE_BYTES, ProjectionFallback, load_projection
 from .library_retrieval import planned_search, query_plan
-from .library_tool_contract import SEARCH, host_capabilities
+from .library_tool_contract import SEARCH, SECTION, host_capabilities
 
 
 def search_arguments(arguments):
@@ -37,6 +36,19 @@ def search_arguments(arguments):
     return ref, query.strip(), mode, limit, subqueries or ()
 
 
+def section_arguments(arguments):
+    ref = arguments.get("library_ref")
+    sid = arguments.get("section_id")
+    offset, size = arguments.get("offset", 0), arguments.get("max_chars", 8000)
+    if (arguments.keys() - {"library_ref", "section_id", "offset", "max_chars"}
+            or not isinstance(ref, str) or not re.fullmatch(r"[a-f0-9]{64}", ref)
+            or not isinstance(sid, str) or not 1 <= len(sid) <= 96
+            or type(offset) is not int or not 0 <= offset <= 2_000_000
+            or type(size) is not int or not 100 <= size <= 8000):
+        raise ProjectionFallback
+    return ref, sid, offset, size
+
+
 class QueryRoute:
     def __init__(self, preference, root):
         self.preference = preference
@@ -55,6 +67,8 @@ class QueryRoute:
 
     def call(self, name, arguments, host, qoder_ui, checkpoint):
         options = search_arguments(arguments) if name == SEARCH else None
+        if name == SECTION:
+            options = section_arguments(arguments)
         selection = read_library_selection(self.preference)
         path = selection[0].expanduser().resolve(strict=True)
         if path.suffix.lower() not in (".html", ".htm") or not path.is_file():
@@ -83,27 +97,43 @@ class QueryRoute:
                     "host_capabilities": host_capabilities(host, qoder_ui=qoder_ui),
                 }
             }
-        ref, query, mode, limit, subqueries = options
-        if projection.ref != ref or (mode == "auto" and query and projection.context_data["local_vector_index"]):
+        if projection.ref != options[0]:
             raise ProjectionFallback
-        queries = ((query,) if mode == "keyword" and not subqueries else
-                   query_plan(query, library=projection, subqueries=subqueries))
-        projection.prepare_matches(queries, checkpoint)
-        try:
-            rows = planned_search(projection, queries, limit, primary=None if subqueries else query,
-                                  checkpoint=checkpoint)
-        finally:
-            projection.exact_matches.clear()
+        if name == SECTION:
+            result = {"data": projection.read(*options[1:])}
+        else:
+            result = self._search(projection, *options[1:], checkpoint)
         if read_library_selection(self.preference) != selection or not self._verified(path, signature, checkpoint):
             raise ProjectionFallback
         if read_library_selection(self.preference) != selection:
             raise ProjectionFallback
+        return result
+
+    @staticmethod
+    def _search(projection, query, mode, limit, subqueries, checkpoint):
+        queries = ((query,) if mode == "keyword" and not subqueries else
+                   query_plan(query, library=projection, subqueries=subqueries))
+        index = fallback = None
+        vectors = ()
+        if mode == "auto" and query:
+            index = projection.local_index(checkpoint)
+            if index is None:
+                fallback = "no_local_index"
+            else:
+                from .local_embeddings import LocalModelError, local_query
+
+                try:
+                    vectors = tuple(local_query(text) for text in queries)
+                except LocalModelError:
+                    fallback = "local_model_unavailable"
+        rows = planned_search(projection, queries, limit, vectors=vectors, index=index,
+                              primary=None if subqueries else query, checkpoint=checkpoint)
         return {
             "data": rows, "retrieval": {
                 "requested": mode,
-                "used": "keyword",
-                "fallback": "no_local_index" if mode == "auto" and query else None,
-                "vector_source": None,
+                "used": "hybrid" if vectors else "keyword",
+                "fallback": fallback,
+                "vector_source": "local" if vectors else None,
                 **({"query_count": len(queries)} if len(queries) > 1 else {}),
             },
         }

@@ -9,9 +9,15 @@ from threading import Event, Lock, Thread
 
 from .library_query_cache import ProjectionFallback
 from .library_query_route import QueryRoute
-from .library_tool_contract import CONTEXT, INSTRUCTIONS, SEARCH, SERVER_NAME, library_tool_data
+from .library_tool_contract import CONTEXT, INSTRUCTIONS, SEARCH, SECTION, SERVER_NAME, library_tool_data
 from .sidebar_contract import (
-    MIME_TYPE, SIDEBAR_TOOL, is_sidebar_uri, sidebar_page, sidebar_resource, sidebar_resource_meta, supports_ui_extensions,
+    MIME_TYPE,
+    SIDEBAR_TOOL,
+    is_sidebar_uri,
+    sidebar_page,
+    sidebar_resource,
+    sidebar_resource_meta,
+    supports_ui_extensions,
 )
 
 # Negotiate the versions exercised by the connector's stdio clients. The SDK
@@ -181,7 +187,7 @@ def result(method, params, route, host, has_resources, app_ui, checkpoint):
         name, arguments = params.get("name"), params.get("arguments", {})
         if not isinstance(arguments, dict):
             raise ProjectionFallback
-        if name == SEARCH or (name == CONTEXT and not arguments):
+        if name in (SEARCH, SECTION) or (name == CONTEXT and not arguments):
             return tool_reply(route.call(name, arguments, host, app_ui, checkpoint))
         if name == SIDEBAR_TOOL and not arguments and (host in ("legacy", "codex") or app_ui):
             data = {"library": route.call(name, {}, host, app_ui, checkpoint)["data"]}
