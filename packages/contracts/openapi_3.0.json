@@ -3829,7 +3829,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PrototypeEnvelope_GraphAuthoringContext_"
+                  "$ref": "#/components/schemas/PrototypeEnvelope_Union_GraphAuthoringContext__GraphPatchReceipt__"
                 }
               }
             }
@@ -11239,6 +11239,16 @@
       },
       "GraphAuthoringContext": {
         "properties": {
+          "workspace_check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphWorkspaceCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "graph_key": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9_-]{0,95}$",
@@ -11275,6 +11285,41 @@
                 "type": "null"
               }
             ]
+          },
+          "write_conflict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Write Conflict"
+          },
+          "save_blockers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Save Blockers"
+          },
+          "pending_evidence": {
+            "patternProperties": {
+              "^[a-z][a-z0-9_-]{0,95}$": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/GraphEvidenceInput"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "type": "object",
+            "title": "Pending Evidence",
+            "description": "按证据键列出需核对的目标章节摘录。空值表示未找到。保存前须核对原文并替换或撤回旧引用。"
           }
         },
         "additionalProperties": false,
@@ -11303,15 +11348,31 @@
             "title": "Base Graph Version"
           },
           "graph": {
-            "$ref": "#/components/schemas/BusinessGraphInput"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BusinessGraphInput"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "patch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphPatch"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
         "type": "object",
         "required": [
           "release_id",
-          "base_graph_version",
-          "graph"
+          "base_graph_version"
         ],
         "title": "GraphAuthoringSave"
       },
@@ -11905,6 +11966,42 @@
             "title": "Status",
             "default": "未补资料"
           },
+          "verification_evidence": {
+            "items": {
+              "$ref": "#/components/schemas/GraphEvidence"
+            },
+            "type": "array",
+            "title": "Verification Evidence"
+          },
+          "gap_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Id"
+          },
+          "review_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "scope_changed",
+                  "proof_changed",
+                  "missing_answer",
+                  "conflicting_proofs"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Reason"
+          },
           "auto_updated": {
             "anyOf": [
               {
@@ -11977,6 +12074,16 @@
       },
       "GraphGapOverviewModule": {
         "properties": {
+          "workspace_check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphWorkspaceCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "graph_key": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9_-]{0,95}$",
@@ -12955,6 +13062,158 @@
         ],
         "title": "GraphModule"
       },
+      "GraphPatch": {
+        "properties": {
+          "upsert": {
+            "additionalProperties": {
+              "patternProperties": {
+                "^[a-z][a-z0-9_-]{0,95}$": {
+                  "additionalProperties": true,
+                  "type": "object"
+                }
+              },
+              "type": "object"
+            },
+            "propertyNames": {
+              "enum": [
+                "modules",
+                "scenarios",
+                "steps",
+                "transitions",
+                "data_objects",
+                "effects",
+                "impacts",
+                "evidence"
+              ]
+            },
+            "type": "object",
+            "title": "Upsert"
+          },
+          "remove": {
+            "additionalProperties": {
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              "type": "array"
+            },
+            "propertyNames": {
+              "enum": [
+                "modules",
+                "scenarios",
+                "steps",
+                "transitions",
+                "data_objects",
+                "effects",
+                "impacts",
+                "evidence"
+              ]
+            },
+            "type": "object",
+            "title": "Remove"
+          },
+          "gaps": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/GraphGapInput"
+                },
+                "type": "array",
+                "maxItems": 120
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gaps"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "default_scenario_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Scenario Key"
+          },
+          "evidence_keys": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Keys"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "GraphPatch"
+      },
+      "GraphPatchReceipt": {
+        "properties": {
+          "graph_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Graph Key"
+          },
+          "release_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Release Id"
+          },
+          "graph_version": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Graph Version"
+          },
+          "workspace_check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphWorkspaceCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence_count": {
+            "type": "integer",
+            "title": "Evidence Count"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "graph_key",
+          "release_id",
+          "graph_version",
+          "evidence_count"
+        ],
+        "title": "GraphPatchReceipt"
+      },
       "GraphPreviewArchive": {
         "properties": {
           "archived": {
@@ -13752,6 +14011,42 @@
         ],
         "title": "GraphVersions"
       },
+      "GraphWorkspaceCheck": {
+        "properties": {
+          "analysis_set_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Analysis Set Id"
+          },
+          "graph_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Graph Key"
+          },
+          "open_gap_count": {
+            "type": "integer",
+            "title": "Open Gap Count"
+          },
+          "closed_gap_count": {
+            "type": "integer",
+            "title": "Closed Gap Count"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": "该图谱已写入工作区。用 analysis_set_id 和 graph_key 复查，不传 release_id。原快照保留写入前的图谱。"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id",
+          "graph_key",
+          "open_gap_count",
+          "closed_gap_count"
+        ],
+        "title": "GraphWorkspaceCheck"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -14178,6 +14473,16 @@
       },
       "InspectionModule": {
         "properties": {
+          "workspace_check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphWorkspaceCheck"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "graph_key": {
             "type": "string",
             "title": "Graph Key"
@@ -18152,6 +18457,32 @@
         ],
         "title": "PrototypeEnvelope[Union[ExplanationBatchState, NoneType]]"
       },
+      "PrototypeEnvelope_Union_GraphAuthoringContext__GraphPatchReceipt__": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphAuthoringContext"
+              },
+              {
+                "$ref": "#/components/schemas/GraphPatchReceipt"
+              }
+            ],
+            "title": "Data"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[Union[GraphAuthoringContext, GraphPatchReceipt]]"
+      },
       "PrototypeEnvelope_WorkspaceDocumentList_": {
         "properties": {
           "data": {
@@ -19305,6 +19636,13 @@
             "maxItems": 4,
             "title": "Suggested Questions"
           },
+          "revision_context": {
+            "items": {
+              "$ref": "#/components/schemas/ReassociationSource"
+            },
+            "type": "array",
+            "title": "Revision Context"
+          },
           "preview_id": {
             "anyOf": [
               {
@@ -19349,6 +19687,53 @@
           "selection_version"
         ],
         "title": "ReassociationOutput"
+      },
+      "ReassociationSource": {
+        "properties": {
+          "position": {
+            "type": "integer",
+            "title": "Position"
+          },
+          "revision_id": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1,
+            "title": "Revision Id"
+          },
+          "document_name": {
+            "type": "string",
+            "title": "Document Name"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "changed": {
+            "type": "boolean",
+            "title": "Changed"
+          },
+          "citation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Citation"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "position",
+          "revision_id",
+          "document_name",
+          "name",
+          "changed"
+        ],
+        "title": "ReassociationSource"
       },
       "Reference": {
         "properties": {

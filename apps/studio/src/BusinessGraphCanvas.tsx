@@ -761,7 +761,9 @@ export default function BusinessGraphCanvas({
     const start = model.byId.get(`step:${scene.start_step}`);
     if (!start) return fit;
     const box = nodeBounds(start);
-    return { x: 20 - box.x * zoom, y: (height - box.height * zoom) / 2 - box.y * zoom, zoom };
+    const center = (height - box.height * zoom) / 2;
+    const top = readableStart && !inPreview ? Math.min(center, 80) : center;
+    return { x: 20 - box.x * zoom, y: top - box.y * zoom, zoom };
   }, [model, readableStart, scene.start_step, inPreview]);
   const selectedId = edgeKey ? `edge:${edgeKey}` : effectKey ? `effect:${effectKey}`
     : impactKey ? `impact:${impactKey}` : `step:${stepKey}`;

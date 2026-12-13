@@ -183,6 +183,18 @@ def test_handbook_export_keeps_framework_markdown_exact_links_and_readonly(handb
             book.get_by_role("button", name="向手册 AI 提问", exact=True).click()
             assistant = page.frame_locator('iframe[title="知识手册 AI 助手"]')
             expect(assistant.locator("#fh-ai-question")).to_be_visible()
+            expect(assistant.locator(".fh-ai-head h2 svg circle")).to_have_count(6)
+            for icon in assistant.locator(".fh-ai-head svg").all():
+                expect(icon).to_have_css("width", "16px")
+                expect(icon).to_have_css("height", "16px")
+            window = page.locator(".document-ai-window")
+            expect(window).to_have_attribute("data-window-mode", "floating")
+            expect(assistant.locator("#fh-ai-send")).to_have_css("background-color", "rgb(66, 89, 223)")
+            assistant.get_by_role("button", name="打开助手设置", exact=True).click()
+            assistant.get_by_role("button", name="侧边展开", exact=True).click()
+            expect(window).to_have_attribute("data-window-mode", "docked")
+            assistant.get_by_role("button", name="浮动小窗", exact=True).click()
+            expect(window).to_have_attribute("data-window-mode", "floating")
             assert not errors, errors
             assert not [url for url in requests if url.startswith("http")]
         finally:

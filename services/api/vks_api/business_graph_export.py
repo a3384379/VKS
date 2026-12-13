@@ -320,6 +320,14 @@ def project_business_graphs(
         graph = projection.graph
         scenarios = scene_results(saved, projection)
         gaps = {gap.key: gap for scene in scenarios for gap in scene.gaps}
+        record = getattr(frozen_graphs, "selections", {}).get((saved.id, graph.graph_key))
+        if record:
+            from .business_graphs import selected_gap_status
+
+            for gap in gaps.values():
+                gap.status = selected_gap_status(
+                    record, gap, projection.evidence, frozen=frozen_graphs.named_snapshot,
+                )
         rendered.append((saved, source_page, graph, scenarios, gaps))
         if gaps:
             # Coverage was assessed against the saved graph's original evidence,

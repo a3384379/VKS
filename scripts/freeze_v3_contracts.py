@@ -15,7 +15,7 @@ else:
 
 
 def mcp_document():
-    from vks_api.business_graph_authoring import GraphAuthoringContext, GraphAuthoringRead, GraphAuthoringSave
+    from vks_api.business_graph_authoring import GraphAuthoringContext, GraphAuthoringRead, GraphAuthoringSave, GraphPatchReceipt
     from vks_api.business_graph_contracts import GraphDigest, GraphGapOverview, GraphKey
     from vks_api.business_graph_generation import GraphGenerationScope
     from vks_api.business_graph_supplements import GraphSupplementResult, InlineGraphSupplementRequest
@@ -107,7 +107,7 @@ def mcp_document():
     graph_overview = tool(
         "list_business_graphs",
         "查找关联图谱和资料缺口",
-        "按当前工作区或指定保存版本读取有权查看的图谱目录、准确 graph_key 和资料缺口。",
+        "用 analysis_set_id 查询工作区图谱和当前缺口。release_id 仅查冻结快照，有后续写入时 workspace_check 单列工作区状态。",
         GraphGenerationScope,
         result=GraphGapOverview,
     )
@@ -120,7 +120,7 @@ def mcp_document():
              "检查当前工作区或保存版的业务链路、数据变化、异常和下游影响。可按模块、场景或步骤分页读取。",
              InspectionInput, result=Inspection),
         tool("get_business_graph_improvement_plan", "获取图谱及文档补充任务",
-             "返回待补图谱、需查证的问题、原文章节和源码线索，供 Codex 按证据补充。不会写入项目。",
+             "返回缺口、原文和源码线索。保存后用 workspace_check.analysis_set_id 复查，不传旧 release_id。",
              InspectionInput, result=Inspection),
     ]
     for item in diagnostics:
@@ -188,7 +188,7 @@ def mcp_document():
         tool(
             "get_business_graph_authoring",
             "读取图谱写入上下文",
-            "读取指定保存版本的准确菜单、已有图谱和图谱版本。可在已有结构上编辑，并用图谱版本防止覆盖并发更新。",
+            "使用目录中的保存版 release_id 读取图谱编辑稿。先检查 save_blockers 和 pending_evidence，逐项核对并替换或撤回全部旧引用后再保存。",
             GraphAuthoringRead,
             path_fields=graph_path,
             result=GraphAuthoringContext,
@@ -196,12 +196,12 @@ def mcp_document():
         tool(
             "save_business_graph",
             "保存关联图谱",
-            "保存 Codex 提交的图谱结构，逐项验证保存版本内的原文章节和原型。使用读取所得 base_graph_version。相同更新可安全重试。",
+            "用 base_graph_version 保存。已有图谱优先传 patch，首次传 graph，二选一。patch.upsert 按集合名和记录键局部修改，如 {\"steps\":{\"check\":{\"label\":\"核对\"}}}。remove 按集合名传删除键数组。gaps 和嵌套数组整组替换。断线时原样重发，版本冲突先回读。返回 workspace_check 时已写入工作区，按其中的 analysis_set_id 和 graph_key 复查。原 release_id 是写入依据，冻结内容不变。",
             GraphAuthoringSave,
             write=True,
             key_limit=None,
             path_fields=graph_path,
-            result=GraphAuthoringContext,
+            result=GraphAuthoringContext | GraphPatchReceipt,
         ),
         tool(
             "import_business_graph_supplements",

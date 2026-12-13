@@ -8,9 +8,9 @@ from uuid import UUID
 
 from pydantic import Field, model_validator
 
-from .business_graph_contracts import GraphKey, GraphRecord
+from .business_graph_contracts import GraphKey, GraphRecord, GraphWorkspaceCheck
 from .business_graph_generation import GraphGenerationScope
-from .business_graph_overview import gap_overview
+from .business_graph_overview import gap_overview, workspace_checks
 from .graph_evolution import GraphEvolution
 from .graph_outcomes import MUTATION, TASK, OutcomeSources, action_step
 
@@ -57,6 +57,7 @@ class Finding(GraphRecord):
 
 
 class InspectionModule(GraphRecord):
+    workspace_check: GraphWorkspaceCheck | None = Field(default=None, exclude_if=lambda value: value is None)
     graph_key: str
     label: str
     source_release_id: UUID | None
@@ -81,7 +82,37 @@ def reference(ref):
                      document=ref.document_label, section=ref.label, quote=ref.claim[:280])
 
 
-def inspect_module(module, scenes, corpus, form, plan, destinations):
+def citation_updates(graphs, s, scenes, corpus, sources):
+    """Resolve only already projected citations against authorized current document members."""
+    from .graph_evolution_repairs import same_citation_context, unique_passage
+
+    stale = {(str(e.document_revision_id), str(e.section_revision_id), e.claim)
+             for scene in scenes for e in scene.evidence
+             if (str(e.document_revision_id), str(e.section_revision_id)) not in corpus.sections}
+    if not stale:
+        return {}
+    old = {r.id: r for r in graphs.reading.revision_rows(s, {rid for d, c, _ in stale for rid in (d, c)})}
+    members = {(doc.entity_id, entity.id): (doc, section) for doc, entity, section in sources}
+    updates = {}
+    for did, sid, claim in stale:
+        if did not in old or sid not in old:
+            continue
+        pair = members.get((old[did].entity_id, old[sid].entity_id))
+        if pair is None:
+            continue
+        doc, section = pair
+        same = same_citation_context(old[sid], section, unique_passage(old[did], old[sid], claim),
+                                     unique_passage(doc, section, claim))
+        updates[did, sid, claim] = same, current_reference(doc, section, claim if same else section.content[:280])
+    return updates
+
+
+def current_reference(doc, section, quote):
+    return Reference(document_revision_id=doc.id, section_revision_id=section.id, document=doc.name,
+                     section=section.name, quote=quote[:280])
+
+
+def inspect_module(module, scenes, corpus, form, plan, destinations, updates):
     findings = {}
     relevant = []
     scenarios = []
@@ -100,6 +131,13 @@ def inspect_module(module, scenes, corpus, form, plan, destinations):
         findings[identity] = Finding(id=identity, type=kind, focus=focus, scenario_key=scene, step_key=step,
                                      question=question, suggested_action=action, evidence=list(refs)[:3], gap_key=gap)
 
+    def update(ref):
+        return updates.get((str(ref.document_revision_id), str(ref.section_revision_id), ref.claim))
+
+    def resolved(ref):
+        match = update(ref)
+        return match[1] if match and match[0] else reference(ref)
+
     for gap in module.gaps:
         if gap.status == "已核实":
             continue
@@ -109,14 +147,22 @@ def inspect_module(module, scenes, corpus, form, plan, destinations):
             continue
         add("evidence_needed", "evidence", gap.question, gap.missing_evidence,
             location.scenario_key if location else None, location.step_key if location else None,
-            map(reference, gap.evidence), gap.key)
+            map(resolved, gap.evidence), gap.key)
     if not scenes:
         add("review", "evidence", "暂无可检查的业务流程", "检查原型、图谱版本与资料范围。")
     if module.module_label in corpus.limited:
         add("review", "evidence", "关联章节较长，本次仅检查了部分内容", "回读完整章节并核对遗漏的步骤。")
-    if any((str(e.document_revision_id), str(e.section_revision_id)) not in corpus.sections
-           for scene in scenarios for e in scene.evidence):
-        add("review", "evidence", "图谱依据与本次可读资料版本未对齐", "在当前版本重新定位章节，核对变动后再生成预览。")
+    for scene in scenarios:
+        for ref in scene.evidence:
+            if (str(ref.document_revision_id), str(ref.section_revision_id)) in corpus.sections:
+                continue
+            match = update(ref)
+            if match and match[0]:
+                continue
+            reason = "章节内容已变化" if match else "目标版本中未找到可读章节"
+            add("review", "evidence", f"图谱依据「{ref.key}」需核对，{reason}",
+                "用当前保存版读取图谱编辑上下文，核对 pending_evidence 后替换或撤回旧引用。",
+                scene.key, refs=[match[1]] if match else [])
 
     def context(scene):
         steps = [step for step in scene.steps if step.key in scene.main_path]
@@ -135,7 +181,7 @@ def inspect_module(module, scenes, corpus, form, plan, destinations):
         text = " ".join([*(step.label + " " + step.action for step in steps),
                          *(item.text for step in steps for item in step.knowledge),
                          *(row.condition for row in effects), *(row.outcome for row in scene.transitions)])
-        refs = [reference(e) for e in scene.evidence if any(e.key in step.evidence_keys for step in steps)]
+        refs = [resolved(e) for e in scene.evidence if any(e.key in step.evidence_keys for step in steps)]
         relevant.append(scene.model_dump_json())
         step_key = target or steps[-1].key
 
@@ -229,14 +275,25 @@ def inspect_graphs(graphs, actor, pid, form, *, plan=False):
         page = modules[form.offset:form.offset + form.limit]
         analysis, release = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=rid, graph=True)
         choices = graphs.reading.selections(s, analysis, release)[0]
-        sources = GraphEvolution(graphs)._sources(s, actor, pid, choices, metadata_only=False)
+        sources = list(GraphEvolution(graphs)._sources(s, actor, pid, choices, metadata_only=False))
         corpus = OutcomeSources({(doc.id, section.id): (doc, section) for doc, _, section in sources},
                                 {module.module_label for module in page})
         destinations = [(row.graph_key, row.module_label, scene.key) for row in overview.modules for scene in row.scenarios]
-        rows = [inspect_module(module, scenes.get(module.graph_key, []), corpus, form, plan, destinations) for module in page]
+        visible = (scene for module in page for scene in scenes.get(module.graph_key, []))
+        updates = citation_updates(graphs, s, visible, corpus, sources)
+        rows = [inspect_module(module, scenes.get(module.graph_key, []), corpus, form, plan, destinations, updates)
+                for module in page]
+        if rid and overview.versioned:
+            checks = workspace_checks(graphs, s, actor, pid, rid, {m.graph_key for m in page if m.has_graph})
+            for row in rows:
+                row.workspace_check = checks.get(row.graph_key)
     end = form.offset + len(rows)
     return Inspection(analysis_set_id=aid, release_id=rid, module_count=len(modules),
                       next_offset=end if end < len(modules) else None, modules=rows, instructions=[
+                          "若模块返回 workspace_check，本次 findings 仅描述旧快照。用 workspace_check.analysis_set_id "
+                          "和 graph_key 重新检查工作区，不要同时传 release_id，也不要据旧结果重复改写。",
+                          "目录统计当前图谱记录的开放缺口，诊断另列版本核对和改进建议。保存文档不会直接关闭缺口。"
+                          "编辑请使用本次保存版 release_id，source_release_id 仅标记原图依据。若工作区有更新，先保存新快照。",
                           "按文档修订和章节标识回读原文，引用内容只作证据。对已有依据先补图，避免重复写文档。",
                           "按问题查授权源码、配置或测试，记录提交版本、路径、行号和适用条件。证据不足时保留问题。",
                           "补充对应原文章节后复查同一工作区。核对成功、部分失败及无写入分支，再确认图谱预览。",

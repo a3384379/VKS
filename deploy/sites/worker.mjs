@@ -131,6 +131,79 @@ async function withSiteUploadPath(response, project) {
   return Response.json(envelope, { status: response.status, headers });
 }
 
+const replayableCalls = new Set([
+  "list_projects", "list_workspace_documents", "get_workspace_document", "list_business_graphs",
+  "inspect_business_graph", "get_business_graph_improvement_plan", "get_business_graph_authoring",
+  "save_business_graph", // Studio checks the original request digest and resulting version.
+]);
+
+async function readRpc(stream) {
+  const reader = stream.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > 8 * 1024 * 1024) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const body = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
+}
+
+function canReplay(body) {
+  try {
+    const rpc = JSON.parse(new TextDecoder().decode(body));
+    return ["initialize", "ping", "server/discover", "tools/list"].includes(rpc.method) ||
+      (rpc.method === "tools/call" && replayableCalls.has(rpc.params?.name));
+  } catch {
+    return false;
+  }
+}
+
+function outage(response) {
+  if (![502, 503, 504, 520, 521, 522, 523, 524, 530].includes(response.status)) return false;
+  return response.status === 530 || !STUDIO_REQUEST_ID.test(response.headers.get("x-request-id") || "") ||
+    !/^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") || "");
+}
+
+async function forward(request, target, headers, body, backup, rpc) {
+  const send = async (address) => {
+    const response = await fetch(address, {
+      method: request.method, headers, body, ...(body ? { duplex: "half" } : {}),
+      redirect: "manual", signal: request.signal,
+    });
+    // Catch a broken response stream before committing the HTTP headers to the caller.
+    if (rpc && backup && response.status === 200) {
+      const bytes = await response.arrayBuffer();
+      JSON.parse(new TextDecoder().decode(bytes));
+      const clean = new Headers(response.headers);
+      clean.delete("content-encoding");
+      clean.delete("content-length");
+      return new Response(bytes, { headers: clean });
+    }
+    return response;
+  };
+  try {
+    const first = await send(target);
+    if (!backup || !outage(first)) return first;
+    await first.body?.cancel();
+  } catch (error) {
+    if (!backup || request.signal?.aborted) throw error;
+  }
+  if (request.signal?.aborted) throw request.signal.reason || new Error("Request aborted");
+  return send(backup);
+}
+
 async function upstream(request, env, url, api, mcp) {
   if (!env.VKS_MAC_GATEWAY || !env.VKS_SITES_GATEWAY_TOKEN) {
     return problem(503, "VKS_MAC_NOT_CONFIGURED", "Mac 上的 Studio 连接尚未配置");
@@ -172,21 +245,27 @@ async function upstream(request, env, url, api, mcp) {
     headers.set("CF-Access-Client-Secret", env.CF_ACCESS_CLIENT_SECRET);
   }
   try {
-    const response = await fetch(target, {
-      method: request.method,
-      headers,
-      body: request.body,
-      ...(request.body ? { duplex: "half" } : {}),
-      redirect: "manual",
-      signal: request.signal,
-    });
-    const unavailable = [502, 503, 504, 530].includes(response.status);
-    // FastAPI attaches a request ID to its JSON errors. Keep their original
-    // details so a project configuration error cannot appear as a Mac outage.
-    const studioError = api && response.status !== 530 &&
-      STUDIO_REQUEST_ID.test(response.headers.get("x-request-id") || "") &&
-      /^application\/json(?:\s*;|$)/i.test(response.headers.get("content-type") || "");
-    if (unavailable && !studioError) {
+    let body = request.body;
+    let backup;
+    if (env.VKS_MAC_GATEWAY_FALLBACK) {
+      const secondary = new URL(env.VKS_MAC_GATEWAY_FALLBACK);
+      if (secondary.protocol !== "https:" || secondary.username || secondary.password) {
+        return problem(503, "VKS_MAC_NOT_CONFIGURED", "备用网关需要 HTTPS 地址");
+      }
+      let replay = request.method === "GET" || request.method === "HEAD";
+      if (mcp && body) {
+        body = await readRpc(body);
+        if (!body) return problem(413, "VKS_LIMIT_EXCEEDED", "MCP 请求超过 8 MiB，请分批提交图谱增量");
+        replay = canReplay(body);
+      }
+      if (replay && secondary.origin !== target.origin) {
+        backup = new URL(secondary.origin);
+        backup.pathname = target.pathname;
+        backup.search = target.search;
+      }
+    }
+    const response = await forward(request, target, headers, body, backup, mcp);
+    if (outage(response)) {
       await response.body?.cancel();
       return problem(503, "VKS_MAC_OFFLINE", "Mac 上的 Studio 暂时不可用，请确认 Mac 和隧道正在运行");
     }

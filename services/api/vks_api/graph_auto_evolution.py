@@ -530,6 +530,33 @@ def _pin_source(s, actor, pid, commit):
     return release
 
 
+# Generic navigation and question words must not count as business evidence.
+_GENERIC_GAP_WORDS = frozenset("怎样 如何 什么 是否 哪些 哪个 为什么 需要 项目 页面 入口 状态 说明 依据 补充 待补".split())
+
+
+def _gap_passage(line):
+    # A copied checklist item is not an observation, even in a targeted supplement.
+    text = re.sub(r"^(?:[-*+]|[0-9]+[.)、])?\s*(?:\[[ xX]\]\s*)?", "", line.strip(" |*"))
+    # A pending-gap note and a description of missing evidence can both
+    # contain the full vocabulary of a question without answering it.
+    text = re.sub(r"^\[K[0-9]+\]\s*", "", text)
+    if text.startswith("已有补充资料可供排查，仍需验证该缺口"):
+        return False
+    if re.match(r"^资料仅说明.+[，,。]\s*(?:但)?未(?:列|提供|说明|给出)", text):
+        return False
+    if not text or text.endswith(("?", "？")) or re.fullmatch(r"[:| -]+", text):
+        return False
+    if text.startswith("#") or re.match(r"^(?:待核对|待确认|待验证|需要补充|需提供|尚未取得|尚无证据)", text):
+        return False
+    if re.search(r"尚未(?:逐项)?(?:确认|核实|验证|取得)|仍(?:缺|待核|需补)|暂无证据|有待核实", text):
+        return False
+    return not re.match(r"^(?:待补|需补充|请补|补(?:同一|目标|本项目|实际)|尚缺|缺少证据|待核实[：:])", text)
+
+
+def _checklist_text(text):
+    return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", text)).lstrip("0123456789")
+
+
 def _matching_gaps(base, groups, targeted):
     matches = {group.id: [] for group in groups}
     if not matches or not base.gaps:
@@ -543,26 +570,51 @@ def _matching_gaps(base, groups, targeted):
         targets = gap_targets.intersection((change.step_key, change.scenario_key, base.graph_key))
         if targets:
             threshold = 4 if change.kind in ("rule", "evidence") else 3
-            candidate = (group.id, str(change.source.section_revision_id), _terms(change.source.quote), threshold)
+            # Do not pool unrelated cells from different rows of a Markdown table.
+            lines = (line.strip() for line in change.source.quote.splitlines())
+            passages = [(_checklist_text(line), _terms(line) - _GENERIC_GAP_WORDS)
+                        for line in lines if _gap_passage(line)]
+            candidate = (group.id, str(change.source.section_revision_id), passages, threshold)
             for target in targets:
                 candidates[target].append(candidate)
     for gap in base.gaps:
         if scoped := candidates.get(gap.target_key):
             key = graph_gap_key(base.graph_key, gap)
             specific = _terms(gap.question + " " + gap.missing_evidence)
-            for group_id, section_id, words, threshold in scoped:
-                if len(specific & words) >= (2 if (key, section_id) in targeted else threshold):
+            subject = terms(gap.question.replace("审核", "审批").replace("驳回", "拒绝")) - _GENERIC_GAP_WORDS
+            # A declarative rule can legitimately be the requested fact. Only
+            # reject verbatim copies of questions and requests for more evidence.
+            requests = set()
+            if gap.question.rstrip().endswith(("?", "？")):
+                requests.add(_checklist_text(gap.question))
+            needed = _checklist_text(gap.missing_evidence)
+            if needed.startswith(("补", "待", "需提供", "请", "缺少", "尚缺", "资料仅说明")):
+                requests.add(needed)
+            for group_id, section_id, passages, threshold in scoped:
+                linked = (key, section_id) in targeted
+                minimum = 2 if linked else threshold
+                if any(text not in requests and len(specific & words) >= minimum and
+                       (linked or len(subject & words) >= 2) for text, words in passages):
                     matches[group_id].append(key)
     return matches
 
 
 def _reconcile(base, groups, targeted):
     matching = _matching_gaps(base, groups, targeted)
-    result = {}
-    for group in groups:
-        if keys := matching[group.id]:
-            result.update(dict.fromkeys(keys, evidence_for(group).key))
-    return result
+    from .graph_proofs import group_matches
+
+    return group_matches(groups, matching, evidence_for)
+
+
+def _confirmed_keys(resolved, evidence):
+    from .graph_proofs import answers_supported, proof_keys
+
+    result = []
+    for key, proof in resolved.items():
+        claims = [evidence[item].claim for item in proof_keys(proof)]
+        if answers_supported(claims):
+            result.append(key)
+    return sorted(result)
 
 
 def _selection(preview, ids, *, resolutions=()):
@@ -576,6 +628,20 @@ def _store_batch_preview(evolution, s, actor, pid, run_id, preview, origin, base
     ids = [group.id for group in groups]
     _, projected = evolution._apply(s, actor, pid, None, preview, _selection(preview, ids), preview_only=True)
     resolved = _reconcile(base, groups, targeted)
+    from .business_graph_generation import retained_gap_proofs
+    from .graph_proofs import combine, proof_map
+
+    retained = {}
+    if resolved and (run := s.get(GraphEvolutionRun, str(run_id))):
+        selection = frozen_selection(evolution, s, actor, pid, run)
+        if selection:
+            tree, root = selection
+            ref = tree.find(pid, root, "graphs", base.graph_key)
+            if ref:
+                retained = retained_gap_proofs(base, projected, proof_map(tree.record(ref)), session=s, incoming=resolved)
+    evidence = {e.key: e for e in projected.evidence}
+    combined = combine(retained, resolved, evidence)
+    confirmed = _confirmed_keys({k: combined[k] for k in resolved}, evidence)
     citations = {str(group.change.source.section_revision_id) for group in groups if group.change.source}
     by_module = {module.key: module for module in projected.modules}
     page_links = [new.page_ref for module in base.modules
@@ -583,7 +649,7 @@ def _store_batch_preview(evolution, s, actor, pid, run_id, preview, origin, base
                   if old.binding_id and new.page_ref]
     evolution._store_preview(s, actor, pid, preview, origin, base, batch={
         "run_id": run_id, "group_ids": ids, "graph": projected.model_dump(mode="json"),
-        "resolved_gaps": resolved,
+        "resolved_gaps": resolved, "confirmed_keys": confirmed,
         "page_links": page_links,
         "targeted": sorted((gap, sid) for gap, sid in targeted if gap in resolved and sid in citations),
     })
@@ -852,6 +918,15 @@ def _read_applied(evolution, s, actor, pid, aid, base, safe, receipt, resolved):
         step_key = next(scene.start_step for scene in formal.scenarios if scene.key == scene_key)
     else:
         scene_key, step_key = first.scenario_key, first.step_key
+    from .graph_proofs import proof_keys, proof_map
+
+    confirmed = []
+    if resolved:
+        tree, root = evolution.graphs._selected_graphs(s, actor, pid, None, str(aid))
+        saved = proof_map(tree.record(tree.find(pid, root, "graphs", base.graph_key)))
+        if any(not set(proof_keys(value)).issubset(proof_keys(saved.get(key))) for key, value in resolved.items()):
+            raise DomainError("VKS_INTEGRITY_ERROR", "联合核实依据回读不一致", 409)
+        confirmed = _confirmed_keys({key: saved[key] for key in resolved}, {e.key: e for e in formal.evidence})
     previous_steps = {row.key: row for row in base.steps}
     return AutoUpdate(graph_key=base.graph_key, scene_key=scene_key, step_key=step_key,
         new_scenarios=len(formal.scenarios) - len(base.scenarios),
@@ -860,7 +935,7 @@ def _read_applied(evolution, s, actor, pid, aid, base, safe, receipt, resolved):
         new_steps=len({row.key for row in formal.steps} - previous_steps.keys()),
         branches=len({row.key for row in formal.transitions if row.kind != "next"} - {row.key for row in base.transitions}),
         rules=sum(group.change.kind == "rule" for group in safe), effects=sum(group.change.kind == "effect" for group in safe),
-        relations=sum(group.change.kind == "impact" for group in safe), resolved_gaps=sorted(resolved))
+        relations=sum(group.change.kind == "impact" for group in safe), resolved_gaps=confirmed)
 
 
 def _module_sources(scan, s, actor, pid, aid, choices, keys):
@@ -1536,7 +1611,7 @@ def install_auto_evolution(app, graph_service, actor, envelope):
                 analysis, release, choices = evolution._release(s, authorized, pid, draft.target_release_id)
                 saved_groups = set(batch["group_ids"])
                 groups = [group for group in draft.groups if group.id in saved_groups]
-                resolved = sorted(batch["resolved_gaps"])
+                resolved = sorted(batch.get("confirmed_keys", batch["resolved_gaps"]))
                 page_links.update(batch.get("page_links", []))
             evidence = graph_service._evidence(s, authorized, pid, choices, graph.evidence)
             if len(evidence) != len(graph.evidence):

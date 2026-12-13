@@ -814,3 +814,55 @@ def test_client_check_default_only_classifies_new_standalone_reads(materials):
         assert not web.get(f"{url}/{rid}").json()["data"]["can_classify"]
         rejected = web.patch(f"{url}/{rid}", headers=csrf, json={"check_kind": "deployment", "previous": None})
         assert rejected.status_code == 422
+
+
+def test_busy_request_log_retries_in_new_transaction(monkeypatch):
+    import sqlite3
+    from contextlib import contextmanager
+
+    from sqlalchemy.exc import OperationalError
+    from vks_api import integration_requests as requests
+
+    collector = requests.RequestCollector(None)
+    attempts = []
+    recorded = []
+
+    @contextmanager
+    def transaction():
+        attempts.append(1)
+        if len(attempts) < 3:
+            cause = sqlite3.OperationalError("busy")
+            cause.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            raise OperationalError("BEGIN IMMEDIATE", {}, cause)
+        yield None
+
+    monkeypatch.setattr(requests, "persist_observations", lambda s, rows: recorded.extend(rows))
+    collector._persist(transaction, [{"id": "example"}])
+    assert len(attempts) == 3 and recorded == [{"id": "example"}]
+
+
+def test_later_graph_success_is_scoped_by_client_and_time(pilot):
+    from vks_api.integration_clients import later_graph_saves
+    from vks_api.integration_models import AccessRequest, ExternalClient
+    from vks_api.models import uid
+
+    pid = pilot["raw"]["project_id"]
+    with pilot["service"].db() as s:
+        clients = [ExternalClient(id=uid(), project_id=pid, label=name, created_by=pilot["owner"].id)
+                   for name in ("one", "two")]
+        s.add_all(clients)
+        s.flush()
+        def add(time, state, client=0):
+            row = AccessRequest(id=uid(), project_id=pid, origin="site", operation="save_business_graph",
+                                client_id=clients[client].id, state=state, duration_ms=30,
+                                created_at=f"2026-12-13T07:{time}:00Z")
+            s.add(row)
+            s.flush()
+            return row
+
+        failed = add("01", "failed")
+        add("02", "succeeded", 1)
+        add("40", "succeeded")
+        assert not later_graph_saves(s, [failed])
+        next_call = add("03", "succeeded")
+        assert later_graph_saves(s, [failed]) == {failed.id: next_call.created_at}

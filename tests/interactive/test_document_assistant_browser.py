@@ -244,9 +244,10 @@ def test_document_assistant_preferences_are_compact_and_optional_backup_retains_
             frame = page.locator('iframe[title="知识手册 AI 助手"]')
             panel = page.frame_locator('iframe[title="知识手册 AI 助手"]')
             expect(panel.locator("#fh-ai-panel")).to_have_attribute("data-history-ready", "true")
-            panel.get_by_role("tab", name="助手设置", exact=True).click()
+            panel.get_by_role("button", name="打开助手设置", exact=True).click()
             settings = panel.locator("#fh-ai-tab-settings")
             expect(settings).to_be_visible()
+            expect(page.locator(".document-ai-window")).to_have_attribute("data-window-mode", "floating")
             backup = settings.locator("#fh-ai-history-backup")
             expect(backup).not_to_have_attribute("open", "")
             expect(settings.locator("#fh-ai-browser-history-status")).to_contain_text("浏览器")
@@ -276,7 +277,7 @@ def test_document_assistant_preferences_are_compact_and_optional_backup_retains_
             popup.on("pageerror", lambda error: errors.append(str(error)))
             popup.set_viewport_size({"width": 1000, "height": 840})
             detached = popup.frame_locator('iframe[title="知识手册 AI 助手"]')
-            expect(detached.get_by_role("tab", name="助手设置", exact=True)).to_have_attribute("aria-selected", "true")
+            expect(detached.get_by_role("button", name="打开助手设置", exact=True)).to_have_attribute("aria-expanded", "true")
             expect(detached.locator("#fh-ai-reading-speed")).to_have_value("fast")
             expect(detached.locator("#fh-ai-history-backup")).not_to_have_attribute("open", "")
             intro_bounds = detached.locator(".fh-ai-settings-intro").bounding_box()
@@ -413,7 +414,7 @@ def exercise_document_window(page, panel):
     page.mouse.move(handle["x"] - 96, handle["y"] + handle["height"] / 2, steps=8)
     page.mouse.up()
     assert window.bounding_box()["width"] >= before["width"] + 85
-    panel.locator('[data-ai-tab="settings"]').click()
+    panel.get_by_role("button", name="打开助手设置").click()
     panel.get_by_role("button", name="浮动小窗", exact=True).click()
     expect(window).to_have_attribute("data-window-mode", "floating")
     before = window.bounding_box()
@@ -443,7 +444,7 @@ def exercise_document_window(page, panel):
     page.wait_for_function("() => document.querySelector('.document-ai-window')?.getBoundingClientRect().width >= 550", timeout=5000)
     panel.get_by_role("button", name="侧边展开", exact=True).click()
     expect(window).to_have_attribute("data-window-mode", "docked")
-    panel.locator('[data-ai-tab="chat"]').click()
+    panel.get_by_role("button", name="返回问答").click()
 
 
 def test_document_stream_arrives_before_terminal_and_stop_keeps_partial(
@@ -464,7 +465,18 @@ def test_document_stream_arrives_before_terminal_and_stop_keeps_partial(
             expect(panel.locator(".fh-ai-message.assistant")).to_contain_text("流式内容", timeout=12000)
             assert not provider.release.is_set()
             expect(panel.locator(".fh-ai-cite")).to_have_count(0)
-            panel.locator("#fh-ai-stop").click()
+            page.mouse.move(10, 10)
+            stop = panel.locator("#fh-ai-stop")
+            expect(stop).to_have_css("color", "rgb(255, 255, 255)")
+            expect(stop).to_have_css("background-color", "rgb(66, 89, 223)")
+            expect(panel.locator("#fh-ai-task-status")).to_have_css("color", "rgb(87, 100, 131)")
+            expect(panel.locator("#fh-ai-send")).not_to_be_visible()
+            page.locator(".document-ai-window").screenshot(path=tmp_path / "active.png")
+            stop.hover()
+            expect(stop).to_have_css("background-color", "rgb(50, 70, 191)")
+            stop.click()
+            expect(panel.locator("#fh-ai-send")).to_be_visible()
+            expect(panel.locator("#fh-ai-task-status")).to_be_empty()
             expect(panel.locator(".fh-ai-message.error")).to_contain_text("未完成")
             expect(panel.locator("#fh-ai-question")).to_have_value("新增校验的要求是什么？")
             provider.release.set()
@@ -569,7 +581,7 @@ def test_studio_original_document_ui_uses_shared_model_citations_and_history(ass
             expect(answers).to_have_count(2)
             expect(answers.nth(1)).to_contain_text("文档回答", timeout=15000)
             assert calls[-1]["question"] == "请说明办理前提。" and len(calls[-1]["history"]) == 2
-            panel.locator('[data-ai-tab="settings"]').click()
+            panel.get_by_role("button", name="打开助手设置").click()
             expect(panel.locator("#fh-ai-reading-speed")).to_be_visible()
             assert (
                 panel.locator("#fh-ai-reading-speed")
@@ -583,7 +595,7 @@ def test_studio_original_document_ui_uses_shared_model_citations_and_history(ass
             expect(panel.get_by_role("heading", name="统一连接设置", exact=True)).to_have_count(0)
             panel.locator("#fh-ai-reading-speed").select_option("instant")
             assert page.evaluate("localStorage.getItem('vks.ai.display-speed')") == "instant"
-            panel.locator('[data-ai-tab="chat"]').click()
+            panel.get_by_role("button", name="返回问答").click()
             panel.locator("#fh-ai-tools-toggle").click()
             expect(panel.locator("#fh-ai-scope")).to_be_visible()
             expect(panel.locator("#fh-ai-mode")).to_be_visible()
@@ -614,7 +626,6 @@ def test_studio_original_document_ui_uses_shared_model_citations_and_history(ass
             expect(page.locator(".document-ai-window")).to_be_hidden()
             page.get_by_role("button", name="打开知识助手", exact=True).click()
             expect(panel.locator("#fh-ai-panel")).to_be_visible()
-            panel.locator('[data-ai-tab="chat"]').click()
             expect(panel.locator(".fh-ai-message.assistant")).to_have_count(2)
             assert not errors
         finally:
@@ -668,7 +679,7 @@ def test_export_original_document_ui_local_scope_shared_key_output_and_forget(re
             doc.locator("#fh-ai-close").click()
             page.get_by_role("button", name="打开知识助手", exact=True).click()
             expect(doc.locator("#fh-ai-panel")).to_be_visible()
-            doc.locator('[data-ai-tab="settings"]').click()
+            doc.get_by_role("button", name="打开助手设置").click()
             doc.get_by_role("button", name="模型连接设置", exact=True).click()
             page.get_by_label("在这台电脑记住 Key（仅个人电脑启用）", exact=True).check()
             page.get_by_label("最大输出 tokens", exact=True).select_option("4000")

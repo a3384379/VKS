@@ -15,17 +15,21 @@ from .business_graph_contracts import (
     GraphMenu,
     GraphMenuInput,
     GraphScenarioSummary,
+    GraphWorkspaceCheck,
 )
 from .business_graph_generation import load_active_graph_revisions, load_generated_graph
 from .business_graphs import (
     can_read_impact_target,
     gap_identity,
+    gap_tracking_id,
+    selected_gap_status,
     graph_source_sha256,
     load_impact_sidecar,
     load_saved_graph,
     missing,
 )
 from .graph_progress_evidence import live_revisions, project_evidence
+from .graph_proofs import contradictory, proof_keys, proof_map, visible_proof
 from .interactive_targets import package_root_ids, selected_roots
 from .materials import StudioWorkspace
 from .models import Release, Revision
@@ -117,7 +121,43 @@ def project_gaps(projection, resolve_impact=None, *, summary=False):
                 scenario_key=scene.key, scenario_label=scene.label, **position,
             ))
             locations[identity].add(scene.key)
+    from collections import Counter
+
+    counts = Counter((g.target_key, g.question) for g in gaps.values())
+    for gap in gaps.values():
+        gap.gap_id = gap_tracking_id(graph.graph_key, gap) if counts[gap.target_key, gap.question] == 1 else gap.key
     return list(gaps.values())
+
+
+def workspace_checks(graphs, s, actor, pid, rid, keys):
+    """Report visible working edits based on this snapshot, separate from its frozen data."""
+    if not rid or not keys or not graphs.links.service._can(s, actor, pid, "knowledge:edit"):
+        return {}
+    workspace = s.get(StudioWorkspace, pid)
+    if not workspace:
+        return {}
+    aid = workspace.analysis_set_id
+    active = graphs._selected_graphs(s, actor, pid, None, aid)
+    if not active:
+        return {}
+    tree, root = active
+    refs = tree.find_many(pid, root, "graphs", keys)
+    records = tree.record_values(ref for ref in refs.values() if ref)
+    changed = {key for key, ref in refs.items() if ref and records[ref]["release_id"] == rid}
+    if not changed:
+        return {}
+    # Reuse the same scope, permission filtering and proof checks as the live directory.
+    live = gap_overview(graphs, actor, pid, None, aid, session=s, graph_keys=changed)
+    result = {}
+    for module in live.modules:
+        if not module.has_graph or module.graph_key not in changed:
+            continue
+        closed = sum(g.status == "已核实" for g in module.gaps)
+        result[module.graph_key] = GraphWorkspaceCheck(
+            analysis_set_id=aid, graph_key=module.graph_key,
+            open_gap_count=len(module.gaps) - closed, closed_gap_count=closed,
+        )
+    return result
 
 
 def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_status=True, construction=False,
@@ -490,12 +530,21 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 ]
             module_gaps[plan.key] = gaps
             if managed and projection:
-                proofs = pinned[plan.key].get("auto_resolved_gaps", {})
-                resolved.extend(gap for gap in gaps if proofs.get(gap.key) in projection.evidence)
-            if managed and release_id:
+                proofs = proof_map(pinned[plan.key])
                 for gap in gaps:
-                    gap.status = pinned[plan.key].get("gap_statuses", {}).get(gap.key, gap.status)
-            elif include_supplement_status and gaps:
+                    gap.status = selected_gap_status(pinned[plan.key], gap, projection.evidence, frozen=bool(release_id))
+                    has_proof = visible_proof(proofs.get(gap.key), projection.evidence)
+                    if has_proof and gap.status == "已核实":
+                        resolved.append(gap)
+                    if not summary:
+                        gap.review_reason = pinned[plan.key].get("gap_reviews", {}).get(gap.key)
+                        if has_proof:
+                            members = [projection.evidence[k] for k in proof_keys(proofs[gap.key])]
+                            gap.verification_evidence = members
+                            if not release_id and gap.status == "待验证":
+                                gap.review_reason = ("conflicting_proofs" if contradictory(e.claim for e in members)
+                                                     else "missing_answer")
+            if not (managed and release_id) and include_supplement_status and gaps:
                 targets.append(GraphSupplementTarget(
                     saved, plan.key, projection.graph.menu.page_ref, gaps,
                     projection.gap_evidence() if summary else {gap.key: gap.evidence for gap in gaps},

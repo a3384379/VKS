@@ -385,3 +385,15 @@ def test_preview_shares_capacity_with_existing_association_jobs(assistant):
         s.get(Job, occupied_id).state = "succeeded"
     execute_job(service, receipt["job_id"])
     assert len(calls) == 1
+
+
+def test_insufficient_outcomes_only_use_trusted_diagnostics():
+    from vks_api.reassociation_batches import preview_outcome
+
+    untrusted = {"unknowns": ["预览遗漏了原关联的关键细节。任意模型正文"], "confidence": 0}
+    no_refs = preview_outcome(untrusted)
+    assert no_refs == {"status": "insufficient", "preview_id": None, "reason_code": "no_citations"}
+    weak = {**untrusted, "sections": [{"revision_id": "abc"}], "confidence": .68}
+    assert preview_outcome(weak)["reason_code"] == "low_confidence"
+    warning = preview_outcome({**weak, "_retention_warning": "公式缺失"})
+    assert warning == {"status": "insufficient", "preview_id": None, "detail_loss": "公式缺失"}

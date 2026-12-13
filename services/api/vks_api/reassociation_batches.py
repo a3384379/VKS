@@ -15,7 +15,6 @@ from sqlalchemy.pool import QueuePool
 
 from .ai_gateway import ModelPolicy, ModelUsage
 from .association_limits import host_request_ceiling, request_concurrency
-from .association_text import DETAIL_LOSS_PREFIX
 from .bulk_association import BulkAssociationService, target_id
 from .chatgpt_plan import require_api_key_batch
 from .interactive_ai import InteractiveAssistant, ReassociationEdit, ReassociationInput
@@ -30,6 +29,19 @@ from .service import DomainError, canonical, future, sha
 KIND = "reassociation_preview"
 TERMINAL = {"succeeded", "failed", "cancelled"}
 MIGRATION_BLOCKED = "当前草稿正在迁移资料引用。可在资料管理查看进度或停止迁移。"
+
+
+def preview_outcome(answer):
+    if answer.get("can_confirm") and answer.get("preview_id"):
+        return {"status": "generated", "preview_id": answer["preview_id"]}
+    outcome = {"status": "insufficient", "preview_id": None}
+    if warning := answer.get("_retention_warning"):
+        outcome["detail_loss"] = warning
+    elif not answer.get("sections"):
+        outcome["reason_code"] = "no_citations"
+    elif answer.get("confidence", 0) < 0.7:
+        outcome["reason_code"] = "low_confidence"
+    return outcome
 
 
 def pending_migration(s, pid, aid):
@@ -549,10 +561,18 @@ class ReassociationBatchService:
                     "code": outcome.get("error_code", "VKS_MODEL_FAILED"),
                     "message": "当前模型可用的资料不包含本项原关联的完整依据。可核对依据后重试，或从本次移除。"
                     if restricted
-                    else "本项预览未完成，可修改方向后重试。",
+                    else {
+                        "outside_candidates": "引用的章节不在本项候选范围内，请重新生成。",
+                        "unmapped_citation": "正文引用编号没有对应章节，请重新生成本项。",
+                    }.get(outcome.get("reason_code"), "本项预览未完成，可修改方向后重试。"),
                 }
-            elif status == "insufficient" and outcome.get("detail_loss"):
-                row["error"] = {"code": "VKS_INVALID_EVIDENCE", "message": outcome["detail_loss"]}
+            elif status == "insufficient" and identity not in insufficient:
+                message = outcome.get("detail_loss") or {
+                    "no_citations": "模型未返回可核对的章节引用，请补充直接说明本项的资料或明确关联方向。",
+                    "low_confidence": "模型返回了引用，但关联置信度不足。请核对入口和适用范围后重试。",
+                }.get(outcome.get("reason_code"))
+                if message:
+                    row["error"] = {"code": "VKS_INVALID_EVIDENCE", "message": message}
             rows.append(row)
         # The total only covers currently authorized target metadata; generated
         # full-text permissions are checked again when its card is opened.
@@ -631,16 +651,13 @@ def run_reassociation_batch(service, jid):
             answer = engine.reassociate(
                 actor, pid, form, preview=True, validate_scope=fence, record_preview=record_preview,
             )
-            detail_loss = next((note for note in answer.get("unknowns", []) if note.startswith(DETAIL_LOSS_PREFIX)), None)
-            return {
-                "status": "generated" if answer.get("can_confirm") else "insufficient",
-                "preview_id": answer.get("preview_id"),
-                **({"detail_loss": detail_loss} if not answer.get("can_confirm") and detail_loss else {}),
-            }
+            return preview_outcome(answer)
         except DomainError as error:
             if error.code in {"VKS_CANCELLED", "VKS_UNAUTHENTICATED", "VKS_FORBIDDEN", "VKS_VERSION_CONFLICT"}:
                 raise
-            return {"status": "failed", "error_code": error.code}
+            reason = error.details.get("reason_code")
+            return {"status": "failed", "error_code": error.code,
+                    **({"reason_code": reason} if reason in ("outside_candidates", "unmapped_citation") else {})}
 
     def persist(identity, value):
         with service.db() as s:

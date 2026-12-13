@@ -99,9 +99,18 @@ def test_graph_adoption_keeps_old_roots_and_restores_one_revision(pilot, monkeyp
     assert data(web.get(prefix + "/example/scenarios/normal", params=graph_scope))["steps"]
 
     writer = authoring.writer(pilot)
+    pinned = authoring.authoring(pilot, writer, saved["release_id"])
+    assert pinned["graph"]["release_id"] == saved["release_id"]
+    assert pinned["graph"]["manifest_sha256"] == pinned["manifest_sha256"]
+    assert pinned["graph"]["title"] == raw["title"]
     editable = authoring.authoring(pilot, writer, source)
     changed = {**editable["graph"], "title": "Newly applied graph"}
     assert authoring.save(pilot, writer, editable, changed).is_success
+    old = authoring.authoring(pilot, writer, saved["release_id"])
+    assert old.pop("save_blockers") == [old["write_conflict"]]
+    assert "新快照" in old.pop("write_conflict")
+    assert old == pinned
+    assert authoring.save(pilot, writer, pinned, {**pinned["graph"], "title": "Stale"}).status_code == 412
     current = versions.context(owner, pid)
     head = current["commit_id"]
     assert head != adopted["commit_id"]

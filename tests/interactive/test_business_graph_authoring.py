@@ -143,3 +143,34 @@ def test_existing_and_new_evidence_and_reference_access(pilot, impact_sidecar):
     assert sidecar_path.read_bytes() == original_sidecar
     scene = pilot["web"].get(f"{pilot['prefix']}/example/scenarios/normal", params=pilot["scope"], headers=pilot["full"])
     assert scene.json()["data"]["impacts"] == []
+
+
+def test_patch_replay_keeps_unrelated_rows_and_cannot_overwrite_subsequent_edits(pilot):
+    headers = writer(pilot)
+    rid = pilot["raw"]["release_id"]
+    base = authoring(pilot, headers, rid)
+    step = base["graph"]["steps"][0]["key"]
+
+    def patch(version, **changes):
+        return pilot["web"].put(f"{pilot['prefix']}/example/authoring", headers=headers, json={
+            "release_id": rid, "base_graph_version": version, "patch": changes,
+        })
+
+    version = base["graph_version"]
+    assert patch(version, remove={"steps": [step]}).status_code == 422
+    assert patch(version, remove={"steps": ["missing"]}).status_code == 422
+    assert patch(version, upsert={"steps": {step: {"key": "renamed"}}}).status_code == 422
+    changes = {"upsert": {"steps": {step: {"label": "Changed step"}}}}
+    first = patch(version, **changes)
+    assert first.is_success, first.text
+    receipt = first.json()["data"]
+    assert "graph" not in receipt
+    assert patch(version, **changes).json()["data"] == receipt
+    stored = authoring(pilot, headers, rid)
+    expected = deepcopy(base["graph"])
+    expected["steps"][0]["label"] = "Changed step"
+    assert stored["graph"] == expected
+    assert patch(version, title="Stale title").status_code == 412
+    assert patch(receipt["graph_version"], title="Later title").is_success
+    assert patch(version, **changes).status_code == 412
+    assert authoring(pilot, headers, rid)["graph"]["title"] == "Later title"

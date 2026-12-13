@@ -242,3 +242,39 @@ def test_opt_in_single_explanation_is_reused_across_a_saved_version(assistant):
     answer = result.json()["data"]
     assert answer["retrieval"] == "已保存 AI 讲解" and answer["cached"]
     assert len(calls) == 1 and saved_binding(web, pid, aid, grant) == first
+
+
+def test_export_keeps_stale_module_separate_and_requires_every_original_source(assistant):
+    from vks_api.explanation_batches import binding_reference, store_bound_explanation
+    from vks_api.models import Relation
+
+    (web, service, owner, pid, aid, grant, package, section, _), _, _ = assistant
+    request = form(aid, package, section)
+    request["target"].update(selector="body", label="Synthetic page")
+    reply = web.post(root(pid) + "/bindings", json=request,
+                     headers=_headers(grant, current(web, pid, aid, grant)["selection_version"], "module"))
+    assert reply.status_code == 200, reply.text
+    binding = saved_binding(web, pid, aid, grant)
+    ref = binding_reference(binding)
+    answer = {"section_ids": ref["section_ids"], "explanation": "历史操作说明。[1]"}
+    with service.db() as s:
+        assert store_bound_explanation(service, s, owner, pid, ref, answer)
+        s.get(Relation, binding["id"]).validity_status = "stale"
+    manager = MaterialService(service)
+    caps = {"allowed_source": True, "allowed_confidential": True, "allowed_trace": True}
+    release = manager.checkpoint(owner, pid, aid, "资料已更新", uid())
+    with service.db() as s:
+        data, _, _ = projection(service, s, owner, pid, release["id"], caps)
+        assert not data["bindings"]
+        assert data["reference_bindings"][0]["historical_explanation"] == answer
+        older, _, _ = projection(service, s, owner, pid, release["id"], caps, explanation_cutoff="2000-01-01T00:00:00Z")
+        assert "historical_explanation" not in older["reference_bindings"][0]
+        citation = s.scalar(select(Relation).where(
+            Relation.analysis_set_id == aid, Relation.from_revision_id == ref["point_revision_id"],
+            Relation.relation_type == "supported_by_section",
+        ))
+        citation.excluded = True
+    release = manager.checkpoint(owner, pid, aid, "已移除依据", uid())
+    with service.db() as s:
+        data, _, _ = projection(service, s, owner, pid, release["id"], caps)
+        assert not data.get("reference_bindings")

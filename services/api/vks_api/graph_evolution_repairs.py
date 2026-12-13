@@ -34,6 +34,7 @@ class CitationAlignment:
     current: GraphEvidenceInput | None
     review: EvidenceReview | None = None
     hidden: bool = False
+    candidate: GraphEvidenceInput | None = None
 
 
 def unique_passage(document, section, quote):
@@ -55,6 +56,12 @@ def local_context(section, passage):
     blocks = tuple(" ".join(content[spans[index]:spans[index + 1]].split())
                    for index in range(max(0, first - 1), min(len(spans) - 1, last + 2)))
     return section.name, first > 0, blocks
+
+
+def same_citation_context(chapter, current, previous, aligned):
+    if current.content == chapter.content and current.name == chapter.name:
+        return True
+    return bool(previous and aligned and local_context(chapter, previous) == local_context(current, aligned))
 
 
 def affected_fields(graph):
@@ -88,7 +95,7 @@ def inspect_citations(evolution, s, actor, pid, base, origin, target):
         if any(rid and rid not in visible for rid in (target_doc, target_chapter)):
             alignments[ref.key] = CitationAlignment(ref, None, hidden=True)
             continue
-        aligned = previous = None
+        aligned = previous = candidate = None
         status = "removed"
         member = members.get((target_doc, chapter_id))
         if member is not None and member[1].id == target_chapter:
@@ -102,15 +109,15 @@ def inspect_citations(evolution, s, actor, pid, base, origin, target):
                 continue
             previous = unique_passage(doc, chapter, ref.claim)
             aligned = unique_passage(saved_doc, current, ref.claim)
-            same_section = current.content == chapter.content and current.name == chapter.name
-            same_context = previous and aligned and local_context(chapter, previous) == local_context(current, aligned)
-            if same_section or same_context:
+            if same_citation_context(chapter, current, previous, aligned):
                 status = "moved"
             elif ref.claim in current.content and aligned is None:
                 status = "ambiguous"
             else:
                 status = "changed"
             if status != "moved":
+                if current.content.strip():
+                    candidate = rebased.model_copy(update={"claim": current.content.strip()[:480]})
                 rebased = None
         else:
             previous = unique_passage(doc, chapter, ref.claim)
@@ -120,7 +127,7 @@ def inspect_citations(evolution, s, actor, pid, base, origin, target):
             document_label=doc.name, section_label=chapter.name, quote=ref.claim,
             previous_passage=previous, aligned_passage=aligned if status == "moved" else None, affected=[],
         )
-        alignments[ref.key] = CitationAlignment(ref, rebased, review)
+        alignments[ref.key] = CitationAlignment(ref, rebased, review, candidate=candidate)
     reviews = {key: item.review for key, item in alignments.items() if item.review}
     if reviews:
         by_citation = defaultdict(list)

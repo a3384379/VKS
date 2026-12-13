@@ -78,6 +78,13 @@ def reader_file(tmp_path, request):
     }
     if getattr(request, "param", None) == "long":
         payload["documents"][0]["sections"][0]["content"] += "\n\n## 附录\n\n" + "长文段落。\n\n" * 90
+    elif getattr(request, "param", None) == "historical":
+        payload["reference_bindings"] = [{
+            "id": "old", "scope": "module", "validity_status": "stale", "package_id": "p1",
+            "target": {"route": "/", "frame_path": [], "selector": "body", "label": "任务管理"},
+            "summary": "任务管理旧说明。[1]", "section_ids": ["s1"],
+            "historical_explanation": {"explanation": "旧版创建流程。[1]", "section_ids": ["s1"]},
+        }]
     elif getattr(request, "param", False):
         payload["bindings"][0]["summary"] += (
             f"\n\n## 核对依据\n\n[1]《创建任务》（revision ID：`{SOURCE_REVISION}`）\n\n"
@@ -107,8 +114,9 @@ def test_exported_article_uses_studio_typography_and_returns_to_top(reader_file)
             expect(body).to_be_visible()
             expect(body).to_have_css("color", "rgb(48, 61, 89)")
             expect(body).to_have_css("font-size", "15px")
-            for width in (1280, 390):
+            for width in (1920, 1280, 390):
                 page.set_viewport_size({"width": width, "height": 740})
+                assert top.bounding_box()["width"] <= 44
                 expect(body).to_have_css("font-size", "15px" if width > 750 else "14px")
                 pane.evaluate("el => el.scrollTo({top: el.scrollHeight, behavior: 'instant'})")
                 assert pane.evaluate("el => el.scrollTop") > 300
@@ -216,7 +224,7 @@ def open_connection_settings(page):
     if page.locator(".document-ai-window").is_visible():
         page.locator('iframe[title="知识手册 AI 助手"]').wait_for(state="visible")
         assistant = page.frame_locator('iframe[title="知识手册 AI 助手"]')
-        assistant.locator('[data-ai-tab="settings"]').click()
+        assistant.get_by_role("button", name="打开助手设置").click()
         assistant.get_by_role("button", name="模型连接设置", exact=True).click()
     else:
         page.get_by_role("button", name="连接设置", exact=True).click()
@@ -956,5 +964,28 @@ def test_legacy_directory_fallback_keeps_path_array_order_and_ignores_stale_vers
             expect(
                 page.locator(".doc-list").get_by_role("button", name="不应作为目录标题的前言", exact=True)
             ).to_have_count(0)
+        finally:
+            browser.close()
+
+@pytest.mark.parametrize("reader_file", ["historical"], indirect=True)
+def test_exported_module_history_is_labelled_and_never_used_for_a_control(reader_file):
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
+        try:
+            page = browser.new_page(offline=True)
+            page.goto(reader_file.as_uri())
+            page.get_by_role("button", name="打开知识助手").click()
+            panel = page.locator(".assistant")
+            expect(panel).to_contain_text("历史模块说明")
+            panel.get_by_text("AI 讲解", exact=True).click()
+            expect(panel).to_contain_text("历史讲解")
+            expect(panel).to_contain_text("旧版创建流程")
+            panel.get_by_text("核对本版 1 处对应章节").click()
+            expect(panel.locator(".chat-source-entry button")).to_be_visible()
+            page.get_by_role("button", name="收起知识助手").click()
+            page.frame_locator("iframe.prototype-frame").get_by_role("button", name="创建任务").click(button="right")
+            page.get_by_role("button", name="查看关联文档", exact=False).click()
+            expect(panel).to_contain_text("新增任务需要填写名称和负责人")
+            expect(panel).not_to_contain_text("历史模块说明")
         finally:
             browser.close()

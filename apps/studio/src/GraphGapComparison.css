@@ -1,0 +1,16 @@
+.gap-compare {
+  padding: 14px 18px;
+  background: var(--vks-hover);
+  color: var(--vks-ink);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  max-height: 45vh;
+  overflow: auto;
+}
+.gap-compare select { max-width: 72%; min-height: 32px; background: white; color: inherit; border: 1px solid var(--vks-line); border-radius: 6px; }
+.gap-compare details { padding: 10px; border-top: 1px solid var(--vks-line); background: white; }
+.gap-compare summary { cursor: pointer; font-weight: 600; line-height: 1.6; }
+.gap-compare summary span { color: var(--vks-primary, #343fd0); margin-left: 8px; }
+.gap-compare-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 16px; }
+.gap-compare blockquote { margin: 8px 0; padding: 8px 12px; border-left: 3px solid var(--vks-line); white-space: pre-wrap; background: var(--vks-hover); }
+.gap-compare footer { margin-top: 6px; font-size: 12px; }

@@ -182,6 +182,9 @@ export type GraphGapLocation = {
 export type GraphGapStatus = "未补资料" | "待验证" | "待补资料" | "已核实";
 
 export type GraphGapItem = {
+  verification_evidence?: GraphEvidence[];
+  gap_id?: string;
+  review_reason?: "scope_changed" | "proof_changed" | "missing_answer" | "conflicting_proofs";
   auto_updated?: boolean;
   key: string;
   target_key: string;
