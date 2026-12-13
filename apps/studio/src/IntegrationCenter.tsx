@@ -31,13 +31,13 @@ const sections: { label: string; matches: RegExp }[] = [
   { label: "原型与图谱", matches: /prototype|graph|scenario|action_context|business_flow|journey|capture/ },
   { label: "版本与恢复", matches: /version|snapshot|restore|drift/ },
   { label: "同步与任务", matches: /sync|job|task|maintenance|analyze_snapshot|knowledge_changes/ },
-  { label: "离线与侧栏", matches: /vks_library|open_vks_(?:workspace|studio)/ },
+  { label: "离线与侧栏", matches: /^vkl_|open_vks_(?:workspace|studio)/ },
 ];
 const defaultSection = "项目与检索";
 const sectionNames = [defaultSection, ...sections.map((section) => section.label)];
 const sectionFor = (name: string) => {
   if (/version(?:_document|_documents)$/.test(name)) return "版本与恢复";
-  if (/vks_library|open_vks_(?:workspace|studio)/.test(name)) return "离线与侧栏";
+  if (/^vkl_|open_vks_(?:workspace|studio)/.test(name)) return "离线与侧栏";
   if (/business_graph.*supplements/.test(name)) return "原型与图谱";
   if (name === "import_documents") return "文档与关联";
   return sections.find((section) => section.matches.test(name))?.label ?? defaultSection;

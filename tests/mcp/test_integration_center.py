@@ -66,7 +66,7 @@ async def test_site_catalog_and_sync_receipt_isolation(pilot):
             assert set(actual) <= set(all_names)
             documents = next(tool for tool in combined["tools"] if tool["name"] == "get_workspace_document")
             assert {"full", "requirements-readonly", "site"} <= set(documents["entries"])
-            auto = (await audit.get(prefix + "/catalog/tools/choose_vks_library", params={"profile": "all"})).json()["data"]
+            auto = (await audit.get(prefix + "/catalog/tools/vkl_choose_library", params={"profile": "all"})).json()["data"]
             assert auto["manifest"]["profile"] == "offline"
 
             details = (await audit.get(prefix + "/catalog/tools/save_workspace_document", params={"profile": "site"})).json()

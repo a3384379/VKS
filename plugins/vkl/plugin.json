@@ -1,14 +1,14 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-  "name": "vks",
-  "version": "5.2.1-rc.12",
-  "description": "Read a local VKS library, trace saved business flows, and cite the exact source revisions.",
+  "name": "vkl",
+  "version": "5.2.1-rc.13",
+  "description": "VKL reads an offline HTML library selected on this device. Use VKS Studio for the live project, graph diagnostics and updates.",
   "repository": "https://github.com/a3384379/VKS",
   "extensions": {
     "com.openai": {
       "requires_local_executor": true,
       "interface": {
-        "displayName": "VKS",
+        "displayName": "VKL",
         "shortDescription": "本机成品库检索、业务流程与原文",
         "category": "Productivity",
         "capabilities": ["Read"]

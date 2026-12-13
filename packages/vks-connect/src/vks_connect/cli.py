@@ -141,7 +141,7 @@ def print_library_config(args, root):
     if args.host == "codex" and (args.apply or args.uninstall):
         raise ValueError("Codex 使用已有插件安装流程，或合并生成的 TOML 配置片段。")
     if args.uninstall:
-        print(json.dumps({"vks_library": update_config(args.uninstall.resolve(), args.host, remove=True)}))
+        print(json.dumps({"vkl": update_config(args.uninstall.resolve(), args.host, remove=True)}))
         return
     executable = args.command or (Path(sys.executable) if getattr(sys, "frozen", False) else shutil.which("vks-connect"))
     if not executable or not Path(executable).is_absolute() or not Path(executable).is_file():
@@ -152,7 +152,7 @@ def print_library_config(args, root):
     if args.library_profile:
         arguments += ["--library-profile", args.library_profile]
     if args.host == "codex":
-        print("[mcp_servers.vks_library]")
+        print("[mcp_servers.vkl]")
         print("command = " + json.dumps(command, ensure_ascii=False))
         print("args = " + json.dumps(arguments, ensure_ascii=False))
     else:
@@ -177,7 +177,7 @@ def print_library_config(args, root):
                 args.apply.resolve(), args.host, entry, verify=verify,
                 preserve_args=not (args.config_dir or args.library_profile or os.getenv("VKS_CONNECT_CONFIG_DIR")),
             )
-            print(json.dumps({"vks_library": status}))
+            print(json.dumps({"vkl": status}))
         else:
             print(json.dumps({"mcpServers": {SERVER_NAME: entry}}, ensure_ascii=False, indent=2))
 
@@ -239,7 +239,7 @@ def build_parser(*, mcp_only=False):
     changes.add_argument("--uninstall", type=Path, metavar="MCP_JSON", help="仅移除此 JSON 中本程序登记的 VKS 条目")
     library_arguments(library_config, default_host="generic")
 
-    upgrade = commands.add_parser("library-upgrade", help="升级 Codex 本地 VKS 插件并在自检失败时回退")
+    upgrade = commands.add_parser("library-upgrade", help="升级 Codex 本地 VKL 插件并在自检失败时回退")
     upgrade.add_argument("--codex-marketplace", type=Path, required=True, metavar="DIRECTORY")
     upgrade.add_argument("--codex-command", type=Path, metavar="CODEX")
 

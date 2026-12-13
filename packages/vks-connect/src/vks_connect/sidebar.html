@@ -374,7 +374,7 @@
         navigationStatus.textContent = `正在打开${destination}…`;
         try {
           const result = libraryMode
-            ? await callTool("open_vks_library", locator)
+            ? await callTool("vkl_open_library", locator)
             : await callTool("open_vks_studio", {fragment: url.hash.slice(1)});
           if (!result?.requested) throw new Error();
           if (ticket === navigationRequest) navigationStatus.textContent = `已请求系统浏览器打开 ${destination}。`;
@@ -560,7 +560,7 @@
     graphList.querySelector("[data-next-graph]")?.remove();
     graphStatus.textContent = "正在读取图谱目录…";
     try {
-      const data = await callTool("list_vks_library_graphs", {
+      const data = await callTool("vkl_list_library_graphs", {
         ...graphArgs(), query, ...(nextCursor ? {cursor: nextCursor} : {}),
       });
       if (current !== scope || ticket !== graphRequest || graphRestricted()) return;
@@ -589,7 +589,7 @@
     graphDetail.replaceChildren();
     graphStatus.textContent = "正在读取图谱…";
     try {
-      const graph = await callTool("read_vks_library_graph", {...graphArgs(), graph_ref, operation: "overview"});
+      const graph = await callTool("vkl_read_library_graph", {...graphArgs(), graph_ref, operation: "overview"});
       if (current !== scope || ticket !== graphDetailRequest || graphRestricted()) return;
       const select = document.createElement("select");
       select.setAttribute("aria-label", "业务场景");
@@ -614,7 +614,7 @@
     view.replaceChildren();
     graphStatus.textContent = "正在读取场景…";
     try {
-      const data = await callTool("read_vks_library_graph", {...target, operation: "scene"});
+      const data = await callTool("vkl_read_library_graph", {...target, operation: "scene"});
       if (!valid()) return;
       view.append(graphText("p", data.scene.applicability));
       const trace = document.createElement("section");
@@ -637,7 +637,7 @@
     const pending = graphText("p", "正在追踪步骤…");
     panel.replaceChildren(pending);
     try {
-      const data = await callTool("trace_vks_library_flow", {...target, start_step_key, include_impacts: true});
+      const data = await callTool("vkl_trace_library_flow", {...target, start_step_key, include_impacts: true});
       if (!valid() || !pending.isConnected) return;
       const steps = document.createElement("ul");
       const labels = new Map(data.nodes.map((node) => [node.key, node.label]));
@@ -672,7 +672,7 @@
 
   async function showEvidenceDirectory(target, panel, valid, cursor) {
     try {
-      const data = await callTool("read_vks_library_graph", {
+      const data = await callTool("vkl_read_library_graph", {
         ...target, operation: "scene", part: "evidence", ...(cursor ? {cursor} : {}),
       });
       if (!valid()) return;
@@ -717,7 +717,7 @@
     const waiting = graphText("p", "正在读取原文…");
     panel.append(waiting);
     try {
-      const data = await callTool("read_vks_library_graph", {
+      const data = await callTool("vkl_read_library_graph", {
         ...target, operation: "evidence", ...(cursor ? {cursor} : {}),
       });
       if (!valid()) return;
@@ -811,7 +811,7 @@
     let offset;
     try {
       do {
-        const page = await callTool("list_vks_library_views", {
+        const page = await callTool("vkl_list_library_views", {
           library_ref: library.library_ref, ...(offset === undefined ? {} : {offset}),
         });
         if (scope !== library) return;
@@ -883,7 +883,7 @@
     const disconnect = byId("plan-disconnect");
     connect.disabled = disconnect.disabled = true;
     try {
-      const value = await callTool("vks_library_chatgpt_plan", {library_ref, action});
+      const value = await callTool("vkl_library_chatgpt_plan", {library_ref, action});
       if (ticket !== planRevision) return;
       planState = value;
       connect.hidden = !value.can_ask || value.connected || value.pending;
@@ -944,7 +944,7 @@
     control.disabled = true;
     display.textContent = "请在系统窗口输入 Key。";
     try {
-      const configured = await callTool("configure_vks_library_embedding", {
+      const configured = await callTool("vkl_configure_library_embedding", {
         library_ref: libraryRef, endpoint: byId("embedding-url").value.trim(),
       }, 110000);
       if (scope?.library_ref === libraryRef) display.textContent = configured.cancelled ? "已取消。" : "已保存。勾选云端检索后生效。";
@@ -960,7 +960,7 @@
     pickLibrary.disabled = true;
     status.textContent = "请选择 VKS 只读成品库 HTML…";
     try {
-      const library = await callTool("choose_vks_library", {}, 120000);
+      const library = await callTool("vkl_choose_library", {}, 120000);
       if (library.cancelled) status.textContent = "已取消选择。";
       else useLibrary({library});
     } catch (error) {
@@ -972,7 +972,7 @@
 
   async function refreshLibraryContext(staleScope, ticket) {
     try {
-      const library = await callTool("get_vks_library_context", {});
+      const library = await callTool("vkl_get_library_context", {});
       if (scope === staleScope && request === ticket) useLibrary({library});
     } catch {
       // Stale metadata never enables in-panel analysis when the host cannot confirm it.
@@ -987,6 +987,7 @@
       return;
     }
     if (result?._meta?.["vks/library"]) {
+      document.title = document.querySelector("h1").textContent = "VKL 离线成品库";
       const startup = result._meta["vks/library"];
       const refresh = startup.library && startup.library.host_capabilities?.external_analysis !== false;
       useLibrary(startup, {confirmed: !refresh});
@@ -1139,7 +1140,7 @@
         const {release_id, document_id, document_revision_id, project_id} = locator;
         const fixedProject = locator.versioned ? {project_id} : {};
         const reply = await rpc("tools/call", libraryMode
-          ? {name: "read_vks_library_image", arguments: {...locator, path}}
+          ? {name: "vkl_read_library_image", arguments: {...locator, path}}
           : {name: "read_vks_document_image", arguments: {...fixedProject, release_id, document_id, document_revision_id, path}}, 35000);
         const image = reply.content?.find((part) => part.type === "image");
         if (!reply.isError && rasterTypes.has(image?.mimeType) && typeof image.data === "string" &&
@@ -1152,7 +1153,7 @@
   }
 
   async function sectionPage(locator, offset) {
-    const page = await callTool("read_vks_library_section", {...locator, offset, max_chars: 8000});
+    const page = await callTool("vkl_read_library_section", {...locator, offset, max_chars: 8000});
     if (page.section_id !== locator.section_id || page.offset !== offset || typeof page.content !== "string") {
       throw new Error();
     }
@@ -1204,7 +1205,7 @@
   async function loadChapter(row, ticket) {
     if (ticket !== request) throw new Error();
     if (row.locator.reference_id) {
-      const page = await callTool("read_vks_library_embeds", row.locator);
+      const page = await callTool("vkl_read_library_embeds", row.locator);
       const item = page.items.find((entry) => entry.reference_id === row.locator.reference_id);
       if (ticket !== request || !item?.markdown ||
           item.target?.document_revision_id !== row.document_revision_id ||
@@ -1311,7 +1312,7 @@
       const priorContent = [...container.childNodes];
       container.replaceChildren(status);
       try {
-        const data = await callTool("read_vks_library_document", {...target, operation, offset});
+        const data = await callTool("vkl_read_library_document", {...target, operation, offset});
         if (!valid()) return;
         const heading = graphText("h3", data.title);
         if (operation === "toc") {
@@ -1415,7 +1416,7 @@
     const panel = byId(check ? "library-check-results" : "chapter-reference-results");
     panel.textContent = "正在读取引用…";
     try {
-      const page = await callTool(check ? "check_vks_library_references" : "read_vks_library_references", {
+      const page = await callTool(check ? "vkl_check_library_references" : "vkl_read_library_references", {
         ...(check ? {library_ref: libraryRef} : {...current.locator, direction}),
         ...(cursor ? {cursor} : {}),
       });
@@ -1608,7 +1609,7 @@
     status.textContent = "正在分析…";
     results.replaceChildren();
     try {
-      const data = await callTool("analyze_vks_library", {
+      const data = await callTool("vkl_analyze_library", {
         library_ref, question, model: planModel.value, allow_external: true, ...retrievalOptions(true),
       }, 155000);
       if (ticket !== request) return;
@@ -1665,7 +1666,7 @@
     results.replaceChildren();
     try {
       const libraryRef = scope.library_ref;
-      const libraryResult = libraryMode ? await callToolResult("search_vks_library", {
+      const libraryResult = libraryMode ? await callToolResult("vkl_search_library", {
         library_ref: libraryRef, query: term, limit: 8,
         retrieval_mode: byId("cloud-search").checked ? "hybrid" : "auto",
         ...retrievalOptions(),

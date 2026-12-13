@@ -96,11 +96,11 @@ async def test_offline_reference_tools_use_fixed_library_and_bounded_search(tmp_
     async with stdio_client(sdk) as (read, write), ClientSession(read, write) as client:
         await client.initialize()
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-        read_tool, check_tool = "read_vks_library_references", "check_vks_library_references"
+        read_tool, check_tool = "vkl_read_library_references", "vkl_check_library_references"
         for name in (read_tool, check_tool):
             assert tools[name].meta["ui"]["visibility"] == ["app", "model"]
             assert tools[name].annotations.readOnlyHint and not tools[name].annotations.openWorldHint
-        context = (await client.call_tool("get_vks_library_context", {})).structuredContent["data"]
+        context = (await client.call_tool("vkl_get_library_context", {})).structuredContent["data"]
         assert context["capabilities"]["reference_index_state"] == "ready"
         key = {"library_ref": context["library_ref"]}
         outgoing = {**key, "section_id": "section-0", "direction": "outgoing", "limit": 1}
@@ -124,8 +124,8 @@ async def test_offline_reference_tools_use_fixed_library_and_bounded_search(tmp_
         }
 
         search = {**key, "query": "primaryterm"}
-        direct = (await client.call_tool("search_vks_library", search)).structuredContent
-        result = (await client.call_tool("search_vks_library", {**search, "include_references": True})).structuredContent
+        direct = (await client.call_tool("vkl_search_library", search)).structuredContent
+        result = (await client.call_tool("vkl_search_library", {**search, "include_references": True})).structuredContent
         assert [(a["section_id"], a["match"]) for a in result["data"][:4]] == [
             (a["section_id"], a["match"]) for a in direct["data"][:4]
         ]
@@ -133,7 +133,7 @@ async def test_offline_reference_tools_use_fixed_library_and_bounded_search(tmp_
         assert result["data"][4]["reference_path"]["target_section_revision_id"] == "section-9"
         assert result["data"][4]["notice"]
         assert result["data"][5]["section_id"] is None and result["data"][5]["file_url"].endswith("#doc=document-9")
-        enlarged = (await client.call_tool("search_vks_library", {
+        enlarged = (await client.call_tool("vkl_search_library", {
             **search, "limit": 20, "include_references": True,
         })).structuredContent
         assert enlarged["retrieval"]["reference_result_count"] == 6
@@ -145,7 +145,7 @@ async def test_offline_reference_tools_use_fixed_library_and_bounded_search(tmp_
         path.write_bytes(html_library(previous))
         changed = await client.call_tool(check_tool, key)
         assert changed.structuredContent["error"]["code"] == "VKS_LIBRARY_CHANGED"
-        context = (await client.call_tool("get_vks_library_context", {})).structuredContent["data"]
+        context = (await client.call_tool("vkl_get_library_context", {})).structuredContent["data"]
         checked = (await client.call_tool(check_tool, {"library_ref": context["library_ref"]})).structuredContent["data"]
         assert checked["index_state"] == "not_available" and checked["summary"] is checked["generation"] is None
 

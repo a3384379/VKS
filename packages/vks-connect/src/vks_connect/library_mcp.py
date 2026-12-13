@@ -42,6 +42,7 @@ from .library_tool_contract import (
     SEARCH,
     SECTION,
     SERVER_NAME,
+    SIDEBAR_TOOL,
     VIEW_FIELDS,
     VIEWS,
     WORKBENCH_TOOLS,
@@ -50,7 +51,7 @@ from .library_tool_contract import (
     selected_context,
 )
 from .local_embeddings import LocalModelError, local_query, model_directory
-from .sidebar import SIDEBAR_TOOL, open_browser_url, register_sidebar, supports_ui
+from .sidebar import open_browser_url, register_sidebar, supports_ui
 
 
 def reference_options(arguments):
@@ -224,7 +225,7 @@ def create_library_server(store, version, embedding=None, plan=None, *, host="le
     ui_tools = {SIDEBAR_TOOL, PICK, IMAGE}
     output_validators = {name: Draft202012Validator(schema) for name, schema in OUTPUTS.items()}
     server = Server(
-        SERVER_NAME,
+    SIDEBAR_TOOL,
         version=version,
         instructions=INSTRUCTIONS,
         lifespan=lifespan,
@@ -271,7 +272,7 @@ def create_library_server(store, version, embedding=None, plan=None, *, host="le
                         data["message"] = "请通过 vks-connect library use <HTML> --host qoder 选择成品库。"
                     return ok({"view": "library", "host": host, "native_picker": native_picker, **data})
                 return types.CallToolResult(
-                    content=[types.TextContent(type="text", text="打开 VKS 成品库工作台")],
+                    content=[types.TextContent(type="text", text="打开 VKL 成品库工作台")],
                     _meta={"vks/library": data},
                 )
             if name == PICK:

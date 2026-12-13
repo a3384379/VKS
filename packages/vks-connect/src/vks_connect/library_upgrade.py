@@ -10,8 +10,8 @@ from pathlib import Path
 from .config import connection_path, default_directory
 from .library_install import upgrade_lock
 
-MARKET = "vks-local"
-PLUGIN_ID = "vks@vks-local"
+MARKET = "vkl-local"
+PLUGIN_ID = "vkl@vkl-local"
 TIMEOUT = 30
 
 
@@ -35,9 +35,9 @@ def verify_library_entry(entry, preference, *, cwd=None, version=None):
                     if version and initialized.serverInfo.version != version:
                         raise ValueError("连接器报告的版本与候选包不一致。")
                     tools = {item.name for item in (await client.list_tools()).tools}
-                    if not {"get_vks_library_context", "search_vks_library", "read_vks_library_section"} <= tools:
+                    if not {"vkl_get_library_context", "vkl_search_library", "vkl_read_library_section"} <= tools:
                         raise ValueError("新版 MCP 缺少成品库读取工具。")
-                    reply = await client.call_tool("get_vks_library_context", {})
+                    reply = await client.call_tool("vkl_get_library_context", {})
                     payload = reply.structuredContent or {}
                     if selected:
                         ref = payload.get("data", {}).get("library_ref")
@@ -76,23 +76,23 @@ def _package(root):
     manifest = root / ".agents/plugins/marketplace.json"
     market = json.loads(manifest.read_text(encoding="utf-8"))
     if market.get("name") != MARKET or len(market.get("plugins", [])) != 1:
-        raise ValueError("请选择官方 VKS 本地候选包的解压目录。")
+        raise ValueError("请选择官方 VKL 本地候选包的解压目录。")
     desc = market["plugins"][0]
     source = desc.get("source", {})
-    if desc.get("name") != "vks" or source.get("source") != "local":
-        raise ValueError("该插件市场不是单插件 VKS 本地市场。")
+    if desc.get("name") != "vkl" or source.get("source") != "local":
+        raise ValueError("该插件市场不是单插件 VKL 本地市场。")
     package = (root / source["path"]).resolve(strict=True)
     if not package.is_relative_to(root):
-        raise ValueError("VKS 插件路径必须位于其市场目录内。")
+        raise ValueError("VKL 插件路径必须位于其市场目录内。")
     plugin = json.loads((package / "plugin.json").read_text(encoding="utf-8"))
-    if plugin.get("name") != "vks" or not isinstance(plugin.get("version"), str):
-        raise ValueError("VKS 插件清单无效。")
+    if plugin.get("name") != "vkl" or not isinstance(plugin.get("version"), str):
+        raise ValueError("VKL 插件清单无效。")
     return plugin["version"]
 
 
 def _codex_entry(installed):
     data = json.loads((installed / "mcp.json").read_text(encoding="utf-8"))
-    entry = data["mcpServers"]["vks"]
+    entry = data["mcpServers"]["vkl"]
     command = (installed / entry["command"]).resolve(strict=True)
     supported = (["mcp", "--library", "--host", "codex"], ["mcp", "--codex-library"])
     if not command.is_file() or not command.is_relative_to(installed) or entry["args"] not in supported:
@@ -127,12 +127,12 @@ def _upgrade_locked(root, codex):
             return None
         source = item.get("marketplaceSource", {})
         if source.get("sourceType") != "local":
-            raise ValueError("已登记的 vks-local 市场来源不是本地目录。")
+            raise ValueError("已登记的 vkl-local 市场来源不是本地目录。")
         return Path(source["source"]).resolve()
 
     def replace_market(expected, new):
         if market_source() != expected:
-            raise ValueError("VKS 市场登记已被其他操作修改。")
+            raise ValueError("VKL 市场登记已被其他操作修改。")
         if expected == new:
             return
         if expected is not None:
@@ -147,11 +147,11 @@ def _upgrade_locked(root, codex):
 
     original = market_source()
     if original is None:
-        raise ValueError("当前未登记 VKS 本地市场。首次安装请使用包内安装说明。")
+        raise ValueError("当前未登记 VKL 本地市场。首次安装请使用包内安装说明。")
     entries = run("list", "--marketplace", MARKET, "--json")["installed"]
     previous = next((item for item in entries if item.get("pluginId") == PLUGIN_ID), None)
     if previous is None or previous.get("enabled") is not True:
-        raise ValueError("请选择已安装且启用的 VKS 本地插件进行升级。")
+        raise ValueError("请选择已安装且启用的 VKL 本地插件进行升级。")
     if _package(original) != previous["version"]:
         raise ValueError("原市场已无法提供当前安装版本。请先恢复旧版本的市场目录。")
     if original != root and version == previous["version"]:
@@ -170,10 +170,10 @@ def _upgrade_locked(root, codex):
         try:
             current = market_source()
             if current not in {None, root, original}:
-                raise ValueError("升级期间 VKS 市场已被其他操作改写。")
+                raise ValueError("升级期间 VKL 市场已被其他操作改写。")
             replace_market(current, original)
             install(previous["version"])
         except Exception as rollback:
-            raise ValueError(f"VKS 插件升级失败，自动回退未完成。{rollback}") from error
-        raise ValueError(f"VKS 插件升级未通过自检，已恢复 {previous['version']}。{error}") from error
+            raise ValueError(f"VKL 插件升级失败，自动回退未完成。{rollback}") from error
+        raise ValueError(f"VKL 插件升级未通过自检，已恢复 {previous['version']}。{error}") from error
     return {"plugin": PLUGIN_ID, "version": version, "previous_version": previous["version"], "verified": True}

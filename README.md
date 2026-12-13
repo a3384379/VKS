@@ -4,11 +4,23 @@ VKS 从业务操作连接到文档章节、接口、源码与证据。Studio 在
 
 5.0 开发预览的隔离启动、版本操作和升级范围见 [5.0 发行说明](docs/upgrades/v5/RELEASE_NOTES.md)。
 
-## Windows Codex 插件
+## VKL 离线插件安装
 
-安装 VKS 3.1 候选版的 `vks@vks-local` 后，可在 Codex 左栏选择 Studio 导出的 HTML 成品库，使用本地语义检索并打开原文章节。离线查询免装 Studio、免配嵌入 API Key。
+**VKS** 指本项目和在线知境 Studio Site，用于读取当前工作区、检查图谱和维护文档。**VKL** 是读取本机 HTML 成品库的离线插件。Codex 插件为 `vkl@vkl-local`，MCP 服务和 Skill 均为 `vkl`，工具以 `vkl_` 开头。只提 VKS 时请使用 Studio。
 
-[下载 Windows x64 插件包](https://github.com/a3384379/VKS/actions/workflows/vks-connector.yaml?query=branch%3Amain) · [安装与试用](docs/upgrades/v3.1-plugin/windows-codex.md) · [连接器安装与诊断](docs/upgrades/v3.1-plugin/连接器安装与诊断.md)
+1. 打开 [GitHub 主线构建](https://github.com/a3384379/VKS/actions/workflows/vks-connector.yaml?query=branch%3Amain)，选择包含 VKL 的成功运行，下载 `vkl-connector-windows-x64`、`vkl-connector-macos-arm64` 或 `vkl-connector-macos-x64`。
+2. 解压下载文件，核对内层 `vkl-plugin-*` 包的 SHA-256，完整解压到固定目录。进入能看到 `plugin.json` 和 `mcp.json` 的目录后执行下方命令。
+3. 新开 Codex 会话，选择本机成品库，请求“用 VKL 核对当前成品库版本”。工具 `vkl_get_library_context` 应返回所选库的指纹。
+
+```sh
+codex plugin marketplace add .
+codex plugin add vkl@vkl-local
+codex plugin list --marketplace vkl-local --json
+```
+
+旧版用户请先核对选库目录及自定义环境变量，确认 VKL 能回读同一版本后再移除旧插件 `vks@vks-local`。保留原来的库文件和配置。底层可执行文件继续叫 `vks-connect`，方便复用原有档案。
+
+[Windows 详细步骤](docs/upgrades/v3.1-plugin/windows-codex.md) · [其他宿主和升级](docs/upgrades/library-plugin-next/README.md)
 
 ## 项目文档
 

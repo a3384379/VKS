@@ -116,17 +116,17 @@ async def smoke_library(command, cwd, env, settings, host="codex", *, launcher=N
             await client.initialize()
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
         if host in {"generic", "trae", "qoder"} and not qoder_ui:
-            assert not {"open_vks_workspace", "choose_vks_library", "configure_vks_library_embedding",
-                        "analyze_vks_library", "save_workspace_document"} & set(tools)
+            assert not {"vkl_open_workspace", "vkl_choose_library", "vkl_configure_library_embedding",
+                        "vkl_analyze_library", "save_workspace_document"} & set(tools)
             panel = None
         else:
-            panel = tools["open_vks_workspace"]
+            panel = tools["vkl_open_workspace"]
         if panel:
             namespace = "qoder/ui" if qoder_ui else "openai/ui"
             assert panel.meta[namespace]["entrypoints"] == [{"type": "global"}]
-            assert tools["choose_vks_library"].meta["ui"]["visibility"] == ["app"]
-            assert tools["search_vks_library"].meta["ui"]["visibility"] == ["app", "model"]
-            assert ("analyze_vks_library" in tools) == ("--codex-library" in settings)
+            assert tools["vkl_choose_library"].meta["ui"]["visibility"] == ["app"]
+            assert tools["vkl_search_library"].meta["ui"]["visibility"] == ["app", "model"]
+            assert ("vkl_analyze_library" in tools) == ("--codex-library" in settings)
             uri = panel.meta["ui"]["resourceUri"]
             resource = (await client.read_resource(uri)).contents[0]
             assert resource.mimeType == "text/html;profile=mcp-app" and "window.VksReaderMarkdown={" in resource.text
@@ -143,7 +143,7 @@ async def smoke_library(command, cwd, env, settings, host="codex", *, launcher=N
             subprocess.check_output, [str(command), "library", "use", str(library_file), *use_args], cwd=cwd, env=env
         )
         context = json.loads(selected)
-        picked = await client.call_tool("get_vks_library_context", {})
+        picked = await client.call_tool("vkl_get_library_context", {})
         assert not picked.isError, (profile, picked.structuredContent)
         data = picked.structuredContent["data"]
         assert data["host_capabilities"]["host"] == host
@@ -154,28 +154,28 @@ async def smoke_library(command, cwd, env, settings, host="codex", *, launcher=N
         assert {name: data[name] for name in context} == context and context["version"] == "v7"
         scope = {"library_ref": context["library_ref"]}
         assert all(tools[name].outputSchema for name in (
-            "list_vks_library_graphs", "read_vks_library_graph", "trace_vks_library_flow", "read_vks_library_document",
+            "vkl_list_library_graphs", "vkl_read_library_graph", "vkl_trace_library_flow", "vkl_read_library_document",
         ))
-        directory = await client.call_tool("list_vks_library_graphs", scope)
+        directory = await client.call_tool("vkl_list_library_graphs", scope)
         assert not directory.isError and directory.structuredContent["data"]["items"] == []
         document = await client.call_tool(
-            "read_vks_library_document", {**scope, "operation": "read", "document_revision_id": "doc-7"},
+            "vkl_read_library_document", {**scope, "operation": "read", "document_revision_id": "doc-7"},
         )
         assert not document.isError and document.structuredContent["data"]["content"] == "核对计费基数与单价"
-        references = await client.call_tool("check_vks_library_references", scope)
+        references = await client.call_tool("vkl_check_library_references", scope)
         assert not references.isError, references.structuredContent
         assert references.structuredContent["data"]["index_state"] == "not_available"
         assert references.structuredContent["data"]["summary"] is None
-        search = await client.call_tool("search_vks_library", {**scope, "query": "收费标准公式"})
+        search = await client.call_tool("vkl_search_library", {**scope, "query": "收费标准公式"})
         assert search.structuredContent["data"][0]["file_url"] == library_file.resolve().as_uri() + "#section=section-7"
         if expect_local:
             assert search.structuredContent["retrieval"]["vector_source"] == "local"
         section = {**scope, "section_id": "section-7"}
-        readback = await client.call_tool("read_vks_library_section", section)
+        readback = await client.call_tool("vkl_read_library_section", section)
         assert readback.structuredContent["data"]["content"] == "核对计费基数与单价"
-        associations = await client.call_tool("read_vks_library_associations", section)
+        associations = await client.call_tool("vkl_read_library_associations", section)
         assert associations.structuredContent["data"]["bindings"][0]["summary"] == "原关联"
-        bad = await client.call_tool("open_vks_library", {**scope, "url": "https://untrusted.example"})
+        bad = await client.call_tool("vkl_open_library", {**scope, "url": "https://untrusted.example"})
         assert bad.isError
 
 
@@ -267,7 +267,7 @@ async def smoke(command: Path, cwd: Path, url: str, server_settings):
 
 
 async def smoke_qoder(package, node, cwd):
-    entry = json.loads((package / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["vks"]
+    entry = json.loads((package / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["vkl"]
     assert entry["command"] == "${QODER_NODE_RUNTIME}"
     assert entry["args"] == ["${QODER_PLUGIN_ROOT}/launch.mjs"]
     launcher = node, [arg.replace("${QODER_PLUGIN_ROOT}", str(package)) for arg in entry["args"]]
@@ -298,7 +298,7 @@ def main():
     server_settings = None
     if args.manifest:
         bundle = args.manifest.resolve(strict=True).parent
-        entry = json.loads(args.manifest.read_text(encoding="utf-8"))["mcpServers"]["vks"]
+        entry = json.loads(args.manifest.read_text(encoding="utf-8"))["mcpServers"]["vkl"]
         server_settings = {"args": entry["args"]}
         if not entry["command"].startswith("./"):
             raise ValueError("Portable MCP commands must use a contained relative path")

@@ -22,7 +22,7 @@ from vks_connect.local_embeddings import ASSETS, PROFILE
 from scripts.fetch_vks_local_model import fetch_model
 
 PACKAGE = REPO / "packages/vks-connect"
-PLUGIN = REPO / "plugins/vks"
+PLUGIN = REPO / "plugins/vkl"
 CATALOG = REPO / "packages/contracts/mcp_tools.resolved.json"
 READER_ASSETS = REPO / "services/api/vks_api/reader_assets"
 PY_EXE = "Scripts/python.exe" if os.name == "nt" else "bin/python"
@@ -189,11 +189,11 @@ def bundle(uv, work, out, source, python, installer, platform_name, model_dir):
     shutil.copyfile(REPO / "docs/upgrades/v3.1-plugin/chatgpt-plan.md", root / "chatgpt-plan.md")
     shutil.copytree(work / "frozen/vks-connect", root / "bin", symlinks=True)
     if os.name == "nt":
-        (root / "Open VKS Library.cmd").write_text(
+        (root / "Open VKL Library.cmd").write_text(
             '@echo off\n"%~dp0bin\\vks-connect.exe" library open\n', encoding="ascii"
         )
     else:
-        launcher = root / "Open VKS Library.command"
+        launcher = root / "Open VKL Library.command"
         launcher.write_text(
             '#!/bin/sh\ncd -- "$(dirname -- "$0")" || exit 1\nexec ./bin/vks-connect library open\n',
             encoding="ascii",
@@ -207,7 +207,7 @@ def bundle(uv, work, out, source, python, installer, platform_name, model_dir):
     config = {
         "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
         "mcpServers": {
-            "vks": {
+            "vkl": {
                 "type": "stdio",
                 "command": "./bin/" + exe,
                 "args": ["mcp", "--library", "--host", "codex"],
@@ -223,7 +223,7 @@ def bundle(uv, work, out, source, python, installer, platform_name, model_dir):
         if host == "generic":
             entry["type"] = "stdio"
         (adapters / f"{host}.mcp.json").write_text(
-            json.dumps({"mcpServers": {"vks-library": entry}}, indent=2) + "\n", encoding="utf-8",
+            json.dumps({"mcpServers": {"vkl": entry}}, indent=2) + "\n", encoding="utf-8",
         )
     shutil.copyfile(REPO / "packages/contracts/vks-library-mcp.json", adapters / "vks-library-mcp.json")
     if sys.platform == "darwin":
@@ -258,7 +258,7 @@ def bundle(uv, work, out, source, python, installer, platform_name, model_dir):
     )
     archive = Path(
         shutil.make_archive(
-            str(work / f"vks-plugin-{version}-{platform_name}"), "zip" if os.name == "nt" else "gztar", root_dir=root
+            str(work / f"vkl-plugin-{version}-{platform_name}"), "zip" if os.name == "nt" else "gztar", root_dir=root
         )
     )
     unpack = work / "已解压 插件"
@@ -269,24 +269,24 @@ def bundle(uv, work, out, source, python, installer, platform_name, model_dir):
 
 
 def bundle_qoder(work, root, out, python, version, platform_name):
-    plugin = work / "qoder" / "vks"
+    plugin = work / "qoder" / "vkl"
     shutil.copytree(root, plugin, ignore=shutil.ignore_patterns(
-        ".agents", "mcp.json", "plugin.json", "windows-codex.md", "chatgpt-plan.md", "Open VKS Library.*",
+        ".agents", "mcp.json", "plugin.json", "windows-codex.md", "chatgpt-plan.md", "Open VKL Library.*",
     ))
     metadata = plugin / ".qoder-plugin"
     metadata.mkdir()
     manifest = {
-        "name": "vks", "displayName": "VKS 成品库", "version": version,
+        "name": "vkl", "displayName": "VKL 成品库", "version": version,
         "description": "Read a saved local VKS library, trace business flows, and cite exact source revisions.",
         "descriptionZh": "读取本机成品库、追踪保存的流程并引用准确原文。",
     }
-    config = {"mcpServers": {"vks": {
+    config = {"mcpServers": {"vkl": {
         "command": "${QODER_NODE_RUNTIME}", "args": ["${QODER_PLUGIN_ROOT}/launch.mjs"],
     }}}
     for path, data in ((metadata / "plugin.json", manifest), (plugin / ".mcp.json", config)):
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     shutil.copyfile(PLUGIN / "hosts/qoder/launch.mjs", plugin / "launch.mjs")
-    archive = Path(shutil.make_archive(str(work / f"vks-qoder-{version}-{platform_name}"), "zip", root_dir=plugin))
+    archive = Path(shutil.make_archive(str(work / f"vkl-qoder-{version}-{platform_name}"), "zip", root_dir=plugin))
     unpack = work / "已解压 Qoder 插件"
     shutil.unpack_archive(archive, unpack)
     node = shutil.which("node")

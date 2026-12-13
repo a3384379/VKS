@@ -56,7 +56,7 @@ jobs:
       - name: Archive verified package
         uses: actions/upload-artifact@v4
         with:
-          name: vks-connector-${{ matrix.platform }}
+          name: vkl-connector-${{ matrix.platform }}
           path: |
             output/vks-connect/*.zip
             output/vks-connect/*.tar.gz
