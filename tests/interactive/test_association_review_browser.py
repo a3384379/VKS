@@ -139,7 +139,7 @@ def test_batch_review_paged_markdown_regenerate_remove_and_atomic_save_retry(mat
         target = {"analysis_set_id": aid, "package_id": "fixture-package", "target": {"route": "/", "frame_path": [], "selector": "body", "label": "模块"}, "context": {"scope": "module", "page_title": "业务模块"}}
 
         def row(index):
-            return {"item_id": f"item-{index}", "label": f"模块{index:04}", "module_label": "业务目录", "status": "generated", "preview_id": "regenerated-0" if index == 0 and calls["regenerate"] else f"preview-{index}", "can_confirm": True, "request": target}
+            return {"item_id": f"item-{index}", "label": f"模块{index:04}", "module_label": "业务目录", "status": "generated", "preview_id": f"regenerated-{len(calls['regenerate']) - 1}" if index == 0 and calls["regenerate"] else f"preview-{index}", "can_confirm": True, "request": target}
 
         def generate(route):
             calls["generate"].append(route.request.post_data_json)
@@ -174,7 +174,10 @@ def test_batch_review_paged_markdown_regenerate_remove_and_atomic_save_retry(mat
 
         def regenerate(route):
             calls["regenerate"].append(route.request.post_data_json)
-            route.fulfill(json={"data": preview_value("regenerated-0")})
+            # Even identical content receives a new immutable preview identity.
+            result = preview_value("regenerated-0")
+            result["preview_id"] = f"regenerated-{len(calls['regenerate']) - 1}"
+            route.fulfill(json={"data": result})
 
         def confirm(route):
             calls["confirm"].append(route.request.post_data_json)
@@ -262,12 +265,19 @@ def test_batch_review_paged_markdown_regenerate_remove_and_atomic_save_retry(mat
             detail.get_by_label("本项关联方向", exact=True).fill("本项新方向")
             detail.get_by_role("button", name="按本项方向重新生成", exact=True).click()
             expect(detail.get_by_text("生成标题 regenerated-0", exact=True)).to_be_visible()
+            expect(coverage).to_have_count(1)
+            expect(comparison).to_have_count(1)
+            coverage.locator("summary").click()
+            expect(coverage).to_have_attribute("open", "")
             assert calls["regenerate"][0]["batch_id"] == "review-job"
             assert calls["regenerate"][0]["item_id"] == "item-0"
             assert calls["regenerate"][0]["base_preview_id"] == "preview-0"
             detail.get_by_label("本项关联方向", exact=True).fill("第二个明确方向")
             detail.get_by_role("button", name="按本项方向重新生成", exact=True).click()
             expect(detail.get_by_text("本次重新生成已完成，模型返回了与上一版相同的标题和正文。")).to_be_visible()
+            expect(coverage).to_have_count(1)
+            expect(comparison).to_have_count(1)
+            expect(coverage).not_to_have_attribute("open", "")
             assert calls["regenerate"][1]["instruction"] == "第二个明确方向"
             assert calls["regenerate"][1]["base_preview_id"] == "regenerated-0"
             detail.get_by_role("button", name="编辑预览", exact=True).click()
@@ -288,9 +298,9 @@ def test_batch_review_paged_markdown_regenerate_remove_and_atomic_save_retry(mat
             expect(dialog).to_be_visible()
             assert len(calls["confirm"]) == 1
             ids = calls["confirm"][0]["preview_ids"]
-            assert len(ids) == total - 1 and "regenerated-0" in ids and "preview-1" not in ids and "preview-2" in ids
+            assert len(ids) == total - 1 and "regenerated-1" in ids and "regenerated-0" not in ids and "preview-1" not in ids and "preview-2" in ids
             assert calls["confirm"][0]["edits"] == [{
-                "preview_id": "regenerated-0", "point": {"title": "人工核对标题", "summary": "人工核对后的规则。[1]"},
+                "preview_id": "regenerated-1", "point": {"title": "人工核对标题", "summary": "人工核对后的规则。[1]"},
             }]
             dialog.get_by_role("button", name="整批保存", exact=True).click()
             expect(dialog).to_have_count(0)
@@ -423,7 +433,16 @@ def test_batch_filters_find_later_failures_and_retries_can_overlap(materials, tm
             })
 
         def preview(identifier, confirmable=True):
-            return {"title": f"生成 {identifier}", "explanation": "预览正文", "sections": [], "unknowns": [],
+            context = [
+                {"position": n, "revision_id": f"r-{n}", "document_name": "业务资料",
+                 "name": f"章节 {n}", "changed": False, "citation": n if n <= 4 else None}
+                for n in range(1, 9)
+            ]
+            return {"title": f"生成 {identifier}", "explanation": "预览正文",
+                    "revision_context": context, "unknowns": [],
+                    "sections": [{"revision_id": f"r-{n}", "document_revision_id": "doc",
+                                  "document_name": "业务资料", "name": f"章节 {n}", "content": "原文"}
+                                 for n in range(1, 5)],
                     "confidence": .95 if confirmable else 0, "preview_id": identifier if confirmable else None,
                     "can_confirm": confirmable, "saved": False, "selection_version": 10}
 
@@ -501,6 +520,11 @@ def test_batch_filters_find_later_failures_and_retries_can_overlap(materials, tm
             in_flight["64"][0].fulfill(json={"data": preview("retry-64", confirmable=False)})
             expect(dialog.get_by_text("已重试 2 / 2 项 · 1 项可保存", exact=True)).to_be_visible()
             dialog.get_by_role("button", name="查看关联预览：模块64", exact=True).click()
+            expect(detail.get_by_text("生成 retry-64", exact=True)).to_be_visible()
+            coverage = detail.locator(".association-review-coverage")
+            expect(coverage).to_have_count(1)
+            expect(coverage.locator("summary")).to_contain_text("已对齐 8 章 · 正文变化 0 章 · 新稿未引用 4 章")
+            expect(coverage.locator("li")).to_have_count(8)
             detail.get_by_role("button", name="从本次移除", exact=True).click()
             expect(dialog.locator(".association-review-list li")).to_have_count(0)
             expect(save_button).to_be_enabled()

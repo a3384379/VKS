@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api, mutation } from "../../web/src/api";
 import { RichMarkdown, type MarkdownReference } from "./RichMarkdown";
 import { TaskTiming, type Timing } from "./TaskTiming";
@@ -1049,12 +1049,12 @@ export function AssociationReview({
                   {retryNotes[current.item_id] && <p role="status">{retryNotes[current.item_id]}</p>}
                   {reading && !value && <p role="status">正在读取完整预览…</p>}
                   {value ? (
-                    <>
+                    <Fragment key={currentPreview}>
                       {(currentEdit?.title ?? value.title) !== current.label && (
                         <h3>{currentEdit?.title ?? value.title}</h3>
                       )}
                       {sources.length > 0 && (
-                        <details className="association-review-coverage" key={currentPreview}>
+                        <details className="association-review-coverage">
                           <summary>原引用核对 · 已对齐 {sources.length} 章 · 正文变化 {changedSources} 章 · 新稿未引用 {unusedSources} 章
                             {changedUnused.length > 0 && <strong> · 有变化但未引用 {changedUnused.length} 章</strong>}
                           </summary>
@@ -1121,7 +1121,6 @@ export function AssociationReview({
                         </form>
                       ) : (
                         <AssociationComparison
-                          key={currentPreview}
                           title={currentEdit?.title ?? value.title}
                           explanation={currentEdit?.summary ?? value.explanation}
                           sections={value.sections}
@@ -1156,7 +1155,7 @@ export function AssociationReview({
                           依据不足或当前范围不可保存，原关联保持不变。
                         </p>
                       )}
-                    </>
+                    </Fragment>
                   ) : (
                     !reading && <p>{statusText(current)}</p>
                   )}
