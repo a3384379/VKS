@@ -84,7 +84,7 @@ def test_manual_material_sync_only_transmits_changed_file(materials, tmp_path, m
         expect(panel).to_contain_text("已更新 1 项")
         assert len(sent) == 1 and sent[0]["filename"] == "guide.md" and sent[0]["size_bytes"] == (folder / "guide.md").stat().st_size
         panel.get_by_text("设备与记录").click()
-        expect(panel).to_contain_text("更新 1 项")
+        expect(panel).to_contain_text("新增 0 篇 · 修改 1 篇 · 上传 1 项")
         archive_path = tmp_path / "docs.zip"
         with ZipFile(archive_path, "w", compression=8) as archive:
             archive.writestr("guide.md", (folder / "guide.md").read_bytes())
