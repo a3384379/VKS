@@ -491,7 +491,7 @@ export default function BusinessGraphGapsPanel({
                   <span role="status">{inspection.failed ? "业务检查未完成，请重试" : "正在核对业务完整性…"}</span>}
               </div>
               <div className="graph-gap-overview-actions">
-                <button type="button" disabled={busy} onClick={() => selected.length ? setInspectKeys(selected) : inspection.refresh}>检查业务完整性</button>
+                <button type="button" disabled={busy} onClick={() => selected.length ? setInspectKeys(selected) : inspection.refresh()}>检查业务完整性</button>
                 {canUpdate && onImport && (
                   <button type="button" onClick={onImport}>
                     <Upload size={15} aria-hidden="true" /> 导入补充资料

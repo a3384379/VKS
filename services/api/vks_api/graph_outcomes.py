@@ -162,7 +162,10 @@ class OutcomeSources:
         step = action_step(steps, effects, objects)
         if not step:
             return []
-        existing = {canonical_object(objects[row.object_key]) for row in effects if row.operation != "read"}
+        existing = defaultdict(set)
+        for row in effects:
+            if row.step_key == step and row.operation == "create":
+                existing[canonical_object(objects[row.object_key])].add(row.condition)
         branches = {(edge.condition, edge.outcome) for edge in transitions if edge.from_step == step}
         extensions = {}
         proposed = {}
@@ -191,20 +194,15 @@ class OutcomeSources:
                             scenario_key=scene_key, source=source, impact=ImpactOutline(kind="handoff", label=title,
                             target_graph_key=key, target_scenario_key=target, condition=condition))
                 for label in writes(body):
-                    if canonical_object(label) in existing:
+                    if canonical_object(label) in existing and (not condition or condition in existing[canonical_object(label)]):
                         continue
                     change = GraphChange(kind="effect", step_key=step, scenario_key=scene_key,
                                          source=source, label=label, after=label,
                                          operation="create", condition=condition)
-                    proposed.setdefault((label, condition), change)
-        # A generic summary must not turn a conditional write into an unconditional one.
-        choices = {}
-        for (label, condition), change in proposed.items():
-            key = canonical_object(label)
-            score = (bool(condition), "只有" in change.source.quote, len(condition or ""))
-            if key not in choices or choices[key][0] < score:
-                choices[key] = (score, change)
-        return [item for _, item in choices.values()] + list(extensions.values())
+                    proposed.setdefault((canonical_object(label), condition), change)
+        # Drop only generic summaries. Each distinct guard is a separate documented path.
+        guarded = {key for key, condition in proposed if condition}
+        return [item for (key, condition), item in proposed.items() if condition or key not in guarded] + list(extensions.values())
 
 
 def existing_outcomes(graph, corpus, menus):

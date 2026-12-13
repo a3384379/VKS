@@ -2092,6 +2092,9 @@ def test_graph_inspection_list_evidence_and_plan_browser(auto, tmp_path, monkeyp
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台").click()
             expect(page.get_by_text("图谱缺失 2", exact=True)).to_be_visible()
+            with page.expect_response(lambda r: r.url.endswith("/business-graphs/inspection")):
+                page.get_by_role("button", name="检查业务完整性", exact=True).click()
+            expect(page.get_by_text("图谱缺失 2", exact=True)).to_be_visible()
             page.get_by_role("combobox", name="筛选模块状态").select_option("missing")
             page.get_by_role("button", name="已收清收费项业务完整性", exact=True).click()
             dialog = page.get_by_role("dialog", name="业务完整性与补充任务")
@@ -2103,3 +2106,29 @@ def test_graph_inspection_list_evidence_and_plan_browser(auto, tmp_path, monkeyp
             assert exported["modules"][0]["counts"]["graph_missing"] == 2
             page.set_viewport_size({"width": 390, "height": 844})
             assert dialog.evaluate("node => node.scrollWidth <= node.clientWidth + 1")
+
+
+
+def test_outcome_writes_keep_each_payment_condition_after_partial_save():
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from vks_api.graph_outcomes import OutcomeSources
+
+    doc = SimpleNamespace(id=str(uuid4()), name="收款")
+    chapter = SimpleNamespace(id=str(uuid4()), name="历史导入", content=(
+        "# 历史导入\n历史导入系统创建缴费记录。\n"
+        "当现金支付，系统创建缴费记录。\n当线上支付，系统创建缴费记录。"
+    ))
+    corpus = OutcomeSources({(doc.id, chapter.id): (doc, chapter)}, {"历史导入"})
+    effects = [SimpleNamespace(operation="create", step_key="submit", object_key="job", condition="")]
+    objects = {"job": "导入任务", "payment": "缴费记录"}
+
+    def pending():
+        return {change.condition for change in corpus.changes("历史导入", "main", [], effects, objects)}
+
+    assert pending() == {"现金支付", "线上支付"}
+    effects.append(SimpleNamespace(operation="create", step_key="submit", object_key="payment", condition="现金支付"))
+    assert pending() == {"线上支付"}
+    effects.append(SimpleNamespace(operation="create", step_key="submit", object_key="payment", condition="线上支付"))
+    assert pending() == set()
