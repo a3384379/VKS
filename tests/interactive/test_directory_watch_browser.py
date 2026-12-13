@@ -197,6 +197,10 @@ def test_directory_recovers_on_login_without_opening_sync_panel(materials, tmp_p
             )
 
         def open_panel(page):
+            # The project switcher appears before the document catalog finishes
+            # mounting. Wait for this fixture's document before opening the menu.
+            if "view=documents" in page.url:
+                expect(page.get_by_role("button", name="阅读 Test", exact=True).first).to_be_visible(timeout=15000)
             studio_menu_action(page, "知识工作台").click()
             page.get_by_role("button", name="资料同步").click()
             return page.get_by_role("region", name="资料同步", exact=True)
