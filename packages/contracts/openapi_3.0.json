@@ -4157,6 +4157,106 @@
         }
       }
     },
+    "/api/v3/projects/{pid}/business-graphs/inspection": {
+      "post": {
+        "summary": "Inspect Business Graph",
+        "operationId": "inspect_business_graph_api_v3_projects__pid__business_graphs_inspection_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InspectionInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_Inspection_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/projects/{pid}/business-graphs/improvement-plan": {
+      "post": {
+        "summary": "Graph Improvement Plan",
+        "operationId": "graph_improvement_plan_api_v3_projects__pid__business_graphs_improvement_plan_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InspectionInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_Inspection_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v3/projects/{pid}/business-graphs/versions": {
       "get": {
         "summary": "Business Graph Versions",
@@ -10865,6 +10965,103 @@
         "type": "object",
         "title": "FilteredWorkspaceDocuments"
       },
+      "Finding": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "graph_missing",
+              "evidence_needed",
+              "incomplete_flow",
+              "review",
+              "improvement"
+            ],
+            "title": "Type"
+          },
+          "focus": {
+            "type": "string",
+            "enum": [
+              "data_changes",
+              "downstream_impact",
+              "business_closure",
+              "exception_handling",
+              "conditions",
+              "evidence",
+              "entry",
+              "validation",
+              "processing",
+              "relations",
+              "state"
+            ],
+            "title": "Focus"
+          },
+          "scenario_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scenario Key"
+          },
+          "step_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Key"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "suggested_action": {
+            "type": "string",
+            "title": "Suggested Action"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/Reference"
+            },
+            "type": "array",
+            "title": "Evidence"
+          },
+          "gap_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "focus",
+          "scenario_key",
+          "step_key",
+          "question",
+          "suggested_action",
+          "evidence"
+        ],
+        "title": "Finding"
+      },
       "FrozenScope": {
         "properties": {
           "mode": {
@@ -13795,6 +13992,255 @@
           "idempotency_key"
         ],
         "title": "InlineGraphSupplementRequest"
+      },
+      "Inspection": {
+        "properties": {
+          "analysis_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Set Id"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "module_count": {
+            "type": "integer",
+            "title": "Module Count"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "modules": {
+            "items": {
+              "$ref": "#/components/schemas/InspectionModule"
+            },
+            "type": "array",
+            "title": "Modules"
+          },
+          "instructions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Instructions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id",
+          "release_id",
+          "module_count",
+          "next_offset",
+          "modules",
+          "instructions"
+        ],
+        "title": "Inspection"
+      },
+      "InspectionInput": {
+        "properties": {
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "analysis_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Set Id"
+          },
+          "graph_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Graph Key"
+          },
+          "graph_keys": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "maxItems": 1000,
+            "title": "Graph Keys"
+          },
+          "scenario_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scenario Key"
+          },
+          "step_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step Key"
+          },
+          "focus": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "data_changes",
+                "downstream_impact",
+                "business_closure",
+                "exception_handling",
+                "conditions",
+                "evidence",
+                "entry",
+                "validation",
+                "processing",
+                "relations",
+                "state"
+              ]
+            },
+            "type": "array",
+            "maxItems": 11,
+            "title": "Focus"
+          },
+          "summary": {
+            "type": "boolean",
+            "title": "Summary",
+            "default": false
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Offset",
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "default": 10
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "InspectionInput"
+      },
+      "InspectionModule": {
+        "properties": {
+          "graph_key": {
+            "type": "string",
+            "title": "Graph Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "source_release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Release Id"
+          },
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint"
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Counts"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "title": "Findings"
+          },
+          "code_hints": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Code Hints"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "graph_key",
+          "label",
+          "source_release_id",
+          "fingerprint",
+          "complete",
+          "counts",
+          "findings",
+          "code_hints"
+        ],
+        "title": "InspectionModule"
       },
       "InteractiveBinding": {
         "properties": {
@@ -17223,6 +17669,24 @@
         ],
         "title": "PrototypeEnvelope[ImportPreviewResult]"
       },
+      "PrototypeEnvelope_Inspection_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/Inspection"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[Inspection]"
+      },
       "PrototypeEnvelope_InteractiveCatalog_": {
         "properties": {
           "data": {
@@ -18885,6 +19349,42 @@
           "selection_version"
         ],
         "title": "ReassociationOutput"
+      },
+      "Reference": {
+        "properties": {
+          "document_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Section Revision Id"
+          },
+          "document": {
+            "type": "string",
+            "title": "Document"
+          },
+          "section": {
+            "type": "string",
+            "title": "Section"
+          },
+          "quote": {
+            "type": "string",
+            "title": "Quote"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "document_revision_id",
+          "section_revision_id",
+          "document",
+          "section",
+          "quote"
+        ],
+        "title": "Reference"
       },
       "ReferencePatch": {
         "if": {

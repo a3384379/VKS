@@ -538,6 +538,7 @@ class MaterialSync:
         require(not html or source_wins, "单份 HTML 只能按已授权的方式同步。")
         changed = set()
         migration = None
+        counts = {"added": 0, "updated": 0}
         if chosen:
             write_fence(self.s)
         if incremental and chosen:
@@ -563,7 +564,7 @@ class MaterialSync:
                 require(len(raw) == sizes[path] and sha(raw) == matches[path]["digest"], "文件内容已变化，请重新比对。")
                 target = matches[path]["target"]
                 if html:
-                    migration = self.sync_html(self.packages[row.package_id], path, raw, matches[path],
+                    migration, counts = self.sync_html(self.packages[row.package_id], path, raw, matches[path],
                                                row.baseline.get(path, {}))
                 else:
                     files[target] = raw
@@ -572,7 +573,7 @@ class MaterialSync:
             for path, art in attachments.items():
                 if path not in changed:
                     files[path] = self.service.read_artifact(art, session=self.s, limit=LIMIT)
-            self.merge(self.packages[row.package_id], files, changed)
+            _, counts = self.merge(self.packages[row.package_id], files, changed)
         accepted = {p: m for p, m in matches.items() if p not in changes or p in chosen}
         if html and not incremental and not chosen:
             for path in accepted:
@@ -600,6 +601,10 @@ class MaterialSync:
                 original = self.s.get(Artifact, active.artifact_id)
                 row.state = {**row.state, "request_original": False,
                              "original_pending": form.files[0].digest != original.sha256}
+        if self.packages[row.package_id].metadata_json[ROOT]["kind"] == "documents":
+            receipt.update(added=counts["added"], modified=counts["updated"])
+        else:
+            receipt.update(added=0, modified=len(chosen))
         if migration and row.state.get("prototype"):
             receipt["migration"] = migration
         row.history = [receipt, *row.history[:19]]
@@ -684,7 +689,7 @@ class MaterialSync:
         if previous := meta.get("document_navigation"):
             order = previous.get("order", [])
             parsed["navigation"] = {**previous, "order": order + [p for p, _ in parsed["documents"] if p not in order]}
-        self.activate(package, parsed, inputs, changed)
+        return self.activate(package, parsed, inputs, changed)
 
     def activate(self, package, parsed, inputs, changed, *, unchanged=(), **staged):
         form = MaterialSource(analysis_set_id=self.analysis.id, kind=package.metadata_json[ROOT]["kind"], name=package.name,
@@ -697,7 +702,7 @@ class MaterialSync:
             analysis_set_id=self.analysis.id, revision_ids=[result["revision_id"]], prepared=True, auto_migrate=False,
         ), self.analysis.selection_version, None,
             unchanged_pages={(package.entity_id, route) for route in unchanged})
-        return activation["migration"]
+        return activation["migration"], result["changes"]
 
 
 def install_material_sync(app, service, actor, envelope):

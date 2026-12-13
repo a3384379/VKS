@@ -448,7 +448,7 @@
 
 .graph-gap-module-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 9em 8em;
+  grid-template-columns: minmax(0, 1fr) minmax(9em, auto) 8em;
   align-items: center;
   gap: 4px 12px;
   min-height: 46px;
@@ -456,7 +456,7 @@
 }
 
 .graph-gap-module-list-selectable .graph-gap-module-row {
-  grid-template-columns: 20px minmax(0, 1fr) 9em 8em;
+  grid-template-columns: 20px minmax(0, 1fr) minmax(9em, auto) 8em;
 }
 
 .graph-gap-module-row[data-selected] {

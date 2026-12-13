@@ -75,7 +75,7 @@ async def measure(source, profile, file, queries, cache_mode):
             ClientSession(read, write, read_timeout_seconds=timedelta(seconds=60)) as client,
         ):
             await client.initialize()
-            context = await client.call_tool("get_vks_library_context", {})
+            context = await client.call_tool("vkl_get_library_context", {})
             cold.append(perf_counter() - boot_started)
             if context.isError:
                 raise RuntimeError("Cannot read sample library")
@@ -83,7 +83,7 @@ async def measure(source, profile, file, queries, cache_mode):
                 args = {**args, "library_ref": fingerprint}
                 for repeat in range(8):
                     query_started = perf_counter()
-                    result = await client.call_tool("search_vks_library", args)
+                    result = await client.call_tool("vkl_search_library", args)
                     finished = perf_counter()
                     elapsed = finished - query_started
                     if result.isError:
@@ -123,7 +123,7 @@ async def measure(source, profile, file, queries, cache_mode):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("library", type=Path)
-    parser.add_argument("queries", type=Path, help="JSON array of search_vks_library arguments")
+    parser.add_argument("queries", type=Path, help="JSON array of vkl_search_library arguments")
     parser.add_argument("--source", type=Path, default=ROOT / "packages/vks-connect/src")
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument("--cache", choices=("default", "cold", "warm", "disabled"), default="default")

@@ -7,7 +7,7 @@ from contextlib import contextmanager
 
 from .config import encode_private_json, save_private_bytes
 
-SERVER_NAME = "vks-library"
+SERVER_NAME = "vkl"
 OWNER_FIELD = "VKS_LIBRARY_MANAGED_ENTRY"
 CONFIG_LIMIT = 256 * 1024
 

@@ -9,10 +9,9 @@ from threading import Event, Lock, Thread
 
 from .library_query_cache import ProjectionFallback
 from .library_query_route import QueryRoute
-from .library_tool_contract import CONTEXT, INSTRUCTIONS, SEARCH, SECTION, SERVER_NAME, library_tool_data
+from .library_tool_contract import CONTEXT, INSTRUCTIONS, SEARCH, SECTION, SERVER_NAME, SIDEBAR_TOOL, library_tool_data
 from .sidebar_contract import (
     MIME_TYPE,
-    SIDEBAR_TOOL,
     is_sidebar_uri,
     sidebar_page,
     sidebar_resource,
@@ -178,10 +177,10 @@ def result(method, params, route, host, has_resources, app_ui, checkpoint):
         if method == "tools/list":
             return {"tools": library_tool_data(host, qoder_ui=app_ui)}
         if method == "resources/list" and has_resources:
-            return {"resources": [sidebar_resource()] if host != "qoder" or app_ui else []}
+            return {"resources": [sidebar_resource(offline=True)] if host != "qoder" or app_ui else []}
     if (method == "resources/read" and (host in ("legacy", "codex") or app_ui)
             and params.keys() == {"uri"} and is_sidebar_uri(params["uri"])):
-        return {"contents": [{"uri": params["uri"], "mimeType": MIME_TYPE, "text": sidebar_page(),
+        return {"contents": [{"uri": params["uri"], "mimeType": MIME_TYPE, "text": sidebar_page(offline=True),
                               "_meta": sidebar_resource_meta(host)}]}
     if method == "tools/call" and not params.keys() - {"name", "arguments"}:
         name, arguments = params.get("name"), params.get("arguments", {})
@@ -195,7 +194,7 @@ def result(method, params, route, host, has_resources, app_ui, checkpoint):
                 return tool_reply({"data": {
                     "view": "library", "host": host, "native_picker": sys.platform == "darwin", **data,
                 }})
-            return {"content": [{"type": "text", "text": "打开 VKS 成品库工作台"}],
+            return {"content": [{"type": "text", "text": "打开 VKL 成品库工作台"}],
                     "_meta": {"vks/library": data}, "isError": False}
     raise ProjectionFallback
 

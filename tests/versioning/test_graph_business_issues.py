@@ -356,7 +356,7 @@ def test_project_discovery_and_issue_entry_in_browser(notification, tmp_path, mo
             review.get_by_role("button", name="查看图谱", exact=True).click()
             expect(page.get_by_role("button", name="触发失败通知", exact=False).first).to_be_visible()
             assert "scenario=scenario-" in page.url
-            page.get_by_role("button", name="返回资料缺口", exact=True).click()
+            page.get_by_role("button", name="返回业务完整性", exact=True).click()
             expect(page.get_by_role("region", name="图谱管理")).to_be_visible()
             page.get_by_role("button", name=re.compile(r"^项目任务(?:，|$)")).click()
             tasks = page.get_by_role("dialog", name="项目任务", exact=True)

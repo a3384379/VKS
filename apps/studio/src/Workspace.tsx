@@ -1,5 +1,5 @@
 import { useAssociationManagement } from "./useAssociationManagement";
-import { useGraphAutomatic } from "./graphAutomatic";
+import { graphRunActive, useGraphAutomatic } from "./graphAutomatic";
 import {
   Fragment,
   lazy,
@@ -105,7 +105,7 @@ import {
 } from "./businessGraph";
 import { preloadable, GraphCanvas } from "./graphChunks";
 import type { GraphLocation } from "./BusinessGraphView";
-import type { ReviewTarget } from "./AssociationReview";
+import type { ReviewTarget, BatchRange } from "./AssociationReview";
 import type { AssociationChapter } from "./DocumentAssociation";
 import {
   DocumentPrototypeEntries,
@@ -418,6 +418,7 @@ export default function Workspace({
     report: reportNavigation, status: navigationStatus, retry: retryNavigation,
   } = navigation;
   const inPrototype = !route.view || route.view === "prototype";
+  const batchRangeRef = useRef<((mode: "missing" | "all") => BatchRange) | null>(null);
   const [focusPrototype, setFocusPrototype] = useState(false);
   const [referenceSearch, setReferenceSearch] = useState<number | null>(null);
   const inPrototypeDirectory = route.view === "prototypes";
@@ -953,6 +954,7 @@ export default function Workspace({
     [associationReviewTarget, setAssociationReviewTarget] = useState<{
       items?: ReviewTarget[];
       mode?: "missing" | "all";
+      range?: BatchRange;
       prototype: boolean;
       addedChapter?: { name: string; document: string };
     } | null>(null),
@@ -3630,7 +3632,14 @@ export default function Workspace({
     // The catalog revision already invalidates the overview, scene and gaps.
     // Reserve the independent background revision for assessment-only updates.
     () => setGraphCatalogRevision(revision => revision + 1),
-    route.graph_update, accountId, !inGraphGaps && !route.graph_update && browsesGraphs ? graphNavigation : undefined);
+    inGraphGaps ? "" : route.graph_update, accountId, !inGraphGaps && !route.graph_update && browsesGraphs ? graphNavigation : undefined);
+  // A linked receipt belongs to that run. New work belongs to the current
+  // workspace and must keep polling even after leaving the receipt URL.
+  const taskId = inGraphGaps ? route.graph_update : "";
+  const taskGraph = useGraphAutomatic(route.project, graphGapsAnalysis,
+    !!taskId && !checkingSession, () => setGraphCatalogRevision(revision => revision + 1), taskId, accountId);
+  const graphReceipt = taskId ? taskGraph : graphAuto;
+  const returnToCurrent = () => { if (taskId) navigate({ graph_update: "" }, true); };
   if (checkingSession) return <div className="splash">正在确认登录状态…</div>;
   const scopeFailed = failedScope === prefix + scope;
   const trackingDestination = !!(bindingId || pageRef || inDocuments && route.doc);
@@ -4140,7 +4149,7 @@ export default function Workspace({
                       : associationTab === "prototype"
                         ? "原型关联"
                         : inGraphManagement ? graphManagementTab === "progress" ? "图谱管理 / 构建进度"
-                          : graphManagementTab === "records" ? "图谱管理 / 构建记录" : "图谱管理 / 资料缺口"
+                          : graphManagementTab === "records" ? "图谱管理 / 构建记录" : "图谱管理 / 业务完整性"
                           : associationTab === "check" ? "引用检查" : "文档引用"}
           </span>
         </div>
@@ -4825,7 +4834,7 @@ export default function Workspace({
                 onHistory={(title, position) =>
                   openObjectHistory("graphs", route.graph, title, "studio-graph-history", { vksBusinessGraphPosition: position })}
                 backLabel={graphManagementOrigin ? graphManagementOrigin.graph_tab === "progress" ? "返回构建进度"
-                  : graphManagementOrigin.graph_tab === "records" ? "返回构建记录" : "返回资料缺口"
+                  : graphManagementOrigin.graph_tab === "records" ? "返回构建记录" : "返回业务完整性"
                   : previousRoute?.view === "documents" ? "返回文档" : previousRoute?.view === "business-graph" ? "返回来源图谱" : previousRoute?.view === "integrations"
                   ? previousRoute.integration_tab === "requests" ? "返回请求详情" : "返回同步详情" : undefined}
                 onSaved={openSavedBusinessGraph}
@@ -4926,7 +4935,7 @@ export default function Workspace({
         </Panel>
         {currentView === "links" && (
           <nav className="reference-management-nav" aria-label="关联管理分类">
-            {[["prototype", "原型关联"], ["documents", "文档引用"], ["check", "引用检查"], ["graph-gaps", "图谱管理"]].map(([key, label]) => (
+            {[["prototype", "原型关联"], ["graph-gaps", "图谱管理"], ["documents", "文档引用"], ["check", "引用检查"]].map(([key, label]) => (
               <button key={key} type="button" aria-current={associationTab === key ? "page" : undefined} onClick={() => {
                 if (key !== "graph-gaps") localStorage.setItem("vks.studio.association-tab", key);
                 navigate({ reference_tab: key, reference_document: "", reference_problem: "", graph_tab: "", graph_run: "", graph_update: "" });
@@ -4946,7 +4955,8 @@ export default function Workspace({
               diagnostic={graphDiagnostic}
               discoveryRun={route.graph_run}
               onCloseDiscovery={() => navigate({ graph_run: "" }, true)}
-              onImport={route.analysis && canEditGraphs && !route.graph_update ? () => openGraphImport() : undefined}
+              taskRecord={taskId ? { id: taskId, started: taskGraph.run?.timing?.started_at, onReturn: returnToCurrent } : undefined}
+              onImport={route.analysis && canEditGraphs ? () => openGraphImport() : undefined}
               canAdopt={!!canEditGraphs}
               onAdopted={() => {
                 setGraphCatalogRevision((revision) => revision + 1);
@@ -4960,25 +4970,31 @@ export default function Workspace({
             >
               {inGraphGaps && (
                 <BusinessGraphGapsPanel
-                  key={`${route.graph_update}:${graphAdoptionRevision}`}
+                  key={`${navigationScope}:${graphAdoptionRevision}`}
                   project={route.project}
                   projectName={projects.find((project) => project.id === route.project)?.name || "当前项目"}
                   scope={graphGapsScope}
                   refreshKey={graphCatalogRevision}
                   assessmentRevision={graphAssessmentRevision}
                   onRead={graphAuto.observeRead}
-                  automatic={graphAuto.run}
-                  startedAnalysisId={graphAuto.startedAnalysisId}
-                  assessmentNotice={graphAuto.error}
-                  assessing={graphAuto.pending}
-                  savingPreviews={graphAuto.saving}
-                  onSavePreviews={graphAuto.savePreviews}
-                  onGeneratePreviews={graphGapsAnalysis && !route.graph_update ? graphAuto.startPreviews : undefined}
-                  onResolve={graphAuto.resolve}
-                  onAssess={graphGapsAnalysis && !route.graph_update
-                    ? (keys) => { void graphAuto.analyze(keys); } : undefined}
-                  onImport={graphGapsAnalysis && !route.graph_update ? () => openGraphImport("materials") : undefined}
-                  onManage={route.graph_update ? () => navigate({ graph_update: "" }) : undefined}
+                  automatic={graphReceipt.run}
+                  taskRecord={!!taskId}
+                  startedAnalysisId={graphReceipt.startedAnalysisId}
+                  assessmentNotice={graphReceipt.error}
+                  assessing={graphReceipt.pending}
+                  workspaceBusy={!!taskId && (graphAuto.pending || graphAuto.saving || graphRunActive(graphAuto.run))}
+                  savingPreviews={graphReceipt.saving}
+                  onSavePreviews={graphReceipt.savePreviews}
+                  onGeneratePreviews={graphGapsAnalysis ? (keys) => {
+                    returnToCurrent();
+                    return graphAuto.startPreviews(keys);
+                  } : undefined}
+                  onResolve={graphReceipt.resolve}
+                  onAssess={graphGapsAnalysis ? (keys) => {
+                    returnToCurrent();
+                    void graphAuto.analyze(keys);
+                  } : undefined}
+                  onImport={graphGapsAnalysis ? () => openGraphImport("materials") : undefined}
                   onNavigate={openGraphGapLocation}
                 />
               )}
@@ -5028,7 +5044,11 @@ export default function Workspace({
                   onChanged={reload}
                   refreshVersion={catalog.selection_version}
                   onReview={(mode) =>
-                    setAssociationReviewTarget({ mode, prototype: false })
+                    setAssociationReviewTarget({
+                      mode,
+                      prototype: false,
+                      range: batchRangeRef.current?.(mode) ?? { source: "blocked", items: [] },
+                    })
                   }
                 />
               </div>
@@ -5036,6 +5056,7 @@ export default function Workspace({
             {currentView === "links" && associationTab === "prototype" && (
               <BindingsManager
                 key={"bindings:" + route.project + scope}
+                batchRangeRef={batchRangeRef}
                 bindings={bindings}
                 index={management?.index}
                 indexError={management?.error}
@@ -6198,6 +6219,7 @@ export default function Workspace({
               analysis={route.analysis}
               items={associationReviewTarget?.items}
               mode={associationReviewTarget?.mode}
+              range={associationReviewTarget?.range}
               resumeJobId={route.review || undefined}
               blockedReason={associationBlocked}
               addedChapter={associationReviewTarget?.addedChapter}
@@ -6363,6 +6385,7 @@ export default function Workspace({
             }}
             onSupplementLinked={(release) => {
               if (!isCurrent(generation)) return;
+              returnToCurrent();
               if (diagnosticGraphImport && release) setImportedGraphSource({ project: route.project, release });
               else if (graphImport.mode === "materials" && !release) void graphAuto.analyze([]);
               else void graphAuto.startSupplement(release);

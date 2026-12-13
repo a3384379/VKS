@@ -8,7 +8,9 @@ import {
   type SavedGraph,
 } from "./businessGraph";
 import { TaskTiming } from "./TaskTiming";
-import type { Route } from "./studioNavigation";
+import { parseStudioRoute, type Route } from "./studioNavigation";
+import { graphEndpoint, useGraphResource, type GraphGapModule } from "./businessGraph";
+import "./BusinessGraphView.css";
 import { GraphScenarioPreview } from "./GraphScenarioPreview";
 
 const graphJobStages: Record<string, string> = {
@@ -44,6 +46,7 @@ export default function BusinessGraphGeneration({
   appendFailed,
   initialJob,
   readReleaseNo,
+  initialInstruction = "",
   onClose,
   onSaved,
 }: {
@@ -56,6 +59,7 @@ export default function BusinessGraphGeneration({
   appendFailed: boolean;
   initialJob?: string;
   readReleaseNo?: string;
+  initialInstruction?: string;
   onClose: () => void;
   onSaved: (saved: SavedGraph) => void;
 }) {
@@ -67,7 +71,7 @@ export default function BusinessGraphGeneration({
   const [jobStage, setJobStage] = useState("");
   const [jobScope, setJobScope] = useState<GraphScope>();
   const [operation, setOperation] = useState<"append" | "replace">(appendRelease ? "append" : "replace");
-  const [instruction, setInstruction] = useState("");
+  const [instruction, setInstruction] = useState(initialInstruction);
   const [preview, setPreview] = useState<GraphGenerationPreview>();
   const [jobPreview, setJobPreview] = useState<{ archived: boolean; adopted: boolean }>();
   const [replacement, setReplacement] = useState(false);
@@ -87,6 +91,7 @@ export default function BusinessGraphGeneration({
   function changeOperation(next: typeof operation) {
     if (operation === next || pending.current || jobId) return;
     setOperation(next);
+    if (initialInstruction && instruction === initialInstruction) setInstruction("");
     setJobScope(undefined);
     setPreview(undefined);
     setJobPreview(undefined);
@@ -354,4 +359,25 @@ export default function BusinessGraphGeneration({
       </footer>
     </dialog>
   );
+}
+
+export function ModuleGraphGeneration({ project, module, scope, onClose, onSaved }: {
+  project: string;
+  module: GraphGapModule;
+  scope: GraphScope;
+  onClose: () => void;
+  onSaved: (saved: SavedGraph) => void;
+}) {
+  const endpoint = `${graphEndpoint(project)}/${encodeURIComponent(module.graph_key)}/generation`;
+  const release = module.has_graph ? module.source_release_id || module.release_id : undefined;
+  const status = useGraphResource<GraphGenerationAvailability>(`${endpoint}?${new URLSearchParams(scope)}`, endpoint);
+  const append = useGraphResource<GraphGenerationAvailability>(release
+    ? `${endpoint}?${new URLSearchParams({ release_id: release })}` : "", endpoint);
+  const route = { ...parseStudioRoute(location.hash).route, project, graph: module.graph_key };
+  return <BusinessGraphGeneration route={route} scope={scope} endpoint={endpoint}
+    status={status.phase === "ready" ? status.data : undefined} appendRelease={release}
+    appendStatus={append.phase === "ready" ? append.data : undefined}
+    appendFailed={append.phase === "failed" || append.phase === "unavailable"}
+    initialInstruction={release ? "识别本模块尚未独立展开的业务动作，分别补充有原文依据的办理流程、条件分支、异常回查和数据变化。" : ""}
+    readReleaseNo={module.source_release_no || module.release_no} onClose={onClose} onSaved={onSaved} />;
 }

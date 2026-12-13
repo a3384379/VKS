@@ -68,9 +68,9 @@ def test_codex_upgrade_restores_same_local_market_on_probe_failure(tmp_path, mon
         manifest = package / ".agents/plugins/marketplace.json"
         manifest.parent.mkdir(parents=True)
         manifest.write_text(json.dumps({
-            "name": "vks-local", "plugins": [{"name": "vks", "source": {"source": "local", "path": "."}}],
+            "name": "vkl-local", "plugins": [{"name": "vkl", "source": {"source": "local", "path": "."}}],
         }))
-        (package / "plugin.json").write_text(json.dumps({"name": "vks", "version": version}))
+        (package / "plugin.json").write_text(json.dumps({"name": "vkl", "version": version}))
     home = tmp_path / "codex"
     monkeypatch.setenv("CODEX_HOME", str(home))
     state = {"source": previous, "version": "5.2.1-rc.5"}
@@ -81,7 +81,7 @@ def test_codex_upgrade_restores_same_local_market_on_probe_failure(tmp_path, mon
         market = state["source"]
         if command[:2] == ["marketplace", "list"]:
             result = {"marketplaces": [] if market is None else [
-                {"name": "vks-local", "marketplaceSource": {"sourceType": "local", "source": str(market)}},
+                {"name": "vkl-local", "marketplaceSource": {"sourceType": "local", "source": str(market)}},
             ]}
         elif command[:2] == ["marketplace", "remove"]:
             state["source"] = None
@@ -90,12 +90,12 @@ def test_codex_upgrade_restores_same_local_market_on_probe_failure(tmp_path, mon
             state["source"] = type(candidate)(command[2])
             result = {}
         elif command[0] == "list":
-            result = {"installed": [{"pluginId": "vks@vks-local", "version": state["version"], "enabled": True}]}
+            result = {"installed": [{"pluginId": "vkl@vkl-local", "version": state["version"], "enabled": True}]}
         else:
             assert command[0] == "add" and market is not None
             state["version"] = json.loads((market / "plugin.json").read_text())["version"]
             installations.append(market)
-            result = {"pluginId": "vks@vks-local", "version": state["version"], "installedPath": str(market)}
+            result = {"pluginId": "vkl@vkl-local", "version": state["version"], "installedPath": str(market)}
         return subprocess.CompletedProcess(args, 0, json.dumps(result).encode())
 
     def verify(_entry, _profile, **kwargs):

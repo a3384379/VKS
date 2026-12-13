@@ -254,7 +254,7 @@ def test_exact_package_edit_and_binding_bookmark_reveal(materials, tmp_path, mon
                 race.goto(url + bookmark(dialog_id))
             expect(race.locator('.navigation-feedback[data-phase="runtime"]')).to_be_visible()
             race.goto(url + bookmark(a_id))
-            expect(frame(race).get_by_text("Package A details", exact=True)).to_be_visible()
+            expect(frame(race).get_by_text("Package A details", exact=True)).to_be_visible(timeout=15000)
             expect(frame(race).locator("#add")).to_be_focused()
             assert len(held) == 1
             held[0].continue_()

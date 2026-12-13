@@ -37,6 +37,7 @@ export default function GraphManagementPanel({
   response,
   onRetry,
   diagnostic,
+  taskRecord,
   discoveryRun,
   onCloseDiscovery,
   onImport,
@@ -55,6 +56,7 @@ export default function GraphManagementPanel({
   response: GraphResult<GraphGapOverview>;
   onRetry: () => void;
   diagnostic: boolean;
+  taskRecord?: { id: string; started?: string | null; onReturn: () => void };
   discoveryRun: string;
   onCloseDiscovery: () => void;
   onImport?: () => void;
@@ -81,7 +83,7 @@ export default function GraphManagementPanel({
   const canAnalyze = overview?.can_analyze ?? canAdopt;
   const scopeLabel = "release_id" in scope
     ? ["历史版本（只读）", overview?.release_no].filter(Boolean).join(" · ")
-    : "当前工作区";
+    : taskRecord ? "任务记录" : "当前工作区";
 
   useEffect(() => () => adoptionRequest.current?.abort(), []);
 
@@ -161,10 +163,21 @@ export default function GraphManagementPanel({
         </div>
       </header>
       <nav className="graph-management-tabs" aria-label="图谱管理分类">
-        {([["", "资料缺口"], ["progress", "构建进度"], ["records", "构建记录"]] as const).map(([value, label]) =>
+        {([["", "业务完整性"], ["progress", "构建进度"], ["records", "构建记录"]] as const).map(([value, label]) =>
           <button type="button" key={value} aria-current={tab === value ? "page" : undefined}
             onClick={() => { if (tab !== value) onTab(value); }}>{label}</button>)}
       </nav>
+      {taskRecord && (
+        <div className="graph-task-context" role="region" aria-label="正在查看任务记录">
+          <div>
+            <strong>正在查看任务记录 · {taskRecord.started
+              ? <time dateTime={taskRecord.started}>{new Date(taskRecord.started).toLocaleString("zh-CN", { hour12: false })}</time>
+              : taskRecord.id.slice(0, 8)}</strong>
+            <p>任务结果保留当时的内容。下方模块来自当前工作区，可直接勾选后分析或生成新预览。</p>
+          </div>
+          <button type="button" onClick={taskRecord.onReturn}>返回图谱管理</button>
+        </div>
+      )}
       {tab === "records" && <GraphBuildRecords key={`${key}:records`} project={project} scope={scope}
         onOpen={onTask} onNavigate={onNavigate} />}
       {tab === "progress" && <GraphBuildProgress key={`${key}:progress`} project={project} scope={scope} response={response} onRetry={onRetry}

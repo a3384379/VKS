@@ -90,12 +90,12 @@ def supports_ui(capabilities):
     return supports_ui_extensions(getattr(capabilities, "extensions", None))
 
 
-def register_sidebar(server, *, host="codex", available=lambda: True):
+def register_sidebar(server, *, host="codex", available=lambda: True, offline=False):
     @server.list_resources()
     async def list_resources():
         if not available():
             return []
-        return [types.Resource.model_validate(sidebar_resource())]
+        return [types.Resource.model_validate(sidebar_resource(offline=offline))]
 
     @server.read_resource()
     async def read_resource(uri):
@@ -103,7 +103,7 @@ def register_sidebar(server, *, host="codex", available=lambda: True):
             raise ValueError("VKS_NOT_FOUND")
         return [
             ReadResourceContents(
-                sidebar_page(),
+                sidebar_page(offline=offline),
                 MIME_TYPE,
                 meta=sidebar_resource_meta(host),
             )

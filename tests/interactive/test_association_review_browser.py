@@ -20,8 +20,18 @@ def setup(materials):
     return web, pid, aid
 
 
-def empty_targets(route):
-    route.fulfill(json={"data": {"items": [], "total": 0, "next_offset": None}})
+def project_targets(route, total):
+    params = parse_qs(urlsplit(route.request.url).query)
+    if params["mode"] == ["missing"]:
+        total = 0
+    offset, limit = int(params["offset"][0]), int(params["limit"][0])
+    items = [{
+        "item_id": f"item-{i}",
+        "request": {"package_id": "fixture", "context": {"scope": "module", "page_title": f"模块{i}"},
+                    "target": {"route": f"/billing/{i}", "selector": "body", "frame_path": [], "label": f"模块{i}"}},
+    } for i in range(offset, min(offset + limit, total))]
+    route.fulfill(json={"data": {"items": items, "total": total,
+                                  "next_offset": offset + limit if offset + limit < total else None}})
 
 
 def bounds(locator):
@@ -175,7 +185,7 @@ def test_batch_review_paged_markdown_regenerate_remove_and_atomic_save_retry(mat
                 route.continue_()
 
         page.route("**/interactive/bindings**", forbid_write)
-        page.route(base + "/targets?*", empty_targets)
+        page.route(base + "/targets?*", lambda route: project_targets(route, total))
         page.route(base + "/timing", lambda r: r.fulfill(json={"data": {"single_seconds": 27, "batch_seconds_per_item": 2}}))
         page.route(base + "/batch-preview", generate)
         page.route(base + "/batch-preview/review-job/results", listing)
@@ -192,6 +202,8 @@ def test_batch_review_paged_markdown_regenerate_remove_and_atomic_save_retry(mat
             assert not calls["generate"] and not calls["confirm"]
             dialog.get_by_label("统一关联方向", exact=True).fill("保留完整规则和准确引用")
             dialog.get_by_role("button", name="生成关联预览", exact=True).click()
+            assert len(calls["generate"][0]["items"]) == total
+            assert calls["generate"][0]["module_only"] and calls["generate"][0]["mode"] == "all"
             expect(dialog.locator(".task-timing")).to_contain_text("参考历史")
             completed(5, 4)
             expect(dialog.get_by_role("status").filter(has_text=f"已处理 5 / {total} 项")).to_be_visible()
@@ -405,7 +417,7 @@ def test_batch_filters_find_later_failures_and_retries_can_overlap(materials, tm
             confirms.append(route.request.post_data_json)
             route.fulfill(json={"data": {"saved": True, "count": len(confirms[-1]["preview_ids"]), "binding_ids": []}})
 
-        page.route(base + "/targets?*", empty_targets)
+        page.route(base + "/targets?*", lambda route: project_targets(route, len(rows)))
         page.route(base + "/batch-preview", lambda r: r.fulfill(json={"data": {"job_id": job_id, "total": len(rows)}}))
         page.route(base + f"/batch-preview/{job_id}/results", lambda r: batch_results(r, rows, job_id))
         page.route(base + "/previews/*", lambda r: r.fulfill(json={"data": preview(r.request.url.rsplit("/", 1)[-1])}))
@@ -650,5 +662,104 @@ def test_manager_filters_controls_and_submits_all_matching_pages(materials, tmp_
             assert pending["target"]["state"] == "ready"
             assert pending["target"]["frame_path"] == ["#runtime"]
             assert pending["context"]["scope"] == "module"
+        finally:
+            browser.close()
+
+
+def test_top_actions_freeze_selection_filter_and_empty_ranges(materials, tmp_path, monkeypatch):
+    web, pid, aid = setup(materials)
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chromium_path(p), headless=True)
+        page = browser.new_page(viewport={"width": 1440, "height": 1000})
+        page.add_init_script("localStorage.setItem('vks.studio.auto-associate','off')")
+        base = f"**/api/v3/projects/{pid}/interactive/reassociate"
+        batches, lookups = [], []
+
+        def management(route):
+            response = route.fetch()
+            payload = response.json()
+            data = payload["data"]
+            original = data["bindings"][0]
+            original.update(title="账单中心已关联", scope="module")
+            original["target"].update(label="账单中心已关联", selector="body", route="/bill/0")
+            data["pending"] = [
+                {"item_id": str(i), "label": f"账单中心{i}" if i <= 6 else f"其他{i}",
+                 "request": {"package_id": original["package_id"],
+                             "target": {**original["target"], "label": f"动作{i}", "route": f"/bill/{i}"},
+                             "context": {"scope": "module", "page_title": "账单中心"}}}
+                for i in range(1, 300)
+            ]
+            data.update(total=300, bindings=[original], next_offset=None)
+            route.fulfill(response=response, json=payload)
+
+        def batch(route):
+            batches.append(route.request.post_data_json)
+            route.fulfill(status=422, json={"error": {"code": "VKS_INVALID_INPUT", "message": "已拦截测试请求"}})
+
+        def targets(route):
+            lookups.append(route.request.url)
+            route.fulfill(json={"data": {"items": [], "total": 299, "next_offset": None}})
+
+        page.route("**/associations/management?*", management)
+        page.route(base + "/targets?*", targets)
+        page.route(base + "/batch-preview", batch)
+        try:
+            login(page, url, pid, aid)
+            studio_menu_action(page, "关联管理").click()
+            expect(page.get_by_role("navigation", name="关联管理分类").locator("button")).to_have_text(
+                ["原型关联", "图谱管理", "文档引用", "引用检查"]
+            )
+            manager = page.get_by_role("region", name="关联管理", exact=True)
+            caption = manager.locator(".binding-list-caption")
+            expect(caption).to_contain_text("共 300 项")
+            dialog = page.get_by_role("dialog", name="AI 关联预览", exact=True)
+            generate = dialog.get_by_role("button", name="生成关联预览", exact=True)
+            cancel = dialog.get_by_role("button", name="取消", exact=True)
+            keyword = manager.get_by_label("搜索关联", exact=True)
+            keyword.fill("账单中心")
+            expect(manager.locator(".binding-inventory-status")).to_be_empty()
+            expect(caption).to_contain_text("共 7 项")
+            manager.get_by_label("选择全部筛选结果", exact=True).check()
+            for button, mode, count in (("补齐未关联", "missing", 6), ("重新关联全部", "all", 7)):
+                page.get_by_role("button", name=button, exact=True).click()
+                expect(dialog).to_contain_text("已勾选 7 项")
+                expect(dialog).to_contain_text(f"{count} 项")
+                with page.expect_response("**/interactive/reassociate/batch-preview"):
+                    generate.click()
+                assert batches[-1]["mode"] == mode
+                assert len(batches[-1]["items"]) == count
+                assert {i["target"]["route"] for i in batches[-1]["items"]} == {f"/bill/{i}" for i in range(7-count, 7)}
+                cancel.click()
+            manager.get_by_label("选择关联：账单中心已关联", exact=True).uncheck()
+            page.get_by_role("button", name="重新关联全部", exact=True).click()
+            expect(dialog).to_contain_text("已勾选 6 项")
+            cancel.click()
+            manager.get_by_role("button", name="清空本次选择").click()
+            page.get_by_role("button", name="补齐未关联", exact=True).click()
+            expect(dialog).to_contain_text("当前筛选结果 7 项")
+            expect(dialog).to_contain_text("补齐未关联 6 项")
+            with page.expect_response("**/interactive/reassociate/batch-preview"):
+                generate.click()
+            assert batches[-1] == batches[0]
+            cancel.click()
+            manager.get_by_label("选择关联：账单中心已关联", exact=True).check()
+            page.get_by_role("button", name="补齐未关联", exact=True).click()
+            expect(dialog).to_contain_text("已勾选 1 项")
+            expect(generate).to_be_disabled()
+            cancel.click()
+            keyword.fill("不存在的操作")
+            expect(caption).to_contain_text("共 0 项")
+            expect(manager.locator(".binding-inventory-status")).to_be_empty()
+            page.get_by_role("button", name="补齐未关联", exact=True).click()
+            expect(generate).to_be_disabled()
+            expect(dialog).to_contain_text("没有待补齐")
+            cancel.click()
+            assert not lookups
+            keyword.fill("")
+            expect(caption).to_contain_text("共 300 项")
+            page.get_by_role("button", name="补齐未关联", exact=True).click()
+            expect(dialog).to_contain_text("项目清单不完整")
+            expect(generate).to_be_disabled()
+            assert lookups and len(batches) == 3
         finally:
             browser.close()

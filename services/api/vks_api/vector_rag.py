@@ -28,6 +28,7 @@ from sqlalchemy import select
 
 from . import ai_gateway
 from .ai_gateway import ModelNotSent, failure
+from .association_focus import focus_for, focus_query, focused_rows
 from .model_connections import ModelConnection
 from .prototype_contracts import PrototypeEnvelope
 from .prototype_edit import Input, Ref
@@ -1438,6 +1439,9 @@ class VectorRag:
             if form.context.scope == "module" and not question
             else sha(text)
         )
+        if not question and focus_for(form)["level"] == "component":
+            text = f"页面：{form.context.page_title}\n组件：{form.target.label}\n范围：{form.context.section_title}"
+            key = sha(text)
         # A new module direction must not reuse the generic warmed query.
         instruction = getattr(form, "instruction", "").strip()
         if instruction and form.context.scope == "module":
@@ -1616,12 +1620,13 @@ def install_rag(app, service, actor, envelope, assistant, AssistanceInput, Relat
             return envelope(
                 request, assistant._related_result(a, pid, payload, state, current, started, vector_available=False)
             )
-        lexical = assistant._index(state[2], state[1]).search(payload.target, payload.context, set())
+        query = focus_query(payload)
+        lexical = assistant._index(state[2], state[1]).search(query.target, query.context, set())
         # A provider switched while preparing the lookup must not start a Key-billed query embedding.
         selected, available = studio_plan_readiness(service, request, a, pid)
         if selected:
             return local_result(available)
-        sections = rag.hybrid(a, pid, payload, state[1], state[2], lexical)
+        sections = focused_rows(payload, rag.hybrid(a, pid, query, state[1], state[2], lexical))
         # Semantic retrieval may call the embedding service. Recheck inputs and
         # an explicit removal together in a fresh snapshot after that boundary.
         with assistant.links.reader.reading.db() as session:

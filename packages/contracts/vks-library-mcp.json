@@ -2,7 +2,7 @@
   "version": 1,
   "tools": [
     {
-      "name": "list_vks_library_graphs",
+      "name": "vkl_list_library_graphs",
       "description": "列出已固定成品库中的图谱及来源。仅按成品库范围读取。",
       "inputSchema": {
         "type": "object",
@@ -251,7 +251,7 @@
       }
     },
     {
-      "name": "read_vks_library_graph",
+      "name": "vkl_read_library_graph",
       "description": "读取指定图谱概览、场景分段或精确证据正文。历史来源与可读位置分别报告。",
       "inputSchema": {
         "type": "object",
@@ -3233,7 +3233,7 @@
       }
     },
     {
-      "name": "trace_vks_library_flow",
+      "name": "vkl_trace_library_flow",
       "description": "沿保存的场景连线进行有界只读追踪。反查保留业务连线原方向。",
       "inputSchema": {
         "type": "object",
@@ -3734,7 +3734,7 @@
       }
     },
     {
-      "name": "read_vks_library_document",
+      "name": "vkl_read_library_document",
       "description": "分页读取准确文档修订的目录或已导出的完整 Markdown。",
       "inputSchema": {
         "type": "object",

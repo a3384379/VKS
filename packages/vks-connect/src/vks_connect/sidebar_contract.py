@@ -48,7 +48,9 @@ def supports_ui_extensions(extensions):
     return isinstance(types_supported, list) and MIME_TYPE in types_supported
 
 
-def sidebar_resource():
+def sidebar_resource(*, offline=False):
+    if offline:
+        return {"name": "vkl-workspace", "title": "VKL", "uri": SIDEBAR_URI, "mimeType": MIME_TYPE}
     return {"name": "vks-workspace", "title": "VKS", "uri": SIDEBAR_URI, "mimeType": MIME_TYPE}
 
 
@@ -70,11 +72,13 @@ def markdown_assets():
 
 
 @cache
-def sidebar_page():
+def sidebar_page(*, offline=False):
     from importlib.resources import files
 
     page = files("vks_connect").joinpath("sidebar.html").read_text(encoding="utf-8")
     js, css = markdown_assets()
+    if offline:
+        page = page.replace("VKS 知识工作台", "VKL 离线成品库").replace('appInfo: {name: "VKS"', 'appInfo: {name: "VKL"')
     return page.replace("__VKS_CONNECTOR_VERSION__", CONNECTOR_VERSION, 1).replace(
         "<!-- markdown-css -->", f"<style>{css}</style>"
     ).replace(

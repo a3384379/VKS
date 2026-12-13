@@ -248,3 +248,25 @@
 @keyframes graph-gap-preview-spin {
   to { transform: rotate(1turn); }
 }
+
+.graph-citation-group {
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+
+.graph-citation-group summary {
+  cursor: pointer;
+  color: var(--graph-accent);
+}
+
+.graph-citation-group details {
+  margin: 6px 0 6px 12px;
+}
+
+.graph-citation-group blockquote {
+  margin: 5px 0 10px;
+  padding: 8px 10px;
+  background: var(--vks-hover);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

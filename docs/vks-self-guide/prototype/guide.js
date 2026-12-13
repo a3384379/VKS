@@ -92,7 +92,7 @@ const demo = {
   "graph-hold": {
     title: "进入人工核对",
     help: "流水缺失或金额不一致。",
-    run: () => "模拟回执：保留原收据，并登记需要补充的流水。时限是已记录的资料缺口。",
+    run: () => "模拟回执：保留原收据，并登记需要补充的流水。请在业务完整性中分别核对缺失的时限依据和补齐后的回查路径。",
   },
 };
 const dialog = document.querySelector("dialog");

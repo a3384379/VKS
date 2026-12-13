@@ -15582,6 +15582,814 @@
       }
     },
     {
+      "name": "inspect_business_graph",
+      "title": "检查业务图谱完整性",
+      "description": "检查当前工作区或保存版的业务链路、数据变化、异常和下游影响。可按模块、场景或步骤分页读取。",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "release_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "analysis_set_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "graph_key": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Graph Key"
+          },
+          "graph_keys": {
+            "items": {
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "title": "Graph Keys",
+            "type": "array"
+          },
+          "scenario_key": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scenario Key"
+          },
+          "step_key": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Step Key"
+          },
+          "focus": {
+            "items": {
+              "enum": [
+                "data_changes",
+                "downstream_impact",
+                "business_closure",
+                "exception_handling",
+                "conditions",
+                "evidence",
+                "entry",
+                "validation",
+                "processing",
+                "relations",
+                "state"
+              ],
+              "type": "string"
+            },
+            "maxItems": 11,
+            "title": "Focus",
+            "type": "array"
+          },
+          "summary": {
+            "default": false,
+            "title": "Summary",
+            "type": "boolean"
+          },
+          "offset": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "limit": {
+            "default": 10,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "title": "InspectionInput",
+        "type": "object",
+        "required": [
+          "project_id"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "analysis_set_id"
+            ]
+          },
+          {
+            "required": [
+              "release_id"
+            ]
+          }
+        ]
+      },
+      "outputSchema": {
+        "properties": {
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "analysis_set_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Analysis Set Id"
+              },
+              "release_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Release Id"
+              },
+              "module_count": {
+                "title": "Module Count",
+                "type": "integer"
+              },
+              "next_offset": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Next Offset"
+              },
+              "modules": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "graph_key": {
+                      "title": "Graph Key",
+                      "type": "string"
+                    },
+                    "label": {
+                      "title": "Label",
+                      "type": "string"
+                    },
+                    "source_release_id": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Source Release Id"
+                    },
+                    "fingerprint": {
+                      "title": "Fingerprint",
+                      "type": "string"
+                    },
+                    "complete": {
+                      "title": "Complete",
+                      "type": "boolean"
+                    },
+                    "counts": {
+                      "additionalProperties": {
+                        "type": "integer"
+                      },
+                      "title": "Counts",
+                      "type": "object"
+                    },
+                    "findings": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "title": "Id",
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "graph_missing",
+                              "evidence_needed",
+                              "incomplete_flow",
+                              "review",
+                              "improvement"
+                            ],
+                            "title": "Type",
+                            "type": "string"
+                          },
+                          "focus": {
+                            "enum": [
+                              "data_changes",
+                              "downstream_impact",
+                              "business_closure",
+                              "exception_handling",
+                              "conditions",
+                              "evidence",
+                              "entry",
+                              "validation",
+                              "processing",
+                              "relations",
+                              "state"
+                            ],
+                            "title": "Focus",
+                            "type": "string"
+                          },
+                          "scenario_key": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "title": "Scenario Key"
+                          },
+                          "step_key": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "title": "Step Key"
+                          },
+                          "question": {
+                            "title": "Question",
+                            "type": "string"
+                          },
+                          "suggested_action": {
+                            "title": "Suggested Action",
+                            "type": "string"
+                          },
+                          "evidence": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "document_revision_id": {
+                                  "format": "uuid",
+                                  "title": "Document Revision Id",
+                                  "type": "string"
+                                },
+                                "section_revision_id": {
+                                  "format": "uuid",
+                                  "title": "Section Revision Id",
+                                  "type": "string"
+                                },
+                                "document": {
+                                  "title": "Document",
+                                  "type": "string"
+                                },
+                                "section": {
+                                  "title": "Section",
+                                  "type": "string"
+                                },
+                                "quote": {
+                                  "title": "Quote",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "document_revision_id",
+                                "section_revision_id",
+                                "document",
+                                "section",
+                                "quote"
+                              ],
+                              "title": "Reference",
+                              "type": "object"
+                            },
+                            "title": "Evidence",
+                            "type": "array"
+                          },
+                          "gap_key": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Gap Key"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "type",
+                          "focus",
+                          "scenario_key",
+                          "step_key",
+                          "question",
+                          "suggested_action",
+                          "evidence"
+                        ],
+                        "title": "Finding",
+                        "type": "object"
+                      },
+                      "title": "Findings",
+                      "type": "array"
+                    },
+                    "code_hints": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Code Hints",
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "graph_key",
+                    "label",
+                    "source_release_id",
+                    "fingerprint",
+                    "complete",
+                    "counts",
+                    "findings",
+                    "code_hints"
+                  ],
+                  "title": "InspectionModule",
+                  "type": "object"
+                },
+                "title": "Modules",
+                "type": "array"
+              },
+              "instructions": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Instructions",
+                "type": "array"
+              }
+            },
+            "required": [
+              "analysis_set_id",
+              "release_id",
+              "module_count",
+              "next_offset",
+              "modules",
+              "instructions"
+            ],
+            "title": "Inspection",
+            "type": "object"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[Inspection]",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "get_business_graph_improvement_plan",
+      "title": "获取图谱及文档补充任务",
+      "description": "返回待补图谱、需查证的问题、原文章节和源码线索，供 Codex 按证据补充。不会写入项目。",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "release_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "analysis_set_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "graph_key": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Graph Key"
+          },
+          "graph_keys": {
+            "items": {
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "title": "Graph Keys",
+            "type": "array"
+          },
+          "scenario_key": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scenario Key"
+          },
+          "step_key": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Step Key"
+          },
+          "focus": {
+            "items": {
+              "enum": [
+                "data_changes",
+                "downstream_impact",
+                "business_closure",
+                "exception_handling",
+                "conditions",
+                "evidence",
+                "entry",
+                "validation",
+                "processing",
+                "relations",
+                "state"
+              ],
+              "type": "string"
+            },
+            "maxItems": 11,
+            "title": "Focus",
+            "type": "array"
+          },
+          "summary": {
+            "default": false,
+            "title": "Summary",
+            "type": "boolean"
+          },
+          "offset": {
+            "default": 0,
+            "minimum": 0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "limit": {
+            "default": 10,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "title": "InspectionInput",
+        "type": "object",
+        "required": [
+          "project_id"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "analysis_set_id"
+            ]
+          },
+          {
+            "required": [
+              "release_id"
+            ]
+          }
+        ]
+      },
+      "outputSchema": {
+        "properties": {
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "analysis_set_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Analysis Set Id"
+              },
+              "release_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Release Id"
+              },
+              "module_count": {
+                "title": "Module Count",
+                "type": "integer"
+              },
+              "next_offset": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Next Offset"
+              },
+              "modules": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "graph_key": {
+                      "title": "Graph Key",
+                      "type": "string"
+                    },
+                    "label": {
+                      "title": "Label",
+                      "type": "string"
+                    },
+                    "source_release_id": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "title": "Source Release Id"
+                    },
+                    "fingerprint": {
+                      "title": "Fingerprint",
+                      "type": "string"
+                    },
+                    "complete": {
+                      "title": "Complete",
+                      "type": "boolean"
+                    },
+                    "counts": {
+                      "additionalProperties": {
+                        "type": "integer"
+                      },
+                      "title": "Counts",
+                      "type": "object"
+                    },
+                    "findings": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "id": {
+                            "title": "Id",
+                            "type": "string"
+                          },
+                          "type": {
+                            "enum": [
+                              "graph_missing",
+                              "evidence_needed",
+                              "incomplete_flow",
+                              "review",
+                              "improvement"
+                            ],
+                            "title": "Type",
+                            "type": "string"
+                          },
+                          "focus": {
+                            "enum": [
+                              "data_changes",
+                              "downstream_impact",
+                              "business_closure",
+                              "exception_handling",
+                              "conditions",
+                              "evidence",
+                              "entry",
+                              "validation",
+                              "processing",
+                              "relations",
+                              "state"
+                            ],
+                            "title": "Focus",
+                            "type": "string"
+                          },
+                          "scenario_key": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "title": "Scenario Key"
+                          },
+                          "step_key": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "title": "Step Key"
+                          },
+                          "question": {
+                            "title": "Question",
+                            "type": "string"
+                          },
+                          "suggested_action": {
+                            "title": "Suggested Action",
+                            "type": "string"
+                          },
+                          "evidence": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "document_revision_id": {
+                                  "format": "uuid",
+                                  "title": "Document Revision Id",
+                                  "type": "string"
+                                },
+                                "section_revision_id": {
+                                  "format": "uuid",
+                                  "title": "Section Revision Id",
+                                  "type": "string"
+                                },
+                                "document": {
+                                  "title": "Document",
+                                  "type": "string"
+                                },
+                                "section": {
+                                  "title": "Section",
+                                  "type": "string"
+                                },
+                                "quote": {
+                                  "title": "Quote",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "document_revision_id",
+                                "section_revision_id",
+                                "document",
+                                "section",
+                                "quote"
+                              ],
+                              "title": "Reference",
+                              "type": "object"
+                            },
+                            "title": "Evidence",
+                            "type": "array"
+                          },
+                          "gap_key": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Gap Key"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "type",
+                          "focus",
+                          "scenario_key",
+                          "step_key",
+                          "question",
+                          "suggested_action",
+                          "evidence"
+                        ],
+                        "title": "Finding",
+                        "type": "object"
+                      },
+                      "title": "Findings",
+                      "type": "array"
+                    },
+                    "code_hints": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "title": "Code Hints",
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "graph_key",
+                    "label",
+                    "source_release_id",
+                    "fingerprint",
+                    "complete",
+                    "counts",
+                    "findings",
+                    "code_hints"
+                  ],
+                  "title": "InspectionModule",
+                  "type": "object"
+                },
+                "title": "Modules",
+                "type": "array"
+              },
+              "instructions": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Instructions",
+                "type": "array"
+              }
+            },
+            "required": [
+              "analysis_set_id",
+              "release_id",
+              "module_count",
+              "next_offset",
+              "modules",
+              "instructions"
+            ],
+            "title": "Inspection",
+            "type": "object"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[Inspection]",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
       "name": "get_business_graph_authoring",
       "title": "读取图谱写入上下文",
       "description": "读取指定保存版本的准确菜单、已有图谱和图谱版本。可在已有结构上编辑，并用图谱版本防止覆盖并发更新。",

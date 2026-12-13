@@ -247,7 +247,7 @@ async def test_frozen_html_workbench_through_official_offline_sdk(offline_workbe
     async with stdio_client(spec) as (receive, send), ClientSession(receive, send) as sdk:
         await sdk.initialize()
         names = {tool.name for tool in (await sdk.list_tools()).tools}
-        assert {"get_vks_library_schema", "list_vks_library_views", "collect_vks_library_evidence"} <= names
+        assert {"vkl_get_library_schema", "vkl_list_library_views", "vkl_collect_library_evidence"} <= names
         assert names.isdisjoint({"apply_knowledge_changes", "run_knowledge_maintenance"})
 
         async def call(name, args):
@@ -255,11 +255,11 @@ async def test_frozen_html_workbench_through_official_offline_sdk(offline_workbe
             assert not result.isError, result.structuredContent
             return result.structuredContent["data"]
 
-        context = await call("get_vks_library_context", {})
+        context = await call("vkl_get_library_context", {})
         base = {"library_ref": context["library_ref"]}
-        assert (await call("list_vks_library_views", base))["items"][0]["name"] == "开票申请资料"
+        assert (await call("vkl_list_library_views", base))["items"][0]["name"] == "开票申请资料"
         view_args = {"view_id": view["view_id"], "view_row_version": view["row_version"]}
-        rows = await call("search_vks_library", {**base, **view_args, "query": "offlinekey", "reference_depth": 3})
+        rows = await call("vkl_search_library", {**base, **view_args, "query": "offlinekey", "reference_depth": 3})
         direct, embed, appendix = rows
         assert direct["title"] == "申请"
         assert embed["reference_path"] == {
@@ -274,7 +274,7 @@ async def test_frozen_html_workbench_through_official_offline_sdk(offline_workbe
         assert "reference_path" not in appendix
         assert [step["edge_kind"] for step in appendix["traversal"]["steps"]] == ["embed", "explicit_reference"]
 
-        archive = await call("search_vks_library", {**base, **view_args, "query": "archivekey", "reference_depth": 3})
+        archive = await call("vkl_search_library", {**base, **view_args, "query": "archivekey", "reference_depth": 3})
         assert [row["title"] for row in archive] == ["归档", "流程", "交接", "档案"], [
             (row["title"], row.get("traversal", {}).get("depth")) for row in archive
         ]
@@ -289,7 +289,7 @@ async def test_frozen_html_workbench_through_official_offline_sdk(offline_workbe
         assert [step["edge_kind"] for step in history["traversal"]["steps"]] == [
             "explicit_reference", "explicit_reference", "embed",
         ]
-        pack = await call("collect_vks_library_evidence", {
+        pack = await call("vkl_collect_library_evidence", {
             **base, "operation": "collect", "question": "offlinekey", "view_id": view["view_id"],
             "view_row_version": view["row_version"], "reference_depth": 3,
         })
@@ -297,7 +297,7 @@ async def test_frozen_html_workbench_through_official_offline_sdk(offline_workbe
         assert [item["traversal"]["depth"] for item in pack["items"] if item["traversal"]] == [1, 2]
         assert [step["edge_kind"] for step in pack["items"][-1]["traversal"]["steps"]] == ["embed", "explicit_reference"]
         assert "保留责任人。" in pack["items"][-1]["quote"]
-        restricted = await call("collect_vks_library_evidence", {
+        restricted = await call("vkl_collect_library_evidence", {
             **base, "operation": "collect", "question": "offlinekey", "view_id": view["view_id"],
             "view_row_version": view["row_version"], "reference_depth": 3, "dependency_scope": "within_view",
         })

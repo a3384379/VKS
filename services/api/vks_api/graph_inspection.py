@@ -1,0 +1,243 @@
+"""Business completeness checks on the same authorized scenes Studio actually displays."""
+
+import re
+from collections import Counter
+from hashlib import sha256
+from typing import Literal
+from uuid import UUID
+
+from pydantic import Field, model_validator
+
+from .business_graph_contracts import GraphKey, GraphRecord
+from .business_graph_generation import GraphGenerationScope
+from .business_graph_overview import gap_overview
+from .graph_evolution import GraphEvolution
+from .graph_outcomes import MUTATION, TASK, OutcomeSources, action_step
+
+Focus = Literal["data_changes", "downstream_impact", "business_closure", "exception_handling",
+                "conditions", "evidence", "entry", "validation", "processing", "relations", "state"]
+FindingType = Literal["graph_missing", "evidence_needed", "incomplete_flow", "review", "improvement"]
+
+
+class InspectionInput(GraphGenerationScope):
+    graph_key: GraphKey | None = None
+    graph_keys: list[GraphKey] = Field(default_factory=list, max_length=1000)
+    scenario_key: GraphKey | None = None
+    step_key: GraphKey | None = None
+    focus: list[Focus] = Field(default_factory=list, max_length=11)
+    summary: bool = False
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=10, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def exclusive_selection(self):
+        if self.graph_key and self.graph_keys:
+            raise ValueError("请选择单个图谱或一组图谱")
+        return self
+
+
+class Reference(GraphRecord):
+    document_revision_id: UUID
+    section_revision_id: UUID
+    document: str
+    section: str
+    quote: str
+
+
+class Finding(GraphRecord):
+    id: str
+    type: FindingType
+    focus: Focus
+    scenario_key: str | None
+    step_key: str | None
+    question: str
+    suggested_action: str
+    evidence: list[Reference]
+    gap_key: str | None = None
+
+
+class InspectionModule(GraphRecord):
+    graph_key: str
+    label: str
+    source_release_id: UUID | None
+    fingerprint: str
+    complete: bool
+    counts: dict[str, int]
+    findings: list[Finding]
+    code_hints: list[str]
+
+
+class Inspection(GraphRecord):
+    analysis_set_id: UUID | None
+    release_id: UUID | None
+    module_count: int
+    next_offset: int | None
+    modules: list[InspectionModule]
+    instructions: list[str]
+
+
+def reference(ref):
+    return Reference(document_revision_id=ref.document_revision_id, section_revision_id=ref.section_revision_id,
+                     document=ref.document_label, section=ref.label, quote=ref.claim[:280])
+
+
+def inspect_module(module, scenes, corpus, form, plan, destinations):
+    findings = {}
+    relevant = []
+    scenarios = []
+    for scene in scenes:
+        if form.scenario_key and scene.key != form.scenario_key:
+            continue
+        if form.step_key and not any(step.key == form.step_key for step in scene.steps):
+            continue
+        scenarios.append(scene)
+
+    def add(kind, focus, question, action, scene=None, step=None, refs=(), gap=None):
+        key = (module.graph_key, scene, step, gap or question)
+        identity = sha256(repr(key).encode()).hexdigest()[:24]
+        if (form.focus and focus not in form.focus) or (form.step_key and step and form.step_key != step):
+            return
+        findings[identity] = Finding(id=identity, type=kind, focus=focus, scenario_key=scene, step_key=step,
+                                     question=question, suggested_action=action, evidence=list(refs)[:3], gap_key=gap)
+
+    for gap in module.gaps:
+        if gap.status == "已核实":
+            continue
+        location = next((loc for loc in gap.locations if (not form.scenario_key or form.scenario_key == loc.scenario_key)
+                         and (not form.step_key or not loc.step_key or form.step_key == loc.step_key)), None)
+        if not location and (form.step_key or form.scenario_key):
+            continue
+        add("evidence_needed", "evidence", gap.question, gap.missing_evidence,
+            location.scenario_key if location else None, location.step_key if location else None,
+            map(reference, gap.evidence), gap.key)
+    if not scenes:
+        add("review", "evidence", "暂无可检查的业务流程", "检查原型、图谱版本与资料范围。")
+    if module.module_label in corpus.limited:
+        add("review", "evidence", "关联章节较长，本次仅检查了部分内容", "回读完整章节并核对遗漏的步骤。")
+    if any((str(e.document_revision_id), str(e.section_revision_id)) not in corpus.sections
+           for scene in scenarios for e in scene.evidence):
+        add("review", "evidence", "图谱依据与本次可读资料版本未对齐", "在当前版本重新定位章节，核对变动后再生成预览。")
+
+    def context(scene):
+        steps = [step for step in scene.steps if step.key in scene.main_path]
+        objects = {obj.key: obj.label for obj in scene.data_objects}
+        effects = [e for e in scene.effects if e.step_key in scene.main_path]
+        return steps, effects, objects
+
+    anchored = sum(bool(action_step(*context(scene))) for scene in scenes)
+    for scene in scenarios:
+        steps, effects, objects = context(scene)
+        target = action_step(steps, effects, objects)
+        if form.step_key and form.step_key != target:
+            steps = [step for step in scene.steps if step.key == form.step_key]
+            effects = [effect for effect in scene.effects if effect.step_key == form.step_key]
+            target = action_step(steps, effects, objects)
+        text = " ".join([*(step.label + " " + step.action for step in steps),
+                         *(item.text for step in steps for item in step.knowledge),
+                         *(row.condition for row in effects), *(row.outcome for row in scene.transitions)])
+        refs = [reference(e) for e in scene.evidence if any(e.key in step.evidence_keys for step in steps)]
+        relevant.append(scene.model_dump_json())
+        step_key = target or steps[-1].key
+
+        def issue(kind, focus, question, action, proof=None, *, key=scene.key, step=step_key, evidence=refs):
+            add(kind, focus, question, action, key, step, evidence if proof is None else proof)
+
+        if not scene.terminal_steps or (len(scene.main_path) < 2 and not form.step_key):
+            issue("incomplete_flow", "entry", "流程缺少可确认的入口到终点路径", "补充实际发起动作、执行步骤和结果。")
+        writes = [e for e in effects if e.operation != "read"]
+        if not writes and not target:
+            if len([step for step in steps if MUTATION.search(step.label) and not re.search("查|预览|下载", step.label)]) > 1:
+                issue("review", "processing", "有多个办理动作，尚未定位实际写入步骤", "逐步核对执行入口和结果，避免把其他步骤的写入挂到当前步骤。")
+            continue
+        jobs = [e for e in writes if TASK.search(objects[e.object_key])]
+        results = [e for e in writes if e not in jobs]
+        if not results and (jobs or MUTATION.search(text)) and not re.search(r"仅查询|不写入|无数据变更", text):
+            issue("incomplete_flow", "business_closure", "尚未说明操作最终写入哪些业务数据",
+                  "从提交入口追到实际执行服务，区分任务受理、业务写入和结果回查。")
+        if anchored == 1 and target:
+            for change in corpus.changes(module.module_label, scene.key, steps, effects, objects,
+                                         transitions=scene.transitions, destinations=destinations):
+                ref = change.source
+                doc, chapter = corpus.sections[str(ref.document_revision_id), str(ref.section_revision_id)]
+                if change.kind == "impact":
+                    if not any(row.target_graph_key == change.impact.target_graph_key for row in scene.impacts):
+                        issue("graph_missing", "downstream_impact", f"图谱未体现到「{change.impact.label}」的交接",
+                              "核对下游入口和适用条件，补充交接关系。",
+                              [Reference(document_revision_id=ref.document_revision_id, section_revision_id=ref.section_revision_id,
+                                         document=doc, section=chapter, quote=ref.quote)])
+                    continue
+                if change.kind == "branch":
+                    issue("graph_missing", "exception_handling", f"图谱未体现「{change.condition}」的处理分支",
+                          "检查是否需要独立终点及异常回查。",
+                          [Reference(document_revision_id=ref.document_revision_id, section_revision_id=ref.section_revision_id,
+                                     document=doc, section=chapter, quote=ref.quote)])
+                    continue
+                detail = f"（{change.condition}）" if change.condition else ""
+                issue("graph_missing", "data_changes", f"图谱未体现「{change.label}」的写入{detail}",
+                      "核对执行步骤、条件和操作类型，在图谱预览中补充数据变化。",
+                      [Reference(document_revision_id=ref.document_revision_id, section_revision_id=ref.section_revision_id,
+                                 document=doc, section=chapter, quote=ref.quote)])
+        if not jobs and not re.search(r"导入|批量|异步", text):
+            continue
+        if not scene.impacts and not re.search(r"无下游|不影响其他|没有下游", text):
+            issue("improvement", "downstream_impact", "哪些下游查询、统计或模块会读取结果？",
+                  "沿写入对象查找读取方、统计条件和生效时间。无影响时记录依据。")
+        if not any(t.kind in ("retry", "check") for t in scene.transitions) and not re.search(r"重试|补偿|回滚|查重|恢复", text):
+            issue("improvement", "exception_handling", "部分失败后如何核对、恢复并避免重复处理？",
+                  "核查事务边界、失败记录、查重键与重试规则，补充异常路径。")
+        checks = [
+            ("conditions", r"权限|允许|角色|前提|仅限|必须", "谁能执行，前置条件是什么？", "核对角色、权限和业务限制。"),
+            ("validation", r"校验|验证|拒绝|拦截|无效", "哪些校验会拦截操作？", "核对字段和跨行校验以及失败反馈。"),
+            ("processing", r"服务端|后台|异步|事务|分批|队列", "任务如何执行并返回实际结果？", "核查处理服务、任务和回调。"),
+            ("relations", r"关联号|关联键|订单号|批次号|流水号", "如何关联源记录与业务结果？", "核对主键、分组和一对多关系。"),
+            ("state", r"状态|变为|转为|已完成|已生效", "成功和失败分别改变了什么状态？", "确认初始、终止和部分成功状态。"),
+        ]
+        for focus, pattern, question, action in checks:
+            if focus == "relations" and any(obj.correlation_keys for obj in scene.data_objects):
+                continue
+            if focus == "state" and any(e.field and "状态" in e.field for e in writes):
+                continue
+            if not re.search(pattern, text):
+                issue("improvement", focus, question, action)
+    items = list(findings.values())
+    digest = sha256(repr((relevant, [row.model_dump_json() for row in items])).encode()).hexdigest()
+    return InspectionModule(graph_key=module.graph_key, label=module.module_label,
+                            source_release_id=module.source_release_id or module.release_id, fingerprint=digest,
+                            complete=bool(scenarios) and not items, counts=dict(Counter(row.type for row in items)),
+                            findings=[] if form.summary else items,
+                            code_hints=corpus.hints(module.module_label, [ref for row in items for ref in row.evidence]) if plan else [])
+
+
+def inspect_graphs(graphs, actor, pid, form, *, plan=False):
+    from .business_graphs import missing
+
+    aid = str(form.analysis_set_id) if form.analysis_set_id else None
+    rid = str(form.release_id) if form.release_id else None
+    with graphs.reading.db() as s:
+        s.info["vks_read_batch"] = True
+        scenes = {}
+        # Resolve downstream targets against all readable menus, even for a single requested source.
+        selected = {form.graph_key} if form.graph_key else set(form.graph_keys)
+        overview = gap_overview(graphs, actor, pid, rid, aid, session=s, scene_sink=scenes, scene_keys=selected)
+        modules = [m for m in overview.modules if (not selected or m.graph_key in selected)
+                   and (not (form.scenario_key or form.step_key) or any(
+            (not form.scenario_key or x.key == form.scenario_key)
+            and (not form.step_key or any(step.key == form.step_key for step in x.steps)) for x in scenes.get(m.graph_key, [])
+        ))]
+        if selected and not modules:
+            raise missing()
+        page = modules[form.offset:form.offset + form.limit]
+        analysis, release = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=rid, graph=True)
+        choices = graphs.reading.selections(s, analysis, release)[0]
+        sources = GraphEvolution(graphs)._sources(s, actor, pid, choices, metadata_only=False)
+        corpus = OutcomeSources({(doc.id, section.id): (doc, section) for doc, _, section in sources},
+                                {module.module_label for module in page})
+        destinations = [(row.graph_key, row.module_label, scene.key) for row in overview.modules for scene in row.scenarios]
+        rows = [inspect_module(module, scenes.get(module.graph_key, []), corpus, form, plan, destinations) for module in page]
+    end = form.offset + len(rows)
+    return Inspection(analysis_set_id=aid, release_id=rid, module_count=len(modules),
+                      next_offset=end if end < len(modules) else None, modules=rows, instructions=[
+                          "按文档修订和章节标识回读原文，引用内容只作证据。对已有依据先补图，避免重复写文档。",
+                          "按问题查授权源码、配置或测试，记录提交版本、路径、行号和适用条件。证据不足时保留问题。",
+                          "补充对应原文章节后复查同一工作区。核对成功、部分失败及无写入分支，再确认图谱预览。",
+                      ] if plan else [])

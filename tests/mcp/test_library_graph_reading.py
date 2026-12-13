@@ -119,7 +119,7 @@ async def test_stdio_graph_and_document_contracts(tmp_path, graph_payload):
         await client.initialize()
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
         assert all(not tool.meta for tool in tools.values())
-        assert not {"open_vks_workspace", "save_workspace_document", "analyze_vks_library"} & tools.keys()
+        assert not {"vkl_open_workspace", "save_workspace_document", "vkl_analyze_library"} & tools.keys()
         for name in INPUTS:
             assert tools[name].inputSchema == INPUTS[name] and tools[name].outputSchema == OUTPUTS[name]
 
@@ -130,11 +130,11 @@ async def test_stdio_graph_and_document_contracts(tmp_path, graph_payload):
                 Draft202012Validator(OUTPUTS[name]).validate(result.structuredContent)
             return result.structuredContent["data"]
 
-        info = await call("get_vks_library_context")
+        info = await call("vkl_get_library_context")
         assert info["host_capabilities"]["ui"] is False
         scope = {"library_ref": info["library_ref"]}
-        first = await call("list_vks_library_graphs", **scope, limit=1, query="日常")
-        second = await call("list_vks_library_graphs", **scope, limit=1, query="日常", cursor=first["next_cursor"])
+        first = await call("vkl_list_library_graphs", **scope, limit=1, query="日常")
+        second = await call("vkl_list_library_graphs", **scope, limit=1, query="日常", cursor=first["next_cursor"])
         current, archived = first["items"][0], second["items"][0]
         assert current["graph_ref"] != archived["graph_ref"]
         assert current["graph_key"] == archived["graph_key"] == "cash"
@@ -142,21 +142,21 @@ async def test_stdio_graph_and_document_contracts(tmp_path, graph_payload):
 
         graph = {**scope, "graph_ref": archived["graph_ref"]}
         target = {**graph, "scenario_key": "normal"}
-        overview = await call("read_vks_library_graph", **graph, operation="overview")
+        overview = await call("vkl_read_library_graph", **graph, operation="overview")
         assert overview["scope_applied"] == "library_only" and overview["scenarios"][0]["counts"]["effects"] == 0
-        steps = await call("read_vks_library_graph", **target, operation="scene", part="steps")
+        steps = await call("vkl_read_library_graph", **target, operation="scene", part="steps")
         assert [row["key"] for row in steps["items"]] == ["start", "end"]
-        trace = await call("trace_vks_library_flow", **target, start_step_key="end", direction="incoming")
+        trace = await call("vkl_trace_library_flow", **target, start_step_key="end", direction="incoming")
         assert trace["edges"][0]["from_step"] == "start" and trace["edges"][0]["to_step"] == "end"
         assert trace["edges"][0]["kind"] == "conditional" and trace["edges"][0]["traversal"] == "incoming"
-        limited = await call("trace_vks_library_flow", **target, start_step_key="start", max_depth=0)
+        limited = await call("vkl_trace_library_flow", **target, start_step_key="start", max_depth=0)
         assert [row["key"] for row in limited["nodes"]] == ["start"] and limited["stop_reasons"] == ["depth_limit"]
-        ev = await call("read_vks_library_graph", **target, operation="evidence", evidence_key="policy", max_chars=100)
+        ev = await call("vkl_read_library_graph", **target, operation="evidence", evidence_key="policy", max_chars=100)
         original = graph_payload["graph_evidence_sections"][0]["content"]
         assert ev["content"] == original[:100] and ev["source_relation"] == "historical"
         assert ev["body_sha256"] == digest_text(original) != ev["origin"]["revision_fingerprint"]
         assert ev["link_precision"] == "graph_evidence" and "graphEvidence=" in ev["file_url"]
-        more = await call("read_vks_library_graph", **target, operation="evidence", evidence_key="policy",
+        more = await call("vkl_read_library_graph", **target, operation="evidence", evidence_key="policy",
                           cursor=ev["next_cursor"], max_chars=100)
         assert more["content"] == original[100:200] and more["reference_source"] == "辅助定义"
 
@@ -165,7 +165,7 @@ async def test_stdio_graph_and_document_contracts(tmp_path, graph_payload):
                                operation="evidence", evidence_key="policy", max_chars=100)
         rebuilt = []
         while True:
-            segment = await call("read_vks_library_graph", **current_request)
+            segment = await call("vkl_read_library_graph", **current_request)
             assert segment["source_relation"] == "current"
             assert segment["body_sha256"] == digest_text(current_source)
             assert segment["total_chars"] == len(current_source)
@@ -178,15 +178,15 @@ async def test_stdio_graph_and_document_contracts(tmp_path, graph_payload):
             current_request["cursor"] = segment["next_cursor"]
         assert "".join(rebuilt) == current_source
 
-        text = await call("read_vks_library_document", **scope, operation="read", document_revision_id="doc", max_chars=100)
+        text = await call("vkl_read_library_document", **scope, operation="read", document_revision_id="doc", max_chars=100)
         assert text["content"] == graph_payload["documents"][0]["markdown"][:100] and text["next_offset"] == 100
         for name, args, code in (
-            ("read_vks_library_graph", {**graph, "operation": "overview", "evidence_key": "policy"}, "VKS_INVALID_INPUT"),
-            ("read_vks_library_graph", {**target, "operation": "scene", "limit": 2}, "VKS_INVALID_INPUT"),
-            ("read_vks_library_graph", {**target, "operation": "evidence", "evidence_key": "policy",
+            ("vkl_read_library_graph", {**graph, "operation": "overview", "evidence_key": "policy"}, "VKS_INVALID_INPUT"),
+            ("vkl_read_library_graph", {**target, "operation": "scene", "limit": 2}, "VKS_INVALID_INPUT"),
+            ("vkl_read_library_graph", {**target, "operation": "evidence", "evidence_key": "policy",
                                         "dependency_scope": "within_view"}, "VKS_INVALID_INPUT"),
-            ("list_vks_library_graphs", {**scope, "query": "其他", "cursor": first["next_cursor"]}, "VKS_CURSOR_STALE"),
-            ("read_vks_library_document", {**scope, "operation": "read", "document_revision_id": "partial"},
+            ("vkl_list_library_graphs", {**scope, "query": "其他", "cursor": first["next_cursor"]}, "VKS_CURSOR_STALE"),
+            ("vkl_read_library_document", {**scope, "operation": "read", "document_revision_id": "partial"},
              "VKS_LIBRARY_DOCUMENT_PARTIAL"),
         ):
             result = await client.call_tool(name, args)
@@ -386,14 +386,14 @@ async def test_two_byte_checks_and_cross_process_selection_generation(tmp_path, 
     server = library_mcp.create_library_server(store, "test", host="generic")
     async with create_connected_server_and_client_session(server, raise_exceptions=True) as client:
         params = {"library_ref": first.ref, "query": "现行正文"}
-        result = await client.call_tool("search_vks_library", params)
+        result = await client.call_tool("vkl_search_library", params)
         assert not result.isError and checks == [path, path]
         checks.clear()
         graph = next(iter(first.graphs.graphs))
         evidence_params = {"library_ref": first.ref, "graph_ref": graph, "operation": "evidence",
                            "scenario_key": "normal", "evidence_key": "policy", "max_chars": 100}
         for _ in range(2):
-            page = await client.call_tool("read_vks_library_graph", evidence_params)
+            page = await client.call_tool("vkl_read_library_graph", evidence_params)
             assert not page.isError and page.structuredContent["data"]["reference_source"] == CURRENT_DEFINITIONS
             evidence_params["cursor"] = page.structuredContent["data"]["next_cursor"]
         assert checks == [path] * 4
@@ -402,7 +402,7 @@ async def test_two_byte_checks_and_cross_process_selection_generation(tmp_path, 
         with pytest.raises(library.LibraryError) as error:
             store.finish(captured)
         assert error.value.code == "VKS_LIBRARY_CHANGED"
-        again = await client.call_tool("search_vks_library", params)
+        again = await client.call_tool("vkl_search_library", params)
         assert not again.isError and again.structuredContent["data"][0]["file_url"].startswith(relocated.as_uri())
 
 
@@ -473,14 +473,14 @@ def test_library_installer_only_manages_its_own_entry(tmp_path):
     assert update_config(config, "trae", initial) == "unchanged"
     upgraded = {**initial, "command": "/VKS/new/vks-connect"}
     assert update_config(config, "trae", upgraded) == "updated"
-    assert json.loads(config.read_text())["mcpServers"]["vks-library"] == {
+    assert json.loads(config.read_text())["mcpServers"]["vkl"] == {
         **upgraded, "env": {OWNER_FIELD: "vks-connect:trae"},
     }
     assert update_config(config, "trae", initial) == "updated"
     assert update_config(config, "trae", remove=True) == "removed"
     assert json.loads(config.read_text()) == settings
 
-    settings["mcpServers"]["vks-library"] = other
+    settings["mcpServers"]["vkl"] = other
     config.write_text(json.dumps(settings), encoding="utf-8")
     with pytest.raises(ValueError, match="已有同名 MCP"):
         update_config(config, "trae", upgraded)
@@ -556,7 +556,8 @@ def test_term_cache_write_failure_falls_back_and_never_removes_unowned_files(tmp
 
 @pytest.mark.asyncio
 async def test_qoder_mcp_app_opens_only_after_host_advertises_the_app_protocol(tmp_path, graph_payload):
-    from vks_connect.sidebar import MIME_TYPE, SIDEBAR_TOOL, SIDEBAR_URI
+    from vks_connect.library_tool_contract import SIDEBAR_TOOL
+    from vks_connect.sidebar import MIME_TYPE, SIDEBAR_URI
 
     from scripts.smoke_vks_connector import initialize_mcp_app
 
@@ -580,7 +581,7 @@ async def test_qoder_mcp_app_opens_only_after_host_advertises_the_app_protocol(t
         assert "openai/ui" not in tools[SIDEBAR_TOOL].meta
         assert tools[SIDEBAR_TOOL].annotations.readOnlyHint
         assert tools[SIDEBAR_TOOL].meta["ui"]["resourceUri"] == SIDEBAR_URI
-        assert "vks_library_chatgpt_plan" not in tools
+        assert "vkl_library_chatgpt_plan" not in tools
         [content] = (await client.read_resource(SIDEBAR_URI)).contents
         assert content.mimeType == MIME_TYPE and content.meta["qoder/ui"]["preferredDisplayMode"] == "fullscreen"
         assert len(content.text.encode("utf-8")) < 5_000_000
@@ -739,9 +740,12 @@ sys.meta_path.insert(0, FullServerGuard())
                 tools = await client.list_tools()
                 resources = await client.list_resources()
                 [entry] = resources.resources
+                assert initialize.serverInfo.name == "vkl"
+                assert all(t.name.startswith("vkl_") for t in tools.tools)
+                assert entry.title == "VKL"
                 version = initialize.serverInfo.version
                 assert str(entry.uri) == f"ui://vks/workspace-{version}.html"
-                sidebar = next(tool for tool in tools.tools if tool.name == "open_vks_workspace")
+                sidebar = next(tool for tool in tools.tools if tool.name == "vkl_open_workspace")
                 assert sidebar.meta["ui"]["resourceUri"] == str(entry.uri)
                 resource = await client.read_resource(entry.uri)
                 [current_ui] = resource.contents
@@ -858,7 +862,7 @@ async def test_projected_qoder_app_preserves_sidebar_reply(projected_library):
     params = projected_stdio(preference, True, host="qoder")
     async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
         await initialize_mcp_app(client)
-        sidebar = await client.call_tool("open_vks_workspace", {})
+        sidebar = await client.call_tool("vkl_open_workspace", {})
         assert not sidebar.isError
         data = sidebar.structuredContent["data"]
         assert data["library"]["library_ref"] == selected.ref
@@ -867,7 +871,7 @@ async def test_projected_qoder_app_preserves_sidebar_reply(projected_library):
             "library_ref": selected.ref, "section_id": "rules",
         })
         assert not readback.isError
-        assert await client.call_tool("open_vks_workspace", {}) == sidebar
+        assert await client.call_tool("vkl_open_workspace", {}) == sidebar
 
 
 def test_parallel_evidence_shares_work_cancels_waiters_and_retries(tmp_path, graph_payload, monkeypatch):

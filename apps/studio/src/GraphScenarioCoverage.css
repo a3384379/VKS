@@ -1,0 +1,25 @@
+.graph-coverage-analysis, .graph-coverage {
+  border: 1px solid var(--vks-line);
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: var(--vks-surface, #fff);
+  min-width: 0;
+}
+.graph-coverage-analysis h3 { margin: 0 0 8px; font-size: 15px; }
+.graph-coverage { margin: 8px 0; font-size: 13px; }
+.graph-coverage summary { cursor: pointer; color: var(--vks-primary); }
+.graph-coverage summary span, .graph-coverage summary b { display: inline-block; margin-inline-start: 12px; }
+.graph-coverage p, .graph-coverage span { color: var(--vks-muted); }
+.graph-coverage ul { padding: 0; margin: 8px 0; }
+.graph-coverage li {
+  display: grid;
+  grid-template-columns: minmax(100px, 1fr) auto minmax(110px, 2fr);
+  gap: 12px;
+  padding: 6px 0;
+  border-top: 1px solid var(--vks-line);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 620px) {
+  .graph-coverage li { grid-template-columns: 1fr auto; gap: 4px; }
+  .graph-coverage li span:last-child { grid-column: 1 / -1; }
+}

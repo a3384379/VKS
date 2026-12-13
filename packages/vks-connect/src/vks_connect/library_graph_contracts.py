@@ -6,10 +6,10 @@ PARTS = {
 }
 TRACE_LIMITS = {"max_depth": 4, "max_nodes": 40, "max_edges": 100}
 
-LIST_GRAPHS = "list_vks_library_graphs"
-READ_GRAPH = "read_vks_library_graph"
-TRACE_FLOW = "trace_vks_library_flow"
-READ_DOCUMENT = "read_vks_library_document"
+LIST_GRAPHS = "vkl_list_library_graphs"
+READ_GRAPH = "vkl_read_library_graph"
+TRACE_FLOW = "vkl_trace_library_flow"
+READ_DOCUMENT = "vkl_read_library_document"
 
 TEXT = {"type": "string"}
 BOOL = {"type": "boolean"}

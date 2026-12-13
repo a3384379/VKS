@@ -22,6 +22,7 @@ const states = {
 
 function updateSummary(update: GraphAutoRun["updates"][number], showResolved: boolean) {
   return [
+    update.new_scenarios && `新增 ${update.new_scenarios} 个场景`,
     update.steps && `更新 ${update.steps} 个步骤`,
     update.new_steps && `新增 ${update.new_steps} 个步骤`,
     update.branches && `新增 ${update.branches} 条分支`,
@@ -32,7 +33,8 @@ function updateSummary(update: GraphAutoRun["updates"][number], showResolved: bo
   ].filter(Boolean).join(" · ");
 }
 
-export function GraphGapAnalysisReceipt({ overview, run, submitting, onResolve, onNavigate, onPreview, findingsAction }: {
+export function GraphGapAnalysisReceipt({ taskRecord, overview, run, submitting, onResolve, onNavigate, onPreview, findingsAction }: {
+  taskRecord?: boolean;
   overview: GraphGapOverview;
   run?: GraphAutoRun;
   submitting: boolean;
@@ -58,11 +60,15 @@ export function GraphGapAnalysisReceipt({ overview, run, submitting, onResolve, 
   const writing = submitting ? undefined : run?.write_progress;
   const matching = run?.state === "updating" && !writing?.total;
   const state = submitting ? "queued" : run?.state || "queued";
+  const unchanged = submitting ? 0 : run?.previews?.filter(item => item.change_count === 0).length ?? 0;
   const status = submitting ? states.queued : matching ? "正在匹配资料与图谱"
     : state === "updating" && run?.analyze_only ? "正在核对图谱缺口"
     : state === "updating" && run?.preview ? "正在生成图谱预览"
+    : state === "preview_ready" && run?.previews?.length === 1 && run.previews[0].blocked_reason
+      ? `已保留原图预览 · ${run.previews[0].blocked_reason}`
+    : state === "preview_ready" && unchanged && unchanged === run?.previews?.length ? "已生成只读预览，暂无可保存的新变更。请另查业务完整性"
     : state === "no_change" && run?.preview ? "现有资料没有产生可预览的变更"
-    : state === "needs_attention" && run?.preview ? "本次未生成预览，有资料需要核对"
+    : state === "needs_attention" && run?.preview ? "本次没有可用预览，请查看任务详情"
     : state === "failed" && run?.error ? run.error : states[state];
   const keys = submitting ? [] : run?.graph_keys ?? [];
   const labels = overview.modules.filter((module) => module.has_graph && keys.includes(module.graph_key)).map((module) => module.module_label);
@@ -75,8 +81,8 @@ export function GraphGapAnalysisReceipt({ overview, run, submitting, onResolve, 
   const hasDetails = !!run && !active && (previewCount > 0 || updates.length > 0 || reviews.length > 0 || hasTiming);
   const expanded = hasDetails && detailRunId === run?.id;
   const saved = new Set(updates.map(({ graph_key }) => graph_key));
-  const pending = run?.previews?.filter((item) => !saved.has(item.graph_key)).length ?? 0;
-  const primaryPreview = !!onPreview && !active && pending > 0;
+  const pending = run?.previews?.filter((item) => item.change_count > 0 && !saved.has(item.graph_key)).length ?? 0;
+  const primaryPreview = !!onPreview && !active && (pending > 0 || unchanged > 0);
   const closeDetails = () => setDetailRunId("");
 
   function openGraph(update: GraphAutoRun["updates"][number]) {
@@ -110,9 +116,10 @@ export function GraphGapAnalysisReceipt({ overview, run, submitting, onResolve, 
   return <section className="graph-gap-analysis-receipt" data-state={state} aria-label="图谱更新结果">
     <div className="graph-gap-analysis-heading">
       <div className="graph-gap-analysis-summary">
-        {!active && <span>上次任务</span>}
+        {!active && <span>{taskRecord ? "所选任务" : "上次任务"}</span>}
         <strong role="status">{status}</strong>
         {scope && <span>{scope}</span>}
+        {unchanged > 0 && <span>{unchanged} 张只读预览</span>}
         {pending > 0 && <span>{pending} 张预览待处理</span>}
         {!active && updates.length > 1 && <span>已保存 {updates.length} 张图谱</span>}
         {!active && resolved > 0 && <span>{`解决 ${resolved} 处资料缺口`}</span>}
