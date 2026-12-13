@@ -566,7 +566,7 @@ class ReassociationBatchService:
                         "unmapped_citation": "正文引用编号没有对应章节，请重新生成本项。",
                     }.get(outcome.get("reason_code"), "本项预览未完成，可修改方向后重试。"),
                 }
-            elif status == "insufficient" and identity not in insufficient:
+            elif status == "insufficient" and item["item_id"] not in insufficient:
                 message = outcome.get("detail_loss") or {
                     "no_citations": "模型未返回可核对的章节引用，请补充直接说明本项的资料或明确关联方向。",
                     "low_confidence": "模型返回了引用，但关联置信度不足。请核对入口和适用范围后重试。",

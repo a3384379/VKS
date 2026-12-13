@@ -174,6 +174,23 @@ def test_results_filter_across_pages_and_exclude_only_from_this_view(assistant):
     assert [item["status"] for item in legacy["items"]] == ["failed", "insufficient"]
     assert "matched_total" not in legacy and not calls
 
+    # A local override on the final target must not hide another page's diagnostic.
+    with service.db() as s:
+        job = s.get(Job, job_id)
+        job.result_json = {"items": {
+            ids[0]: {"status": "insufficient", "reason_code": "no_citations"},
+            ids[29]: {"status": "insufficient", "reason_code": "low_confidence"},
+        }}
+    query = {"status": "insufficient", "limit": 1, "insufficient_item_ids": [ids[29]]}
+    first = post(web, pid, grant, path + "/results", query)
+    assert first["items"][0]["item_id"] == ids[0]
+    assert "未返回可核对" in first["items"][0]["error"]["message"]
+    last = post(web, pid, grant, path + "/results", {**query, "offset": first["next_offset"]})
+    assert last["items"][0]["item_id"] == ids[29] and "error" not in last["items"][0]
+    query["insufficient_item_ids"] = [ids[0]]
+    first = post(web, pid, grant, path + "/results", query)
+    assert "error" not in first["items"][0]
+
 
 def test_targets_metadata_and_cancelled_job_never_generate(assistant):
     (web, service, _, pid, aid, grant, _, _, _), body, calls = assistant
