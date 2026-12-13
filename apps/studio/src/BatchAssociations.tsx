@@ -682,7 +682,7 @@ export function BatchAssociations({
                   <Play size={14} />
                   补齐未关联
                 </button>
-                <small>优先补齐勾选项中缺少有效关联的目标。</small>
+                <small>按勾选或筛选范围，仅为未关联内容生成预览，确认后保存。</small>
               </div>
               <div>
                 <button
@@ -692,7 +692,7 @@ export function BatchAssociations({
                 >
                   重新关联全部
                 </button>
-                <small>优先处理勾选项，确认后再统一替换。</small>
+                <small>有勾选时只处理勾选项。先生成预览，确认后再统一替换。</small>
               </div>
             </div>
             {associationBlocked && (
