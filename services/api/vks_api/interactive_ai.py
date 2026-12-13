@@ -426,7 +426,9 @@ class ChapterIndex:
             # A long chapter may introduce the page first and discuss this
             # action much later. Keep the action itself in the excerpt.
             anchor = lowered.find(target.label.lower()) if context.scope == "control" else -1
-            start = max(0, (anchor if anchor >= 0 else min(positions, default=0)) - 100)
+            start = max(0, min(positions, default=0) - 100)
+            if anchor >= 0 and target.label.lower() not in lowered[start : start + excerpt]:
+                start = max(0, anchor - min(100, max(0, excerpt - len(target.label))))
             result.append({**row, "content": content[start : start + excerpt]})
             if len(result) == limit:
                 break
