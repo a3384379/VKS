@@ -225,7 +225,7 @@ def create_library_server(store, version, embedding=None, plan=None, *, host="le
     ui_tools = {SIDEBAR_TOOL, PICK, IMAGE}
     output_validators = {name: Draft202012Validator(schema) for name, schema in OUTPUTS.items()}
     server = Server(
-    SIDEBAR_TOOL,
+        SERVER_NAME,
         version=version,
         instructions=INSTRUCTIONS,
         lifespan=lifespan,

@@ -556,7 +556,8 @@ def test_term_cache_write_failure_falls_back_and_never_removes_unowned_files(tmp
 
 @pytest.mark.asyncio
 async def test_qoder_mcp_app_opens_only_after_host_advertises_the_app_protocol(tmp_path, graph_payload):
-    from vks_connect.sidebar import MIME_TYPE, SIDEBAR_TOOL, SIDEBAR_URI
+    from vks_connect.library_tool_contract import SIDEBAR_TOOL
+    from vks_connect.sidebar import MIME_TYPE, SIDEBAR_URI
 
     from scripts.smoke_vks_connector import initialize_mcp_app
 

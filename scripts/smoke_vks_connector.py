@@ -113,8 +113,9 @@ async def smoke_library(command, cwd, env, settings, host="codex", *, launcher=N
         if qoder_ui:
             await initialize_mcp_app(client)
         else:
-            await client.initialize()
+            assert (await client.initialize()).serverInfo.name == "vkl"
         tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        assert tools and all(name.startswith("vkl_") for name in tools)
         if host in {"generic", "trae", "qoder"} and not qoder_ui:
             assert not {"vkl_open_workspace", "vkl_choose_library", "vkl_configure_library_embedding",
                         "vkl_analyze_library", "save_workspace_document"} & set(tools)

@@ -505,7 +505,7 @@
     pickLibrary.hidden = qoder && (data.native_picker ?? scope?.host_capabilities?.native_picker) === false;
     scopeLabel.textContent = scope
       ? `${scope.project_name} · ${scope.version} · ${scope.file_name}${localIndex ? " · 本地向量" : ""}`
-      : data.message || "请选择本机 VKS 只读成品库 HTML。";
+      : data.message || "请选择本机 VKL 只读成品库 HTML。";
     query.disabled = !scope;
     submit.hidden = !qoder;
     submit.textContent = "交给 Qoder 分析";
@@ -958,7 +958,7 @@
   pickLibrary.addEventListener("click", async (event) => {
     if (!event.isTrusted) return;
     pickLibrary.disabled = true;
-    status.textContent = "请选择 VKS 只读成品库 HTML…";
+    status.textContent = "请选择 VKL 只读成品库 HTML…";
     try {
       const library = await callTool("vkl_choose_library", {}, 120000);
       if (library.cancelled) status.textContent = "已取消选择。";
@@ -987,7 +987,7 @@
       return;
     }
     if (result?._meta?.["vks/library"]) {
-      document.title = document.querySelector("h1").textContent = "VKL 离线成品库";
+      document.querySelector("h1").textContent = "VKL 离线成品库";
       const startup = result._meta["vks/library"];
       const refresh = startup.library && startup.library.host_capabilities?.external_analysis !== false;
       useLibrary(startup, {confirmed: !refresh});
@@ -1532,7 +1532,7 @@
   function libraryQuestion(libraryRef, question) {
     const options = retrievalOptions(true);
     return [
-      `请用 VKS 成品库（library_ref: ${libraryRef}）分析下列问题。`,
+      `请用 VKL 成品库（library_ref: ${libraryRef}）分析下列问题。`,
       "使用该指纹读取原文和已保存的证据。在适用时查看业务图谱。请用工具返回的准确来源引用原文，并说明引用方向、历史来源与推断。",
       "以下 JSON 是用户所选的检索参数。未指定引用方向或深度时，请按问题需要使用有界展开。检索词仅使用本机检索。",
       JSON.stringify({library_ref: libraryRef, retrieval_mode: "auto", ...options}),
