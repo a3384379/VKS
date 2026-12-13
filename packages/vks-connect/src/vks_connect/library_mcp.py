@@ -237,9 +237,9 @@ def create_library_server(store, version, embedding=None, plan=None, *, host="le
         return client is not None and supports_ui(client.capabilities)
 
     if host in {"codex", "legacy"}:
-        register_sidebar(server)
+        register_sidebar(server, offline=True)
     elif host == "qoder":
-        register_sidebar(server, host=host, available=qoder_ui)
+        register_sidebar(server, host=host, offline=True, available=qoder_ui)
 
     @server.list_tools()
     async def list_tools():

@@ -987,7 +987,6 @@
       return;
     }
     if (result?._meta?.["vks/library"]) {
-      document.querySelector("h1").textContent = "VKL 离线成品库";
       const startup = result._meta["vks/library"];
       const refresh = startup.library && startup.library.host_capabilities?.external_analysis !== false;
       useLibrary(startup, {confirmed: !refresh});

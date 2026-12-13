@@ -13,6 +13,17 @@ from tests.ui.test_frontend_browser import chromium_path
 
 graph_payload = test_library_graph_reading.graph_payload
 
+
+def mount_panel(page):
+    # Give sandboxed srcdoc frames a real parent origin, including in offline tests.
+    url = "http://127.0.0.1:49152/"
+    page.route(url, lambda route: route.fulfill(
+        content_type="text/html",
+        body='<iframe title="VKS" sandbox="allow-scripts" style="width:100%;height:95vh"></iframe>',
+    ))
+    page.goto(url)
+
+
 STUDIO = "http://127.0.0.1:5193"
 PROJECT = "10000000-0000-0000-0000-000000000001"
 RELEASE = "10000000-0000-0000-0000-000000000002"
@@ -72,7 +83,7 @@ def test_codex_sidebar_retrieves_locally_without_opening_a_conversation(host_sup
         playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
     ):
         page = browser.new_page(viewport={"width": 440, "height": 1000})
-        page.set_content('<iframe title="VKS" sandbox="allow-scripts" style="width:100%;height:95vh"></iframe>')
+        mount_panel(page)
         page.evaluate(
             """({html, library_ref, file_url, hostSupport}) => {
               const view = document.querySelector("iframe");
@@ -214,7 +225,7 @@ def test_codex_preview_renders_saved_definitions_and_reads_beyond_the_window(tmp
         playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
     ):
         page = browser.new_page(viewport={"width": 440, "height": 900}, offline=True)
-        page.set_content('<iframe title="VKS" sandbox="allow-scripts" style="width:100%;height:95vh"></iframe>')
+        mount_panel(page)
         page.evaluate(
             """({html, currentEvidence, chapterSize}) => {
               const frame = document.querySelector("iframe");
@@ -839,7 +850,7 @@ def test_qoder_sidebar_prefills_draft_or_preserves_copy_fallback(message_support
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True)
         page = browser.new_page(viewport={"width": 440, "height": 900}, offline=True)
-        page.set_content('<iframe title="VKS" sandbox="allow-scripts" style="width:100%;height:95vh"></iframe>')
+        mount_panel(page)
         page.evaluate(
             """({html, messageSupport}) => {
               const frame = document.querySelector("iframe");
@@ -893,7 +904,7 @@ def test_codex_sidebar_shows_verified_library_info_and_removes_unavailable_analy
         playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser,
     ):
         page = browser.new_page(viewport={"width": 375, "height": 900}, offline=True)
-        page.set_content('<iframe title="VKS" sandbox="allow-scripts" style="width:100%;height:95vh"></iframe>')
+        mount_panel(page)
         page.evaluate(
             """({html, startingCapability}) => {
               const frame = document.querySelector("iframe");

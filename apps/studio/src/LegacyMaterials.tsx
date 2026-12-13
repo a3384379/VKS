@@ -521,7 +521,7 @@ export function LegacyMaterials({
         </div>
         <p className="management-description">
           将已保存版本的原型、文档、关联图谱、已有知识关联和本地向量打包为一个只读 HTML。
-          可直接在 Codex 的 VKS 插件里按意思搜，无需配置 API Key。
+          可直接在 Codex 的 VKL 离线插件里按意思搜，无需配置 API Key。
         </p>
         <FixedLibraryExport account={accountId} project={project} disabled={!!busy || !data?.editable} />
 

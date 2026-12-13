@@ -740,6 +740,9 @@ sys.meta_path.insert(0, FullServerGuard())
                 tools = await client.list_tools()
                 resources = await client.list_resources()
                 [entry] = resources.resources
+                assert initialize.serverInfo.name == "vkl"
+                assert all(t.name.startswith("vkl_") for t in tools.tools)
+                assert entry.title == "VKL"
                 version = initialize.serverInfo.version
                 assert str(entry.uri) == f"ui://vks/workspace-{version}.html"
                 sidebar = next(tool for tool in tools.tools if tool.name == "vkl_open_workspace")

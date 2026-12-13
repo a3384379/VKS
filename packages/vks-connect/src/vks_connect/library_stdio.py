@@ -177,10 +177,10 @@ def result(method, params, route, host, has_resources, app_ui, checkpoint):
         if method == "tools/list":
             return {"tools": library_tool_data(host, qoder_ui=app_ui)}
         if method == "resources/list" and has_resources:
-            return {"resources": [sidebar_resource()] if host != "qoder" or app_ui else []}
+            return {"resources": [sidebar_resource(offline=True)] if host != "qoder" or app_ui else []}
     if (method == "resources/read" and (host in ("legacy", "codex") or app_ui)
             and params.keys() == {"uri"} and is_sidebar_uri(params["uri"])):
-        return {"contents": [{"uri": params["uri"], "mimeType": MIME_TYPE, "text": sidebar_page(),
+        return {"contents": [{"uri": params["uri"], "mimeType": MIME_TYPE, "text": sidebar_page(offline=True),
                               "_meta": sidebar_resource_meta(host)}]}
     if method == "tools/call" and not params.keys() - {"name", "arguments"}:
         name, arguments = params.get("name"), params.get("arguments", {})

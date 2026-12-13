@@ -101,7 +101,7 @@ def _codex_entry(installed):
 
 
 def upgrade_codex_marketplace(root, codex):
-    """Replace only the local VKS marketplace and recover its previous release on failure."""
+    """Replace only the local VKL marketplace and recover its previous release on failure."""
     root = root.resolve(strict=True)
     codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().resolve()
     with upgrade_lock(codex_home / "config.toml"):
