@@ -70,7 +70,10 @@ def describe_structure(graph, graph_key, change, section, document, supporting, 
         before = next((scene for scene in graph.scenarios if scene.key == key or (
             normalized(scene.label), normalized(scene.applicability)
         ) == (normalized(change.scene.label), normalized(change.scene.applicability))), None) if graph else None
-        summary = " → ".join(item.label for item in change.scene.steps)
+        summary = " → ".join(item.label for item in change.scene.steps if item.branch_from is None)
+        for branch in change.scene.steps:
+            if branch.branch_from is not None:
+                summary += f"\n{branch.entry_condition} → {branch.label}"
         return GraphChangeGroup(
             id=group_id(change), change=change, step_label=change.scene.label, document_label=document.name,
             section_label=section.name, content_sha256=section.content_sha256,
@@ -388,14 +391,26 @@ def put_scenario(data, group, steps, scenes, edges, primary, refs):
 
     nodes = []
     transitions = []
+    main_path, terminals = [], []
     for index, entry in enumerate(outline.steps):
         evidence = refs[passage_key(entry.source)] if entry.source is not None else primary
         node_key = "step-" + sha(canonical([key, index]))
         nodes.append({"key": node_key, "module_key": member["key"], "label": entry.label,
                       "action": (entry.source or change.source).quote, "evidence_keys": [evidence]})
-        if index:
+        if entry.branch_from is None:
+            main_path.append(node_key)
+        elif entry.resume_at is None:
+            terminals.append(node_key)
+        else:
             transitions.append({
-                "key": "next-" + sha(canonical([key, index])), "from_step": nodes[index - 1]["key"], "to_step": node_key,
+                "key": "resume-" + sha(canonical([key, index])), "from_step": node_key,
+                "to_step": main_path[entry.resume_at], "kind": "next", "condition": "分支处理后继续",
+                "outcome": next(row["label"] for row in nodes if row["key"] == main_path[entry.resume_at]), "evidence_keys": [evidence],
+            })
+        if index:
+            previous = main_path[-2] if entry.branch_from is None else main_path[entry.branch_from]
+            transitions.append({
+                "key": "next-" + sha(canonical([key, index])), "from_step": previous, "to_step": node_key,
                 "kind": "conditional" if entry.entry_condition else "next",
                 "condition": entry.entry_condition or "原文未单独说明触发条件", "outcome": entry.label,
                 "evidence_keys": list(dict.fromkeys([primary, evidence])),
@@ -404,14 +419,14 @@ def put_scenario(data, group, steps, scenes, edges, primary, refs):
     links = [row["key"] for row in transitions]
     record = {
         "key": key, "label": outline.label, "applicability": outline.applicability, "start_step": path[0],
-        "terminal_steps": [path[-1]], "main_path": path, "step_keys": path, "transition_keys": links, "evidence_keys": [primary],
+        "terminal_steps": [main_path[-1], *terminals], "main_path": main_path, "step_keys": path, "transition_keys": links, "evidence_keys": [primary],
     }
     if existing := scenes.get(key):
         # Additional evidence can be adopted on an identical outline, preserving
         # any branches and auxiliary evidence added after it was first published.
         def equal_fields(left, right):
             return all(left.get(name) == value for name, value in right.items() if name != "evidence_keys")
-        if (existing["main_path"] != path or not all(node["key"] in steps and equal_fields(steps[node["key"]], node)
+        if (existing["main_path"] != main_path or not all(node["key"] in steps and equal_fields(steps[node["key"]], node)
                                                     for node in nodes)
                 or not all(edge["key"] in edges and equal_fields(edges[edge["key"]], edge) for edge in transitions)):
             raise DomainError("VKS_STATE_CONFLICT", "同名同范围的场景已有不同步骤，请在既有场景中逐项调整", 409)

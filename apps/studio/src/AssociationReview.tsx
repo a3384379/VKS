@@ -30,6 +30,12 @@ export type ReviewTarget = {
   title?: string;
   additional_section_revision_ids?: string[];
 };
+function targetLevel(target: ReviewTarget["target"] | undefined, context?: ReviewTarget["context"]) {
+  if (context?.scope !== "module" && target?.selector !== "body") return "控件";
+  const route = target?.route.split(/[?#]/)[0] || "";
+  return route.split("/").at(-2) === "components" ? "业务组件" : "页面模块";
+}
+
 export type AssociationPreview = {
   title: string;
   explanation: string;
@@ -43,7 +49,19 @@ export type AssociationPreview = {
   selection_version: number;
   baseline?: AssociationBaseline | null;
 };
+export type BatchRange =
+  | { source: "project" }
+  | { source: "blocked"; items: [] }
+  | { source: "selection" | "filter"; count: number; items: ReviewTarget[] };
+
+type TargetPage = {
+  items: { item_id: string; request: ReviewTarget }[];
+  total: number;
+  next_offset: number | null;
+};
+
 export type AssociationReviewProps = {
+  range?: BatchRange;
   project: string;
   analysis: string;
   items?: ReviewTarget[];
@@ -111,7 +129,8 @@ export function AssociationReview({
   project,
   analysis,
   items,
-  mode = "missing",
+  mode = "all",
+  range,
   resumeJobId,
   blockedReason,
   addedChapter,
@@ -131,6 +150,46 @@ export function AssociationReview({
   onCloseRef.current = onClose;
   const [instruction, setInstruction] = useState("");
   const [includeControls, setIncludeControls] = useState(false);
+  const [started, setStarted] = useState(!!resumeJobId);
+  const [inventory, setInventory] = useState<{ key: string; items?: ReviewTarget[]; error?: string }>();
+  const projectRange = range?.source === "project";
+  const inventoryKey = `${base}/targets?analysis_set_id=${encodeURIComponent(analysis)}&mode=${mode}&module_only=${!includeControls}`;
+  const snapshot = inventory?.key === inventoryKey ? inventory : undefined;
+  const targets = projectRange ? snapshot?.items : range?.items ?? items;
+  const rangeError = range?.source === "blocked" ? "清单尚未就绪或已变化，请关闭预览，核对清单后重试。"
+    : projectRange && snapshot?.error ? snapshot.error
+    : targets?.length === 0 ? (mode === "missing" ? "当前范围没有待补齐的目标。" : "当前范围没有可关联的目标。")
+    : targets && targets.length > 10000 ? "一次最多预览 10,000 项，请缩小范围。"
+    : "";
+  useEffect(() => {
+    if (!projectRange || started) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setInventory(undefined);
+    async function load() {
+      const rows = new Map<string, ReviewTarget>();
+      let total: number | undefined;
+      let offset: number | null = 0;
+      do {
+        const page: TargetPage = await api(`${inventoryKey}&offset=${offset}&limit=200`, { signal });
+        if (signal.aborted) return;
+        total ??= page.total;
+        if (total > 10000) throw new Error("一次最多预览 10,000 项，请缩小范围。");
+        for (const row of page.items) rows.set(row.item_id, row.request);
+        if (page.total !== total || rows.size !== offset + page.items.length ||
+            (page.next_offset != null && (page.next_offset !== rows.size || page.next_offset <= offset))) {
+          throw new Error("项目清单已变化，请重新打开预览。");
+        }
+        offset = page.next_offset;
+      } while (offset != null);
+      if (rows.size !== total) throw new Error("项目清单不完整，请重新打开预览。");
+      setInventory({ key: inventoryKey, items: [...rows.values()] });
+    }
+    void load().catch((cause) => {
+      if (!signal.aborted) setInventory({ key: inventoryKey, error: cause.message || "读取项目清单失败。" });
+    });
+    return () => controller.abort();
+  }, [projectRange, inventoryKey, started]);
   const [job, setJob] = useState<{
     id: string;
     state: string;
@@ -172,7 +231,6 @@ export function AssociationReview({
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
   const [reading, setReading] = useState(false);
-  const [started, setStarted] = useState(!!resumeJobId);
   const visible = rows
     .map((row) => overrides[row.item_id] || row)
     .filter((row) => !excluded.has(row.item_id));
@@ -180,6 +238,7 @@ export function AssociationReview({
   const currentContext = current?.request?.context as
     | ReviewTarget["context"]
     | undefined;
+  const currentTarget = current?.request?.target as ReviewTarget["target"] | undefined;
   const currentRow = useRef<string | undefined>(undefined);
   currentRow.current = current?.item_id;
   const currentPreview = current?.preview_id || current?.display_id;
@@ -356,7 +415,7 @@ export function AssociationReview({
   }, [source]);
 
   async function generate() {
-    if (generating || saving || blockedReason) return;
+    if (generating || saving || blockedReason || rangeError || !targets?.length) return;
     setGenerating(true);
     setGenerationStarted(new Date().toISOString());
     setError("");
@@ -389,9 +448,9 @@ export function AssociationReview({
           mutation("POST", {
             analysis_set_id: analysis,
             instruction,
-            mode: items ? "all" : mode,
-            module_only: !includeControls,
-            ...(items ? { items: items.map(body) } : {}),
+            mode,
+            module_only: projectRange && !includeControls,
+            items: targets.map(body),
           }),
         );
         currentJob.current = { id: result.job_id, state: "queued" };
@@ -646,16 +705,22 @@ export function AssociationReview({
           }}
         >
           <p>
-            {items
-              ? `已选择 ${items.length} 个模块或操作`
-              : mode === "all"
-                ? "范围：当前清单中的全部模块"
-                : "范围：当前清单中的未关联模块"}
+            {items && `已选择 ${items.length} 个模块或操作`}
+            {range?.source === "project" && (includeControls ? "全项目 · 含页面控件" : "全项目 · 仅模块和组件")}
+            {range?.source === "selection" && `已勾选 ${range.count} 项`}
+            {range?.source === "filter" && `当前筛选结果 ${range.count} 项`}
+            {range && range.source !== "blocked" && (
+              <strong> · {mode === "missing" ? "补齐未关联" : "重新关联"}{targets ? ` ${targets.length} 项` : rangeError ? "" : "（正在核对数量）"}</strong>
+            )}
           </p>
           {single && (
             <p>
-              <b>目标模块或操作：</b>
-              {items![0].context.page_title} · {items![0].target.label}
+              <b>{targetLevel(items![0].target, items![0].context)} · </b>
+              {items![0].context.page_title !== items![0].target.label && items![0].context.page_title + " · "}
+              {items![0].target.label}
+              {targetLevel(items![0].target, items![0].context) === "业务组件" && (
+                <small>　仅说明组件职责、状态和操作入口。要查看单个操作，请选中对应控件。</small>
+              )}
             </p>
           )}
           {addedChapter && (
@@ -669,10 +734,12 @@ export function AssociationReview({
               </small>
             </div>
           )}
-          {!items && (
+          {rangeError && <p role="alert">{rangeError}</p>}
+          {projectRange && (
             <label className="association-review-option">
               <input
                 type="checkbox"
+                disabled={generating}
                 checked={includeControls}
                 onChange={(event) => setIncludeControls(event.target.checked)}
               />
@@ -692,7 +759,7 @@ export function AssociationReview({
             />
           </label>
           <p className="muted">生成仅形成预览，不会替换已有结果。</p>
-          <button className="primary" disabled={generating || !!blockedReason}>
+          <button className="primary" disabled={generating || !!blockedReason || !!rangeError || !targets?.length}>
             {generating ? "正在生成预览…" : "生成关联预览"}
           </button>
           {generating && (
@@ -865,8 +932,9 @@ export function AssociationReview({
                   <header>
                     <h3>{current.label}</h3>
                     <p>
-                      {currentContext?.scope === "module" ? "模块" : "控件"} ·
+                      {targetLevel(currentTarget, currentContext)} ·
                       页面：{currentContext?.page_title || current.module_label}
+                      {currentTarget && currentTarget.label !== current.label && currentTarget.label !== currentContext?.page_title && ` · 目标：${currentTarget.label}`}
                       {currentContext?.section_title
                         ? ` · 区域：${currentContext.section_title}`
                         : ""}
@@ -1014,7 +1082,7 @@ export function AssociationReview({
                       />
                     </label>
                     <p className="muted">
-                      基于当前预览继续修订，保留有依据的原内容并补充新要求；确认前不会替换已保存关联。
+                      仅保留本目标有依据的细节，可移除无关流程。确认前不会替换已保存关联。
                     </p>
                     <button
                       disabled={

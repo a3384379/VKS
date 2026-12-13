@@ -303,10 +303,10 @@ class BusinessGraphService:
                 wanted[did].add(rid)
         self.links.documents.prefetch_section_members(s, [rows[key] for key in wanted])
         members = {}
-        for key, candidates in wanted.items():
+        for key, section_ids in wanted.items():
             entity, document = rows[key]
             try:
-                members[key] = self.links.documents.section_members(s, entity, document, candidates)
+                members[key] = self.links.documents.section_members(s, entity, document, section_ids)
             except DomainError as error:
                 if error.code != "VKS_DOCUMENT_SECTIONS_UNRESOLVED":
                     raise
@@ -899,6 +899,16 @@ def install_business_graphs(app, service, actor, envelope):
         if (release_id is None) == (analysis_set_id is None):
             raise DomainError("VKS_INVALID_INPUT", "请选择当前资料或一个已保存版本", 422)
         return (str(release_id) if release_id else None, str(analysis_set_id) if analysis_set_id else None)
+
+    from .graph_inspection import Inspection, InspectionInput, inspect_graphs
+
+    @app.post(prefix + "/inspection", response_model=PrototypeEnvelope[Inspection])
+    def inspect_business_graph(pid: UUID, form: InspectionInput, request: Request, a: ActorDep):
+        return envelope(request, inspect_graphs(graphs, a, str(pid), form))
+
+    @app.post(prefix + "/improvement-plan", response_model=PrototypeEnvelope[Inspection])
+    def graph_improvement_plan(pid: UUID, form: InspectionInput, request: Request, a: ActorDep):
+        return envelope(request, inspect_graphs(graphs, a, str(pid), form, plan=True))
 
     @app.get(prefix + "/versions", response_model=PrototypeEnvelope[GraphVersions])
     def business_graph_versions(pid: UUID, request: Request, a: ActorDep):

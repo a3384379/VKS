@@ -5,10 +5,11 @@ import type { GraphAutoRun } from "./graphAutomatic";
 import { graphEndpoint, useGraphResource, type GraphScenario, type GraphSummary } from "./businessGraph";
 import { GraphScenarioPreview } from "./GraphScenarioPreview";
 import { graphPanels, parseStudioRoute, type GraphPanel, type Route } from "./studioNavigation";
+import { CoverageSummary, type Coverage } from "./GraphScenarioCoverage";
 import { GraphGapDialog } from "./GraphGapDialog";
 
 const changeLabels: Record<string, string> = {
-  evidence: "补充依据", rule: "补充规则", branch: "新增分支", effect: "数据变化", impact: "下游关联",
+  evidence_repair: "更新原文引用", scenario: "新增场景", evidence: "补充依据", rule: "补充规则", branch: "新增分支", effect: "数据变化", impact: "下游关联",
 };
 
 type PreviewChange = {
@@ -26,6 +27,15 @@ type PreviewDetail = {
   scenes: GraphScenario[];
   resolved_gaps: string[];
   groups: PreviewChange[];
+  coverage?: Coverage[];
+  citations?: {
+    title: string;
+    quote: string;
+    before: string;
+    after: string;
+    action: "context" | "summary" | "withdraw" | "page";
+    affected: string[];
+  }[];
 };
 
 function GroupedChanges({ groups, scenes }: { groups: PreviewChange[]; scenes: GraphScenario[] }) {
@@ -69,14 +79,15 @@ function GroupedChanges({ groups, scenes }: { groups: PreviewChange[]; scenes: G
   });
 }
 
-function PreviewScenes({ scenes, active, onSelect }: {
+function PreviewScenes({ scenes, active, onSelect, added }: {
+  added?: Set<string>;
   scenes: { key: string; label: string }[];
   active: string;
   onSelect: (key: string) => void;
 }) {
   return scenes.length > 1 && <div className="graph-gap-preview-scenes" role="group" aria-label="预览业务场景">
     {scenes.map(({ key, label }) => <button key={key} type="button" aria-pressed={key === active}
-      onClick={() => onSelect(key)}>{label}</button>)}
+      onClick={() => onSelect(key)}>{label}{added?.has(label) && <small> · 新增</small>}</button>)}
   </div>;
 }
 
@@ -128,11 +139,39 @@ export function SavedGraphPreview({ project, title, target, onClose, onOpen }: {
   </GraphGapDialog>;
 }
 
-function ProposedGraph({ project, detail }: { project: string; detail: PreviewDetail }) {
+function CitationChanges({ items }: { items: NonNullable<PreviewDetail["citations"]> }) {
+  const groups = [
+    ["withdraw", "移除失效的自动补充内容"],
+    ["summary", "章节摘要改引新版原文"],
+    ["page", "过期的页面关联改为直达原型页面"],
+    ["context", "原句未变，周边内容有变化"],
+  ] as const;
+  return <>{groups.map(([action, title]) => {
+    const rows = items.filter(item => item.action === action);
+    if (!rows.length) return null;
+    return <details key={action} className="graph-citation-group">
+      <summary>{title} · {rows.length} 处</summary>
+      {rows.map((ref, index) => <details key={index} open={rows.length === 1}>
+        <summary>{ref.title}</summary>
+        {!!ref.affected.length && <p>涉及 {ref.affected.join("、")}</p>}
+        <p>{action === "page" ? "原页面" : action === "summary" ? "原章节摘要" : "引用原句"}</p><blockquote>{ref.quote}</blockquote>
+        {action !== "summary" && <><p>原上下文</p><blockquote>{ref.before}</blockquote></>}
+        <p>{action === "withdraw" || action === "page" ? "保存时的处理" : "新版原文及上下文"}</p><blockquote>{ref.after}</blockquote>
+      </details>)}
+    </details>;
+  })}</>;
+}
+
+function ProposedGraph({ project, detail, blocked }: { project: string; detail: PreviewDetail; blocked?: string }) {
   const [picked, setPicked] = useState("");
   const changes = useRef<HTMLElement>(null);
   const { title, release_id, scenes, groups, resolved_gaps } = detail;
-  const sceneKey = picked || groups[0]?.change.scenario_key;
+  const gaps = new Map(scenes.flatMap(row => (row.gaps ?? [])
+    .filter(gap => gap.status !== "已核实" && (!gap.key || !resolved_gaps.includes(gap.key)))
+    .map(gap => [gap.key || JSON.stringify([gap.target_key, gap.question]), gap] as const)));
+  const additions = groups.filter(row => row.change.kind === "scenario");
+  const added = new Set(additions.map(row => row.step_label));
+  const sceneKey = picked || additions[0]?.change.scenario_key || groups[0]?.change.scenario_key;
   const scene = scenes.find((row) => row.key === sceneKey) ?? scenes[0];
   const stepKey = groups.find(({ change }) => change.scenario_key === scene?.key)?.change.step_key;
   const route = { ...parseStudioRoute(location.hash).route, project, release: release_id };
@@ -140,19 +179,26 @@ function ProposedGraph({ project, detail }: { project: string; detail: PreviewDe
     <div className="graph-gap-preview-topline">
       <div>
         <h3>{title}</h3>
+        {blocked && <p role="alert">只读预览 · {blocked}</p>}
+        {!blocked && !groups.length && <p>只读预览 · 展示本次任务开始时已有依据的流程，暂无可保存的新变更。</p>}
         {resolved_gaps.length > 0 && <p className="graph-gap-preview-count">预计解决 {resolved_gaps.length} 处资料缺口</p>}
       </div>
-      <button type="button" onClick={() => {
+      {!!groups.length && <button type="button" onClick={() => {
         changes.current?.scrollIntoView({ block: "start" });
         changes.current?.focus({ preventScroll: true });
-      }}>查看变更摘要</button>
+      }}>查看变更摘要</button>}
     </div>
-    <PreviewScenes scenes={scenes} active={scene?.key || ""} onSelect={setPicked} />
+    {!!detail.coverage?.length && <CoverageSummary items={detail.coverage} added={added} />}
+    {gaps.size > 0 && <details className="graph-gap-preview-chapters">
+      <summary>保留 {gaps.size} 处资料缺口，待核实</summary>
+      <ul>{[...gaps].map(([key, gap]) => <li key={key}><strong>{gap.question}</strong> {gap.missing_evidence}</li>)}</ul>
+    </details>}
+    <PreviewScenes scenes={scenes} active={scene?.key || ""} added={added} onSelect={setPicked} />
     {scene && <GraphScenarioPreview scene={scene} route={route} stepKey={stepKey} />}
-    <section ref={changes} tabIndex={-1} className="graph-gap-preview-changes" aria-label="本次图谱变更">
+    {!!groups.length && <section ref={changes} tabIndex={-1} className="graph-gap-preview-changes" aria-label="本次图谱变更">
       <h4>本次变更</h4>
       <GroupedChanges groups={groups} scenes={scenes} />
-    </section>
+    </section>}
   </>;
 }
 
@@ -162,12 +208,15 @@ export function GraphBatchPreview({ project, run, labels, saving, error, onSave,
   labels: ReadonlyMap<string, string>;
   saving: boolean;
   error?: string;
-  onSave: (ids: string[]) => Promise<boolean>;
+  onSave: (ids: string[], reviewed: string[]) => Promise<boolean>;
   onClose: () => void;
 }) {
   const items = run.previews ?? [];
   const saved = new Set(run.updates.map(({ graph_key }) => graph_key));
-  const available = items.filter((item) => item.can_save && !saved.has(item.graph_key));
+  const [reviewed, setReviewed] = useState<Set<string>>(() => new Set());
+  const selectable = (item: typeof items[number]) => item.can_save && !saved.has(item.graph_key)
+    && (!item.review_citations || reviewed.has(item.id));
+  const available = items.filter(selectable);
   const [active, setActive] = useState((available[0] || items[0])?.id);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const selectAll = useRef<HTMLInputElement>(null);
@@ -184,6 +233,7 @@ export function GraphBatchPreview({ project, run, labels, saving, error, onSave,
   const label = current && (labels.get(current.graph_key) || current.graph_key);
   const detail = loaded?.path === path ? loaded.detail : cache.current.get(path);
   const failed = loaded?.path === path && !loaded.detail;
+  const withdrawals = detail?.citations?.filter(item => item.action === "withdraw").length ?? 0;
   useEffect(() => {
     if (!path || cache.current.has(path)) return;
     const controller = new AbortController();
@@ -203,7 +253,7 @@ export function GraphBatchPreview({ project, run, labels, saving, error, onSave,
     <p role="status">{saved.size ? `已保存 ${saved.size} 张 · ` : ""}已选 {ids.length} 张图谱</p>
     <button type="button" disabled={saving} onClick={onClose}>关闭</button>
     <button type="button" className="primary" disabled={saving || !ids.length}
-      onClick={() => void onSave(ids).then((ok) => { if (ok) setSelected(new Set()); })}>
+      onClick={() => void onSave(ids, ids.filter(id => reviewed.has(id))).then((ok) => { if (ok) setSelected(new Set()); })}>
       {saving ? "正在保存…" : "保存选中图谱"}
     </button>
   </>}>
@@ -219,7 +269,7 @@ export function GraphBatchPreview({ project, run, labels, saving, error, onSave,
             const alreadySaved = saved.has(item.graph_key);
             return <li key={item.id}>
               <input type="checkbox" aria-label={`选择保存${label}`}
-                checked={selected.has(item.id) && !alreadySaved} disabled={saving || alreadySaved || !item.can_save}
+                checked={selected.has(item.id) && !alreadySaved} disabled={saving || !selectable(item)}
                 onChange={(event) => {
                   const checked = event.target.checked;
                   setSelected((prior) => {
@@ -236,7 +286,8 @@ export function GraphBatchPreview({ project, run, labels, saving, error, onSave,
                   setActive(item.id);
                 }}>
                 <strong>{label}</strong>
-                {(alreadySaved || !item.can_save) && <small>{alreadySaved ? "已保存" : "需接入版本管理后重新分析"}</small>}
+                {item.review_citations && !alreadySaved && item.can_save && !reviewed.has(item.id) && <small>请核对引用</small>}
+                {(alreadySaved || !item.can_save) && <small>{alreadySaved ? "已保存" : item.blocked_reason ? "只读 · 需核对" : item.change_count === 0 ? "只读 · 无新增变更" : "需接入版本管理后重新分析"}</small>}
               </button>
             </li>;
           })}
@@ -244,7 +295,30 @@ export function GraphBatchPreview({ project, run, labels, saving, error, onSave,
       </aside>
       <article ref={detailPane} className="graph-gap-preview-detail" aria-label="生成后的图谱"
         aria-busy={!!path && !detail && !failed}>
-        {detail ? <ProposedGraph key={path} project={project} detail={detail} />
+        {!!detail?.citations?.length && current && <section className="graph-coverage" aria-label="核对引用">
+          <strong>引用变更 · {detail.citations.length} 处</strong>
+          <CitationChanges items={detail.citations} />
+          {current.can_save && !saved.has(current.graph_key) && <label>
+            <input type="checkbox" checked={reviewed.has(current.id)} disabled={saving}
+              onChange={event => {
+                const checked = event.target.checked;
+                setReviewed(prior => {
+                  const next = new Set(prior);
+                  if (checked) next.add(current.id);
+                  else next.delete(current.id);
+                  return next;
+                });
+                if (!checked) setSelected(prior => {
+                  const next = new Set(prior);
+                  next.delete(current.id);
+                  return next;
+                });
+              }} />
+            已核对以上 {detail.citations.length} 处引用，同意保存时更新引用
+            {withdrawals > 0 && `并移除 ${withdrawals} 处失效引用及其关联的自动补充内容`}
+          </label>}
+        </section>}
+        {detail ? <ProposedGraph key={path} project={project} detail={detail} blocked={current?.blocked_reason} />
           : <div className="graph-gap-preview-placeholder">
             {failed ? <>
               <p role="alert">暂时无法读取「{label}」的预览。</p>

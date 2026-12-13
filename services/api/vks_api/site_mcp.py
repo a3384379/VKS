@@ -25,6 +25,8 @@ AUTHORING_TOOLS = (
     "save_workspace_document",
     "save_workspace_snapshot",
     "list_business_graphs",
+    "inspect_business_graph",
+    "get_business_graph_improvement_plan",
     "get_business_graph_authoring",
     "save_business_graph",
     "import_business_graph_supplements",

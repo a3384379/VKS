@@ -19,6 +19,7 @@ def mcp_document():
     from vks_api.business_graph_contracts import GraphDigest, GraphGapOverview, GraphKey
     from vks_api.business_graph_generation import GraphGenerationScope
     from vks_api.business_graph_supplements import GraphSupplementResult, InlineGraphSupplementRequest
+    from vks_api.graph_inspection import Inspection, InspectionInput
     from vks_api.interactive import InteractiveBinding
     from vks_api.interactive_ai import AssistanceInput
     from vks_api.materials import OpenWorkspace, SaveMaterialVersion
@@ -114,6 +115,18 @@ def mcp_document():
     overview_scope["properties"].update(analysis_set_id=uuid, release_id=uuid)
     overview_scope["oneOf"] = [{"required": ["analysis_set_id"]}, {"required": ["release_id"]}]
 
+    diagnostics = [
+        tool("inspect_business_graph", "检查业务图谱完整性",
+             "检查当前工作区或保存版的业务链路、数据变化、异常和下游影响。可按模块、场景或步骤分页读取。",
+             InspectionInput, result=Inspection),
+        tool("get_business_graph_improvement_plan", "获取图谱及文档补充任务",
+             "返回待补图谱、需查证的问题、原文章节和源码线索，供 Codex 按证据补充。不会写入项目。",
+             InspectionInput, result=Inspection),
+    ]
+    for item in diagnostics:
+        item["inputSchema"]["properties"].update(analysis_set_id=uuid, release_id=uuid)
+        item["inputSchema"]["oneOf"] = overview_scope["oneOf"]
+
     additions = [
         tool(
             "get_interactive_context",
@@ -171,6 +184,7 @@ def mcp_document():
             result=WorkspaceSnapshotReceipt,
         ),
         graph_overview,
+        *diagnostics,
         tool(
             "get_business_graph_authoring",
             "读取图谱写入上下文",

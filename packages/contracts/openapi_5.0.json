@@ -114,6 +114,56 @@
         }
       }
     },
+    "/api/v5/projects/{pid}/graphs/automatic/{identity}/coverage": {
+      "get": {
+        "summary": "Scenario Coverage",
+        "operationId": "scenario_coverage_api_v5_projects__pid__graphs_automatic__identity__coverage_get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "identity",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Identity"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_dict_str__list_ScenarioCoverage___"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v5/projects/{pid}/graphs/automatic/findings": {
       "get": {
         "summary": "Latest Module Findings",
@@ -8082,6 +8132,22 @@
           "can_save": {
             "type": "boolean",
             "title": "Can Save"
+          },
+          "review_citations": {
+            "type": "boolean",
+            "title": "Review Citations",
+            "default": false
+          },
+          "blocked_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked Reason"
           }
         },
         "additionalProperties": false,
@@ -8111,6 +8177,20 @@
             },
             "type": "array",
             "title": "Scenes"
+          },
+          "coverage": {
+            "items": {
+              "$ref": "#/components/schemas/ScenarioCoverage"
+            },
+            "type": "array",
+            "title": "Coverage"
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/CitationContext"
+            },
+            "type": "array",
+            "title": "Citations"
           },
           "resolved_gaps": {
             "items": {
@@ -8155,6 +8235,20 @@
             },
             "type": "array",
             "title": "Scenes"
+          },
+          "coverage": {
+            "items": {
+              "$ref": "#/components/schemas/ScenarioCoverage"
+            },
+            "type": "array",
+            "title": "Coverage"
+          },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/CitationContext"
+            },
+            "type": "array",
+            "title": "Citations"
           },
           "resolved_gaps": {
             "items": {
@@ -8339,6 +8433,15 @@
             "maxItems": 512,
             "minItems": 1,
             "title": "Preview Ids"
+          },
+          "reviewed_preview_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 512,
+            "title": "Reviewed Preview Ids"
           }
         },
         "additionalProperties": false,
@@ -8540,6 +8643,11 @@
           "new_steps": {
             "type": "integer",
             "title": "New Steps"
+          },
+          "new_scenarios": {
+            "type": "integer",
+            "title": "New Scenarios",
+            "default": 0
           },
           "branches": {
             "type": "integer",
@@ -8801,6 +8909,54 @@
           "previous"
         ],
         "title": "CheckUpdate"
+      },
+      "CitationContext": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "context",
+              "summary",
+              "withdraw",
+              "page"
+            ],
+            "title": "Action"
+          },
+          "affected": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Affected"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "quote": {
+            "type": "string",
+            "title": "Quote"
+          },
+          "before": {
+            "type": "string",
+            "title": "Before"
+          },
+          "after": {
+            "type": "string",
+            "title": "After"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "action",
+          "affected",
+          "title",
+          "quote",
+          "before",
+          "after"
+        ],
+        "title": "CitationContext"
       },
       "ClientCreate": {
         "properties": {
@@ -9283,6 +9439,30 @@
               }
             ],
             "title": "Entry Condition"
+          },
+          "branch_from": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branch From"
+          },
+          "resume_at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resume At"
           }
         },
         "additionalProperties": false,
@@ -15058,6 +15238,31 @@
         ],
         "title": "PrototypeEnvelope[dict]"
       },
+      "PrototypeEnvelope_dict_str__list_ScenarioCoverage___": {
+        "properties": {
+          "data": {
+            "additionalProperties": {
+              "items": {
+                "$ref": "#/components/schemas/ScenarioCoverage"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Data"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[dict[str, list[ScenarioCoverage]]]"
+      },
       "PrototypeEnvelope_list_AutoGapFindings__": {
         "properties": {
           "data": {
@@ -16120,6 +16325,45 @@
           "row_version"
         ],
         "title": "SavedViewReference"
+      },
+      "ScenarioCoverage": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "covered",
+              "partial",
+              "missing"
+            ],
+            "title": "State"
+          },
+          "ready": {
+            "type": "boolean",
+            "title": "Ready"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "steps": {
+            "type": "integer",
+            "title": "Steps",
+            "default": 0
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "label",
+          "state",
+          "ready",
+          "reason"
+        ],
+        "title": "ScenarioCoverage"
       },
       "ScenarioMenuChoice": {
         "properties": {

@@ -321,8 +321,7 @@ class GraphEvolution:
         menu = base.menu.model_copy(update={"page_ref": page.page["page_ref"]})
         return GenerationTarget(analysis, release, menu, page, choices, version, True, [])
 
-    @staticmethod
-    def _reanchor(base, target, alignments, repaired=()):
+    def _reanchor(self, s, actor, pid, base, origin, target, alignments, repaired=(), *, manual_preview=False):
         if base.release_id == UUID(target.release.id) and not repaired:
             return base, []
         evidence = []
@@ -342,13 +341,65 @@ class GraphEvolution:
                     previous_passage=item.review.previous_passage, current_passage=item.review.aligned_passage,
                 ))
 
-        modules = [
-            module.model_copy(update={"prototype_refs": [
-                ref.model_copy(update={"page_ref": target.menu.page_ref})
-                if (ref.package_key, ref.page_ref) == (base.menu.package_key, base.menu.page_ref) else ref
-                for ref in module.prototype_refs
-            ]}) for module in base.modules
-        ]
+        # A new prototype revision can re-key every linked page, not only the menu.
+        # Resolve both ends through the same permission-filtered page catalog.
+        from .graph_evolution_menus import slot
+
+        indexes = {}
+
+        def reanchor_binding(ref):
+            # A changed page-level association may still have one exact HTML
+            # page. Never substitute a page for an actual control or restore an exclusion.
+            links = self.graphs.links
+            old = links._scoped_bindings(s, actor, pid, origin.analysis, origin.release, origin.choices,
+                                         str(ref.binding_id), None)
+            if len(old) != 1 or old[0]["excluded"] or old[0]["validity_status"] != "valid":
+                return ref
+            anchor = old[0]["target"]
+            pages = [page for page in self.graphs.previews._html_pages(
+                s, actor, pid, target.choices, package_key=str(ref.package_key),
+            ) if page.page["route"] == anchor["route"] and page.page["frame_path"] == anchor["frame_path"]]
+            if len(pages) != 1:
+                return ref
+            page = pages[0]
+            matches = [row for row in links._scoped_bindings(
+                s, actor, pid, target.analysis, target.release, target.choices, None,
+                (page.package["id"], anchor["route"], anchor["frame_path"]),
+            ) if row["target"] == anchor and row["package_id"] == page.package["id"]]
+            if len(matches) != 1 or matches[0]["excluded"]:
+                return ref
+            if matches[0]["validity_status"] == "valid":
+                return ref.model_copy(update={"binding_id": UUID(matches[0]["id"])})
+            if (matches[0]["validity_status"] == "stale" and anchor["selector"] == "body"
+                    and not anchor.get("state") and not anchor.get("open_steps")):
+                return ref.model_copy(update={"binding_id": None, "page_ref": page.page["page_ref"]})
+            return ref
+
+        def reanchor_page(ref):
+            if not ref.page_ref:
+                return reanchor_binding(ref) if manual_preview else ref
+            if (ref.package_key, ref.page_ref) == (base.menu.package_key, base.menu.page_ref):
+                return ref.model_copy(update={"page_ref": target.menu.page_ref})
+            package = str(ref.package_key)
+            if package not in indexes:
+                old_pages = {row.page["page_ref"]: row for row in self.graphs.previews._html_pages(
+                    s, actor, pid, origin.choices, package_key=package,
+                )}
+                new_pages = defaultdict(list)
+                for page in self.graphs.previews._html_pages(s, actor, pid, target.choices, package_key=package):
+                    new_pages[slot(page)].append(page.page["page_ref"])
+                indexes[package] = old_pages, new_pages
+            old_pages, new_pages = indexes[package]
+            old = old_pages.get(ref.page_ref)
+            matches = new_pages.get(slot(old), []) if old else []
+            if ref.page_ref in matches:
+                return ref
+            if len(matches) != 1:
+                raise DomainError("VKS_INVALID_SCOPE", "关联的原型页面已移除或有多个匹配项，请核对原型后重新生成。", 422)
+            return ref.model_copy(update={"page_ref": matches[0]})
+
+        modules = [module.model_copy(update={"prototype_refs": [reanchor_page(ref) for ref in module.prototype_refs]})
+                   for module in base.modules]
         return base.model_copy(update={
             "release_id": UUID(target.release.id), "manifest_sha256": target.release.manifest_sha256,
             "menu": target.menu, "modules": modules, "evidence": evidence,
@@ -946,7 +997,10 @@ class GraphEvolution:
             alignments = inspect_citations(self, s, actor, pid, base, origin, target)
             if repairs:
                 anchored, transfers, rules = apply_repairs(base, repairs, alignments, rules)
-            anchored, aligned = self._reanchor(anchored, target, alignments, transfers)
+            anchored, aligned = self._reanchor(
+                s, actor, pid, anchored, origin, target, alignments, transfers,
+                manual_preview=preview_only or expected_projection is not None,
+            )
             transfers.extend(aligned)
         seed = seed_graph(pid, preview.graph_key, target) if base is None else None
         projected = project(anchored, ordinary, seed=seed)

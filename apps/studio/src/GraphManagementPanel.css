@@ -28,6 +28,25 @@
   overflow-wrap: anywhere;
 }
 
+.graph-task-context {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--vks-line);
+  border-left: 4px solid var(--vks-primary);
+  border-radius: 8px;
+  background: var(--vks-active);
+}
+
+.graph-task-context p {
+  margin: 4px 0 0;
+  color: var(--vks-muted);
+}
+
 .graph-management-tabs {
   display: flex;
   flex-wrap: wrap;

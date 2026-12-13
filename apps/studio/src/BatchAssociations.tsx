@@ -675,24 +675,24 @@ export function BatchAssociations({
               <div>
                 <button
                   className="primary"
-                  title={associationBlocked || "为未关联内容生成预览，确认后保存"}
+                  title={associationBlocked || "只补齐范围内未关联的目标，优先使用勾选项"}
                   disabled={disabled || !onReview || !!associationBlocked}
                   onClick={() => onReview?.("missing")}
                 >
                   <Play size={14} />
                   补齐未关联
                 </button>
-                <small>仅为未关联内容生成预览，确认后保存。</small>
+                <small>优先补齐勾选项中缺少有效关联的目标。</small>
               </div>
               <div>
                 <button
-                  title={associationBlocked || "为当前范围重新生成预览，确认后替换关联"}
+                  title={associationBlocked || "重新关联当前范围内的目标，优先使用勾选项"}
                   disabled={disabled || !onReview || !!associationBlocked}
                   onClick={() => onReview?.("all")}
                 >
                   重新关联全部
                 </button>
-                <small>先生成预览，确认后再统一替换。</small>
+                <small>优先处理勾选项，确认后再统一替换。</small>
               </div>
             </div>
             {associationBlocked && (
@@ -703,9 +703,9 @@ export function BatchAssociations({
             <summary>操作说明</summary>
             <div className="batch-help-content">
               <p>页面扫描：采集页面与控件，不调用 AI。</p>
-              <p>补齐未关联：为已采集且缺少关联的内容生成预览，确认后保存。</p>
+              <p>优先处理勾选项，未勾选时使用当前筛选结果。没有筛选时才使用全项目清单。</p>
               <p>
-                重新关联全部：为当前清单生成预览，包括已有 AI 关联，确认后替换。
+                「补齐未关联」跳过有效关联。「重新关联全部」包含范围内的已关联项。生成前请核对数量。
               </p>
             </div>
           </details>

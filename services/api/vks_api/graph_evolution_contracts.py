@@ -83,6 +83,8 @@ class DraftScenarioStep(GraphRecord):
     label: GraphLabel
     source: Passage | None = None
     entry_condition: ShortText | None = None
+    branch_from: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    resume_at: int | None = Field(default=None, ge=1, exclude_if=lambda value: value is None)
 
 
 class ScenarioOutline(GraphRecord):
@@ -92,6 +94,16 @@ class ScenarioOutline(GraphRecord):
 
     @model_validator(mode="after")
     def has_no_entry_transition(self):
+        main = 0
+        for step in self.steps:
+            if step.branch_from is None:
+                if step.resume_at is not None:
+                    raise ValueError("Only a branch can rejoin the main path")
+                main += 1
+            elif step.branch_from >= main or not step.entry_condition or (
+                step.resume_at is not None and not step.branch_from < step.resume_at < main
+            ):
+                raise ValueError("Invalid scenario branch")
         if self.steps[0].entry_condition:
             raise ValueError("The first step has no incoming transition")
         return self

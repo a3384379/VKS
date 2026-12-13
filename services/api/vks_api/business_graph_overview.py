@@ -121,7 +121,7 @@ def project_gaps(projection, resolve_impact=None, *, summary=False):
 
 
 def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_status=True, construction=False,
-                 summary=False, session=None, graph_keys=None, issue_limit=None):
+                 summary=False, session=None, graph_keys=None, issue_limit=None, scene_sink=None, scene_keys=None):
     with nullcontext(session) if session is not None else graphs.reading.db() as s:
         analysis, release = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=release_id, graph=True)
         if aid:
@@ -483,6 +483,11 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 continue
             projection = linked[1] if linked else None
             gaps = project_gaps(projection, partial(visible_impact, saved.id), summary=summary) if projection else []
+            if scene_sink is not None and projection and (not scene_keys or plan.key in scene_keys):
+                scene_sink[plan.key] = [
+                    projection.scenario(scene, lambda ref: None, partial(visible_impact, saved.id))
+                    for scene in projection.scenarios()
+                ]
             module_gaps[plan.key] = gaps
             if managed and projection:
                 proofs = pinned[plan.key].get("auto_resolved_gaps", {})

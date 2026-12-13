@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { ArrowUp, ArrowUpRight, FileText, Link2, RotateCcw, Search, Sparkles } from "lucide-react";
 import { api } from "../../web/src/api";
 import { useAssociationDetail, useAssociationSearch, type AssociationIndex, type PendingRow } from "./useAssociationManagement";
-import type { ReviewTarget } from "./AssociationReview";
+import type { ReviewTarget, BatchRange } from "./AssociationReview";
 import "./association-review.css";
 import { BindingModulePicker } from "./BindingModulePicker";
 import {
@@ -108,6 +108,7 @@ export function BindingsManager<T extends ManagedBinding>({
   renderSummary,
   renderBatchExplanation,
   onReview,
+  batchRangeRef,
   associationBlocked = "",
 }: {
   bindings: T[];
@@ -128,6 +129,7 @@ export function BindingsManager<T extends ManagedBinding>({
   renderSummary: (binding: T) => ReactNode;
   renderBatchExplanation?: (bindingIds: string[]) => ReactNode;
   onReview?: (items: ReviewTarget[]) => void;
+  batchRangeRef?: Ref<(mode: "missing" | "all") => BatchRange>;
   associationBlocked?: string;
 }) {
   const [query, setQuery] = useState(""),
@@ -224,7 +226,13 @@ export function BindingsManager<T extends ManagedBinding>({
   );
   function reviewTarget(binding: ManagedBinding): ReviewTarget {
     const pending = pendingById.get(binding.id);
-    if (pending) return { ...pending.request, title: pending.label };
+    const page = tree.byPage.get(bindingPageKey(binding));
+    const owner = page?.kind === "component" ? page.path.at(-2) : undefined;
+    if (pending) return {
+      ...pending.request,
+      context: owner ? { ...pending.request.context, page_title: owner.slice(0, 200) } : pending.request.context,
+      title: pending.label,
+    };
     return {
       package_id: binding.package_id,
       target: {
@@ -236,7 +244,7 @@ export function BindingsManager<T extends ManagedBinding>({
       context: {
         scope: isPage(binding) ? "module" : "control",
         page_title:
-          tree.byPage.get(bindingPageKey(binding))?.label ||
+          owner?.slice(0, 200) || page?.label ||
           binding.target.label,
         section_title: "",
         nearby_labels: [],
@@ -399,6 +407,24 @@ export function BindingsManager<T extends ManagedBinding>({
   const waitingForResults =
     search.busy || !!search.error || ((filter === "current" || filter === "pending") &&
     (pendingLoading || !!pendingError));
+  // The toolbar lives outside this paged list. Freeze the exact targets when
+  // clicked, including rows off the current page. Never widen an empty range.
+  useImperativeHandle(batchRangeRef, () => (mode) => {
+    if (!ready || waitingForResults || indexError || (module && !selectedModule) ||
+        reviewSelection.size !== selectedResults.length) {
+      return { source: "blocked", items: [] };
+    }
+    const checked = selectedResults.length > 0;
+    if (!checked && !module && !category && !query.trim() && filter === "current") {
+      return { source: "project" };
+    }
+    const rows = checked ? selectableResults.filter(b => reviewSelection.has(b.id)) : selectableResults;
+    return {
+      source: checked ? "selection" : "filter",
+      count: rows.length,
+      items: rows.filter(b => mode === "all" || status(b) === "pending").map(reviewTarget),
+    };
+  });
   const current =
     pageBindings.find((b) => b.id === selected) || pageBindings[0];
   useEffect(() => {

@@ -37,6 +37,12 @@ def auto(pilot, request):
     variant = getattr(request, "param", None)
     action = "审批退款。\n" + "根据业务登记核对原交易并记录处理结果。" * 75 if variant == "large" else "审批退款"
     step.update(label="审批退款", action=action)
+    if variant == "outcome":
+        raw["menu"]["label"] = "已收清收费项"
+        raw["data_objects"][0]["label"] = "历史导入任务"
+        raw["effects"] = raw["effects"][:1]
+        raw["effects"][0].update(operation="create", step_key="secret_step")
+        step.update(label="导入后核结果", action="逐行查看任务结果")
     raw["gaps"] = [{
         "target_key": "secret_step", "question": "审批退款超时后如何回查原单？",
         "missing_evidence": "审批退款超时时进入渠道回查原单", "evidence_keys": ["public"],
@@ -1243,7 +1249,7 @@ def test_daily_gap_panel_shows_formal_update_and_stops_polling(auto, tmp_path, m
             if captures:
                 page.get_by_label("业务知识").scroll_into_view_if_needed()
                 page.screenshot(path=Path(captures) / "graph-node-mobile.png")
-            page.get_by_role("button", name="返回资料缺口", exact=True).click()
+            page.get_by_role("button", name="返回业务完整性", exact=True).click()
             expect(page).to_have_url(re.compile(f"graph_update={run_id}"))
             expect(panel.get_by_role("region", name="图谱更新结果").get_by_role("status")).to_have_text("图谱已更新")
             page.goto(url + f"/#project={pid}&analysis={aid}&view=business-graphs&graph_update={run_id}")
@@ -1590,3 +1596,510 @@ def test_daily_supplement_upload_starts_analysis_and_closes_the_gap(auto, tmp_pa
             )).to_be_visible()
         finally:
             browser.close()
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_gap_without_changes_previews_frozen_evidence_and_never_writes(auto):
+    pilot, pid, aid, base, csrf, *_ = auto
+    web, service = pilot["web"], pilot["service"]
+    before = scene(auto)
+    started = accepted(web.post(base + "/automatic", json={
+        "analysis_set_id": aid, "graph_keys": ["example"], "preview": True,
+    }, headers={"Idempotency-Key": "base-preview", "X-CSRF-Token": csrf}))
+    service.process_job(started["id"])
+    path = base + "/automatic/" + started["id"]
+    status = data(web.get(path))
+    assert status["state"] == "preview_ready" and not status["updates"], status
+    [preview] = status["previews"]
+    assert preview["change_count"] == 0 and not preview["can_save"]
+    endpoint = path + "/previews/" + preview["id"]
+    full = data(web.get(endpoint))
+    assert not full["groups"] and not full["resolved_gaps"]
+    assert any(scene["steps"] and scene["gaps"] for scene in full["scenes"])
+    assert web.post(path + "/previews/save", json={"preview_ids": [preview["id"]]},
+                    headers={"Idempotency-Key": "zero-save", "X-CSRF-Token": csrf}).status_code == 422
+    assert scene(auto) == before
+    service.process_job(import_document(auto, "# 退款\n\n审批退款超时时进入渠道回查原单。"))
+    assert scene(auto) != before
+    assert data(web.get(endpoint, params={"summary": True}))["scenes"] == full["scenes"]
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_history_allows_current_preview_with_gap_and_keeps_filter(auto, tmp_path, monkeypatch):
+    from playwright.sync_api import expect, sync_playwright
+
+    from tests.interactive.test_native_documents_browser import native_studio
+    from tests.ui.test_frontend_browser import chromium_path
+
+    pilot, pid, aid, base, csrf, *_ = auto
+    service, web = pilot["service"], pilot["web"]
+    run = accepted(web.post(base + "/automatic", json={
+        "analysis_set_id": aid, "graph_keys": ["example"], "analyze_only": True,
+    }, headers={"Idempotency-Key": "open-history", "X-CSRF-Token": csrf}))
+    service.process_job(run["id"])
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
+        with playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser:
+            page = browser.new_page(viewport={"width": 1280, "height": 840})
+            page.goto(url + f"/#project={pid}&analysis={aid}&view=links&reference_tab=graph-gaps&graph_update={run['id']}")
+            page.get_by_label("密码", exact=True).fill("owner")
+            page.get_by_role("button", name="打开交互工作台").click()
+            banner = page.get_by_role("region", name="正在查看任务记录")
+            expect(banner).to_be_visible()
+            panel = page.get_by_role("region", name="资料缺口", exact=True)
+            search = panel.get_by_role("searchbox", name="搜索图谱资料缺口")
+            search.fill("审批退款")
+            select = panel.get_by_role("checkbox", name=re.compile("^选择模块："))
+            select.check()
+            generate = panel.get_by_role("button", name="生成图谱预览", exact=True)
+            expect(generate).to_be_enabled()
+            with page.expect_response(lambda r: r.url.endswith("/graphs/automatic") and r.request.method == "POST") as queued:
+                generate.click()
+            expect(banner).to_have_count(0)
+            expect(search).to_have_value("审批退款")
+            expect(select).to_be_checked()
+            assert queued.value.request.post_data_json["graph_keys"] == ["example"]
+            service.process_job(queued.value.json()["data"]["id"])
+            dialog = page.get_by_role("dialog", name="图谱预览", exact=True)
+            expect(dialog.locator(".business-graph-canvas-pane")).to_be_visible(timeout=15000)
+            expect(dialog.get_by_text("保留 1 处资料缺口，待核实")).to_be_visible()
+            expect(dialog.get_by_role("button", name="保存选中图谱")).to_be_disabled()
+            dialog.get_by_role("button", name="关闭图谱预览").click()
+            expect(select).to_be_checked()
+            expect(panel.get_by_role("button", name="查看图谱预览")).to_be_visible()
+
+
+@pytest.mark.parametrize("auto", ["handoff"], indirect=True)
+def test_mixed_batch_saves_verified_delta_alongside_read_only_flow(auto):
+    pilot, pid, aid, base, csrf, *_ = auto
+    service, web = pilot["service"], pilot["web"]
+    service.cancel_job(pilot["owner"], import_document(auto, "# 审批退款\n\n审批退款时必须核对原实收单。"), pid=pid)
+    started = accepted(web.post(base + "/automatic", json={
+        "analysis_set_id": aid, "graph_keys": ["example", "finance"], "preview": True,
+    }, headers={"Idempotency-Key": "mixed-preview", "X-CSRF-Token": csrf}))
+    service.process_job(started["id"])
+    path = base + "/automatic/" + started["id"]
+    items = {row["graph_key"]: row for row in data(web.get(path))["previews"]}
+    assert not items["finance"]["can_save"] and items["finance"]["change_count"] == 0
+    assert items["example"]["can_save"] and items["example"]["change_count"] > 0
+    result = data(web.post(path + "/previews/save", json={"preview_ids": [items["example"]["id"]]},
+                          headers={"Idempotency-Key": "save-mixed", "X-CSRF-Token": csrf}))
+    assert result["state"] == "applied" and [row["graph_key"] for row in result["updates"]] == ["example"]
+    assert data(web.get(path + "/previews/" + items["finance"]["id"]))["scenes"]
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_partial_delta_remains_saveable_with_unrelated_open_gap(auto):
+    pilot, pid, aid, base, csrf, *_ = auto
+    service, web = pilot["service"], pilot["web"]
+    service.cancel_job(pilot["owner"], import_document(auto, "# 审批退款\n\n审批退款时必须核对原实收单。"), pid=pid)
+    started = accepted(web.post(base + "/automatic", json={
+        "analysis_set_id": aid, "graph_keys": ["example"], "preview": True,
+    }, headers={"Idempotency-Key": "partial-preview", "X-CSRF-Token": csrf}))
+    service.process_job(started["id"])
+    path = base + "/automatic/" + started["id"]
+    [item] = data(web.get(path))["previews"]
+    detail = data(web.get(path + "/previews/" + item["id"]))
+    assert item["can_save"] and detail["groups"] and not detail["resolved_gaps"]
+    assert any(scene["gaps"] for scene in detail["scenes"])
+    result = data(web.post(path + "/previews/save", json={"preview_ids": [item["id"]]},
+                          headers={"Idempotency-Key": "save-partial", "X-CSRF-Token": csrf}))
+    assert result["state"] == "applied" and not result["updates"][0]["resolved_gaps"]
+
+
+def scenario_handbook(menu):
+    return f"""# {menu} 业务手册
+
+## 场景：资产归还
+1. 选择原始资产
+2. 保存归还流水
+3. 若校验失败，返回核对原单
+
+## 场景：资产结转
+~~~mermaid
+sequenceDiagram
+    A->>B: 选择目标账户
+    B->>C: 提交结转
+    alt 请求超时
+        C-->>B: 核对原交易
+    else 调用成功
+        C-->>B: 扣减原余额并保存结转流水
+    end
+~~~
+
+## 场景：资产作废
+尚待提供资料。
+"""
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_discover_scenarios_before_step_matching_and_save_once(auto):
+    pilot, pid, aid, base, csrf, *_ = auto
+    service, web = pilot["service"], pilot["web"]
+    menu = pilot["raw"]["menu"]["label"]
+    service.cancel_job(pilot["owner"], import_document(auto, scenario_handbook(menu)), pid=pid)
+    original = scene(auto)
+
+    def inspect(flag, key):
+        job = accepted(web.post(base + "/automatic", json={
+            "analysis_set_id": aid, "graph_keys": ["example"], flag: True,
+        }, headers={"Idempotency-Key": key, "X-CSRF-Token": csrf}))
+        service.process_job(job["id"])
+        path = base + "/automatic/" + job["id"]
+        status = data(web.get(path))
+        assert status["state"] in ("analysis_ready", "preview_ready"), status
+        return path, status
+
+    path, _ = inspect("analyze_only", "scenario-analysis")
+    coverage = data(web.get(path + "/coverage"))["example"]
+    assert {r["label"] for r in coverage if r["ready"]} == {"资产归还", "资产结转"}
+    assert any(not r["ready"] and r["reason"] for r in coverage if r["label"] == "资产作废")
+    path, status = inspect("preview", "scenario-preview")
+    [preview] = status["previews"]
+    assert preview["can_save"]
+    endpoint = path + "/previews/" + preview["id"]
+    detail = data(web.get(endpoint, params={"summary": True}))
+    assert scene(auto) == original
+    assert not detail["resolved_gaps"] and detail["coverage"] == coverage
+    added = {row["change"]["scenario_key"] for row in detail["groups"] if row["change"]["kind"] == "scenario"}
+    assert len(added) == 2 and None not in added
+    entry = next(row for row in detail["scenes"] if row["label"] == "资产结转")
+    assert len(entry["main_path"]) == 3 and len(entry["steps"]) == 4
+    assert len(entry["effects"]) == 2
+    assert any(edge["condition"] == "请求超时" and edge["to_step"] not in entry["main_path"]
+               for edge in entry["transitions"])
+    assert all(step["evidence_keys"] for step in entry["steps"])
+    result = data(web.post(path + "/previews/save", json={"preview_ids": [preview["id"]]},
+                           headers={"Idempotency-Key": "save-scenes", "X-CSRF-Token": csrf}))
+    [update] = result["updates"]
+    assert update["new_scenarios"] == 2 and update["scene_key"] in added and update["new_steps"] == 7
+    assert data(web.get(pilot["prefix"] + "/example/scenarios/" + entry["key"],
+                        params={"analysis_set_id": aid}))["main_path"] == entry["main_path"]
+    path, status = inspect("preview", "repeat-scenes")
+    [preview] = status["previews"]
+    again = data(web.get(path + "/previews/" + preview["id"]))
+    assert not any(item["change"]["kind"] == "scenario" for item in again["groups"])
+    assert {row["label"] for row in again["coverage"] if row["state"] == "covered"} == {"资产归还", "资产结转"}
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_scenario_coverage_analysis_to_preview_browser(auto, tmp_path, monkeypatch):
+    from playwright.sync_api import expect, sync_playwright
+
+    from tests.interactive.test_native_documents_browser import native_studio
+    from tests.ui.test_frontend_browser import chromium_path
+
+    pilot, pid, aid, *_ = auto
+    web, service = pilot["web"], pilot["service"]
+    source = "# 退款操作说明\n\n## 操作提示\n\n原适用范围。\n\n审批退款时必须核对原实收单。\n"
+    original, package = import_document(auto, source, with_package=True)
+    service.process_job(original)
+    changed = import_document(auto, source.replace("原适用范围", "新适用范围"), package_id=package["package_id"])
+    service.cancel_job(pilot["owner"], changed, pid=pid)
+    service.cancel_job(pilot["owner"], import_document(auto, scenario_handbook(pilot["raw"]["menu"]["label"]),
+                                                       "flow-guide.md"), pid=pid)
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
+        with playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser:
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            page.goto(url + f"/#project={pid}&analysis={aid}&view=links&reference_tab=graph-gaps")
+            page.get_by_label("密码", exact=True).fill("owner")
+            page.get_by_role("button", name="打开交互工作台").click()
+            panel = page.get_by_role("region", name="资料缺口", exact=True)
+            panel.get_by_role("checkbox", name="全选当前结果", exact=True).check()
+            panel.get_by_role("button", name="AI 补充场景", exact=True).click()
+            ai = page.get_by_role("dialog", name="AI 图谱生成")
+            expect(ai.get_by_role("button", name="新增场景", exact=True)).to_have_attribute("aria-pressed", "true")
+            ai.get_by_role("button", name="关闭图谱生成").click()
+
+            def process(name):
+                with page.expect_response(lambda res: res.url.endswith("/graphs/automatic")
+                                          and res.request.method == "POST") as response:
+                    panel.get_by_role("button", name=name, exact=True).click()
+                assert response.value.request.post_data_json["graph_keys"] == ["example"]
+                service.process_job(response.value.json()["data"]["id"])
+
+            process("分析缺口")
+            coverage = panel.get_by_role("region", name="业务覆盖分析")
+            expect(coverage.get_by_text("可补齐 2 个场景")).to_be_visible(timeout=15000)
+            coverage.locator("summary").click()
+            expect(coverage.get_by_text("资产作废")).to_be_visible()
+            assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
+            process("补齐缺失场景")
+            preview = page.get_by_role("dialog", name="图谱预览", exact=True)
+            expect(preview.get_by_text("本次新增 2 个场景")).to_be_visible(timeout=15000)
+            scenes = preview.get_by_role("group", name="预览业务场景")
+            scenes.get_by_role("button", name=re.compile("资产结转")).click()
+            expect(scenes.get_by_role("button", name=re.compile("资产结转"))).to_have_attribute("aria-pressed", "true")
+            expect(preview.get_by_role("button", name="保存选中图谱")).to_be_disabled()
+            pick = preview.get_by_role("checkbox", name="全选可保存图谱")
+            expect(pick).to_be_disabled()
+            check = preview.get_by_role("region", name="核对引用")
+            check.locator("summary").first.click()
+            expect(check).to_contain_text("新适用范围")
+            expect(check).to_contain_text("原适用范围")
+            check.get_by_role("checkbox").check()
+            pick.check()
+            expect(preview.get_by_role("button", name="保存选中图谱")).to_be_enabled()
+            check.get_by_role("checkbox").uncheck()
+            expect(preview.get_by_role("button", name="保存选中图谱")).to_be_disabled()
+            assert preview.evaluate("el => el.scrollWidth <= el.clientWidth")
+
+
+def test_scene_addition_checks_changed_citation_context_before_save(auto):
+    pilot, pid, aid, base, csrf, *_ = auto
+    service, web = pilot["service"], pilot["web"]
+    menu = pilot["raw"]["menu"]["label"]
+    original = f"# {menu} 手册\n\n## 核对原单\n\n旧范围。\n\n审批退款时必须核对原实收单。\n"
+    first, package = import_document(auto, original, with_package=True)
+    service.process_job(first)
+    prior = scene(auto)
+    assert any("核对原实收单" in row["claim"] for row in prior["evidence"])
+    second = import_document(auto, original.replace("旧范围", "新范围") + "\n## 场景：原单冲销\n\n选择原单 → 核验金额 → 保存冲销记录\n",
+                             package_id=package["package_id"])
+    service.cancel_job(pilot["owner"], second, pid=pid)
+    job = accepted(web.post(base + "/automatic", json={
+        "analysis_set_id": aid, "graph_keys": ["example"], "preview": True,
+    }, headers={"Idempotency-Key": "scene-repair", "X-CSRF-Token": csrf}))
+    service.process_job(job["id"])
+    path = base + "/automatic/" + job["id"]
+    status = data(web.get(path))
+    assert status["state"] == "preview_ready", status
+    [item] = status["previews"]
+    assert item["review_citations"]
+    result = data(web.get(path + "/previews/" + item["id"], params={"summary": True}))
+    [citation] = result["citations"]
+    assert "旧范围" in citation["before"] and "新范围" in citation["after"]
+    assert citation["quote"] in citation["before"] and citation["quote"] in citation["after"]
+    selection = {"preview_ids": [item["id"]]}
+    assert web.post(path + "/previews/save", json=selection,
+                    headers={"X-CSRF-Token": csrf, "Idempotency-Key": "skip-review"}).status_code == 409
+    assert scene(auto) == prior
+    saved = data(web.post(path + "/previews/save", json={**selection, "reviewed_preview_ids": [item["id"]]},
+                          headers={"X-CSRF-Token": csrf, "Idempotency-Key": "reviewed-save"}))
+    assert saved["updates"][0]["new_scenarios"] == 1
+
+
+@pytest.mark.parametrize("auto", ["handoff"], indirect=True)
+def test_new_scene_flowchart_branches_visible_handoff_only(auto):
+    pilot, pid, aid, base, csrf, *_ = auto
+    service, web = pilot["service"], pilot["web"]
+    menu = pilot["raw"]["menu"]["label"]
+    other = pilot["page"]["label"]
+    body = f"""# {menu} 手册
+
+## 场景：业务交接
+
+~~~mermaid
+flowchart TD
+A[选择原单] --> B{{确认校验结果}}
+B -->|是| C[交由{other}处理]
+B -->|否| D[返回核对原单]
+~~~
+
+## 场景：仅说明
+
+不能创建应收账单，不得提交审核。
+~~~js
+选择原单 → 提交审核 → 生成应收账单
+~~~
+"""
+    service.cancel_job(pilot["owner"], import_document(auto, body), pid=pid)
+    job = accepted(web.post(base + "/automatic", json={"analysis_set_id": aid, "graph_keys": ["example"], "preview": True},
+                            headers={"Idempotency-Key": "scenes-handoff", "X-CSRF-Token": csrf}))
+    service.process_job(job["id"])
+    path = base + "/automatic/" + job["id"]
+    state = data(web.get(path))
+    assert state["state"] == "preview_ready", state
+    [item] = state["previews"]
+    assert item["graph_key"] == "example"
+    detail = data(web.get(path + "/previews/" + item["id"]))
+    assert not any(row["label"] == "仅说明" for row in detail["scenes"])
+    new = next(row for row in detail["scenes"] if row["label"] == "业务交接")
+    assert len(new["steps"]) == 4 and len(new["main_path"]) == 3
+    assert {edge["condition"] for edge in new["transitions"] if edge["kind"] == "conditional"} == {"是", "否"}
+    assert [item["target_graph_key"] for item in new["impacts"]] == ["finance"]
+
+
+def test_shared_sequence_evidence_does_not_match_unrelated_rules():
+    from types import SimpleNamespace
+
+    from vks_api.graph_evolution_discovery import terms
+
+    target = SimpleNamespace(graph_key="inventory", graph_title="库存管理", scenario_key="scenario-return",
+                             scenario_label="库存归还", step_key="step-confirm", step_label="确认归还数量")
+    common = "确认归还数量，核对项目和状态，查询账户余额"
+    rows = [(target, terms(common), terms("库存管理"), set())]
+    statement = SimpleNamespace(quote="账单必须核对项目和状态，查询账户余额", subject="")
+    assert graph_auto_evolution._rank(rows, statement, "账单收费") is None
+    statement.quote = "确认归还数量时必须核对项目和状态"
+    assert graph_auto_evolution._rank(rows, statement, "库存归还") == target
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_manual_rule_preview_rechecks_obsolete_citations_without_needing_a_new_scene(auto, duplicate):
+    pilot, pid, aid, base, csrf, *_ = auto
+    service, web = pilot["service"], pilot["web"]
+    quote = "审批退款时必须核对原实收单。"
+    chapter = "# 办理说明\n\n## 审批退款\n\n"
+    first, package = import_document(auto, chapter + quote, with_package=True)
+    service.process_job(first)
+    prior = scene(auto)
+    assert any(ref["claim"] == quote for ref in prior["evidence"])
+    new = "审批退款时必须核对退费账户。"
+    content = chapter + (f"{quote}\n{quote}\n" if duplicate else "") + new
+    pending = import_document(auto, content, package_id=package["package_id"])
+    service.cancel_job(pilot["owner"], pending, pid=pid)
+    job = accepted(web.post(base + "/automatic", json={"analysis_set_id": aid, "graph_keys": ["example"], "preview": True},
+                            headers={"Idempotency-Key": "reconcile-rules", "X-CSRF-Token": csrf}))
+    service.process_job(job["id"])
+    path = base + "/automatic/" + job["id"]
+    state = data(web.get(path))
+    assert state["state"] == "preview_ready", state
+    [item] = state["previews"]
+    detail = data(web.get(path + "/previews/" + item["id"], params={"summary": True}))
+    assert scene(auto) == prior
+    selection = {"preview_ids": [item["id"]]}
+    if duplicate:
+        assert not item["can_save"] and item["blocked_reason"] and not detail["groups"]
+        assert web.post(path + "/previews/save", json=selection,
+                        headers={"X-CSRF-Token": csrf, "Idempotency-Key": "ambiguous"}).status_code == 422
+        return
+    assert item["can_save"] and item["review_citations"]
+    [check] = detail["citations"]
+    assert check["action"] == "withdraw" and check["quote"] == quote and "审批退款" in check["affected"]
+    assert web.post(path + "/previews/save", json=selection,
+                    headers={"X-CSRF-Token": csrf, "Idempotency-Key": "unreviewed"}).status_code == 409
+    data(web.post(path + "/previews/save", json={**selection, "reviewed_preview_ids": [item["id"]]},
+                  headers={"X-CSRF-Token": csrf, "Idempotency-Key": "reviewed"}))
+    final = scene(auto)
+    assert not any(ref["claim"] == quote for ref in final["evidence"])
+    assert any(ref["claim"] == new for ref in final["evidence"])
+    assert final["main_path"] == prior["main_path"]
+
+
+def test_other_prototype_pages_migrate_only_in_the_same_unique_slot(auto):
+    from types import SimpleNamespace
+
+    from vks_api.business_graph_contracts import BusinessGraphInput
+    from vks_api.graph_evolution import GraphEvolution
+    from vks_api.graph_evolution_repairs import CitationAlignment
+
+    graph = BusinessGraphInput.model_validate(auto[0]["raw"])
+    old = graph.modules[0].prototype_refs[1]
+    new = "a" * 64
+    def page(ref, route):
+        return SimpleNamespace(package={"package_key": str(old.package_key)},
+                               page={"page_ref": ref, "route": route, "frame_path": ["detail"]})
+
+    old_pages = [page(old.page_ref, "orders")]
+    new_pages = [page(new, "orders"), page("b" * 64, "receipts")]
+    previews = SimpleNamespace(_html_pages=lambda s, actor, pid, choices, **kw: iter(choices))
+    evo = SimpleNamespace(graphs=SimpleNamespace(previews=previews))
+    original = SimpleNamespace(choices=old_pages)
+    target = SimpleNamespace(choices=new_pages, release=SimpleNamespace(id=auto[1], manifest_sha256="a" * 64),
+                             menu=graph.menu)
+    alignments = {row.key: CitationAlignment(row, row) for row in graph.evidence}
+    result, _ = GraphEvolution._reanchor(evo, None, None, None, graph, original, target, alignments)
+    assert result.modules[0].prototype_refs[1].page_ref == new and old.page_ref != new
+    new_pages.append(page("c" * 64, "orders"))
+    with pytest.raises(DomainError, match="多个匹配"):
+        GraphEvolution._reanchor(evo, None, None, None, graph, original, target, alignments)
+
+
+def test_shared_terms_do_not_route_foreign_rules_to_large_steps():
+    from types import SimpleNamespace
+
+    from vks_api.graph_evolution_discovery import terms
+
+    target = SimpleNamespace(graph_key="cashier", graph_title="收费台", scenario_key="offline",
+                             scenario_label="线下收款", step_key="verify", step_label="发起扫码，保留原订单")
+    row = (target, terms(target.step_label + "查询支付订单和渠道状态"), terms("收费台"), ("收费台", terms(target.step_label)))
+    assertion = SimpleNamespace(quote="合同变更时必须查询支付订单和渠道状态。", subject="")
+    assert graph_auto_evolution._rank([row], assertion, "退款记录") is None
+    assert graph_auto_evolution._rank([row], assertion, "收费台") is None
+    assertion.quote = "扫码提交后必须查询原订单。"
+    assert graph_auto_evolution._rank([row], assertion, "收费台") is target
+
+
+@pytest.mark.parametrize("auto", ["outcome"], indirect=True)
+def test_inspection_rechecks_documents_and_previews_conditional_outcomes(auto):
+    pilot, pid, aid, base, csrf, versions, frozen = auto
+    web, service = pilot["web"], pilot["service"]
+    headers = {"X-CSRF-Token": csrf}
+    endpoint = pilot["prefix"] + "/inspection"
+
+    def inspect(**scope):
+        result = data(web.post(endpoint, json={"graph_key": "example", **scope}, headers=headers))
+        return result["modules"][0]
+
+    before = inspect(analysis_set_id=aid)
+    assert not before["complete"] and before["counts"]["incomplete_flow"]
+    assert not scene(auto)["gaps"]
+    proof = """# 已收清收费项
+
+已收清收费项导入后，系统创建账单、明细。
+当前组装只有“订单号非空且实收大于0”才建立缴费记录。
+已收清收费项不会创建退款订单。已收清收费项是否生成抵扣记录？
+0实收账仍可保存账单，却没有对应的现金缴费记录。
+
+## 证据索引
+
+已收清收费项使用 ImportCollectedItemJob.java，见 BillHistoryServiceImpl.java。
+开票页面使用 InvoiceService.java。
+"""
+    service.cancel_job(pilot["owner"], import_document(auto, proof), pid=pid)
+    result = inspect(analysis_set_id=aid, scenario_key="normal", focus=["data_changes"])
+    assert result["counts"] == {"graph_missing": 3}, result
+    assert any("实收大于0" in f["question"] for f in result["findings"])
+    plan = data(web.post(pilot["prefix"] + "/improvement-plan", headers=headers, json={
+        "analysis_set_id": aid, "graph_keys": ["example"], "limit": 1,
+    }))
+    assert set(plan["modules"][0]["code_hints"]) == {"ImportCollectedItemJob", "BillHistoryServiceImpl"}
+    assert not inspect(release_id=frozen["release_id"])["counts"].get("graph_missing")
+    assert web.post(endpoint, json={"analysis_set_id": aid, "release_id": frozen["release_id"]}, headers=headers).status_code == 422
+    job = accepted(web.post(base + "/automatic", json={
+        "analysis_set_id": aid, "graph_keys": ["example"], "preview": True,
+    }, headers={**headers, "Idempotency-Key": "preview-existing-outcomes"}))
+    service.process_job(job["id"])
+    path = base + "/automatic/" + job["id"]
+    status = data(web.get(path))
+    assert status["previews"] and status["previews"][0]["can_save"], status
+    assert len(scene(auto)["effects"]) == 1
+    data(web.post(path + "/previews/save", json={"preview_ids": [status["previews"][0]["id"]]},
+                  headers={**headers, "Idempotency-Key": "save-existing-outcomes"}))
+    saved = scene(auto)
+    assert {obj["label"] for obj in saved["data_objects"]} == {"历史导入任务", "账单", "明细", "缴费记录"}
+    assert any(e["condition"] == "订单号非空且实收大于0" for e in saved["effects"])
+    assert any(edge["condition"] == "0实收账" for edge in saved["transitions"])
+    after = inspect(analysis_set_id=aid)
+    assert "graph_missing" not in after["counts"] and "incomplete_flow" not in after["counts"]
+
+
+@pytest.mark.parametrize("auto", ["outcome"], indirect=True)
+def test_graph_inspection_list_evidence_and_plan_browser(auto, tmp_path, monkeypatch):
+    from playwright.sync_api import expect, sync_playwright
+
+    from tests.interactive.test_native_documents_browser import native_studio
+    from tests.ui.test_frontend_browser import chromium_path
+
+    pilot, pid, aid, *_ = auto
+    service, web = pilot["service"], pilot["web"]
+    text = "# 已收清收费项\n\n已收清收费项导入后，系统创建账单、明细。"
+    service.cancel_job(pilot["owner"], import_document(auto, text), pid=pid)
+    with native_studio(web.app, tmp_path, monkeypatch) as url, sync_playwright() as playwright:
+        with playwright.chromium.launch(executable_path=chromium_path(playwright), headless=True) as browser:
+            page = browser.new_page(viewport={"width": 1320, "height": 880})
+            page.goto(url + f"/#project={pid}&analysis={aid}&view=links&reference_tab=graph-gaps")
+            page.get_by_label("密码", exact=True).fill("owner")
+            page.get_by_role("button", name="打开交互工作台").click()
+            expect(page.get_by_text("图谱缺失 2", exact=True)).to_be_visible()
+            page.get_by_role("combobox", name="筛选模块状态").select_option("missing")
+            page.get_by_role("button", name="已收清收费项业务完整性", exact=True).click()
+            dialog = page.get_by_role("dialog", name="业务完整性与补充任务")
+            expect(dialog.get_by_text("图谱未体现「账单」", exact=False)).to_be_visible()
+            with page.expect_download() as saved:
+                dialog.get_by_role("button", name="导出 Codex 补充任务").click()
+            exported = json.loads(saved.value.path().read_text())
+            assert [row["graph_key"] for row in exported["modules"]] == ["example"]
+            assert exported["modules"][0]["counts"]["graph_missing"] == 2
+            page.set_viewport_size({"width": 390, "height": 844})
+            assert dialog.evaluate("node => node.scrollWidth <= node.clientWidth + 1")

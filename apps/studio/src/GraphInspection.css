@@ -1,0 +1,26 @@
+.graph-inspection-totals, .graph-inspection-body header, .graph-inspection-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.graph-inspection-totals { color: var(--vks-muted); font-size: 13px; }
+.graph-inspection-status { justify-content: flex-end; }
+.graph-inspection-status button, .graph-inspection-body button {
+  border: 1px solid var(--vks-border, #cbd2e4);
+  background: white;
+  color: var(--vks-primary, #3040bb);
+  border-radius: 6px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.graph-inspection-body { overflow: auto; padding: 16px 22px; overflow-wrap: anywhere; }
+.graph-inspection-body header { justify-content: space-between; }
+.graph-inspection-body h3 { margin: 20px 0 8px; }
+.graph-inspection-body article { border-top: 1px solid #dde2f0; padding: 12px 0; }
+.graph-inspection-body p, .graph-inspection-body blockquote { margin: 6px 0; line-height: 1.6; }
+.graph-inspection-body blockquote { white-space: pre-wrap; }
+.graph-inspection-body summary { cursor: pointer; color: var(--vks-primary, #3040bb); margin-bottom: 6px; }
+@media (max-width: 600px) {
+  .graph-inspection-status { grid-column: -3; grid-row: 2; justify-content: flex-start; }
+}

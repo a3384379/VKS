@@ -14,11 +14,13 @@ from sqlalchemy import String, cast, func, or_, select
 
 from .business_graph_contracts import BusinessGraphInput, GraphDigest, GraphKey, GraphRecord, GraphScenarioResult
 from .business_graphs import BusinessGraphProjection, BusinessGraphService, graph_gap_key, graph_snapshot, missing
+from .graph_evolution_basis import frozen_selection, load_graph_basis
 from .graph_evolution_contracts import (
     EvolutionChange,
     FactRevisionRef,
     GraphChange,
     GraphChangeGroup,
+    GraphEvidenceRepairChange,
     GraphEvolutionApply,
     GraphEvolutionPreviewInput,
     GraphImpactChange,
@@ -33,11 +35,14 @@ from .graph_evolution_models import (
     GraphEvolutionRun,
 )
 from .graph_evolution_projection import EFFECT_VALUES, EffectIndex, effect_value, evidence_for, group_id
+from .graph_evolution_repairs import inspect_citations, unique_passage
 from .graph_evolution_runs import JOB_KIND, ScanWorker, work_rows
 from .graph_evolution_scan_contracts import MAX_GRAPH_SCAN_KEYS, GraphAssertion, GraphRunInput
 from .graph_evolution_schedule import _snapshot
+from .graph_outcomes import OutcomeSources, existing_outcomes, matches_effect
+from .graph_scenario_discovery import ScenarioSources, related_changes, scene_writes
 from .jobs import current_actor, job_timing
-from .models import Entity, Job, Release, now, uid
+from .models import Entity, Job, Release, Revision, now, uid
 from .prototype_contracts import PrototypeEnvelope
 from .reading import chunks
 from .service import Actor, DomainError, canonical, sha
@@ -88,6 +93,7 @@ class AutoUpdate(GraphRecord):
     commit_id: UUID
     steps: int
     new_steps: int
+    new_scenarios: int = 0
     branches: int
     rules: int
     effects: int
@@ -100,12 +106,33 @@ class AutoGraphPreview(GraphRecord):
     graph_key: GraphKey
     change_count: int
     can_save: bool
+    review_citations: bool = False
+    blocked_reason: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class ScenarioCoverage(GraphRecord):
+    label: str
+    state: Literal["covered", "partial", "missing"]
+    ready: bool
+    reason: str
+    steps: int = 0
+
+
+class CitationContext(GraphRecord):
+    action: Literal["context", "summary", "withdraw", "page"]
+    affected: list[str]
+    title: str
+    quote: str
+    before: str
+    after: str
 
 
 class AutoGraphPreviewScenes(GraphRecord):
     title: str
     release_id: UUID
     scenes: list[GraphScenarioResult]
+    coverage: list[ScenarioCoverage] = Field(default_factory=list)
+    citations: list[CitationContext] = Field(default_factory=list)
     resolved_gaps: list[str]
 
 
@@ -134,6 +161,7 @@ class AutoGraphPreviewSummary(AutoGraphPreviewScenes):
 
 class AutoSavePreviews(GraphRecord):
     preview_ids: list[UUID] = Field(min_length=1, max_length=512)
+    reviewed_preview_ids: list[UUID] = Field(default_factory=list, max_length=512)
 
 
 class AutoGapFinding(GraphRecord):
@@ -297,9 +325,10 @@ def _terms(value):
     return terms(value.replace("审核", "审批").replace("驳回", "拒绝"))
 
 
-def _matching_rows(targets):
-    return [(target, step | _terms(target.step_label), scope | _terms(target.graph_title), docs)
-            for target, step, scope, docs in targets]
+def _matching_rows(targets, menus):
+    return [(target, step | _terms(target.step_label), scope | _terms(target.graph_title),
+             (menus[target.graph_key].menu.label, _terms(target.step_label)))
+            for target, step, scope, _ in targets]
 
 
 def _rank(index, assertion, context_name, *, words=None, explicit=None):
@@ -310,10 +339,28 @@ def _rank(index, assertion, context_name, *, words=None, explicit=None):
     best = None
     best_key = None
     best_score = runner_up = 0
-    for target, step, scope, _ in index:
+    text = context_name + " " + quote
+    for target, step, scope, anchors in index:
         key_match = target.step_key in explicit
         label = target.step_label.replace("审核", "审批")
         exact = len(label) >= 3 and label in quote
+        # All steps in a discovered workflow can cite one complete sequence
+        # diagram. Shared words from that evidence must not attract unrelated facts.
+        if target.scenario_key.startswith("scenario-") and not key_match and not (
+            exact and target.scenario_label in context_name + quote
+        ):
+            continue
+        if not key_match and not exact:
+            # A shared business word in a long description (or a diagram) is
+            # insufficient to attribute unrelated project-wide material.
+            menu, action = anchors
+            if not (len(menu) >= 2 and menu in text or target.graph_key in explicit
+                    or len(target.scenario_label) >= 3 and target.scenario_label in text):
+                continue
+            # Tables can describe many workflows. Require several terms of
+            # the actual step, not just a generic noun in a shared context.
+            if len(action & words) < min(len(action), 3 if "|" in quote else 2) or not action:
+                continue
         local = len(step & words)
         scoped = len(scope & context)
         if not (key_match or exact or local >= 2 or local == 1 and scoped >= 2):
@@ -366,12 +413,20 @@ def _effect_needs_review(change, step):
 
 
 def _require_current_effects(graph, groups):
+    from .graph_evolution_projection import project
+
+    parents = [group for group in groups if group.change.kind == "scenario"]
+    if parents:
+        graph = project(graph, parents)
     steps = {step.key: step for step in graph.steps}
     for group in groups:
         change = group.change
         if change.kind == "effect":
             step = steps.get(change.step_key)
-            if not step or _effect_needs_review(change, step):
+            if step and any(parent.id in group.depends_on and parent.published_scenario_key == change.scenario_key
+                            for parent in parents) and (change.label, change.operation) in scene_writes(step):
+                continue
+            if not step or (_effect_needs_review(change, step) and not matches_effect(change)):
                 raise DomainError("VKS_STATE_CONFLICT", "数据变化需要重新分析，" + EFFECT_REVIEW, 409)
 
 
@@ -422,6 +477,24 @@ def _structured(assertion, target, source, index):
 
 
 def _same_change(base, change, effects):
+    if change.kind == "evidence_repair":
+        if change.action == "withdraw":
+            return all(ref.key != change.evidence_key for ref in base.evidence)
+        return any(ref.key == change.evidence_key and ref.claim == change.source.quote and
+                   ref.section_revision_id == change.source.section_revision_id and
+                   ref.document_revision_id == change.source.document_revision_id for ref in base.evidence)
+    if change.kind == "scenario":
+        from .graph_evolution_projection import scenario_key
+
+        identity = scenario_key(base.graph_key, change.scene)
+        scene = next((row for row in base.scenarios if row.key == identity), None)
+        if not scene:
+            return False
+        steps = {row.key: row for row in base.steps}
+        return len(scene.step_keys) == len(change.scene.steps) and all(
+            steps[key].label == item.label and steps[key].action == (item.source or change.source).quote
+            for key, item in zip(scene.step_keys, change.scene.steps, strict=True)
+        )
     step = next(row for row in base.steps if row.key == change.step_key)
     if change.kind == "evidence":
         return any(effects.sources[key].claim == change.source.quote for key in step.evidence_keys)
@@ -503,13 +576,112 @@ def _store_batch_preview(evolution, s, actor, pid, run_id, preview, origin, base
     ids = [group.id for group in groups]
     _, projected = evolution._apply(s, actor, pid, None, preview, _selection(preview, ids), preview_only=True)
     resolved = _reconcile(base, groups, targeted)
-    citations = {str(group.change.source.section_revision_id) for group in groups}
+    citations = {str(group.change.source.section_revision_id) for group in groups if group.change.source}
+    by_module = {module.key: module for module in projected.modules}
+    page_links = [new.page_ref for module in base.modules
+                  for old, new in zip(module.prototype_refs, by_module[module.key].prototype_refs, strict=True)
+                  if old.binding_id and new.page_ref]
     evolution._store_preview(s, actor, pid, preview, origin, base, batch={
         "run_id": run_id, "group_ids": ids, "graph": projected.model_dump(mode="json"),
         "resolved_gaps": resolved,
+        "page_links": page_links,
         "targeted": sorted((gap, sid) for gap, sid in targeted if gap in resolved and sid in citations),
     })
-    return AutoGraphPreview(id=preview.id, graph_key=preview.graph_key, change_count=len(ids), can_save=preview.can_apply)
+    return AutoGraphPreview(id=preview.id, graph_key=preview.graph_key, change_count=len(ids), can_save=preview.can_apply,
+                            review_citations=bool(page_links) or any(group.change.kind == "evidence_repair" for group in groups))
+
+
+def _summary_passage(document, chapter, original, claim):
+    """Suggest a verbatim passage from the same logical chapter for review of an authored summary."""
+    if chapter.name != original.name or claim in original.content:
+        return None
+    words = _terms(claim)
+    candidates = []
+    for match in re.finditer(r"[^\r\n]+", chapter.content):
+        text = match[0].strip()
+        if not 10 <= len(text) <= 2000 or text.startswith(("#", "<", "~~~", "```", "|---")):
+            continue
+        overlap = len(words & _terms(text))
+        shared = original.content.count(text) == 1
+        if (shared and overlap >= 2) or overlap >= max(4, len(words) // 3):
+            candidates.append(((shared, overlap), text))
+    for _, text in sorted(candidates, key=lambda pair: pair[0], reverse=True):
+        if proof := unique_passage(document, chapter, text):
+            return proof
+    return None
+
+
+def _retirable_proof(base, key, item, alignments):
+    """Only generated annotations and their derived effects can be retired.
+    Every existing step must retain independent, current evidence.
+    """
+    if not key.startswith("evolution-") or not item.review.previous_passage:
+        return None
+    independent = set()
+    for affected in item.review.affected:
+        if affected.kind not in ("step", "data_object", "effect"):
+            return None
+        other = next((k for k in affected.remaining_evidence_keys if alignments[k].current), None)
+        if affected.kind == "step":
+            step = next(row for row in base.steps if row.key == affected.key)
+            if not other or item.original.claim in step.action:
+                return None
+        elif affected.remaining_evidence_keys and not other:
+            return None
+        if other:
+            independent.add(other)
+    if not independent:
+        return None
+    return GraphEvidenceRepairChange(
+        kind="evidence_repair", evidence_key=key, action="withdraw",
+        independent_evidence_keys=sorted(independent),
+        reason="新版已找不到原句。确认后移除失效的自动补充内容，原版本保留。",
+    )
+
+
+def _citation_candidates(evolution, s, actor, pid, base, origin, release, version):
+    """Only for manual previews. All proposed transfers require explicit review."""
+    target = evolution._target(s, actor, pid, base, origin, release.id, version)
+    alignments = inspect_citations(evolution, s, actor, pid, base, origin, target)
+    for key, item in alignments.items():
+        if item.current or item.hidden or not item.review:
+            continue
+        if item.review.state == "changed":
+            doc, chapter = (s.get(Revision, str(value)) for value in (
+                item.original.document_revision_id, item.original.section_revision_id,
+            ))
+            current_doc, current_section = (s.get(Revision, target.choices[row.entity_id]) for row in (doc, chapter))
+            if item.review.previous_passage:
+                replacement = unique_passage(current_doc, current_section, item.original.claim)
+            elif not key.startswith("evolution-"):
+                replacement = _summary_passage(current_doc, current_section, chapter, item.original.claim)
+            else:
+                replacement = None
+            if replacement:
+                yield GraphEvidenceRepairChange(
+                    kind="evidence_repair", action="replace", source=replacement, evidence_key=key,
+                    reason="原句唯一匹配，周边内容有变化，保存前请核对。" if item.review.previous_passage else
+                           "旧引用是章节摘要，请核对新版同一章节中的候选原文。",
+                )
+                continue
+        if item.review.state in ("changed", "removed") and (repair := _retirable_proof(base, key, item, alignments)):
+            yield repair
+
+
+def _citation_context(s, group):
+    def excerpt(source):
+        content = s.get(Revision, str(source.section_revision_id)).content
+        return content[max(0, source.start - 160):source.end + 160]
+
+    review = group.evidence_review
+    proof = group.change.source
+    return CitationContext(
+        title=f"{group.document_label} · {group.section_label}", quote=review.quote,
+        before=excerpt(review.previous_passage) if review.previous_passage else review.quote,
+        after=excerpt(proof) if proof else group.change.reason,
+        action="withdraw" if not proof else "summary" if not review.previous_passage else "context",
+        affected=list(dict.fromkeys(item.label for item in review.affected)),
+    )
 
 
 def _finding_block(group, by_id):
@@ -523,10 +695,10 @@ def _finding_block(group, by_id):
 
 
 def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, facts=None, origins=None,
-                 chosen=None, conflicts=None, preview_only=False, analyze_only=False):
+                 chosen=None, conflicts=None, preview_only=False, analyze_only=False, discovery=None, menus=None):
     evolution = scan.evolution
     aid = run.scope["form"]["analysis_set_id"]
-    base, _, revision = evolution._base(s, actor, pid, aid, graph_key)
+    base, base_origin, revision = evolution._base(s, actor, pid, aid, graph_key)
     version = evolution._version(base, revision)
     unique = {}
     questions = []
@@ -535,12 +707,20 @@ def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, fact
     adopted = {ref.claim for ref in base.evidence if ref.key.startswith("evolution-")}
     effects = EffectIndex(base)
     facts = dict(facts or {})
+    if (preview_only or analyze_only) and menus and graph_key in menus and base != menus[graph_key]:
+        raise DomainError("VKS_VERSION_CONFLICT", "分析期间图谱有变更，请重新生成预览。", 412)
+    if preview_only and discovery and discovery.changes:
+        for change in discovery.changes:
+            unique[group_id(change)] = change
     current_matches = None
     for change in changes:
         identity = group_id(change)
         if origins and (origin := origins.get(identity)) and origin[0] != version:
             if current_matches is None:
-                current_matches = _matching_rows(GraphDiscoveries(scan).targets(s, actor, pid, run, live=True))
+                live_graphs = {}
+                current_matches = _matching_rows(GraphDiscoveries(scan).targets(
+                    s, actor, pid, run, live=True, readable_graphs=live_graphs,
+                ), live_graphs)
             _, assertion, context = origin
             target = _rank(current_matches, assertion, context)
             if not target or target.graph_key != graph_key:
@@ -560,6 +740,11 @@ def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, fact
             continue
         if not chosen and change.kind != "effect" and change.source.quote in adopted:
             continue
+        if (change.kind == "rule" and change.scenario_key.startswith("scenario-")
+                and any(change.source.section_revision_id == effects.sources[key].section_revision_id
+                        and change.source.quote in effects.sources[key].claim
+                        for key in steps[change.step_key].evidence_keys)):
+            continue
         if change.kind == "rule" and change.source.quote in steps[change.step_key].action.splitlines():
             fact = facts.get(group_id(change))
             change = GraphChange(kind="evidence", source=change.source, scenario_key=change.scenario_key, step_key=change.step_key)
@@ -571,12 +756,16 @@ def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, fact
         return None, questions
     commit = s.get(ProjectCommit, run.scope["source_commit_id"])
     release = _pin_source(s, actor, pid, commit)
+    if preview_only and base_origin.release.id != release.id:
+        for candidate in _citation_candidates(evolution, s, actor, pid, base, base_origin, release, version):
+            unique[group_id(candidate)] = candidate
     preview, origin, _ = evolution._preview(s, actor, pid, AutomaticPreview(
         graph_key=graph_key, analysis_set_id=aid, target_release_id=release.id, changes=list(unique.values()),
     ), facts=facts, expected_graph_version=version, max_changes=None)
     for group in preview.groups:
         change = group.change
-        if change.kind == "effect" and _effect_needs_review(change, steps[change.step_key]):
+        if (change.kind == "effect" and _effect_needs_review(change, steps[change.step_key])
+                and not ((preview_only or analyze_only) and matches_effect(change))):
             group.blocked_reason = EFFECT_REVIEW
     safe = [group for group in preview.groups if not (group.already_present or group.blocked_reason or group.conflict_with)]
     decisions = {group.id: group for group in preview.groups}
@@ -616,9 +805,21 @@ def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, fact
             "run_id": run.id, "findings": {group.id: gap_keys[group.id] for group in findings},
         })
         return str(preview.id), questions
-    if not safe:
+    if preview_only:
+        # A blocked prerequisite invalidates its dependants, not independent changes.
+        available = {group.id for group in preview.groups if group.already_present}
+        available.update(group.id for group in safe)
+        while any(set(group.depends_on) - available for group in safe):
+            safe = [group for group in safe if set(group.depends_on) <= available]
+            available = {group.id for group in preview.groups if group.already_present} | {group.id for group in safe}
+    if not any(group.change.kind != "evidence_repair" for group in safe):
         return None, questions
     if preview_only:
+        parents = [group for group in safe if group.change.kind == "scenario"]
+        if parents:
+            additions = list(related_changes(evolution, s, actor, pid, aid, base, parents, menus))
+            preview.groups.extend(additions)
+            safe.extend(additions)
         return _store_batch_preview(evolution, s, actor, pid, run.id, preview, origin, base, safe, targeted), questions
     form = _selection(preview, [group.id for group in safe], resolutions=resolution)
     evolution._store_preview(s, actor, pid, preview, origin, base)
@@ -639,17 +840,25 @@ def _read_applied(evolution, s, actor, pid, aid, base, safe, receipt, resolved):
     s.flush()
     formal, _, current = evolution._base(s, actor, pid, aid, base.graph_key)
     effects = EffectIndex(formal)
-    expected = {evidence_for(group).key for group in safe}
+    expected = {group.change.evidence_key if group.change.kind == "evidence_repair" else evidence_for(group).key
+                for group in safe if group.change.source}
     if (str(current) != receipt["revision_id"] or not expected <= {ref.key for ref in formal.evidence}
             or not all(_same_change(formal, group.change, effects) for group in safe)):
         raise DomainError("VKS_INTEGRITY_ERROR", "图谱写入后回读校验失败", 409)
-    first = safe[0].change
+    primary = next(group for group in safe if group.change.kind != "evidence_repair")
+    first = primary.change
+    if first.kind == "scenario":
+        scene_key = primary.published_scenario_key
+        step_key = next(scene.start_step for scene in formal.scenarios if scene.key == scene_key)
+    else:
+        scene_key, step_key = first.scenario_key, first.step_key
     previous_steps = {row.key: row for row in base.steps}
-    return AutoUpdate(graph_key=base.graph_key, scene_key=first.scenario_key, step_key=first.step_key,
+    return AutoUpdate(graph_key=base.graph_key, scene_key=scene_key, step_key=step_key,
+        new_scenarios=len(formal.scenarios) - len(base.scenarios),
         revision_id=current, commit_id=receipt["commit_id"],
         steps=sum(row.key in previous_steps and row != previous_steps[row.key] for row in formal.steps),
         new_steps=len({row.key for row in formal.steps} - previous_steps.keys()),
-        branches=len({row.key for row in formal.transitions} - {row.key for row in base.transitions}),
+        branches=len({row.key for row in formal.transitions if row.kind != "next"} - {row.key for row in base.transitions}),
         rules=sum(group.change.kind == "rule" for group in safe), effects=sum(group.change.kind == "effect" for group in safe),
         relations=sum(group.change.kind == "impact" for group in safe), resolved_gaps=sorted(resolved))
 
@@ -800,7 +1009,8 @@ def run_auto_job(scan, jid, attempt, pid, payload):
     with scan.graphs.reading.db() as s:
         run, _, actor = worker.active(s, lock=False)
         s.info["vks_read_batch"] = True
-        index = _matching_rows(GraphDiscoveries(scan).targets(s, actor, pid, run))
+        menus = {}
+        index = _matching_rows(GraphDiscoveries(scan).targets(s, actor, pid, run, readable_graphs=menus), menus)
         by_term = defaultdict(set)
         by_key = defaultdict(set)
         for position, (target, words, _, _) in enumerate(index):
@@ -816,7 +1026,23 @@ def run_auto_job(scan, jid, attempt, pid, payload):
         revisions = {rid for row in analyzed for rid in (row.document_revision_id, row.section_revision_id)}
         sources = {(doc.id, chapter.id): (doc, chapter)
                    for doc, _, chapter in evolution._sources(s, actor, pid, choices, revisions)} if revisions else {}
+        discoveries = {}
+        if inspection:
+            selected = [graph for key, graph in menus.items() if not inspection_targets or key in inspection_targets]
+            corpus = ScenarioSources(sources, [graph.menu.label for graph in selected])
+            discoveries = {graph.graph_key: corpus.discover(graph) for graph in selected}
         planned, review = defaultdict(list), []
+        if inspection:
+            outcomes = OutcomeSources(sources, {graph.menu.label for graph in selected})
+            for graph in selected:
+                if additions := existing_outcomes(graph, outcomes, menus):
+                    planned[graph.graph_key].extend(additions)
+        # Only readable graphs from the frozen scan can supply a base preview.
+        # Even a graph without a single new matched fact has a flow to display.
+        if preview_only:
+            for target, *_ in index:
+                if not inspection_targets or target.graph_key in inspection_targets:
+                    planned.setdefault(target.graph_key, [])
         extractor_failed = sum(failed[state] for state in ("failed", "outcome_unknown", "model_inflight"))
         if extractor_failed:
             review.append(AutoReview(kind="failed", message=f"{extractor_failed} 个章节未能完成分析。"))
@@ -894,6 +1120,10 @@ def run_auto_job(scan, jid, attempt, pid, payload):
         write_progress = AutoWriteProgress(total=completed + len(planned), processed=completed, failed=0,
             timing=AutoTiming(started_at=stamp, updated_at=stamp, baseline=completed))
         run.scope = {**run.scope, "write_progress": write_progress.model_dump(mode="json")}
+        if inspection:
+            run.scope = {**run.scope, "scenario_coverage": {
+                key: found.coverage for key, found in discoveries.items() if found.coverage
+            }}
         conflicts = dict(run.scope.get("auto_conflicts", {}))
     if adopting:
         versions = VersionService(scan.service)
@@ -909,11 +1139,15 @@ def run_auto_job(scan, jid, attempt, pid, payload):
                         result, questions = _apply_graph(
                             scan, s, actor, pid, run, graph_key, changes, targeted, facts=planned_facts,
                             origins=plan_origins, conflicts=None if inspection else conflicts, preview_only=preview_only,
-                            analyze_only=analyze_only,
+                            analyze_only=analyze_only, discovery=discoveries.get(graph_key), menus=menus,
                         )
                         # A technical source version and proposal are useful only with a real graph revision.
                         if result is None:
                             savepoint.rollback()
+                    if preview_only and result is None:
+                        # Reference the frozen graph instead of copying it into a proposal
+                        # or committing an empty change. Read access is rechecked on open.
+                        result = AutoGraphPreview(id=uuid4(), graph_key=graph_key, change_count=0, can_save=False)
                     review.extend(questions)
                     if analyze_only and result:
                         findings[graph_key] = result
@@ -935,9 +1169,18 @@ def run_auto_job(scan, jid, attempt, pid, payload):
                 with evolution.authoring.generator._write_session(pid) as s:
                     run, _, _ = worker.active(s)
                     write_progress.processed += 1
-                    write_progress.failed += 1
+                    if preview_only and error.status == 422 and error.code in ("VKS_INVALID_EVIDENCE", "VKS_INVALID_SCOPE"):
+                        # Preserve access to the frozen flow when an old reference
+                        # has no unique replacement. This is not a savable delta.
+                        previews[graph_key] = AutoGraphPreview(
+                            id=uuid4(), graph_key=graph_key, change_count=0, can_save=False,
+                            blocked_reason=error.message,
+                        ).model_dump(mode="json")
+                    else:
+                        write_progress.failed += 1
                     write_progress.timing.updated_at = now()
-                    run.scope = {**run.scope, "write_progress": write_progress.model_dump(mode="json")}
+                    run.scope = {**run.scope, "write_progress": write_progress.model_dump(mode="json"),
+                                 "auto_result": {"updates": updates, "previews": previews, "findings": findings}}
                 break
 
     priorities = {"failed": 0, "conflict": 1, "limit": 2, "evidence": 3, "risk": 4, "unmatched": 5}
@@ -1000,7 +1243,7 @@ def _finding_batch(service, s, actor, pid, identity):
 
 def _require_current_gap_sources(evolution, s, actor, pid, job):
     flags = job.input_json["auto_graph"]
-    if not flags.get("analyze_only"):
+    if not flags.get("analyze_only") and not flags.get("preview"):
         return
     analysis = evolution._analysis(s, actor, pid, job.input_json["analysis_set_id"])
     if analysis.selection_version != flags["selection_version"]:
@@ -1073,7 +1316,7 @@ def _status(service, s, actor, pid, job, *, meta=None):
     saved_graphs = {update.graph_key for update in updates}
     analyze_only = bool(job.input_json["auto_graph"].get("analyze_only"))
     if job.state == "succeeded":
-        if any(item.graph_key not in saved_graphs for item in previews):
+        if any(item.graph_key not in saved_graphs and (item.change_count or not updates) for item in previews):
             state = "preview_ready"
         elif analyze_only and not updates:
             state = "analysis_ready"
@@ -1130,6 +1373,39 @@ def install_auto_evolution(app, graph_service, actor, envelope):
             meta = {}
             status = _status(service, s, a, str(pid), row, meta=meta) if row else None
             return envelope(request, status, **meta)
+
+    def coverage(s, authorized, pid, identity, module_key=None):
+        from .graph_evolution_runs import GraphScanService
+
+        run = GraphScanService(evolution).row(s, authorized, pid, identity, owned=True)
+        records = {key: rows for key, rows in run.scope.get("scenario_coverage", {}).items()
+                   if not module_key or module_key == key}
+        if not records:
+            return {}
+        # The task stores only references and the assessment. Re-check both the
+        # readable graph and all of its supporting chapters before returning labels.
+        selection = frozen_selection(evolution, s, authorized, pid, run)
+        choices = GraphScanService(evolution).choices(s, authorized, pid, run)
+        ids = {row[k] for rows in records.values() for row in rows
+               for k in ("section", "document", "detail", "source_doc") if k in row}
+        visible = {(doc.id, chapter.id) for doc, _, chapter in evolution._sources(
+            s, authorized, pid, choices, ids, metadata_only=True,
+        )}
+        result = {}
+        for key, rows in records.items():
+            load_graph_basis(evolution, s, authorized, pid, run, key, selection)
+            items = [ScenarioCoverage(**{k: row[k] for k in ScenarioCoverage.model_fields if k in row})
+                     for row in rows if (row["document"], row["section"]) in visible and (
+                         "detail" not in row or (row["source_doc"], row["detail"]) in visible)]
+            if items:
+                result[key] = items
+        return result
+
+    @app.get(prefix + "/{identity}/coverage", response_model=PrototypeEnvelope[dict[str, list[ScenarioCoverage]]])
+    def scenario_coverage(pid: UUID, identity: UUID, request: Request, a: principal):
+        with graph_service.reading.db() as s:
+            _, authorized, _ = _batch_previews(service, s, a, str(pid), str(identity))
+            return envelope(request, coverage(s, authorized, str(pid), str(identity)))
 
     def saved_findings(s, actor, pid, identity, module_key=None):
         _, authorized, data = _finding_batch(service, s, actor, pid, identity)
@@ -1241,22 +1517,54 @@ def install_auto_evolution(app, graph_service, actor, envelope):
         pid, identity = str(pid), str(identity)
         with graph_service.reading.db() as s:
             _, authorized, data = _batch_previews(service, s, a, pid, identity)
-            if not any(item["id"] == str(preview_id) for item in data.get("previews", ())):
+            item = next((item for item in data.get("previews", ()) if item["id"] == str(preview_id)), None)
+            if item is None:
                 raise missing()
-            row, draft = evolution._load(s, authorized, pid, preview_id, batch_run=identity)
-            batch = row.draft["batch"]
-            graph = BusinessGraphInput.model_validate(batch["graph"])
-            analysis, release, choices = evolution._release(s, authorized, pid, draft.target_release_id)
+            page_links = set()
+            if item["change_count"] == 0:
+                run = s.get(GraphEvolutionRun, identity)
+                if not run or run.project_id != pid or not run.scope.get("graph_basis"):
+                    raise missing()
+                selection = frozen_selection(evolution, s, authorized, pid, run)
+                graph, origin, _ = load_graph_basis(evolution, s, authorized, pid, run, item["graph_key"], selection)
+                analysis, release, choices = origin.analysis, origin.release, origin.choices
+                groups, resolved = [], []
+            else:
+                row, draft = evolution._load(s, authorized, pid, preview_id, batch_run=identity)
+                batch = row.draft["batch"]
+                graph = BusinessGraphInput.model_validate(batch["graph"])
+                analysis, release, choices = evolution._release(s, authorized, pid, draft.target_release_id)
+                saved_groups = set(batch["group_ids"])
+                groups = [group for group in draft.groups if group.id in saved_groups]
+                resolved = sorted(batch["resolved_gaps"])
+                page_links.update(batch.get("page_links", []))
             evidence = graph_service._evidence(s, authorized, pid, choices, graph.evidence)
             if len(evidence) != len(graph.evidence):
                 raise missing()
             projection = BusinessGraphProjection(graph, evidence)
-            resolve, _ = graph_service.reference_resolvers(s, authorized, pid, analysis, release, choices)
-            scenes = [projection.scenario(scene, resolve) for scene in projection.scenarios()]
-            saved_groups = set(batch["group_ids"])
-            groups = [group for group in draft.groups if group.id in saved_groups]
-            detail = {"title": graph.title, "release_id": draft.target_release_id, "scenes": scenes,
-                      "resolved_gaps": sorted(batch["resolved_gaps"])}
+            run = s.get(GraphEvolutionRun, identity)
+            selection = frozen_selection(evolution, s, authorized, pid, run) if run and graph.impacts else None
+            resolve, resolve_impact = graph_service.reference_resolvers(
+                s, authorized, pid, analysis, release, choices, selection=selection,
+            )
+            scenes = [projection.scenario(scene, resolve, resolve_impact) for scene in projection.scenarios()]
+            detail = {"title": graph.title, "release_id": release.id, "scenes": scenes,
+                      "resolved_gaps": resolved,
+                      "coverage": coverage(s, authorized, pid, identity, item["graph_key"]).get(item["graph_key"], []),
+                      "citations": [_citation_context(s, group) for group in groups if group.change.kind == "evidence_repair"]}
+            if page_links:
+                for scene in scenes:
+                    for module in scene.modules:
+                        for ref in module.prototype_refs:
+                            if ref.page_ref in page_links:
+                                page_links.remove(ref.page_ref)
+                                detail["citations"].append(CitationContext(
+                                    title=ref.label, quote=ref.label, before="原页面关联已过期",
+                                    after="改为打开同一原型包中路径和框架均一致的页面，保留原关联状态。",
+                                    action="page", affected=[module.label],
+                                ))
+                if page_links:
+                    raise missing()
             if not summary:
                 return envelope(request, AutoGraphPreviewDetail(**detail, groups=groups))
             compact = []
@@ -1265,7 +1573,7 @@ def install_auto_evolution(app, graph_service, actor, envelope):
                 structure = change.kind not in ("rule", "evidence")
                 compact.append(PreviewChangeSummary(
                     step_label=group.step_label, document_label=group.document_label, section_label=group.section_label,
-                    change=PreviewChangeTarget(kind=change.kind, scenario_key=getattr(change, "scenario_key", None),
+                    change=PreviewChangeTarget(kind=change.kind, scenario_key=group.published_scenario_key or getattr(change, "scenario_key", None),
                                                step_key=getattr(change, "step_key", None)),
                     before=group.before if structure else None, after=group.after if structure else None,
                 ))
@@ -1283,6 +1591,11 @@ def install_auto_evolution(app, graph_service, actor, envelope):
             previews = {item["id"]: item for item in data.get("previews", ())}
             if not set(ids) <= previews.keys():
                 raise missing()
+            reviewed = {str(value) for value in form.reviewed_preview_ids}
+            if reviewed != {key for key in ids if previews[key].get("review_citations")}:
+                raise DomainError("VKS_STATE_CONFLICT", "请先核对原引用的上下文，再保存所选图谱。", 409)
+            if any(previews[key]["change_count"] == 0 for key in ids):
+                raise DomainError("VKS_INVALID_INPUT", "只读预览没有新增变更，无需重复保存。", 422)
 
             def save():
                 _require_current_gap_sources(evolution, s, authorized, pid, job)
@@ -1304,7 +1617,7 @@ def install_auto_evolution(app, graph_service, actor, envelope):
                     _require_current_effects(base, groups)
                     resolved = {}
 
-                    def reconcile(old, _new, picked):
+                    def reconcile(old, _new, picked, batch=batch, resolved=resolved):
                         pinned = {tuple(link) for link in batch["targeted"]}
                         resolved.update(_reconcile(old, picked, targeted & pinned))
                         if resolved != batch["resolved_gaps"]:
@@ -1323,7 +1636,8 @@ def install_auto_evolution(app, graph_service, actor, envelope):
                                   **({"saved_findings": saved_findings} if saved_findings else {})}}
                 return {"id": identity}
 
-            service.idem(s, a, pid, "graph.auto.save_previews", key, {"job": identity, "preview_ids": ids}, save)
+            service.idem(s, a, pid, "graph.auto.save_previews", key, {"job": identity, "preview_ids": ids,
+                          **({"reviewed_preview_ids": sorted(reviewed)} if reviewed else {})}, save)
             return envelope(request, _status(service, s, a, pid, job))
 
     @app.post(prefix + "/{identity}/resolve", status_code=202, response_model=PrototypeEnvelope[AutoStatus])

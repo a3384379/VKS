@@ -60,6 +60,8 @@ type Source = {
     time: string;
     mode?: "documents" | "original";
     count: number;
+    added?: number;
+    modified?: number;
     kept: number;
     resolved?: number;
     migration?: { reused: number; reassociate: number; unresolved: number };
@@ -68,6 +70,17 @@ type Source = {
     version: number;
   }[];
 };
+function changeSummary(record: Source["history"][number], prototype: boolean) {
+  const { count, added, modified } = record;
+  if (added == null || modified == null) return <>更新 <b>{count}</b> 项</>;
+  const unit = prototype ? "项" : "篇";
+  return (
+    <>
+      新增 <b>{added}</b> {unit} · 修改 <b>{modified}</b> {unit} · 上传 <b>{count}</b> 项
+    </>
+  );
+}
+
 type Kind = "documents" | "prototype";
 type Target = { id: string; revision_id: string; name: string; count: number; kind: Kind; format: string };
 type Overview = { draft: string; packages: Target[]; sources: Source[] };
@@ -1064,7 +1077,7 @@ function SourcePanel({
               <div className="ms-row ms-receipt">
                 <span>最近同步　{date(last.time)}</span>
                 <span>
-                  更新 <b>{last.count}</b> 项 · 已解决冲突 <b>{last.resolved || 0}</b> 项 · {bytes(last.bytes)}
+                  {changeSummary(last, prototype)} · 已解决冲突 <b>{last.resolved || 0}</b> 项 · {bytes(last.bytes)}
                 </span>
                 {last.migration && (
                   <span>
@@ -1126,7 +1139,7 @@ function SourcePanel({
             {source.history.map((h) => (
               <details key={h.time}>
                 <summary>
-                  {date(h.time)}　{h.mode === "documents" ? "文档增量 · " : h.mode === "original" ? "HTML 原件 · " : ""}更新 {h.count} 项 · 已解决冲突 {h.resolved || 0} 项 · 保留 {h.kept || 0} 项 ·{" "}
+                  {date(h.time)}　{h.mode === "documents" ? "文档增量 · " : h.mode === "original" ? "HTML 原件 · " : ""}{changeSummary(h, prototype)} · 已解决冲突 {h.resolved || 0} 项 · 保留 {h.kept || 0} 项 ·{" "}
                   {bytes(h.bytes)} · 草稿修订 {h.version}
                 </summary>
                 {h.migration && (

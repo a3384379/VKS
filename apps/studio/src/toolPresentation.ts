@@ -30,6 +30,8 @@ const titles: Record<string, string> = {
   list_workspace_documents: "查找工作区文档",
   save_workspace_snapshot: "保存工作区快照",
   list_business_graphs: "查看关联图谱",
+  inspect_business_graph: "检查业务图谱完整性",
+  get_business_graph_improvement_plan: "获取图谱及文档补充任务",
   get_business_graph_authoring: "读取图谱编辑上下文",
   save_business_graph: "保存图谱",
   import_business_graph_supplements: "补充图谱资料",

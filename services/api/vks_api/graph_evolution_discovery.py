@@ -81,7 +81,7 @@ class GraphDiscoveries:
         self.runs = runs
         self.evolution = runs.evolution
 
-    def targets(self, s, actor, pid, run, graph_key=None, *, live=False):
+    def targets(self, s, actor, pid, run, graph_key=None, *, live=False, readable_graphs=None):
         keys = run.scope["graph_keys"]
         if graph_key:
             if graph_key not in keys:
@@ -100,6 +100,8 @@ class GraphDiscoveries:
                 if error.status not in (403, 404, 409):
                     raise
                 continue
+            if readable_graphs is not None:
+                readable_graphs[key] = graph
             steps = {row.key: row for row in graph.steps}
             modules = {row.key: row.label for row in graph.modules}
             refs = {ref.key: str(ref.document_revision_id) for ref in graph.evidence}

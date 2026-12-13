@@ -1166,3 +1166,17 @@ def test_background_graph_replays_accepted_job_and_retries_proven_not_sent(pilot
     execute_job(service, job_id)
     assert web.get(f"/api/v1/jobs/{job_id}").json()["data"]["state"] == "succeeded"
     assert len(requests) == 2
+
+
+def test_graph_diagnosis_filters_before_counting_and_exporting(pilot):
+    url = pilot["prefix"] + "/improvement-plan"
+    body = {**pilot["scope"], "graph_key": "example"}
+    response = pilot["web"].post(url, json=body, headers=pilot["limited"])
+    assert response.status_code == 200, response.text
+    result = response.json()["data"]
+    assert result["module_count"] == 1 and result["modules"][0]["counts"]["evidence_needed"] == 1
+    assert not result["modules"][0]["complete"]
+    for hidden in ("secret_step", "secret identifier", "private_scenario", "After-hidden", "Hidden service"):
+        assert hidden not in response.text
+    hidden = pilot["web"].post(url, json={**body, "scenario_key": "private_scenario"}, headers=pilot["limited"])
+    assert hidden.status_code == 404

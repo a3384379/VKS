@@ -69,6 +69,7 @@ export function buildBusinessGraphGapPrompt(
     "## 使用知境 Studio MCP 查证",
     "",
     "1. 使用清单中的 `project_id` 和资料范围。必要时用 `list_projects` 核对项目，用 `list_business_graphs` 按 `analysis_set_id` 或 `release_id` 回读模块和缺口。",
+    "若工具可用，先用 `inspect_business_graph` 检查所选模块，再用 `get_business_graph_improvement_plan` 查原文和待补任务。即使没有登记缺口，也要核对任务受理后的写入、条件分支、异常恢复和下游影响。不要把无依据的推断补入原文。",
     "2. 用 `get_business_graph_authoring` 传入该模块的 `graph_key` 和 `release_id`，核对当前图谱、场景和原型入口。工具返回的图谱可用于定位，业务结论还要回查原文。",
     "3. 用 `list_workspace_documents` 按文档标题或路径定位文档，用文档修订 ID 核对版本。将查到的 `document_id` 和 `revision_id` 传给 `get_workspace_document`，有章节标识时传入 `section_revision_ids`，回读该章节正文。",
     "4. 若已连接的 VKS 工具还提供 `search_knowledge`，可按同一资料范围搜索关键词。固定保存版也可用 `search_version_documents`。原型资料有准确定位器时可用 `get_prototype_preview`。以当前连接的工具清单和返回的定位为准。",

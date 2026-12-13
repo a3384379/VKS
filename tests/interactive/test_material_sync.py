@@ -101,19 +101,21 @@ def test_two_sources_stale_preview_replay_and_keep_other_editor(materials):
         sync.apply(sync.source(a), SyncDelta(**same, uploads={}, version=v["version"]))
         proposal = dict(**scope, files=[file(path, b"# Mine")])
         stale = sync.preview(sync.source(a), SyncManifest(**proposal))
-        other = dict(analysis_set_id=aid, source_id=b, files=[file(path, raw)])
+        other = dict(analysis_set_id=aid, source_id=b, files=[file(path, raw), file("new.md", b"# New")])
         before = sync.preview(sync.source(b), SyncManifest(**other))
         other_pid, other_aid = projects[1]
         with pytest.raises(DomainError):
             MaterialSync(service, s, owner, other_pid, other_aid).source(a)
     art = _upload(service, owner, pid, raw, path)
+    extra = _upload(service, owner, pid, b"# New", "new.md")
     for _ in range(2):
         with service.db() as s:
             sync = MaterialSync(service, s, owner, pid, aid)
             source = sync.source(b)
-            delta = SyncDelta(**other, uploads={path: art}, version=before["version"])
+            delta = SyncDelta(**other, uploads={path: art, "new.md": extra}, version=before["version"])
             service.idem(s, owner, pid, "material.sync."+b, "repeat", delta.model_dump(), lambda: sync.apply(source, delta))
             assert len(source.history) == 1
+            assert (source.history[0]["added"], source.history[0]["modified"]) == (1, 1)
     with service.db() as s:
         sync = MaterialSync(service, s, owner, pid, aid)
         row = sync.source(a)
@@ -222,6 +224,7 @@ def test_switch_directory_to_single_handbook_and_resume_upload(materials):
                             version=preview["version"], automatic=True)
         receipt = sync.apply(row, request)
         assert receipt["count"] == 1
+        assert (receipt["added"], receipt["modified"]) == (0, 0)
     from vks_api.material_workspace import MaterialWorkspace
     current = MaterialWorkspace(service).current(owner, pid, aid, 50, "", "active", "", "documents")
     active = next(p for p in current["packages"] if p["id"] == package["package_id"])
@@ -497,6 +500,7 @@ def test_handbook_delta_preserves_reader_rejects_stale_or_bad_members(materials)
             sync.apply(row, delta)
         sync.command(SyncCommand(**scope, action="resume"))
         receipt = sync.apply(row, delta)
+        assert (row.history[0]["added"], row.history[0]["modified"]) == (0, 1)
         assert receipt["mode"] == "documents" and receipt["bytes"] == len(new) and row.state["original_pending"]
     with service.db() as db:
         sync = MaterialSync(service, db, owner, pid, aid)

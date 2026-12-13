@@ -372,10 +372,10 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(preview.get_by_role("region", name="业务流程节点画布")).to_be_visible()
             assert "view=links" in page.url
             preview.get_by_role("button", name="打开完整图谱", exact=True).click()
-            expect(page.get_by_role("button", name="返回资料缺口", exact=True)).to_be_visible()
+            expect(page.get_by_role("button", name="返回业务完整性", exact=True)).to_be_visible()
             gap_location = parse_qs(urlsplit(page.url).fragment)
             assert gap_location["release"] == [release_id] and gap_location["step"] == ["check"]
-            page.get_by_role("button", name="返回资料缺口", exact=True).click()
+            page.get_by_role("button", name="返回业务完整性", exact=True).click()
             expect(gap_panel).to_be_visible()
             studio_primary_action(page, "图谱").click()
             expect(page.get_by_role("heading", name="测试菜单关联图谱", exact=True)).to_be_visible()
@@ -446,7 +446,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(prompt_box).to_have_count(0)
             gap_dialog.get_by_role("searchbox", name="搜索图谱资料缺口", exact=True).fill("退款")
             gap_dialog.get_by_role("combobox", name="筛选模块状态", exact=True).select_option("gaps")
-            expect(gap_dialog.get_by_text("当前显示 1 个模块 · 1 处缺口", exact=True)).to_be_visible()
+            expect(gap_dialog.get_by_text("当前显示 1 个模块 · 1 处待补资料", exact=True)).to_be_visible()
             expect(gap_dialog.get_by_role("heading", name="另一菜单", exact=True)).to_have_count(0)
             gap_dialog.get_by_text("导出", exact=True).click()
             prompt = prompt_box.input_value()

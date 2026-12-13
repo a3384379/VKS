@@ -8,6 +8,8 @@ export type GraphAutoPreview = {
   graph_key: string;
   change_count: number;
   can_save: boolean;
+  review_citations?: boolean;
+  blocked_reason?: string;
 };
 
 export type GraphGapFindingBatch = {
@@ -42,6 +44,7 @@ export type GraphAutoRun = {
     revision_id: string;
     steps: number;
     new_steps: number;
+    new_scenarios?: number;
     branches: number;
     rules: number;
     effects: number;
@@ -287,8 +290,10 @@ export function useGraphAutomatic(
     if (current) void submit(`${path}/${current.id}/resolve`, { choice_id: choice, option });
   };
 
-  const savePreviews = (ids: string[]) => current
-    ? submit(`${path}/${current.id}/previews/save`, { preview_ids: ids }, false, true)
+  const savePreviews = (ids: string[], reviewed: string[] = []) => current
+    ? submit(`${path}/${current.id}/previews/save`, {
+      preview_ids: ids, ...(reviewed.length ? { reviewed_preview_ids: reviewed } : {}),
+    }, false, true)
     : Promise.resolve(undefined);
 
   return { run: current, error: failure?.scope === scope ? failure.message : undefined,
