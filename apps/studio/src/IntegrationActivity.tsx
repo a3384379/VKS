@@ -34,6 +34,7 @@ type Observation = {
   check_kind?: Check | null; access?: "read" | "write" | "unknown"; can_classify?: boolean;
   id: string; operation: string; origin: string; created_at: string; state: string; client_id: string | null;
   sync_id: string | null; parent_id?: string | null; client_label?: string; http_status: number | null; duration_ms: number; error_code: string | null;
+  later_graph_save_at?: string;
   children?: Observation[]; changes?: Change[];
   children_next_cursor?: string | null; changes_next_cursor?: string | null;
 };
@@ -165,6 +166,19 @@ function SyncTable({ rows, open, empty = "暂无同步记录" }: {
   </table></div>;
 }
 
+function GraphSaveFailure({ row }: { row: Observation }) {
+  if (row.operation !== "save_business_graph" || row.state !== "failed") return null;
+  const reason = row.error_code === "VKS_INVALID_EVIDENCE"
+    ? "引用校验失败，请检查待核对章节、原型和下游关联"
+    : row.error_code === "VKS_VERSION_CONFLICT"
+      ? "版本已变化，请重新读取图谱后合并修改"
+      : row.error_code === "VKS_FORBIDDEN" ? "当前账号无权读取依据或编辑图谱" : row.error_code;
+  return <div className="integration-graph-failure">
+    {reason && <span>{reason}</span>}
+    {row.later_graph_save_at && <span>同一客户端于 {date(row.later_graph_save_at)} 保存成功，未确认是否为同一图谱</span>}
+  </div>;
+}
+
 function Observations({ rows, open, openSync, empty = "暂无请求记录", compact = false }: {
   rows: Observation[]; open: (id: string) => void; openSync?: (id: string, request: string) => void;
   empty?: string; compact?: boolean;
@@ -189,6 +203,7 @@ function Observations({ rows, open, openSync, empty = "暂无请求记录", comp
           <span className="integration-mode" data-access={row.access}>{accessLabel(row)}</span>
         </div>
         {operationTitle(row.operation) !== row.operation && <code title={row.operation}>{row.operation}</code>}
+        <GraphSaveFailure row={row} />
         {compact && <small>{sources[row.origin] || row.origin}</small>}
       </td>
       {!compact && <>
@@ -207,7 +222,7 @@ function Observations({ rows, open, openSync, empty = "暂无请求记录", comp
 
 function CollectionNotice({ enabled, dropped }: { enabled?: boolean; dropped?: number }) {
   if (enabled === false) return <p className="integration-status" role="status">请求采集已暂停，可继续查看历史记录。</p>;
-  if (dropped) return <p className="integration-status" role="status">本次运行有 {dropped} 条请求观测未留存。</p>;
+  if (dropped) return <p className="integration-status" role="status">本次运行有 {dropped} 条请求日志未留存，包含内部请求。此数量不代表业务操作失败次数。</p>;
   return null;
 }
 
@@ -770,7 +785,7 @@ function RequestRecord({ route, prefix, navigate, follow, projectName, request, 
               <div><dt>调用用途</dt><dd>{purposeLabel(request)}</dd></div>
               <div><dt>读写类型</dt><dd>{accessLabel(request)}{request.access === "write" && "，实际写入请核对相关变更"}</dd></div>
               <div><dt>HTTP 状态</dt><dd>{request.http_status ?? "—"}</dd></div>
-              <div><dt>工具结果</dt><dd><State value={request.state} /></dd></div>
+              <div><dt>工具结果</dt><dd><State value={request.state} /><GraphSaveFailure row={request} /></dd></div>
               <div><dt>处理耗时</dt><dd>{request.duration_ms == null ? "—" : `${request.duration_ms} ms`}</dd></div>
               {request.error_code && <div><dt>错误码</dt><dd><code>{request.error_code}</code></dd></div>}
             </dl>

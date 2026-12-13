@@ -1016,3 +1016,15 @@
   .integration-scopes button { font-size: 12px; padding-inline: 7px; }
   .integration-history .integration-sheet-head > .integration-tool-actions > button { padding-inline: 7px; }
 }
+
+.integration-graph-failure {
+  display: grid;
+  gap: 4px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  margin-top: 5px;
+  font-size: .8rem;
+  line-height: 1.5;
+  color: #883f12;
+}
+.integration-graph-failure span + span { color: #495574; }

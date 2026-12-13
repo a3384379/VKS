@@ -12462,6 +12462,85 @@
             "pattern": "^[0-9a-f]{64}$",
             "title": "Selection Sha256"
           },
+          "gap_reviews": {
+            "anyOf": [
+              {
+                "patternProperties": {
+                  "^[0-9a-f]{64}$": {
+                    "type": "string",
+                    "enum": [
+                      "scope_changed",
+                      "proof_changed"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Reviews"
+          },
+          "gap_proof_sets": {
+            "anyOf": [
+              {
+                "patternProperties": {
+                  "^[0-9a-f]{64}$": {
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Proof Sets"
+          },
+          "auto_resolved_gaps": {
+            "anyOf": [
+              {
+                "patternProperties": {
+                  "^[0-9a-f]{64}$": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Auto Resolved Gaps"
+          },
+          "gap_statuses": {
+            "anyOf": [
+              {
+                "patternProperties": {
+                  "^[0-9a-f]{64}$": {
+                    "type": "string",
+                    "enum": [
+                      "未补资料",
+                      "待验证",
+                      "待补资料",
+                      "已核实"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Statuses"
+          },
           "previous_graph_ref": {
             "anyOf": [
               {

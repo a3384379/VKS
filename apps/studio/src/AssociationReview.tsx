@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api, mutation } from "../../web/src/api";
 import { RichMarkdown, type MarkdownReference } from "./RichMarkdown";
 import { TaskTiming, type Timing } from "./TaskTiming";
@@ -48,6 +48,14 @@ export type AssociationPreview = {
   binding_id?: string | null;
   selection_version: number;
   baseline?: AssociationBaseline | null;
+  revision_context?: Array<{
+    position: number;
+    revision_id: string;
+    document_name: string;
+    name: string;
+    changed: boolean;
+    citation?: number | null;
+  }>;
 };
 export type BatchRange =
   | { source: "project" }
@@ -122,7 +130,12 @@ const jobStatus: Record<string, string> = {
 };
 const rowError = (row: ReviewRow) =>
   typeof row.error === "string" ? row.error : row.error?.message;
-const statusText = (row: ReviewRow) => reviewFilters[row.status];
+const statusText = (row: ReviewRow) => {
+  const detail = rowError(row);
+  if (row.status === "insufficient" && detail?.includes("遗漏")) return "关键细节减少";
+  if (detail?.includes("引用编号") || (row.status === "failed" && detail?.includes("引用"))) return "引用校验失败";
+  return reviewFilters[row.status];
+};
 const pageSize = 25;
 
 export function AssociationReview({
@@ -210,10 +223,13 @@ export function AssociationReview({
   const [listLoading, setListLoading] = useState(false);
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState("");
+  const [collecting, setCollecting] = useState(false);
+  const [skipped, setSkipped] = useState<string[]>([]);
   const [preview, setPreview] = useState<{
     id: string;
     value: AssociationPreview;
   } | null>(null);
+  const editedPreviews = useRef(new Map<string, string>());
   const localPreviews = useRef(new Map<string, AssociationPreview>());
   const [generating, setGenerating] = useState(false);
   const [generationStarted, setGenerationStarted] = useState("");
@@ -243,6 +259,10 @@ export function AssociationReview({
   currentRow.current = current?.item_id;
   const currentPreview = current?.preview_id || current?.display_id;
   const value = preview && preview.id === currentPreview ? preview.value : null;
+  const sources = value?.revision_context ?? [];
+  const changedSources = sources.filter(row => row.changed).length;
+  const unusedSources = sources.filter(row => !row.citation).length;
+  const changedUnused = sources.filter(row => row.changed && !row.citation);
   const currentEdit = current?.preview_id ? edits[current.preview_id] : undefined;
   const activeEditor = editing?.id === currentPreview ? editing : null;
   const total = job?.total ?? rows.length;
@@ -392,6 +412,7 @@ export function AssociationReview({
               can_confirm: false,
               preview_id: undefined,
               display_id: currentPreview,
+              error: value.unknowns?.[0],
             };
             localPreviews.current.set(currentPreview, value);
             setOverrides((previous) => ({ ...previous, [blocked.item_id]: blocked }));
@@ -475,7 +496,7 @@ export function AssociationReview({
     }
   }
   async function regenerate(row: ReviewRow, sharedDirection?: string) {
-    if (blockedReason) return;
+    if (blockedReason || collecting) return;
     if (
       retrying.current.has(row.item_id) ||
       saving ||
@@ -521,7 +542,7 @@ export function AssociationReview({
         preview_id: result.preview_id,
         display_id: result.preview_id || `local-${row.item_id}`,
         can_confirm: result.can_confirm,
-        error: undefined,
+        error: result.can_confirm ? undefined : result.unknowns?.[0],
       };
       setOverrides((previous) => ({ ...previous, [row.item_id]: updated }));
       if (currentRow.current === row.item_id)
@@ -541,22 +562,48 @@ export function AssociationReview({
       if (active.current) setRegenerating(new Set(retrying.current.keys()));
     }
   }
+  async function unresolvedRows() {
+    if (!job) return [];
+    const targets: ReviewRow[] = [];
+    let next: number | null = 0;
+    while (next !== null && active.current) {
+      const result: ReviewPage = await request(
+        `${base}/batch-preview/${job.id}/results`,
+        mutation("POST", { ...localFilters, status: "needs_attention", offset: next, limit: 100 }),
+      );
+      targets.push(...result.items);
+      next = result.next_offset ?? null;
+    }
+    return targets;
+  }
+  async function skipUnfinished() {
+    if (collecting || batchRetry?.running || retrying.current.size || saving || editing || saved) return;
+    setCollecting(true);
+    try {
+      const ids = (await unresolvedRows()).map(row => row.item_id);
+      if (!active.current) return;
+      if (!ids.length || ids.length >= remaining) {
+        setError("列表已变化，请核对当前可保存的预览。");
+        return;
+      }
+      setError("");
+      setSkipped(ids);
+      setExcluded(previous => new Set([...previous, ...ids]));
+      setKeyword("");
+      filterByStatus("all");
+    } catch (cause) {
+      if (active.current) setError((cause as Error).message);
+    } finally {
+      if (active.current) setCollecting(false);
+    }
+  }
   async function retryUnfinished() {
     if (!job || !settled(job.state) || batchRetry?.running || retrying.current.size || blockedReason) return;
     const startedAt = new Date().toISOString();
     setBatchRetry({ done: 0, total: unresolved, ready: 0, running: true, startedAt });
     setError("");
     try {
-      const targets: ReviewRow[] = [];
-      let next: number | null = 0;
-      while (next !== null) {
-        const result: ReviewPage = await request(
-          `${base}/batch-preview/${job.id}/results`,
-          mutation("POST", { ...localFilters, status: "needs_attention", offset: next, limit: 100 }),
-        );
-        targets.push(...result.items);
-        next = result.next_offset ?? null;
-      }
+      const targets = await unresolvedRows();
       let done = 0;
       let ready = 0;
       const queue = targets.values();
@@ -595,7 +642,7 @@ export function AssociationReview({
     moveToPage(0);
   }
   async function confirm() {
-    if (saving || generating || retrying.current.size || editing || batchRetry?.running || !remaining || blockedReason) return;
+    if (collecting || saving || generating || retrying.current.size || editing || batchRetry?.running || !remaining || blockedReason) return;
     setSaving(true);
     setError("");
     try {
@@ -624,6 +671,14 @@ export function AssociationReview({
           next = result.next_offset ?? null;
         }
         if (!candidates.length) throw new Error("本次没有待保存的预览。");
+        const byItem = new Map(candidates.map(row => [row.item_id, row.preview_id]));
+        const staleEdit = [...editedPreviews.current].some(([item, preview]) =>
+          !excluded.has(item) && byItem.get(item) !== preview
+        );
+        if (staleEdit || byItem.size !== remaining || candidates.length !== remaining || candidates.some(row =>
+          excluded.has(row.item_id) || (overrides[row.item_id]?.preview_id &&
+          row.preview_id !== overrides[row.item_id]?.preview_id)
+        )) throw new Error("批次内容已变化，请重新打开预览核对。");
         const invalid = candidates.filter(
           (row) => !row.can_confirm || !row.preview_id,
         );
@@ -794,6 +849,21 @@ export function AssociationReview({
               )}
             </div>
           )}
+          {job && settled(job.state) && !saved && skipped.length > 0 && (
+            <div className="association-review-progress">
+              <span>已跳过 {skipped.length} 项，原关联保持不变。确认前请核对保留项。</span>
+              <button type="button" disabled={!!editing || saving || !!regenerating.size || !!batchRetry?.running}
+                onClick={() => {
+                  setExcluded(previous => {
+                    const next = new Set(previous);
+                    skipped.forEach(id => next.delete(id));
+                    return next;
+                  });
+                  setSkipped([]);
+                  showNeedsAttention();
+                }}>撤销跳过</button>
+            </div>
+          )}
           {job && settled(job.state) && (showUnresolved || batchRetry) && (
             <div className="association-review-progress" role="group" aria-label="批量重试">
               <input
@@ -806,11 +876,18 @@ export function AssociationReview({
               />
               <button
                 type="button"
-                disabled={!showUnresolved || !!batchRetry?.running || !!regenerating.size || saving || saved || !!blockedReason}
+                disabled={collecting || !showUnresolved || !!batchRetry?.running || !!regenerating.size || saving || saved || !!blockedReason}
                 onClick={() => void retryUnfinished()}
               >
                 批量重试未完成项
               </button>
+              {showUnresolved && unresolved < remaining && !skipped.length && (
+                <button type="button" disabled={collecting || saving || saved || !!editing ||
+                  !!regenerating.size || !!batchRetry?.running || !!blockedReason}
+                  onClick={() => void skipUnfinished()}>
+                  {collecting ? "正在核对…" : `跳过全部 ${unresolved} 项未完成预览`}
+                </button>
+              )}
               {batchRetry && (
                 <span role="status">
                   已重试 {batchRetry.done} / {batchRetry.total} 项 · {batchRetry.ready} 项可保存
@@ -888,7 +965,7 @@ export function AssociationReview({
                         <span>
                           {regenerating.has(row.item_id)
                             ? "正在重新生成…"
-                            : statusText(row)}
+                            : retryErrors[row.item_id] ? "重试失败" : statusText(row)}
                         </span>
                       </button>
                     </li>
@@ -942,7 +1019,7 @@ export function AssociationReview({
                     <div className="association-review-item-actions">
                       {!single && (
                         <button
-                          disabled={saved || saving || currentRetrying || !!editing || !!batchRetry?.running}
+                          disabled={collecting || saved || saving || currentRetrying || !!editing || !!batchRetry?.running}
                           onClick={() =>
                             setExcluded(
                               (previous) =>
@@ -963,17 +1040,40 @@ export function AssociationReview({
                       estimateSeconds={singleEstimate}
                     />
                   )}
-                  {(retryErrors[current.item_id] || rowError(current)) && (
-                    <p role="alert">
-                      {retryErrors[current.item_id] || rowError(current)}
-                    </p>
+                  {retryErrors[current.item_id] && (
+                    <p role="alert">最近一次重试失败。{retryErrors[current.item_id]}</p>
+                  )}
+                  {rowError(current) && (
+                    <p role="status">{retryErrors[current.item_id] && "上次结果 · "}{rowError(current)}</p>
                   )}
                   {retryNotes[current.item_id] && <p role="status">{retryNotes[current.item_id]}</p>}
                   {reading && !value && <p role="status">正在读取完整预览…</p>}
                   {value ? (
-                    <>
+                    <Fragment key={currentPreview}>
                       {(currentEdit?.title ?? value.title) !== current.label && (
                         <h3>{currentEdit?.title ?? value.title}</h3>
+                      )}
+                      {sources.length > 0 && (
+                        <details className="association-review-coverage">
+                          <summary>原引用核对 · 已对齐 {sources.length} 章 · 正文变化 {changedSources} 章 · 新稿未引用 {unusedSources} 章
+                            {changedUnused.length > 0 && <strong> · 有变化但未引用 {changedUnused.length} 章</strong>}
+                          </summary>
+                          {changedUnused.length > 0 && <p>请核对原引用 {changedUnused.map(row => "[" + row.position + "]").join("、")} 的变化是否影响本项。需要保留时，可在关联方向中说明具体规则后重新生成。</p>}
+                          <ol>
+                            {sources.map(source => (
+                              <li key={source.position}>
+                                <span>原 [{source.position}]</span>
+                                <span>{source.document_name} · {source.name}</span>
+                                <span>{source.changed ? "正文有变" : "正文相同"}</span>
+                                {source.citation && value.sections[source.citation - 1]?.revision_id === source.revision_id
+                                  ? <button type="button" onClick={() => setSource(value.sections[source.citation! - 1])}>
+                                      新 [{source.citation}]
+                                    </button>
+                                  : <strong>未引用</strong>}
+                              </li>
+                            ))}
+                          </ol>
+                        </details>
                       )}
                       {value.can_confirm && current.preview_id && !saved && (
                         <div className="association-review-item-actions">
@@ -989,6 +1089,7 @@ export function AssociationReview({
                           </button>
                           {currentEdit && (
                             <button type="button" disabled={Boolean(editing) || saving} onClick={() => {
+                              editedPreviews.current.delete(current.item_id);
                               setEdits(({ [current.preview_id!]: _removed, ...rest }) => rest);
                             }}>撤销编辑</button>
                           )}
@@ -997,6 +1098,7 @@ export function AssociationReview({
                       {activeEditor ? (
                         <form className="association-review-item-direction" onSubmit={(event) => {
                           event.preventDefault();
+                          editedPreviews.current.set(current.item_id, activeEditor.id);
                           setEdits((previous) => ({ ...previous, [activeEditor.id]: activeEditor.point }));
                           setEditing(null);
                         }}>
@@ -1019,7 +1121,6 @@ export function AssociationReview({
                         </form>
                       ) : (
                         <AssociationComparison
-                          key={currentPreview}
                           title={currentEdit?.title ?? value.title}
                           explanation={currentEdit?.summary ?? value.explanation}
                           sections={value.sections}
@@ -1054,7 +1155,7 @@ export function AssociationReview({
                           依据不足或当前范围不可保存，原关联保持不变。
                         </p>
                       )}
-                    </>
+                    </Fragment>
                   ) : (
                     !reading && <p>{statusText(current)}</p>
                   )}
@@ -1092,7 +1193,7 @@ export function AssociationReview({
                         !!currentEdit ||
                         !!batchRetry?.running ||
                         !!blockedReason ||
-                        currentRetrying ||
+                        currentRetrying || collecting ||
                         (current.status === "pending" &&
                           (!job || !settled(job.state)))
                       }
@@ -1129,13 +1230,14 @@ export function AssociationReview({
               !!regenerating.size ||
               !!editing ||
               !!batchRetry?.running ||
-              showUnresolved ||
+              showUnresolved || collecting ||
               !remaining ||
               (single ? !current?.can_confirm : !job || !settled(job.state))
             }
             onClick={() => void confirm()}
           >
-            {saving ? "正在保存…" : single ? "确认保存关联" : "整批保存"}
+            {saving ? "正在保存…" : single ? "确认保存关联"
+              : skipped.length ? `保存保留的 ${remaining} 项` : "整批保存"}
           </button>
         )}
       </footer>

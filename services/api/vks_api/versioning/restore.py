@@ -321,6 +321,21 @@ def _guard_purged_packages(s, tree, pid, source, scope, changes, purged):
     raise _conflict("此版本包含已永久清理的资料包，无法恢复所选范围。")
 
 
+def _validate_graph_restore_proofs(record, graph, evidence):
+    """Do not import orphaned proof mappings from older graph snapshots."""
+    from ..business_graphs import graph_gap_key
+    from ..graph_proofs import proof_map, visible_proof
+
+    gaps = {graph_gap_key(graph.graph_key, gap) for gap in graph.gaps}
+    single = record.get("auto_resolved_gaps") or {}
+    joint = record.get("gap_proof_sets") or {}
+    if single.keys() & joint.keys() or any(
+        key not in gaps or not visible_proof(proof, evidence)
+        for key, proof in proof_map(record).items()
+    ):
+        raise _conflict("历史图谱的核实依据不完整或与问题不匹配，请核对原版本后再恢复")
+
+
 def _graph_changes(service, s, actor, tree, pid, current, source, target):
     from ..business_graphs import BusinessGraphService
     from .graphs import graph_origin, graph_revision, graph_workspace
@@ -349,6 +364,7 @@ def _graph_changes(service, s, actor, tree, pid, current, source, target):
             "prototype_matches": len(menus),
             "source_release_id": release.id,
         })
+    _validate_graph_restore_proofs(record, graph, evidence)
     return [Change("graphs", target, before, after)]
 
 

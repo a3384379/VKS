@@ -104,6 +104,7 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
             page.get_by_role("navigation", name="知识库视图").get_by_role("button", name="关联图谱", exact=True).click()
             graph = page.get_by_role("region", name="关联图谱", exact=True)
             sidebar = graph.get_by_role("complementary", name="图谱模块")
+            expect(sidebar.get_by_role("button", name="收起图谱模块")).to_be_visible()
             expect(sidebar.locator(".offline-graph-menu-group")).to_have_count(0)
             sidebar.get_by_role("button", name=source["menu"]["label"], exact=True).click()
             expect(graph.get_by_role("heading", name="Example graph", exact=True)).to_be_visible()
@@ -113,6 +114,9 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
             expect(page.get_by_role("button", name="step wait", exact=False).first).to_be_visible()
             page.get_by_role("button", name="scene normal", exact=True).click()
             page.get_by_role("button", name="影响范围", exact=True).click()
+            controls = graph.locator(".offline-graph-panel-actions button:visible")
+            assert controls.count() >= 3
+            assert controls.evaluate_all("buttons => buttons.every(b => b.offsetHeight === 34 && getComputedStyle(b).fontSize === '13px')")
             influence = graph.get_by_role("region", name="影响范围")
             influence.get_by_role("button", name=re.compile("Projected metric")).click()
             details = graph.get_by_role("complementary", name="选中项详情")
@@ -272,6 +276,9 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
             example["scenarios"][0]["label"] = "核对流水"
             ledger.update(graph_key="prepaid-ledger", menu_group=group_a, menu_order=0, title="预存台账图谱")
             ledger["menu"]["label"] = "预存台账"
+            ledger["scenarios"][0]["label"] = "页面办理流程"
+            ledger["scenarios"][1]["label"] = "预存台账导出与行数核对"
+            ledger["release_no"] = "graph-source-12345678-1234-1234-1234-123456789abc"
             later.update(graph_key="prepaid-history", menu_group=group_a, menu_order=1)
             later["menu"]["label"] = "预存流水"
             legacy.update(graph_key="legacy-example")
@@ -285,6 +292,14 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
             page.get_by_role("navigation", name="知识库视图").get_by_role("button", name="关联图谱", exact=True).click()
             expect(graph.get_by_role("heading", name="预存台账图谱", exact=True)).to_be_visible()
             assert sidebar.locator(".offline-graph-menu-group-toggle span").all_text_contents() == ["预存管理", "收费管理"]
+            short = graph.get_by_role("button", name="页面办理流程", exact=True).bounding_box()
+            long = graph.get_by_role("button", name="预存台账导出与行数核对", exact=True).bounding_box()
+            assert short["height"] == long["height"] == 38
+            assert short["width"] < long["width"]
+            module = sidebar.get_by_role("button", name="预存台账", exact=True)
+            expect(module).to_have_text("预存台账")
+            assert module.evaluate("el => el.parentElement.parentElement.scrollWidth <= el.parentElement.parentElement.clientWidth")
+            expect(graph.locator(".offline-graph-version")).to_have_text("知识版本 12345678")
             first_group = sidebar.get_by_role("button", name="预存管理", exact=True)
             second_group = sidebar.get_by_role("button", name="收费管理", exact=True)
             expect(first_group).to_have_attribute("aria-expanded", "true")

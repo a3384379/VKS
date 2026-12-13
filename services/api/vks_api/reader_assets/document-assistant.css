@@ -1,0 +1,168 @@
+/* Shared by Studio and the single-file library. Keep status and error colors in the handbook. */
+#fh-ai-panel {
+  --ai-ink: #192139;
+  --ai-muted: #576483;
+  --ai-accent: #4259df;
+  --ai-line: #dfe3ef;
+  --reader-page: #f6f7fb;
+  --reader-selected: #e9edff;
+  color: var(--ai-ink);
+  background: white;
+}
+#fh-ai-panel :is(.fh-ai-head, .vks-host-index-status, .fh-ai-chat-tools, .fh-ai-tools-toggle) {
+  background: var(--reader-page);
+  color: var(--ai-muted);
+  border-color: var(--ai-line);
+}
+#fh-ai-panel .fh-ai-head { border-bottom: 1px solid var(--ai-line); }
+#fh-ai-panel :is(.fh-ai-head h2, .fh-ai-tools-label, .fh-ai-welcome h3, .fh-ai-setting-label),
+#fh-ai-panel #fh-ai-tab-settings.vks-assistant-settings h4 { color: var(--ai-ink); }
+#fh-ai-panel :is(.fh-ai-tools-summary, .fh-ai-tools-chevron, .fh-ai-settings-intro, .fh-ai-window-reset,
+  .fh-ai-welcome > p, .fh-ai-foot, .fh-ai-head-actions button, .fh-ai-tabs button),
+#fh-ai-panel #fh-ai-tab-settings.vks-assistant-settings p { color: var(--ai-muted); }
+#fh-ai-panel :is(.fh-ai-head-actions button, .fh-ai-examples button, .fh-ai-historybar button,
+  .fh-ai-preference-group, .fh-ai-history-card, input, select) { border-color: var(--ai-line); }
+#fh-ai-panel .fh-ai-tabs { display: none; }
+#fh-ai-panel .fh-ai-back-chat {
+  color: var(--ai-accent);
+  border: none;
+  background: none;
+  padding: 4px 0;
+  font-size: 13px;
+}
+#fh-ai-panel #fh-ai-tab-settings :is(select, label, p, summary, .fh-ai-history-status) {
+  color: var(--ai-muted);
+  border-color: var(--ai-line);
+}
+#fh-ai-panel #fh-ai-tab-settings :is(details, select) {
+  background: var(--reader-page);
+  border-color: var(--ai-line);
+}
+#fh-ai-panel .fh-ai-head-actions button[aria-expanded="true"]:not([hidden]) {
+  color: var(--ai-accent);
+  background: var(--reader-selected);
+}
+#fh-ai-panel :is(.fh-ai-primary, #fh-ai-send) {
+  color: white;
+  background: var(--ai-accent);
+  border-color: var(--ai-accent);
+}
+#fh-ai-panel :is(.fh-ai-primary, #fh-ai-send):hover { background: #3246bf; }
+#fh-ai-panel #fh-ai-tab-chat, #fh-ai-panel .fh-ai-messages { background: white; }
+#fh-ai-panel .fh-ai-window-choices { background: var(--reader-page); }
+#fh-ai-panel :is(.fh-ai-host-settings-link, .fh-ai-window-choices button.is-active,
+  .fh-ai-inline-cite, .fh-ai-source, .fh-ai-markdown a) { color: var(--ai-accent); }
+#fh-ai-panel :is(.fh-ai-orbit, .fh-ai-examples button:hover, .fh-ai-head-actions button:hover,
+  .fh-ai-tools-toggle:hover) {
+  color: var(--ai-accent);
+  background: var(--reader-selected);
+  border-color: #c8cff9;
+}
+#fh-ai-panel .fh-ai-orbit svg { color: inherit; stroke: currentColor; }
+#fh-ai-panel .fh-ai-examples button {
+  color: var(--ai-ink);
+  background: var(--reader-page);
+  min-height: 40px;
+  border-radius: 8px;
+}
+#fh-ai-panel .fh-ai-examples span { margin-left: auto; color: var(--ai-muted); }
+#fh-ai-panel .fh-ai-composer { border-color: var(--ai-line); box-shadow: 0 3px 12px #1921390a; }
+#fh-ai-panel .fh-ai-composer:focus-within { border-color: var(--ai-accent); box-shadow: 0 0 0 3px #4259df18; }
+
+#fh-ai-panel .fh-ai-head-actions { align-items: center; gap: 4px; }
+#fh-ai-panel .fh-ai-head-actions button:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  border: none;
+  padding: 0;
+  border-radius: 7px;
+  color: var(--ai-muted);
+  background: transparent;
+}
+#fh-ai-panel .fh-ai-head-actions button:not([hidden]):hover {
+  background: var(--reader-selected);
+  color: var(--ai-accent);
+}
+#fh-ai-panel .fh-ai-head h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+#fh-ai-panel .fh-ai-head h2 svg {
+  width: 16px;
+  height: 16px;
+  fill: currentColor;
+  flex: none;
+}
+#fh-ai-panel .fh-ai-head-actions svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+#fh-ai-panel #fh-ai-tab-settings.vks-assistant-settings :is(.fh-ai-preference-group, .fh-ai-history-card) {
+  border-color: var(--ai-line);
+}
+#fh-ai-panel #fh-ai-tab-settings.vks-assistant-settings :is(.fh-ai-reading-settings, .fh-ai-history-card) :is(p, label, span, input) {
+  color: var(--ai-muted);
+}
+#fh-ai-panel #fh-ai-tab-settings :is(.fh-ai-history-backup > summary, #fh-ai-reading-speed) {
+  color: var(--ai-ink);
+  background: var(--reader-page);
+  border-color: var(--ai-line);
+}
+#fh-ai-panel #fh-ai-tab-settings .fh-ai-history-backup[open] > summary {
+  background: var(--reader-selected);
+  color: var(--ai-accent);
+}
+#fh-ai-panel #fh-ai-tab-settings :is(.fh-ai-history-backup input, .fh-ai-history-backup button, .fh-ai-window-reset) {
+  color: var(--ai-muted);
+  border: 1px solid var(--ai-line);
+  background: white;
+  padding-inline: 9px;
+  border-radius: 7px;
+}
+#fh-ai-panel #fh-ai-tab-settings :is(.fh-ai-window-reset, .fh-ai-history-backup button, summary):hover {
+  color: var(--ai-accent);
+  background: var(--reader-selected);
+}
+#fh-ai-panel #fh-ai-tab-settings :focus-visible { outline: 2px solid var(--ai-accent); outline-offset: 1px; }
+
+#fh-ai-panel #fh-ai-task-status {
+  color: var(--ai-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+#fh-ai-panel #fh-ai-task-status:not(:empty)::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin: 0 7px 2px 0;
+  border-radius: 50%;
+  background: var(--ai-accent);
+}
+#fh-ai-panel .fh-ai-composer #fh-ai-stop {
+  color: white;
+  background: var(--ai-accent);
+  border: 1px solid var(--ai-accent);
+}
+#fh-ai-panel .fh-ai-composer #fh-ai-stop:hover {
+  background: #3246bf;
+  border-color: #3246bf;
+}
+#fh-ai-panel #fh-ai-stop:not([hidden]) + #fh-ai-send:disabled { display: none; }
+#fh-ai-panel .fh-ai-composer button:not(.vks-ai-composer-send):enabled:hover {
+  color: var(--ai-accent);
+  background: var(--reader-selected);
+}

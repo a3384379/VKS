@@ -805,7 +805,7 @@
     .vks-handbook[data-focus=false] .hb-article .document-reader:has(.hb-rail:not(:empty)) {
       display: grid; grid-template-columns: minmax(0,1fr) 215px; gap: 0 32px; align-items: start;
     }
-    .vks-handbook .hb-article .document-reader > * { grid-column: 1; min-width: 0; width: 100%; }
+    .vks-handbook .hb-article .document-reader > :not(.document-reading-top) { grid-column: 1; min-width: 0; width: 100%; }
     .vks-handbook .hb-article .document-reader > .hb-rail {
       grid-column: 2; grid-row: 1 / span 16; position: sticky; top: 16px; overflow: auto;
       max-height: calc(100dvh - 220px); scrollbar-width: thin; overscroll-behavior: contain;

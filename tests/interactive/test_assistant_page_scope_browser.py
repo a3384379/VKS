@@ -65,12 +65,12 @@ def test_management_pages_hide_assistants_and_preserve_document_and_prototype_dr
             page.get_by_role("button", name="打开知识助手", exact=True).click()
             document = page.frame_locator('iframe[title="知识手册 AI 助手"]')
             expect(document.locator('#fh-ai-panel[data-history-ready="true"]')).to_be_visible()
-            document.get_by_role("tab", name="助手设置", exact=True).click()
+            document.get_by_role("button", name="打开助手设置", exact=True).click()
             document.get_by_role("button", name="侧边展开" if docked else "浮动小窗", exact=True).click()
             expect(page.locator(".document-ai-window")).to_have_attribute(
                 "data-window-mode", "docked" if docked else "floating"
             )
-            document.locator('[data-ai-tab="chat"]').click()
+            document.get_by_role("button", name="返回问答").click()
             document.locator("#fh-ai-question").fill("文档页未发送草稿")
             if docked:
                 expect(page.locator(".studio")).to_have_class(re.compile(r"\bdocument-ai-docked\b"))

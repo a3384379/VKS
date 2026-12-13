@@ -150,6 +150,36 @@ def graph_gap_key(graph_key, gap):
     return sha(canonical([graph_key, *gap_identity(gap)]))
 
 
+def gap_tracking_id(graph_key, gap):
+    # Progress text changes the verification key but not the question being tracked.
+    return sha(canonical([graph_key, gap.target_key, gap.question]))
+
+
+def selected_gap_status(record, gap, evidence, *, frozen):
+    from .graph_proofs import answers_supported, proof_keys, visible_proof
+
+    proof = record.get("gap_proof_sets", {}).get(gap.key) or record.get("auto_resolved_gaps", {}).get(gap.key)
+    if proof:
+        if not visible_proof(proof, evidence):
+            return gap.status
+        if frozen and gap.key in record.get("gap_statuses", {}):
+            return record["gap_statuses"][gap.key]
+
+        # A legacy match may consist entirely of a question or a request.
+        # Re-evaluate the visible quotation without rewriting the saved decision.
+        claims = [evidence[key].claim for key in proof_keys(proof)]
+        if not answers_supported(claims):
+            return "待验证"
+        return "已核实"
+    if frozen and gap.key in record.get("gap_statuses", {}):
+        return record["gap_statuses"][gap.key]
+    if gap.status == "未补资料":
+        reason = record.get("gap_reviews", {}).get(gap.key)
+        if reason:
+            return "待验证" if reason == "proof_changed" else "待补资料"
+    return gap.status
+
+
 class BusinessGraphProjection:
     def __init__(self, graph, evidence):
         self.graph = graph
@@ -821,12 +851,10 @@ class BusinessGraphService:
                 if selection:
                     tree, root = selection
                     record = tree.record(tree.find(pid, root, "graphs", graph_key))
-                    proofs = record.get("auto_resolved_gaps", {})
                     for gap in result.gaps:
-                        if proofs.get(gap.key) in projection.evidence:
-                            gap.status = "已核实"
-                        elif release_id or update_job_id:
-                            gap.status = record.get("gap_statuses", {}).get(gap.key, gap.status)
+                        gap.status = selected_gap_status(
+                            record, gap, projection.evidence, frozen=bool(release_id or update_job_id),
+                        )
             return result
 
     def reference_resolvers(self, s, actor, pid, analysis, release, choices, *, selection=None):
@@ -884,7 +912,7 @@ def install_business_graphs(app, service, actor, envelope):
     from .business_graph_gap_assessment import install_gap_assessment
     from .business_graph_generation import install_graph_generation
     from .business_graph_import import install_graph_import
-    from .business_graph_overview import gap_overview
+    from .business_graph_overview import gap_overview, workspace_checks
     from .business_graph_supplements import install_graph_supplements
     from .graph_auto_evolution import install_auto_evolution
 
@@ -926,6 +954,11 @@ def install_business_graphs(app, service, actor, envelope):
 
         with graphs.reading.db() as s, read_facts(s, str(pid), enabled=summary) as facts:
             result = gap_overview(graphs, a, str(pid), rid, aid, construction=construction, summary=summary, session=s)
+            if rid and result.versioned and not summary:
+                checks = workspace_checks(graphs, s, a, str(pid), rid, {m.graph_key for m in result.modules if m.has_graph})
+                for module in result.modules:
+                    if module.graph_key in checks:
+                        module.workspace_check = checks[module.graph_key]
             sequence = _graph_read_sequence(service, s, a, str(pid)) if aid else None
             snapshot = graph_snapshot(s, a, str(pid), aid) if summary and result.can_analyze else None
         if facts and facts.dirty:

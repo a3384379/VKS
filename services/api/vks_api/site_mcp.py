@@ -4,6 +4,7 @@ import json
 
 import httpx
 from fastapi import Request
+from starlette.requests import ClientDisconnect
 from fastapi.responses import JSONResponse, Response
 from jsonschema import Draft202012Validator, FormatChecker
 from mcp.types import CallToolResult, TextContent
@@ -74,6 +75,8 @@ def install_site_mcp(app):
             return rpc_error(None, -32600, "Expected application/json")
         try:
             call = await rpc_request(request)
+        except ClientDisconnect:
+            return Response(status_code=499)
         except (ValueError, RecursionError):
             return rpc_error(None, -32700, "Invalid JSON")
         if not isinstance(call, dict) or call.get("jsonrpc") != "2.0" or not isinstance(call.get("method"), str):

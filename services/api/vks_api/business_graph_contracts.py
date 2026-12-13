@@ -240,6 +240,9 @@ class GraphAssessmentState(GraphRecord):
 
 
 class GraphGapOverviewItem(GraphGapState):
+    verification_evidence: list[GraphEvidence] = Field(default_factory=list, exclude_if=lambda value: not value)
+    gap_id: GraphDigest | None = Field(default=None, exclude_if=lambda v: v is None)
+    review_reason: Literal["scope_changed", "proof_changed", "missing_answer", "conflicting_proofs"] | None = Field(default=None, exclude_if=lambda v: v is None)
     auto_updated: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     target_kind: Literal["graph", "scenario", "module", "step", "transition", "data_object", "effect", "impact"]
     target_label: GraphText
@@ -254,7 +257,16 @@ class GraphMenuGroup(GraphRecord):
     order: int = Field(ge=0)
 
 
+class GraphWorkspaceCheck(GraphRecord):
+    analysis_set_id: UUID
+    graph_key: GraphKey
+    open_gap_count: int
+    closed_gap_count: int
+    note: str = "该图谱已写入工作区。用 analysis_set_id 和 graph_key 复查，不传 release_id。原快照保留写入前的图谱。"
+
+
 class GraphGapOverviewModule(GraphRecord):
+    workspace_check: GraphWorkspaceCheck | None = Field(default=None, exclude_if=lambda value: value is None)
     graph_key: GraphKey
     module_label: GraphLabel
     menu: GraphMenu

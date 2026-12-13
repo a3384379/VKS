@@ -10,7 +10,7 @@ from fastapi import Depends, Query, Request
 from pydantic import Field
 from sqlalchemy import select
 
-from .business_graph_contracts import GraphDigest, GraphKey, GraphRecord
+from .business_graph_contracts import GraphDigest, GraphGapStatus, GraphKey, GraphRecord
 from .business_graph_generation import StoredGraphProposal
 from .business_graphs import MAX_GRAPH_ARCHIVE_BYTES
 from .graph_evolution import MAX_EVOLUTION_SNAPSHOT_BYTES, _decode_snapshot
@@ -56,6 +56,12 @@ class GraphReplayPacket(GraphRecord):
     release_id: UUID
     release_sha256: GraphDigest
     selection_sha256: GraphDigest
+    gap_reviews: dict[GraphDigest, Literal["scope_changed", "proof_changed"]] | None = Field(
+        default=None, exclude_if=lambda v: v is None,
+    )
+    gap_proof_sets: dict[GraphDigest, list[GraphKey]] | None = Field(default=None, exclude_if=lambda v: v is None)
+    auto_resolved_gaps: dict[GraphDigest, GraphKey] | None = Field(default=None, exclude_if=lambda v: v is None)
+    gap_statuses: dict[GraphDigest, GraphGapStatus] | None = Field(default=None, exclude_if=lambda v: v is None)
     previous_graph_ref: GraphDigest | None = None
     history_graph_refs: list[GraphDigest] = Field(default_factory=list, max_length=4)
     versions: list[GraphReplayVersion] = Field(default_factory=list, max_length=64)
@@ -201,6 +207,8 @@ class GraphReplay:
                 format="vks.graph-replay.v1", project_id=pid, graph_key=graph_key, operation_id=revision_id,
                 source_commit_id=source_id, release_id=source.origin.release.id,
                 release_sha256=source.origin.release.manifest_sha256,
+                gap_reviews=selected.get("gap_reviews"), gap_proof_sets=selected.get("gap_proof_sets"),
+                auto_resolved_gaps=selected.get("auto_resolved_gaps"), gap_statuses=selected.get("gap_statuses"),
                 selection_sha256=ref, previous_graph_ref=selected.get("previous_graph_ref"),
                 history_graph_refs=selected.get("history_graph_refs", []), versions=versions,
                 graph_sha256=selected["payload_hash"], facts_sha256=selected["evolution_hash"],
@@ -398,6 +406,29 @@ class GraphReplay:
         graph = archive.graph
         selected = graph_selection_record(pid, archive, packet.graph_sha256)
         selected.update(menu=graph.menu.model_dump(mode="json", exclude={"kind"}), evolution_hash=packet.facts_sha256)
+        from .business_graphs import graph_gap_key
+
+        keys = {graph_gap_key(graph.graph_key, gap) for gap in graph.gaps}
+        if packet.auto_resolved_gaps is not None:
+            if (packet.auto_resolved_gaps.keys() - keys
+                    or set(packet.auto_resolved_gaps.values()) - {item.key for item in graph.evidence}):
+                raise invalid("核实依据与图谱问题或章节不一致")
+            selected["auto_resolved_gaps"] = packet.auto_resolved_gaps
+        if packet.gap_proof_sets is not None:
+            allowed = {item.key for item in graph.evidence}
+            for gap, members in packet.gap_proof_sets.items():
+                if (gap not in keys or gap in (packet.auto_resolved_gaps or {})
+                        or len(members) < 2 or members != sorted(set(members)) or set(members) - allowed):
+                    raise invalid("联合核实依据与图谱问题或章节不一致")
+            selected["gap_proof_sets"] = packet.gap_proof_sets
+        if packet.gap_reviews is not None:
+            if packet.gap_reviews.keys() - keys:
+                raise invalid("图谱复核原因与当前问题不一致")
+            selected["gap_reviews"] = packet.gap_reviews
+        if packet.gap_statuses is not None:
+            if packet.gap_statuses.keys() - keys:
+                raise invalid("冻结状态与图谱问题不一致")
+            selected["gap_statuses"] = packet.gap_statuses
         if packet.previous_graph_ref:
             selected["previous_graph_ref"] = packet.previous_graph_ref
         if packet.history_graph_refs:

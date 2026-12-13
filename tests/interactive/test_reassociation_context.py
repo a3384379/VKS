@@ -153,6 +153,13 @@ def test_add_chapter_rewrites_exact_target_only_after_preview_confirmation(assis
     assert response.status_code == 200, response.text
     preview = response.json()["data"]
     assert preview["can_confirm"] and not preview["saved"] and preview["baseline"]["explanation"] == old["summary"]
+    direct = old["sections"][0]["revision_id"]
+    assert received[0]["revision_context"] == [{"revision_id": direct, "changed": False}]
+    [mapping] = preview["revision_context"]
+    assert mapping["position"] == mapping["citation"] == 1 and mapping["revision_id"] == direct
+    reopened = web.get(root(pid) + "/reassociate/previews/" + preview["preview_id"],
+                       headers=_headers(grant, 0, "read-revision-context"))
+    assert reopened.json()["data"]["revision_context"] == [mapping]
     assert bindings(web, pid, aid, grant)[0] == old and points(service) == before
     changed_basis = web.post(
         root(pid) + "/reassociate",
@@ -280,7 +287,10 @@ def test_guided_preflight_keeps_full_formula_family_tables_and_original_draft(as
     assert "在原有基础上继续补全完善细节" in prepared.body["input"][0]["content"]
     assert "尽量沿用底稿的章节结构" in prepared.body["input"][0]["content"]
     assert sent["writing_instruction"] == form.instruction
-    assert answer_schema(form)["properties"]["section_revision_ids"]["maxItems"] == 12
+    schema = answer_schema(form)
+    assert schema["properties"]["section_revision_ids"]["maxItems"] == 12
+    assert list(schema["properties"]) == schema["required"]
+    assert schema["required"].index("section_revision_ids") < schema["required"].index("explanation")
     assert len(reservations) == 1
     assert reservations[0][1]["package_id"] == form.package_id
     assert reservations[0][1]["route"] == form.target.route
@@ -519,3 +529,39 @@ def test_luna_association_budget_is_independent_and_long_preview_confirms(assist
     assert (changed["max_input_tokens"], changed["max_output_tokens"]) == (64000, 24000)
     chat, *_ = engine.prepare(owner, pid, question)
     assert chat["max_output_tokens"] == 8000
+
+
+def test_calculation_table_cannot_be_replaced_by_a_list_of_codes():
+    old = "## 公式\n|100101|面积 × 单价|\n|100102|数量 × 单价|"
+    replacement = "编码 100101、100102。" + "常规说明。" * 80
+    assert "计算表行" in reassociation_detail_loss(old, replacement, "")
+    assert not reassociation_detail_loss(old, old + replacement, "")
+    grouped = "| 周期 | `100101` 面积 | 面积 × 单价 |\n| 周期 | `100102` 计量 | 数量 × 单价 |"
+    assert not reassociation_detail_loss(old, grouped, "")
+    assert "计算表行" in reassociation_detail_loss(grouped, replacement, "")
+    assert not reassociation_detail_loss(old, replacement, "本次只保留编码")
+
+
+def test_duplicate_citations_in_rich_markdown_leave_code_and_links_intact():
+    from vks_api.association_text import normalize_citation_order
+
+    sample = "订单 `x[90]` [3]，[2](https://example.org)\n\n| 规则 | [2] |\n\n```\n[17]\n```"
+    expected = sample.replace(" [3]", " [2]").replace("| [2] |", "| [1] |")
+    assert normalize_citation_order(sample, ["a", "a", "b"]) == (expected, ["a", "b"])
+    with pytest.raises(ValueError):
+        normalize_citation_order(sample + "\n[8]", ["a", "a", "b"])
+
+
+def test_unmarked_sources_warn_without_renumbering_or_dropping_evidence():
+    from vks_api.interactive_ai import note_unmarked_sources
+
+    body = "已知规则[01]，代码 `[2]` 和 [3](https://example.org) 不是正文引证。"
+    result = {"explanation": body, "sections": ["a", "b", "c"], "unknowns": ["原提示"]}
+    for _ in range(2):
+        note_unmarked_sources(result)
+    assert result["sections"] == ["a", "b", "c"] and result["explanation"] == body
+    original, warning = result["unknowns"]
+    assert original == "原提示" and "[2]、[3]" in warning and "[1]" not in warning
+    result.update(explanation="规则[1][2]，例外[3]。", unknowns=[])
+    note_unmarked_sources(result)
+    assert not result["unknowns"]
