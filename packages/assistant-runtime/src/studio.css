@@ -95,3 +95,32 @@
   max-width: calc(100% - 32px);
   padding: 8px 13px;
 }
+
+.vks-marker-layer .vks-module-links {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 4px;
+  pointer-events: auto;
+  z-index: 1;
+}
+.vks-marker-layer .vks-module-links :is(button,select) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(46vw, 230px);
+  height: 32px;
+  padding: 0 10px;
+  font: 600 13px/1.4 system-ui, sans-serif;
+  color: #343ec4;
+  border: 1px solid #ced4ff;
+  border-radius: 6px;
+  background: white;
+  cursor: pointer;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.vks-marker-layer .vks-module-links select { width: 138px; }
+.vks-marker-layer .vks-module-links button:hover { background: #eaedff; }

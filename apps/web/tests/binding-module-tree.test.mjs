@@ -8,7 +8,7 @@ const source = await fs.readFile(
   "utf8",
 );
 const compiled = await transform(source, { loader: "ts", format: "esm" });
-const { bindingModuleTree, bindingPageKey } = await import(
+const { bindingModuleTree, bindingPageKey, moduleKnowledge } = await import(
   "data:text/javascript;base64," + Buffer.from(compiled.code).toString("base64")
 );
 const row = (
@@ -232,4 +232,17 @@ test("unreadable and ambiguous parents never receive components; nested and plai
   assert.deepEqual([...parent.bindingIds], ["reconcile", "dialog", "export", "nested"]);
   assert.deepEqual(tree.roots[0].children.map(n => n.label), ["reconcile", "check"]);
   assert.deepEqual([...tree.roots.find(n => n.label === "未归类组件").bindingIds], ["hidden", "ambiguous"]);
+});
+
+test("page knowledge excludes other frames and keeps independent components outside the active count", () => {
+  const page = row("page", "/actual/物业缴费/chargeStation.html", "收费台");
+  const component = row("dialog", "/actual/物业缴费/components/pages__chargeStation__components__refund.html", "退款");
+  const rows = [page, component, row("other", page.target.route, "收费台", "body", "x"),
+    row("embedded", page.target.route, "收费台", "body", "pack", ["other"]),
+    { ...page, excluded: true }, { ...page, validity_status: "stale" },
+    row("button", page.target.route, "提交", "#submit"),
+    row("foreign", "/actual/其他/components/pages__chargeStation__components__x.html", "其他")];
+  assert.deepEqual(moduleKnowledge(rows, "pack", page.target), { current: page, components: [component] });
+  assert.equal(moduleKnowledge(rows, "pack", component.target).current, component);
+  assert.equal(moduleKnowledge([...rows, page], "pack", page.target).current, undefined);
 });
