@@ -7,8 +7,16 @@ from fastapi import Depends, Request
 from pydantic import Field, ValidationError, model_validator
 
 from .business_graph_contracts import (
-    BusinessGraphInput, GraphDigest, GraphEvidenceInput, GraphGapInput, GraphKey, GraphLabel, GraphMenuInput,
-    GraphRecord, GraphWorkspaceCheck,
+    BusinessGraphInput,
+    GraphDigest,
+    GraphEvidenceInput,
+    GraphGapInput,
+    GraphKey,
+    GraphLabel,
+    GraphMenuInput,
+    GraphRecord,
+    GraphText,
+    GraphWorkspaceCheck,
 )
 from .business_graph_generation import (
     GraphGenerationScope,
@@ -19,6 +27,36 @@ from .prototype_contracts import PrototypeEnvelope
 from .service import Actor, DomainError, canonical, sha
 
 
+def separate_progress(previous, graph):
+    """Keep old wire keys for cosmetic edits. Never infer identity between duplicate questions."""
+    import re
+    from collections import Counter
+
+    def identity(g):
+        return g.target_key, g.question.rstrip("？?。 ")
+
+    counts = Counter(map(identity, previous.gaps))
+    incoming = Counter(map(identity, graph.gaps))
+    old = {identity(g): g for g in previous.gaps}
+    for gap in graph.gaps:
+        group = identity(gap)
+        if counts[group] != 1 or incoming[group] != 1:
+            continue
+        prior = old[group]
+        gap.question = prior.question
+        base = prior.missing_evidence.rstrip("。 ")
+        text = gap.missing_evidence.rstrip("。 ")
+        if text == base:
+            gap.missing_evidence = prior.missing_evidence
+        elif base and text.startswith(base):
+            note = text[len(base):].lstrip("。 \n")
+            # Only recognize lists of materials. Unknown prose may change the rule.
+            material = r"(?:\d+\s*[项张份条个]\s*)?(?:源码依据|需求说明|测试结果|实收记录|测试报告|业务文档)"
+            if re.fullmatch(rf"(?:已补充?|已提供|已上传|已附|补充进度[：:])\s*{material}(?:\s*[、和及，]\s*{material})*", note):
+                gap.progress_note = note
+                gap.missing_evidence = prior.missing_evidence
+
+
 class GraphAuthoringRead(GraphRecord):
     release_id: UUID
 
@@ -26,7 +64,14 @@ class GraphAuthoringRead(GraphRecord):
 Collection = Literal["modules", "scenarios", "steps", "transitions", "data_objects", "effects", "impacts", "evidence"]
 
 
+class GapEdit(GraphRecord):
+    question: GraphText | None = None
+    missing_evidence: GraphText | None = None
+    progress_note: GraphText | None = None
+
+
 class GraphPatch(GraphRecord):
+    gap_edits: dict[GraphDigest, GapEdit] = Field(default_factory=dict, max_length=120, exclude_if=lambda v: not v)
     # Keyed rows are shallow merged: nested arrays are always replaced as a whole.
     upsert: dict[Collection, dict[GraphKey, dict]] = Field(default_factory=dict)
     remove: dict[Collection, list[GraphKey]] = Field(default_factory=dict)
@@ -35,11 +80,27 @@ class GraphPatch(GraphRecord):
     default_scenario_key: GraphKey | None = None
     evidence_keys: list[GraphKey] | None = None
 
-    def apply(self, base):
+    def apply(self, base, *, identities=None):
         if base is None:
             raise DomainError("VKS_INVALID_INPUT", "首次创建请提供完整 graph", 422)
         data = base.model_dump(mode="json")
-        fields = self.model_dump(mode="json", exclude={"upsert", "remove"}, exclude_none=True)
+        fields = self.model_dump(mode="json", exclude={"upsert", "remove", "gap_edits"}, exclude_none=True)
+        if self.gap_edits:
+            from .business_graphs import graph_gap_key
+
+            if self.gaps is not None or not identities:
+                raise DomainError("VKS_INVALID_INPUT", "按编号编辑需使用版本化工作区，不能同时替换全部问题", 422)
+            edits = dict(self.gap_edits)
+            for gap, row in zip(base.gaps, data["gaps"], strict=True):
+                identity = identities.get(graph_gap_key(base.graph_key, gap))
+                if edit := edits.pop(identity, None):
+                    changed = edit.model_dump(exclude_none=True)
+                    if not changed:
+                        raise DomainError("VKS_INVALID_INPUT", "请提供问题、缺项或进度", 422)
+                    row.update(changed)
+            if edits:
+                raise DomainError("VKS_VERSION_CONFLICT", "问题标识已变化，请重新读取当前图谱", 412)
+            fields["gaps"] = data["gaps"]
         if not fields and not any(self.upsert.values()) and not any(self.remove.values()):
             raise DomainError("VKS_INVALID_INPUT", "图谱增量不能为空", 422)
         data.update(fields)
@@ -265,6 +326,9 @@ class GraphAuthoring:
             self.generator._save_file(history, proposal, create_only=True)
 
     def save(self, actor, pid, key, form):
+        return self.save_with_replay(actor, pid, key, form)[0]
+
+    def save_with_replay(self, actor, pid, key, form):
         from .integration_sync import bind_write_target
 
         bind_write_target(form.release_id)
@@ -278,13 +342,24 @@ class GraphAuthoring:
                 nonlocal saved
                 if form.patch is not None and current.graph_version != form.base_graph_version:
                     raise DomainError("VKS_VERSION_CONFLICT", "图谱已更新，请重新读取后合并增量", 412)
-                graph = form.patch.apply(current.graph) if form.patch is not None else form.graph
-                saved = self._write(s, actor, pid, key, target, current, form, graph)
+                identities = None
+                if form.patch and form.patch.gap_edits:
+                    from .business_graph_generation import track_gaps
+
+                    active, _ = self.generator._workspace_proposal(s, pid, str(form.release_id), key)
+                    if active and current.graph:
+                        tree, root = active
+                        ref = tree.find(pid, root, "graphs", key)
+                        if ref:
+                            identities = track_gaps(current.graph, current.graph, tree.record(ref))
+                graph = form.patch.apply(current.graph, identities=identities) if form.patch is not None else form.graph
+                saved = self._write(s, actor, pid, key, target, current, form, graph, identities)
                 return {"graph_version": saved.graph_version}
 
             # Keep only a digest in the transaction. Never replay an old graph across permission changes.
             receipt = self.generator.service.idem(s, actor, pid, "graph.authoring", fingerprint, payload, write)
-            if saved is None:
+            replay = saved is None
+            if replay:
                 if current.graph_version != receipt["graph_version"]:
                     raise DomainError("VKS_VERSION_CONFLICT", "本次保存已成功，图谱随后发生变化，请重新读取", 412)
                 saved = self._checked(s, actor, pid, key, current)
@@ -292,12 +367,14 @@ class GraphAuthoring:
                 return GraphPatchReceipt(
                     graph_key=key, release_id=form.release_id, graph_version=saved.graph_version,
                     workspace_check=saved.workspace_check, evidence_count=len(saved.graph.evidence),
-                )
-            return saved
+                ), replay
+            return saved, replay
 
-    def _write(self, s, actor, pid, key, target, current, form, graph):
+    def _write(self, s, actor, pid, key, target, current, form, graph, identities=None):
         self._validate_identity(pid, key, current, graph)
         active, proposal = self.generator._workspace_proposal(s, pid, target.release.id, key)
+        if current.graph and not identities:
+            separate_progress(current.graph, graph)
         if current.graph == graph and not current.pending_evidence and (not active or proposal):
             return self._checked(s, actor, pid, key, current)
         if form.base_graph_version != current.graph_version:
@@ -315,12 +392,24 @@ class GraphAuthoring:
         from .versioning.models import ProjectHead
         if s.get(ProjectHead, pid) is None:
             self._preserve_history(result, proposal)
-        self.generator._publish(pid, target, [proposal], session=s, actor=actor)
+        mapping = None
+        if identities:
+            from .business_graphs import graph_gap_key
+
+            # This patch cannot add/remove/reorder rows. Bind their new keys to the verified base IDs.
+            mapping = {graph_gap_key(key, new): identities[graph_gap_key(key, old)]
+                       for old, new in zip(current.graph.gaps, graph.gaps, strict=True)}
+            if len(mapping) != len(graph.gaps):
+                raise DomainError("VKS_INVALID_INPUT", "编辑后存在完全重复的问题", 422)
+        self.generator._publish(pid, target, [proposal], session=s, actor=actor, gap_identities=mapping)
         return self._checked(s, actor, pid, key, result)
 
 
 def install_graph_authoring(app, graphs, actor, envelope):
+    from .graph_gap_review import install_review
+
     authoring = GraphAuthoring(graphs)
+    install_review(app, authoring, envelope, actor)
     endpoint = "/api/v3/projects/{pid}/business-graphs/{graph_key}/authoring"
     ActorDep = Annotated[Actor, Depends(actor)]
 

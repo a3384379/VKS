@@ -19,7 +19,7 @@ use_test_data_directory = test_business_graphs.use_test_data_directory
 SITE_TOOLS = {
     "list_projects", "open_workspace", "list_workspace_documents", "get_workspace_document",
     "save_workspace_document", "save_workspace_snapshot", "list_business_graphs", "inspect_business_graph", "get_business_graph_improvement_plan",
-    "get_business_graph_authoring", "save_business_graph", "import_business_graph_supplements",
+    "get_business_graph_authoring", "save_business_graph", "get_business_graph_gap", "submit_business_graph_gap_evidence", "reassess_business_graph_gaps", "import_business_graph_supplements",
     "begin_sync_session", "report_sync_progress", "complete_sync_session", "get_sync_session",
 }
 

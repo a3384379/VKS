@@ -54,6 +54,8 @@ class Finding(GraphRecord):
     suggested_action: str
     evidence: list[Reference]
     gap_key: str | None = None
+    gap_id: str | None = None
+    review_reason: str | None = None
 
 
 class InspectionModule(GraphRecord):
@@ -123,13 +125,15 @@ def inspect_module(module, scenes, corpus, form, plan, destinations, updates):
             continue
         scenarios.append(scene)
 
-    def add(kind, focus, question, action, scene=None, step=None, refs=(), gap=None):
+    def add(kind, focus, question, action, scene=None, step=None, refs=(), gap=None, detail=None):
         key = (module.graph_key, scene, step, gap or question)
         identity = sha256(repr(key).encode()).hexdigest()[:24]
         if (form.focus and focus not in form.focus) or (form.step_key and step and form.step_key != step):
             return
         findings[identity] = Finding(id=identity, type=kind, focus=focus, scenario_key=scene, step_key=step,
-                                     question=question, suggested_action=action, evidence=list(refs)[:3], gap_key=gap)
+                                     question=question, suggested_action=action, evidence=list(refs)[:3], gap_key=gap,
+                                     gap_id=detail.gap_id if detail else None,
+                                     review_reason=detail.review_reason if detail else None)
 
     def update(ref):
         return updates.get((str(ref.document_revision_id), str(ref.section_revision_id), ref.claim))
@@ -145,9 +149,9 @@ def inspect_module(module, scenes, corpus, form, plan, destinations, updates):
                          and (not form.step_key or not loc.step_key or form.step_key == loc.step_key)), None)
         if not location and (form.step_key or form.scenario_key):
             continue
-        add("evidence_needed", "evidence", gap.question, gap.missing_evidence,
+        add("evidence_needed", "evidence", gap.question, gap.review_detail or gap.missing_evidence,
             location.scenario_key if location else None, location.step_key if location else None,
-            map(resolved, gap.evidence), gap.key)
+            map(resolved, gap.evidence), gap.key, gap)
     if not scenes:
         add("review", "evidence", "暂无可检查的业务流程", "检查原型、图谱版本与资料范围。")
     if module.module_label in corpus.limited:

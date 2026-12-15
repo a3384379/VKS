@@ -30,7 +30,7 @@ AUTHORING_TOOLS = (
     "get_business_graph_improvement_plan",
     "get_business_graph_authoring",
     "save_business_graph",
-    "import_business_graph_supplements",
+    "get_business_graph_gap", "submit_business_graph_gap_evidence", "reassess_business_graph_gaps", "import_business_graph_supplements",
     *SYNC_TOOLS,
 )
 SITE_PROTOCOL = "2026-07-28"

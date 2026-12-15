@@ -5,6 +5,13 @@ import unicodedata
 from collections import defaultdict
 
 
+def substantive_quote(quote, question):
+    """Compatibility entry point for existing proof consumers."""
+    from .graph_gap_rules import substantive_quote as check_quote
+
+    return check_quote(quote, question)
+
+
 def proof_keys(value):
     return (value,) if isinstance(value, str) else tuple(value or ())
 
@@ -58,16 +65,31 @@ def group_matches(groups, matching, evidence_for):
     return {gap: compact(keys) for gap, keys in by_gap.items()}
 
 
-def answers_supported(claims):
-    from .graph_auto_evolution import _gap_passage
+def _gap_passage(line):
+    # A copied checklist item is not an observation, even in a targeted supplement.
+    text = re.sub(r"^(?:[-*+]|[0-9]+[.)、])?\s*(?:\[[ xX]\]\s*)?", "", line.strip(" |*"))
+    # A pending-gap note and a description of missing evidence can both
+    # contain the full vocabulary of a question without answering it.
+    text = re.sub(r"^\[K[0-9]+\]\s*", "", text)
+    if text.startswith("已有补充资料可供排查，仍需验证该缺口"):
+        return False
+    if re.match(r"^资料仅说明.+[，,。]\s*(?:但)?未(?:列|提供|说明|给出)", text):
+        return False
+    if not text or text.endswith(("?", "？")) or re.fullmatch(r"[:| -]+", text):
+        return False
+    if text.startswith("#") or re.match(r"^(?:待核对|待确认|待验证|需要补充|需提供|尚未取得|尚无证据)", text):
+        return False
+    if re.search(r"尚未(?:逐项)?(?:确认|核实|验证|取得)|仍(?:缺|待核|需补)|暂无证据|有待核实", text):
+        return False
+    return not re.match(r"^(?:待补|需补充|请补|补(?:同一|目标|本项目|实际)|尚缺|缺少证据|待核实[：:])", text)
 
+
+def answers_supported(claims):
     return (all(any(_gap_passage(line) for line in claim.splitlines()) for claim in claims)
             and not contradictory(claims))
 
 
 def combine(retained, added, evidence):
-    from .graph_auto_evolution import _gap_passage
-
     result = dict(retained)
     for gap, value in added.items():
         # A previous request for evidence is not a prerequisite of a new answer.
@@ -75,3 +97,9 @@ def combine(retained, added, evidence):
         keys = [k for k in prior if any(_gap_passage(line) for line in evidence[k].claim.splitlines())]
         result[gap] = compact([*keys, *proof_keys(value)])
     return result
+
+
+def placeholder(line):
+    text = line.strip().lstrip("> ").strip()
+    text = re.sub(r"^(?:[-*+]|\d+[.)、])(?:\s+|$)", "", text).strip()
+    return not text or text in {"[ ]", "[]"} or bool(re.fullmatch(r"<[^<>]+>", text))

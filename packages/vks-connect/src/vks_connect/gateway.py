@@ -406,6 +406,10 @@ class APIBridge:
         if name in {"inspect_business_graph", "get_business_graph_improvement_plan"}:
             action = "inspection" if name == "inspect_business_graph" else "improvement-plan"
             return await self.request("POST", f"/api/v3/projects/{project}/business-graphs/{action}", body=a)
+        gap_actions = {"get_business_graph_gap": "detail", "submit_business_graph_gap_evidence": "evidence",
+                       "reassess_business_graph_gaps": "reassess"}
+        if name in gap_actions:
+            return await self.request("POST", f"/api/v3/projects/{project}/business-graphs/gaps/{gap_actions[name]}", body=a)
         if name == "list_business_graphs":
             return await self.request("GET", f"/api/v3/projects/{project}/business-graphs/gaps/overview", params=a)
         if name in {"get_business_graph_authoring", "save_business_graph"}:

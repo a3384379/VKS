@@ -327,8 +327,14 @@ def _validate_graph_restore_proofs(record, graph, evidence):
     from ..graph_proofs import proof_map, visible_proof
 
     gaps = {graph_gap_key(graph.graph_key, gap) for gap in graph.gaps}
+    identities = record.get("gap_ids")
+    if identities is not None and (identities.keys() != gaps or len(set(identities.values())) != len(gaps)):
+        raise _conflict("历史问题标识与图谱不一致")
     single = record.get("auto_resolved_gaps") or {}
     joint = record.get("gap_proof_sets") or {}
+    for key, judgment in record.get("gap_judgments", {}).items():
+        if key not in gaps or not visible_proof(judgment["inputs"], evidence):
+            raise _conflict("历史核实所用的原文与当前资料不一致，请先核对补充资料")
     if single.keys() & joint.keys() or any(
         key not in gaps or not visible_proof(proof, evidence)
         for key, proof in proof_map(record).items()
@@ -337,7 +343,7 @@ def _validate_graph_restore_proofs(record, graph, evidence):
 
 
 def _graph_changes(service, s, actor, tree, pid, current, source, target):
-    from ..business_graphs import BusinessGraphService
+    from ..business_graphs import BusinessGraphService, review_evidence
     from .graphs import graph_origin, graph_revision, graph_workspace
 
     if not graph_workspace(tree, pid, current.root_hash):
@@ -364,7 +370,7 @@ def _graph_changes(service, s, actor, tree, pid, current, source, target):
             "prototype_matches": len(menus),
             "source_release_id": release.id,
         })
-    _validate_graph_restore_proofs(record, graph, evidence)
+    _validate_graph_restore_proofs(record, graph, review_evidence(graphs, s, actor, pid, active, record, evidence))
     return [Change("graphs", target, before, after)]
 
 

@@ -19,6 +19,8 @@ def mcp_document():
     from vks_api.business_graph_contracts import GraphDigest, GraphGapOverview, GraphKey
     from vks_api.business_graph_generation import GraphGenerationScope
     from vks_api.business_graph_supplements import GraphSupplementResult, InlineGraphSupplementRequest
+    from vks_api.graph_gap_review import EvidenceSubmission, GapQuery, GapReview
+    from vks_api.business_graph_contracts import GraphGapOverviewItem
     from vks_api.graph_inspection import Inspection, InspectionInput
     from vks_api.interactive import InteractiveBinding
     from vks_api.interactive_ai import AssistanceInput
@@ -193,10 +195,18 @@ def mcp_document():
             path_fields=graph_path,
             result=GraphAuthoringContext,
         ),
+        tool("get_business_graph_gap", "查看单项业务缺口", "用工作区和 gap_id 回读核实依据、进度与当前缺项。",
+             GapQuery, result=GraphGapOverviewItem),
+        tool("submit_business_graph_gap_evidence", "追加缺口原文依据",
+             "使用编辑稿版本和当前 gap_key，逐字引用已保存章节，进度填 progress_note。默认调用 Studio AI 核实，reassess=false 可只保存。检查 review_notice，核实失败可单独重试。",
+             EvidenceSubmission, write=True, key_limit=None, idempotent=False, result=GraphGapOverviewItem),
+        tool("reassess_business_graph_gaps", "重新核实业务缺口",
+             "调用项目已配置的 Studio AI 核对图谱所引章节并更新工作区。指定 gap_ids 可强制核实，默认跳过已核实和依据未变的资料不足项。传 operation_id（UUID）防止断线重复发送。逐题检查 review_notice。",
+             GapReview, write=True, key_limit=None, idempotent=False, result=GraphGapOverview),
         tool(
             "save_business_graph",
             "保存关联图谱",
-            "用 base_graph_version 保存。已有图谱优先传 patch，首次传 graph，二选一。patch.upsert 按集合名和记录键局部修改，如 {\"steps\":{\"check\":{\"label\":\"核对\"}}}。remove 按集合名传删除键数组。gaps 和嵌套数组整组替换。断线时原样重发，版本冲突先回读。返回 workspace_check 时已写入工作区，按其中的 analysis_set_id 和 graph_key 复查。原 release_id 是写入依据，冻结内容不变。",
+            "用 base_graph_version 保存。已有图谱优先传 patch，首次传 graph，二选一。patch.upsert 按集合名和记录键局部修改，如 {\"steps\":{\"check\":{\"label\":\"核对\"}}}。remove 按集合名传删除键数组。可用 patch.gap_edits 按 gap_id 编辑 question、missing_evidence 或 progress_note，不能同时传 gaps。gaps 和嵌套数组整组替换。断线时原样重发，版本冲突先回读。返回 workspace_check 时已写入工作区，按其中的 analysis_set_id 和 graph_key 复查。原 release_id 是写入依据，冻结内容不变。",
             GraphAuthoringSave,
             write=True,
             key_limit=None,

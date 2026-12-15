@@ -40,6 +40,7 @@ from .graph_evolution_runs import JOB_KIND, ScanWorker, work_rows
 from .graph_evolution_scan_contracts import MAX_GRAPH_SCAN_KEYS, GraphAssertion, GraphRunInput
 from .graph_evolution_schedule import _snapshot
 from .graph_outcomes import OutcomeSources, existing_outcomes, matches_effect
+from .graph_proofs import _gap_passage
 from .graph_scenario_discovery import ScenarioSources, related_changes, scene_writes
 from .jobs import current_actor, job_timing
 from .models import Entity, Job, Release, Revision, now, uid
@@ -531,26 +532,7 @@ def _pin_source(s, actor, pid, commit):
 
 
 # Generic navigation and question words must not count as business evidence.
-_GENERIC_GAP_WORDS = frozenset("怎样 如何 什么 是否 哪些 哪个 为什么 需要 项目 页面 入口 状态 说明 依据 补充 待补".split())
-
-
-def _gap_passage(line):
-    # A copied checklist item is not an observation, even in a targeted supplement.
-    text = re.sub(r"^(?:[-*+]|[0-9]+[.)、])?\s*(?:\[[ xX]\]\s*)?", "", line.strip(" |*"))
-    # A pending-gap note and a description of missing evidence can both
-    # contain the full vocabulary of a question without answering it.
-    text = re.sub(r"^\[K[0-9]+\]\s*", "", text)
-    if text.startswith("已有补充资料可供排查，仍需验证该缺口"):
-        return False
-    if re.match(r"^资料仅说明.+[，,。]\s*(?:但)?未(?:列|提供|说明|给出)", text):
-        return False
-    if not text or text.endswith(("?", "？")) or re.fullmatch(r"[:| -]+", text):
-        return False
-    if text.startswith("#") or re.match(r"^(?:待核对|待确认|待验证|需要补充|需提供|尚未取得|尚无证据)", text):
-        return False
-    if re.search(r"尚未(?:逐项)?(?:确认|核实|验证|取得)|仍(?:缺|待核|需补)|暂无证据|有待核实", text):
-        return False
-    return not re.match(r"^(?:待补|需补充|请补|补(?:同一|目标|本项目|实际)|尚缺|缺少证据|待核实[：:])", text)
+_GENERIC_GAP_WORDS = frozenset(["怎样", "如何", "什么", "是否", "哪些", "哪个", "为什么", "需要", "项目", "页面", "入口", "状态", "说明", "依据", "补充", "待补"])
 
 
 def _checklist_text(text):
@@ -558,6 +540,8 @@ def _checklist_text(text):
 
 
 def _matching_gaps(base, groups, targeted):
+    from .graph_gap_rules import substantive_quote
+
     matches = {group.id: [] for group in groups}
     if not matches or not base.gaps:
         return matches
@@ -572,7 +556,7 @@ def _matching_gaps(base, groups, targeted):
             threshold = 4 if change.kind in ("rule", "evidence") else 3
             # Do not pool unrelated cells from different rows of a Markdown table.
             lines = (line.strip() for line in change.source.quote.splitlines())
-            passages = [(_checklist_text(line), _terms(line) - _GENERIC_GAP_WORDS)
+            passages = [(line, _checklist_text(line), _terms(line) - _GENERIC_GAP_WORDS)
                         for line in lines if _gap_passage(line)]
             candidate = (group.id, str(change.source.section_revision_id), passages, threshold)
             for target in targets:
@@ -594,16 +578,22 @@ def _matching_gaps(base, groups, targeted):
                 linked = (key, section_id) in targeted
                 minimum = 2 if linked else threshold
                 if any(text not in requests and len(specific & words) >= minimum and
-                       (linked or len(subject & words) >= 2) for text, words in passages):
+                       (linked or len(subject & words) >= 2) and substantive_quote(line, gap.question) for line, text, words in passages):
                     matches[group_id].append(key)
     return matches
 
 
 def _reconcile(base, groups, targeted):
-    matching = _matching_gaps(base, groups, targeted)
+    """Locate citations only. A match never changes verification status."""
     from .graph_proofs import group_matches
 
-    return group_matches(groups, matching, evidence_for)
+    return group_matches(groups, _matching_gaps(base, groups, targeted), evidence_for)
+
+
+def _verified_changes(s, base, projected, groups, targeted):
+    from .graph_gap_verification import verify_projected
+
+    return verify_projected(s, projected, _reconcile(base, groups, targeted))
 
 
 def _confirmed_keys(resolved, evidence):
@@ -627,7 +617,7 @@ def _selection(preview, ids, *, resolutions=()):
 def _store_batch_preview(evolution, s, actor, pid, run_id, preview, origin, base, groups, targeted):
     ids = [group.id for group in groups]
     _, projected = evolution._apply(s, actor, pid, None, preview, _selection(preview, ids), preview_only=True)
-    resolved = _reconcile(base, groups, targeted)
+    resolved = _verified_changes(s, base, projected, groups, targeted)
     from .business_graph_generation import retained_gap_proofs
     from .graph_proofs import combine, proof_map
 
@@ -761,11 +751,14 @@ def _finding_block(group, by_id):
 
 
 def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, facts=None, origins=None,
-                 chosen=None, conflicts=None, preview_only=False, analyze_only=False, discovery=None, menus=None):
+                 chosen=None, conflicts=None, preview_only=False, analyze_only=False, discovery=None, menus=None,
+                 linked_documents=()):
     evolution = scan.evolution
     aid = run.scope["form"]["analysis_set_id"]
     base, base_origin, revision = evolution._base(s, actor, pid, aid, graph_key)
     version = evolution._version(base, revision)
+    from .graph_gap_rules import change_block, classify
+
     unique = {}
     questions = []
     steps = {step.key: step for step in base.steps}
@@ -811,7 +804,24 @@ def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, fact
                         and change.source.quote in effects.sources[key].claim
                         for key in steps[change.step_key].evidence_keys)):
             continue
-        if change.kind == "rule" and change.source.quote in steps[change.step_key].action.splitlines():
+        step = steps[change.step_key]
+        # Preserve the original passage for reassessment without asserting a
+        # disputed business fact. Manual previews retain the blocked candidate.
+        blocked = None
+        if not (chosen or preview_only or analyze_only) and change.kind in ("rule", "branch"):
+            # A linked free-text rule is already an input to the question. Do
+            # not silently redefine that question's target by appending it as
+            # knowledge. Explicit structured paths can evolve independently.
+            if change.kind == "rule" and str(change.source.document_revision_id) in linked_documents:
+                continue
+            blocked = change_block(change, step.model_dump())
+            if blocked:
+                questions.append(AutoReview(graph_key=graph_key, kind="evidence", message=blocked))
+                # A linked document already has a revision-aware citation. A
+                # second step-level pointer would go stale on the next import.
+                if str(change.source.document_revision_id) in linked_documents or not classify(change.source.quote).business:
+                    continue
+        if blocked or (change.kind == "rule" and change.source.quote in step.action.splitlines()):
             fact = facts.get(group_id(change))
             change = GraphChange(kind="evidence", source=change.source, scenario_key=change.scenario_key, step_key=change.step_key)
             if fact:
@@ -892,7 +902,7 @@ def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, fact
     row = s.get(GraphEvolutionProposal, str(preview.id))
     resolved = {}
     def reconcile(old, _new, groups):
-        resolved.update(_reconcile(old, groups, targeted))
+        resolved.update(_verified_changes(s, old, _new, groups, targeted))
         return resolved
     receipt = evolution._apply(s, actor, pid, row, preview, form, reconcile=reconcile)
     return _read_applied(evolution, s, actor, pid, aid, base, safe, receipt, resolved), questions
@@ -941,7 +951,7 @@ def _read_applied(evolution, s, actor, pid, aid, base, safe, receipt, resolved):
 def _module_sources(scan, s, actor, pid, aid, choices, keys):
     from .business_graph_supplements import GraphSupplements
 
-    supplemental = {choices.get(str(link.document_id)) for link in GraphSupplements(scan.graphs)._store(pid).links
+    supplemental = {choices.get(str(link.document_id)) for link in GraphSupplements(scan.graphs)._store(pid, s).links
                     if link.graph_key in keys}
     documents, sections, search = set(), set(), []
     for key in keys:
@@ -1123,8 +1133,9 @@ def run_auto_job(scan, jid, attempt, pid, payload):
             review.append(AutoReview(kind="failed", message=f"{extractor_failed} 个章节未能完成分析。"))
         if failed["limited"]:
             review.append(AutoReview(kind="limit", message=f"{failed['limited']} 个章节还有原文待核对，已继续使用可核实的内容。"))
-        refs = GraphSupplements(scan.graphs)._store(pid).links
+        refs = GraphSupplements(scan.graphs)._store(pid, s).links
         targeted = {(ref.gap_key, str(ref.section_revision_id)) for ref in refs}
+        linked_documents = {str(ref.document_revision_id) for ref in refs}
         repeat = payload["auto_graph"]["source"] == "reassess"
         fresh = {entry.section_id: [digest for digest in entry.fact_keys
                  if repeat or digest not in entry.prior_fact_keys]
@@ -1215,6 +1226,7 @@ def run_auto_job(scan, jid, attempt, pid, payload):
                             scan, s, actor, pid, run, graph_key, changes, targeted, facts=planned_facts,
                             origins=plan_origins, conflicts=None if inspection else conflicts, preview_only=preview_only,
                             analyze_only=analyze_only, discovery=discoveries.get(graph_key), menus=menus,
+                            linked_documents=linked_documents,
                         )
                         # A technical source version and proposal are useful only with a real graph revision.
                         if result is None:
@@ -1560,7 +1572,7 @@ def install_auto_evolution(app, graph_service, actor, envelope):
                 saved = {item["graph_key"] for item in data.get("updates", ())}
                 if not selections.keys() <= candidates.keys() or selections.keys() & saved:
                     raise stale()
-                refs = GraphSupplements(graph_service)._store(pid).links
+                refs = GraphSupplements(graph_service)._store(pid, s).links
                 targeted = {(ref.gap_key, str(ref.section_revision_id)) for ref in refs}
                 previews = [item for item in data.get("previews", ()) if item["graph_key"] in saved]
                 for graph_key, ids in sorted(selections.items()):
@@ -1676,7 +1688,7 @@ def install_auto_evolution(app, graph_service, actor, envelope):
                 _require_current_gap_sources(evolution, s, authorized, pid, job)
                 updates = {item["graph_key"]: item for item in data.get("updates", ())}
                 saved_findings = dict(data.get("saved_findings", {}))
-                refs = GraphSupplements(graph_service)._store(pid).links
+                refs = GraphSupplements(graph_service)._store(pid, s).links
                 targeted = {(ref.gap_key, str(ref.section_revision_id)) for ref in refs}
                 for preview_id in ids:
                     if previews[preview_id]["graph_key"] in updates:
@@ -1694,7 +1706,7 @@ def install_auto_evolution(app, graph_service, actor, envelope):
 
                     def reconcile(old, _new, picked, batch=batch, resolved=resolved):
                         pinned = {tuple(link) for link in batch["targeted"]}
-                        resolved.update(_reconcile(old, picked, targeted & pinned))
+                        resolved.update(_verified_changes(s, old, _new, picked, targeted & pinned))
                         if resolved != batch["resolved_gaps"]:
                             raise stale()
                         return resolved

@@ -15197,6 +15197,33 @@
                       "default": null,
                       "title": "Source Release No"
                     },
+                    "checklist_release_id": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Checklist Release Id"
+                    },
+                    "checklist_release_no": {
+                      "anyOf": [
+                        {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Checklist Release No"
+                    },
                     "scenarios": {
                       "items": {
                         "additionalProperties": false,
@@ -15227,6 +15254,20 @@
                       "items": {
                         "additionalProperties": false,
                         "properties": {
+                          "progress_note": {
+                            "anyOf": [
+                              {
+                                "maxLength": 2000,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Progress Note"
+                          },
                           "target_key": {
                             "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                             "title": "Target Key",
@@ -15259,6 +15300,30 @@
                             ],
                             "title": "Status",
                             "type": "string"
+                          },
+                          "review_notice": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Review Notice"
+                          },
+                          "review_detail": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Review Detail"
                           },
                           "verification_evidence": {
                             "items": {
@@ -16077,6 +16142,30 @@
                             ],
                             "default": null,
                             "title": "Gap Key"
+                          },
+                          "gap_id": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Gap Id"
+                          },
+                          "review_reason": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Review Reason"
                           }
                         },
                         "required": [
@@ -16525,6 +16614,30 @@
                             ],
                             "default": null,
                             "title": "Gap Key"
+                          },
+                          "gap_id": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Gap Id"
+                          },
+                          "review_reason": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Review Reason"
                           }
                         },
                         "required": [
@@ -17372,6 +17485,20 @@
                         "items": {
                           "additionalProperties": false,
                           "properties": {
+                            "progress_note": {
+                              "anyOf": [
+                                {
+                                  "maxLength": 2000,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null,
+                              "title": "Progress Note"
+                            },
                             "target_key": {
                               "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                               "title": "Target Key",
@@ -17661,9 +17788,1869 @@
       }
     },
     {
+      "name": "get_business_graph_gap",
+      "title": "查看单项业务缺口",
+      "description": "用工作区和 gap_id 回读核实依据、进度与当前缺项。",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "analysis_set_id": {
+            "format": "uuid",
+            "title": "Analysis Set Id",
+            "type": "string"
+          },
+          "graph_key": {
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Graph Key",
+            "type": "string"
+          },
+          "gap_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Gap Id",
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "analysis_set_id",
+          "graph_key",
+          "gap_id",
+          "project_id"
+        ],
+        "title": "GapQuery",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "progress_note": {
+                "anyOf": [
+                  {
+                    "maxLength": 2000,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Progress Note"
+              },
+              "target_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Target Key",
+                "type": "string"
+              },
+              "question": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Question",
+                "type": "string"
+              },
+              "missing_evidence": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Missing Evidence",
+                "type": "string"
+              },
+              "key": {
+                "pattern": "^[0-9a-f]{64}$",
+                "title": "Key",
+                "type": "string"
+              },
+              "status": {
+                "default": "未补资料",
+                "enum": [
+                  "未补资料",
+                  "待验证",
+                  "待补资料",
+                  "已核实"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "review_notice": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Review Notice"
+              },
+              "review_detail": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Review Detail"
+              },
+              "verification_evidence": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": {
+                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                      "title": "Key",
+                      "type": "string"
+                    },
+                    "label": {
+                      "maxLength": 2000,
+                      "minLength": 1,
+                      "title": "Label",
+                      "type": "string"
+                    },
+                    "document_label": {
+                      "maxLength": 2000,
+                      "minLength": 1,
+                      "title": "Document Label",
+                      "type": "string"
+                    },
+                    "claim": {
+                      "maxLength": 2000,
+                      "minLength": 1,
+                      "title": "Claim",
+                      "type": "string"
+                    },
+                    "document_revision_id": {
+                      "format": "uuid",
+                      "title": "Document Revision Id",
+                      "type": "string"
+                    },
+                    "section_revision_id": {
+                      "format": "uuid",
+                      "title": "Section Revision Id",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "label",
+                    "document_label",
+                    "claim",
+                    "document_revision_id",
+                    "section_revision_id"
+                  ],
+                  "title": "GraphEvidence",
+                  "type": "object"
+                },
+                "title": "Verification Evidence",
+                "type": "array"
+              },
+              "gap_id": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Gap Id"
+              },
+              "review_reason": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "scope_changed",
+                      "proof_changed",
+                      "missing_answer",
+                      "conflicting_proofs"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Review Reason"
+              },
+              "auto_updated": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Auto Updated"
+              },
+              "target_kind": {
+                "enum": [
+                  "graph",
+                  "scenario",
+                  "module",
+                  "step",
+                  "transition",
+                  "data_object",
+                  "effect",
+                  "impact"
+                ],
+                "title": "Target Kind",
+                "type": "string"
+              },
+              "target_label": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Target Label",
+                "type": "string"
+              },
+              "locations": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "scenario_key": {
+                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                      "title": "Scenario Key",
+                      "type": "string"
+                    },
+                    "scenario_label": {
+                      "maxLength": 200,
+                      "minLength": 1,
+                      "title": "Scenario Label",
+                      "type": "string"
+                    },
+                    "step_key": {
+                      "anyOf": [
+                        {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Step Key"
+                    },
+                    "edge_key": {
+                      "anyOf": [
+                        {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Edge Key"
+                    },
+                    "effect_key": {
+                      "anyOf": [
+                        {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Effect Key"
+                    },
+                    "impact_key": {
+                      "anyOf": [
+                        {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Impact Key"
+                    }
+                  },
+                  "required": [
+                    "scenario_key",
+                    "scenario_label"
+                  ],
+                  "title": "GraphGapLocation",
+                  "type": "object"
+                },
+                "title": "Locations",
+                "type": "array"
+              },
+              "evidence": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": {
+                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                      "title": "Key",
+                      "type": "string"
+                    },
+                    "label": {
+                      "maxLength": 2000,
+                      "minLength": 1,
+                      "title": "Label",
+                      "type": "string"
+                    },
+                    "document_label": {
+                      "maxLength": 2000,
+                      "minLength": 1,
+                      "title": "Document Label",
+                      "type": "string"
+                    },
+                    "claim": {
+                      "maxLength": 2000,
+                      "minLength": 1,
+                      "title": "Claim",
+                      "type": "string"
+                    },
+                    "document_revision_id": {
+                      "format": "uuid",
+                      "title": "Document Revision Id",
+                      "type": "string"
+                    },
+                    "section_revision_id": {
+                      "format": "uuid",
+                      "title": "Section Revision Id",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "label",
+                    "document_label",
+                    "claim",
+                    "document_revision_id",
+                    "section_revision_id"
+                  ],
+                  "title": "GraphEvidence",
+                  "type": "object"
+                },
+                "title": "Evidence",
+                "type": "array"
+              },
+              "assessment_state": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "assessment_id": {
+                        "anyOf": [
+                          {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Assessment Id"
+                      },
+                      "origin": {
+                        "enum": [
+                          "service_model",
+                          "external_agent",
+                          "manual",
+                          "legacy"
+                        ],
+                        "title": "Origin",
+                        "type": "string"
+                      },
+                      "answerability": {
+                        "enum": [
+                          "answerable",
+                          "insufficient",
+                          "conflicting",
+                          "unknown"
+                        ],
+                        "title": "Answerability",
+                        "type": "string"
+                      },
+                      "validity": {
+                        "enum": [
+                          "current",
+                          "stale",
+                          "unavailable",
+                          "unknown"
+                        ],
+                        "title": "Validity",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "origin",
+                      "answerability",
+                      "validity"
+                    ],
+                    "title": "GraphAssessmentState",
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "target_key",
+              "question",
+              "missing_evidence",
+              "key",
+              "target_kind",
+              "target_label",
+              "locations",
+              "evidence"
+            ],
+            "title": "GraphGapOverviewItem",
+            "type": "object"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[GraphGapOverviewItem]",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "submit_business_graph_gap_evidence",
+      "title": "追加缺口原文依据",
+      "description": "使用编辑稿版本和当前 gap_key，逐字引用已保存章节，进度填 progress_note。默认调用 Studio AI 核实，reassess=false 可只保存。检查 review_notice，核实失败可单独重试。",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "analysis_set_id": {
+            "format": "uuid",
+            "title": "Analysis Set Id",
+            "type": "string"
+          },
+          "graph_key": {
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Graph Key",
+            "type": "string"
+          },
+          "gap_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Gap Id",
+            "type": "string"
+          },
+          "release_id": {
+            "format": "uuid",
+            "title": "Release Id",
+            "type": "string"
+          },
+          "base_graph_version": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Base Graph Version",
+            "type": "string"
+          },
+          "gap_key": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Gap Key",
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                  "title": "Key",
+                  "type": "string"
+                },
+                "claim": {
+                  "maxLength": 2000,
+                  "minLength": 1,
+                  "title": "Claim",
+                  "type": "string"
+                },
+                "document_revision_id": {
+                  "format": "uuid",
+                  "title": "Document Revision Id",
+                  "type": "string"
+                },
+                "section_revision_id": {
+                  "format": "uuid",
+                  "title": "Section Revision Id",
+                  "type": "string"
+                },
+                "content_sha256": {
+                  "pattern": "^[0-9a-f]{64}$",
+                  "title": "Content Sha256",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "key",
+                "claim",
+                "document_revision_id",
+                "section_revision_id",
+                "content_sha256"
+              ],
+              "title": "GraphEvidenceInput",
+              "type": "object"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Evidence",
+            "type": "array"
+          },
+          "progress_note": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Progress Note"
+          },
+          "reassess": {
+            "default": true,
+            "title": "Reassess",
+            "type": "boolean"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "analysis_set_id",
+          "graph_key",
+          "gap_id",
+          "release_id",
+          "base_graph_version",
+          "gap_key",
+          "evidence",
+          "project_id"
+        ],
+        "title": "EvidenceSubmission",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "progress_note": {
+                "anyOf": [
+                  {
+                    "maxLength": 2000,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Progress Note"
+              },
+              "target_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Target Key",
+                "type": "string"
+              },
+              "question": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Question",
+                "type": "string"
+              },
+              "missing_evidence": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Missing Evidence",
+                "type": "string"
+              },
+              "key": {
+                "pattern": "^[0-9a-f]{64}$",
+                "title": "Key",
+                "type": "string"
+              },
+              "status": {
+                "default": "未补资料",
+                "enum": [
+                  "未补资料",
+                  "待验证",
+                  "待补资料",
+                  "已核实"
+                ],
+                "title": "Status",
+                "type": "string"
+              },
+              "review_notice": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Review Notice"
+              },
+              "review_detail": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Review Detail"
+              },
+              "verification_evidence": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": {
+                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                      "title": "Key",
+                      "type": "string"
+                    },
+                    "label": {
+                      "maxLength": 2000,
+                      "minLength": 1,
+                      "title": "Label",
+                      "type": "string"
+                    },
+                    "document_label": {
+                      "maxLength": 2000,
+                      "minLength": 1,
+                      "title": "Document Label",
+                      "type": "string"
+                    },
+                    "claim": {
+                      "maxLength": 2000,
+                      "minLength": 1,
+                      "title": "Claim",
+                      "type": "string"
+                    },
+                    "document_revision_id": {
+                      "format": "uuid",
+                      "title": "Document Revision Id",
+                      "type": "string"
+                    },
+                    "section_revision_id": {
+                      "format": "uuid",
+                      "title": "Section Revision Id",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "label",
+                    "document_label",
+                    "claim",
+                    "document_revision_id",
+                    "section_revision_id"
+                  ],
+                  "title": "GraphEvidence",
+                  "type": "object"
+                },
+                "title": "Verification Evidence",
+                "type": "array"
+              },
+              "gap_id": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Gap Id"
+              },
+              "review_reason": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "scope_changed",
+                      "proof_changed",
+                      "missing_answer",
+                      "conflicting_proofs"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Review Reason"
+              },
+              "auto_updated": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Auto Updated"
+              },
+              "target_kind": {
+                "enum": [
+                  "graph",
+                  "scenario",
+                  "module",
+                  "step",
+                  "transition",
+                  "data_object",
+                  "effect",
+                  "impact"
+                ],
+                "title": "Target Kind",
+                "type": "string"
+              },
+              "target_label": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Target Label",
+                "type": "string"
+              },
+              "locations": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "scenario_key": {
+                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                      "title": "Scenario Key",
+                      "type": "string"
+                    },
+                    "scenario_label": {
+                      "maxLength": 200,
+                      "minLength": 1,
+                      "title": "Scenario Label",
+                      "type": "string"
+                    },
+                    "step_key": {
+                      "anyOf": [
+                        {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Step Key"
+                    },
+                    "edge_key": {
+                      "anyOf": [
+                        {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Edge Key"
+                    },
+                    "effect_key": {
+                      "anyOf": [
+                        {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Effect Key"
+                    },
+                    "impact_key": {
+                      "anyOf": [
+                        {
+                          "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Impact Key"
+                    }
+                  },
+                  "required": [
+                    "scenario_key",
+                    "scenario_label"
+                  ],
+                  "title": "GraphGapLocation",
+                  "type": "object"
+                },
+                "title": "Locations",
+                "type": "array"
+              },
+              "evidence": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "key": {
+                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                      "title": "Key",
+                      "type": "string"
+                    },
+                    "label": {
+                      "maxLength": 2000,
+                      "minLength": 1,
+                      "title": "Label",
+                      "type": "string"
+                    },
+                    "document_label": {
+                      "maxLength": 2000,
+                      "minLength": 1,
+                      "title": "Document Label",
+                      "type": "string"
+                    },
+                    "claim": {
+                      "maxLength": 2000,
+                      "minLength": 1,
+                      "title": "Claim",
+                      "type": "string"
+                    },
+                    "document_revision_id": {
+                      "format": "uuid",
+                      "title": "Document Revision Id",
+                      "type": "string"
+                    },
+                    "section_revision_id": {
+                      "format": "uuid",
+                      "title": "Section Revision Id",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "label",
+                    "document_label",
+                    "claim",
+                    "document_revision_id",
+                    "section_revision_id"
+                  ],
+                  "title": "GraphEvidence",
+                  "type": "object"
+                },
+                "title": "Evidence",
+                "type": "array"
+              },
+              "assessment_state": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "assessment_id": {
+                        "anyOf": [
+                          {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Assessment Id"
+                      },
+                      "origin": {
+                        "enum": [
+                          "service_model",
+                          "external_agent",
+                          "manual",
+                          "legacy"
+                        ],
+                        "title": "Origin",
+                        "type": "string"
+                      },
+                      "answerability": {
+                        "enum": [
+                          "answerable",
+                          "insufficient",
+                          "conflicting",
+                          "unknown"
+                        ],
+                        "title": "Answerability",
+                        "type": "string"
+                      },
+                      "validity": {
+                        "enum": [
+                          "current",
+                          "stale",
+                          "unavailable",
+                          "unknown"
+                        ],
+                        "title": "Validity",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "origin",
+                      "answerability",
+                      "validity"
+                    ],
+                    "title": "GraphAssessmentState",
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              }
+            },
+            "required": [
+              "target_key",
+              "question",
+              "missing_evidence",
+              "key",
+              "target_kind",
+              "target_label",
+              "locations",
+              "evidence"
+            ],
+            "title": "GraphGapOverviewItem",
+            "type": "object"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[GraphGapOverviewItem]",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
+      "name": "reassess_business_graph_gaps",
+      "title": "重新核实业务缺口",
+      "description": "调用项目已配置的 Studio AI 核对图谱所引章节并更新工作区。指定 gap_ids 可强制核实，默认跳过已核实和依据未变的资料不足项。传 operation_id（UUID）防止断线重复发送。逐题检查 review_notice。",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "operation_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Operation Id"
+          },
+          "analysis_set_id": {
+            "format": "uuid",
+            "title": "Analysis Set Id",
+            "type": "string"
+          },
+          "graph_key": {
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Graph Key",
+            "type": "string"
+          },
+          "gap_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "maxItems": 120,
+            "title": "Gap Ids",
+            "type": "array"
+          },
+          "project_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "analysis_set_id",
+          "graph_key",
+          "project_id"
+        ],
+        "title": "GapReview",
+        "type": "object"
+      },
+      "outputSchema": {
+        "properties": {
+          "data": {
+            "additionalProperties": false,
+            "properties": {
+              "versioned": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Versioned"
+              },
+              "can_analyze": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Can Analyze"
+              },
+              "can_replay": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Can Replay"
+              },
+              "analysis_set_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Analysis Set Id"
+              },
+              "release_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Release Id"
+              },
+              "release_no": {
+                "anyOf": [
+                  {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Release No"
+              },
+              "module_count": {
+                "title": "Module Count",
+                "type": "integer"
+              },
+              "available_count": {
+                "title": "Available Count",
+                "type": "integer"
+              },
+              "gap_count": {
+                "title": "Gap Count",
+                "type": "integer"
+              },
+              "closed_gap_count": {
+                "title": "Closed Gap Count",
+                "type": "integer"
+              },
+              "modules": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "workspace_check": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "analysis_set_id": {
+                              "format": "uuid",
+                              "title": "Analysis Set Id",
+                              "type": "string"
+                            },
+                            "graph_key": {
+                              "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                              "title": "Graph Key",
+                              "type": "string"
+                            },
+                            "open_gap_count": {
+                              "title": "Open Gap Count",
+                              "type": "integer"
+                            },
+                            "closed_gap_count": {
+                              "title": "Closed Gap Count",
+                              "type": "integer"
+                            },
+                            "note": {
+                              "default": "该图谱已写入工作区。用 analysis_set_id 和 graph_key 复查，不传 release_id。原快照保留写入前的图谱。",
+                              "title": "Note",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "analysis_set_id",
+                            "graph_key",
+                            "open_gap_count",
+                            "closed_gap_count"
+                          ],
+                          "title": "GraphWorkspaceCheck",
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "graph_key": {
+                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                      "title": "Graph Key",
+                      "type": "string"
+                    },
+                    "module_label": {
+                      "maxLength": 200,
+                      "minLength": 1,
+                      "title": "Module Label",
+                      "type": "string"
+                    },
+                    "menu": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "label": {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "title": "Label",
+                          "type": "string"
+                        },
+                        "package_key": {
+                          "format": "uuid",
+                          "title": "Package Key",
+                          "type": "string"
+                        },
+                        "page_ref": {
+                          "pattern": "^[0-9a-f]{64}$",
+                          "title": "Page Ref",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "label",
+                        "package_key",
+                        "page_ref"
+                      ],
+                      "title": "GraphMenu",
+                      "type": "object"
+                    },
+                    "has_graph": {
+                      "title": "Has Graph",
+                      "type": "boolean"
+                    },
+                    "release_id": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Release Id"
+                    },
+                    "release_no": {
+                      "anyOf": [
+                        {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Release No"
+                    },
+                    "source_release_id": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Source Release Id"
+                    },
+                    "source_release_no": {
+                      "anyOf": [
+                        {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Source Release No"
+                    },
+                    "checklist_release_id": {
+                      "anyOf": [
+                        {
+                          "format": "uuid",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Checklist Release Id"
+                    },
+                    "checklist_release_no": {
+                      "anyOf": [
+                        {
+                          "maxLength": 200,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Checklist Release No"
+                    },
+                    "scenarios": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "key": {
+                            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                            "title": "Key",
+                            "type": "string"
+                          },
+                          "label": {
+                            "maxLength": 200,
+                            "minLength": 1,
+                            "title": "Label",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "key",
+                          "label"
+                        ],
+                        "title": "GraphScenarioSummary",
+                        "type": "object"
+                      },
+                      "title": "Scenarios",
+                      "type": "array"
+                    },
+                    "gaps": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "progress_note": {
+                            "anyOf": [
+                              {
+                                "maxLength": 2000,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Progress Note"
+                          },
+                          "target_key": {
+                            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                            "title": "Target Key",
+                            "type": "string"
+                          },
+                          "question": {
+                            "maxLength": 2000,
+                            "minLength": 1,
+                            "title": "Question",
+                            "type": "string"
+                          },
+                          "missing_evidence": {
+                            "maxLength": 2000,
+                            "minLength": 1,
+                            "title": "Missing Evidence",
+                            "type": "string"
+                          },
+                          "key": {
+                            "pattern": "^[0-9a-f]{64}$",
+                            "title": "Key",
+                            "type": "string"
+                          },
+                          "status": {
+                            "default": "未补资料",
+                            "enum": [
+                              "未补资料",
+                              "待验证",
+                              "待补资料",
+                              "已核实"
+                            ],
+                            "title": "Status",
+                            "type": "string"
+                          },
+                          "review_notice": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Review Notice"
+                          },
+                          "review_detail": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Review Detail"
+                          },
+                          "verification_evidence": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "key": {
+                                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                  "title": "Key",
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "maxLength": 2000,
+                                  "minLength": 1,
+                                  "title": "Label",
+                                  "type": "string"
+                                },
+                                "document_label": {
+                                  "maxLength": 2000,
+                                  "minLength": 1,
+                                  "title": "Document Label",
+                                  "type": "string"
+                                },
+                                "claim": {
+                                  "maxLength": 2000,
+                                  "minLength": 1,
+                                  "title": "Claim",
+                                  "type": "string"
+                                },
+                                "document_revision_id": {
+                                  "format": "uuid",
+                                  "title": "Document Revision Id",
+                                  "type": "string"
+                                },
+                                "section_revision_id": {
+                                  "format": "uuid",
+                                  "title": "Section Revision Id",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "key",
+                                "label",
+                                "document_label",
+                                "claim",
+                                "document_revision_id",
+                                "section_revision_id"
+                              ],
+                              "title": "GraphEvidence",
+                              "type": "object"
+                            },
+                            "title": "Verification Evidence",
+                            "type": "array"
+                          },
+                          "gap_id": {
+                            "anyOf": [
+                              {
+                                "pattern": "^[0-9a-f]{64}$",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Gap Id"
+                          },
+                          "review_reason": {
+                            "anyOf": [
+                              {
+                                "enum": [
+                                  "scope_changed",
+                                  "proof_changed",
+                                  "missing_answer",
+                                  "conflicting_proofs"
+                                ],
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Review Reason"
+                          },
+                          "auto_updated": {
+                            "anyOf": [
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Auto Updated"
+                          },
+                          "target_kind": {
+                            "enum": [
+                              "graph",
+                              "scenario",
+                              "module",
+                              "step",
+                              "transition",
+                              "data_object",
+                              "effect",
+                              "impact"
+                            ],
+                            "title": "Target Kind",
+                            "type": "string"
+                          },
+                          "target_label": {
+                            "maxLength": 2000,
+                            "minLength": 1,
+                            "title": "Target Label",
+                            "type": "string"
+                          },
+                          "locations": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "scenario_key": {
+                                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                  "title": "Scenario Key",
+                                  "type": "string"
+                                },
+                                "scenario_label": {
+                                  "maxLength": 200,
+                                  "minLength": 1,
+                                  "title": "Scenario Label",
+                                  "type": "string"
+                                },
+                                "step_key": {
+                                  "anyOf": [
+                                    {
+                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "default": null,
+                                  "title": "Step Key"
+                                },
+                                "edge_key": {
+                                  "anyOf": [
+                                    {
+                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "default": null,
+                                  "title": "Edge Key"
+                                },
+                                "effect_key": {
+                                  "anyOf": [
+                                    {
+                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "default": null,
+                                  "title": "Effect Key"
+                                },
+                                "impact_key": {
+                                  "anyOf": [
+                                    {
+                                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "default": null,
+                                  "title": "Impact Key"
+                                }
+                              },
+                              "required": [
+                                "scenario_key",
+                                "scenario_label"
+                              ],
+                              "title": "GraphGapLocation",
+                              "type": "object"
+                            },
+                            "title": "Locations",
+                            "type": "array"
+                          },
+                          "evidence": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "key": {
+                                  "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                  "title": "Key",
+                                  "type": "string"
+                                },
+                                "label": {
+                                  "maxLength": 2000,
+                                  "minLength": 1,
+                                  "title": "Label",
+                                  "type": "string"
+                                },
+                                "document_label": {
+                                  "maxLength": 2000,
+                                  "minLength": 1,
+                                  "title": "Document Label",
+                                  "type": "string"
+                                },
+                                "claim": {
+                                  "maxLength": 2000,
+                                  "minLength": 1,
+                                  "title": "Claim",
+                                  "type": "string"
+                                },
+                                "document_revision_id": {
+                                  "format": "uuid",
+                                  "title": "Document Revision Id",
+                                  "type": "string"
+                                },
+                                "section_revision_id": {
+                                  "format": "uuid",
+                                  "title": "Section Revision Id",
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "key",
+                                "label",
+                                "document_label",
+                                "claim",
+                                "document_revision_id",
+                                "section_revision_id"
+                              ],
+                              "title": "GraphEvidence",
+                              "type": "object"
+                            },
+                            "title": "Evidence",
+                            "type": "array"
+                          },
+                          "assessment_state": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "assessment_id": {
+                                    "anyOf": [
+                                      {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Assessment Id"
+                                  },
+                                  "origin": {
+                                    "enum": [
+                                      "service_model",
+                                      "external_agent",
+                                      "manual",
+                                      "legacy"
+                                    ],
+                                    "title": "Origin",
+                                    "type": "string"
+                                  },
+                                  "answerability": {
+                                    "enum": [
+                                      "answerable",
+                                      "insufficient",
+                                      "conflicting",
+                                      "unknown"
+                                    ],
+                                    "title": "Answerability",
+                                    "type": "string"
+                                  },
+                                  "validity": {
+                                    "enum": [
+                                      "current",
+                                      "stale",
+                                      "unavailable",
+                                      "unknown"
+                                    ],
+                                    "title": "Validity",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "origin",
+                                  "answerability",
+                                  "validity"
+                                ],
+                                "title": "GraphAssessmentState",
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          }
+                        },
+                        "required": [
+                          "target_key",
+                          "question",
+                          "missing_evidence",
+                          "key",
+                          "target_kind",
+                          "target_label",
+                          "locations",
+                          "evidence"
+                        ],
+                        "title": "GraphGapOverviewItem",
+                        "type": "object"
+                      },
+                      "title": "Gaps",
+                      "type": "array"
+                    },
+                    "open_gap_count": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Open Gap Count"
+                    },
+                    "menu_group": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "key": {
+                              "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                              "title": "Key",
+                              "type": "string"
+                            },
+                            "label": {
+                              "maxLength": 200,
+                              "minLength": 1,
+                              "title": "Label",
+                              "type": "string"
+                            },
+                            "order": {
+                              "minimum": 0,
+                              "title": "Order",
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "label",
+                            "order"
+                          ],
+                          "title": "GraphMenuGroup",
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null
+                    },
+                    "menu_order": {
+                      "anyOf": [
+                        {
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Menu Order"
+                    },
+                    "dependency_status": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "current",
+                            "changed",
+                            "unknown"
+                          ],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Dependency Status"
+                    }
+                  },
+                  "required": [
+                    "graph_key",
+                    "module_label",
+                    "menu",
+                    "has_graph",
+                    "scenarios",
+                    "gaps"
+                  ],
+                  "title": "GraphGapOverviewModule",
+                  "type": "object"
+                },
+                "title": "Modules",
+                "type": "array"
+              }
+            },
+            "required": [
+              "module_count",
+              "available_count",
+              "gap_count",
+              "closed_gap_count",
+              "modules"
+            ],
+            "title": "GraphGapOverview",
+            "type": "object"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "title": "Meta",
+            "type": "object"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[GraphGapOverview]",
+        "type": "object"
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "openWorldHint": false,
+        "idempotentHint": false
+      }
+    },
+    {
       "name": "save_business_graph",
       "title": "保存关联图谱",
-      "description": "用 base_graph_version 保存。已有图谱优先传 patch，首次传 graph，二选一。patch.upsert 按集合名和记录键局部修改，如 {\"steps\":{\"check\":{\"label\":\"核对\"}}}。remove 按集合名传删除键数组。gaps 和嵌套数组整组替换。断线时原样重发，版本冲突先回读。返回 workspace_check 时已写入工作区，按其中的 analysis_set_id 和 graph_key 复查。原 release_id 是写入依据，冻结内容不变。",
+      "description": "用 base_graph_version 保存。已有图谱优先传 patch，首次传 graph，二选一。patch.upsert 按集合名和记录键局部修改，如 {\"steps\":{\"check\":{\"label\":\"核对\"}}}。remove 按集合名传删除键数组。可用 patch.gap_edits 按 gap_id 编辑 question、missing_evidence 或 progress_note，不能同时传 gaps。gaps 和嵌套数组整组替换。断线时原样重发，版本冲突先回读。返回 workspace_check 时已写入工作区，按其中的 analysis_set_id 和 graph_key 复查。原 release_id 是写入依据，冻结内容不变。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -18309,6 +20296,20 @@
                     "items": {
                       "additionalProperties": false,
                       "properties": {
+                        "progress_note": {
+                          "anyOf": [
+                            {
+                              "maxLength": 2000,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "default": null,
+                          "title": "Progress Note"
+                        },
                         "target_key": {
                           "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                           "title": "Target Key",
@@ -18499,6 +20500,62 @@
               {
                 "additionalProperties": false,
                 "properties": {
+                  "gap_edits": {
+                    "maxProperties": 120,
+                    "patternProperties": {
+                      "^[0-9a-f]{64}$": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "question": {
+                            "anyOf": [
+                              {
+                                "maxLength": 2000,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Question"
+                          },
+                          "missing_evidence": {
+                            "anyOf": [
+                              {
+                                "maxLength": 2000,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Missing Evidence"
+                          },
+                          "progress_note": {
+                            "anyOf": [
+                              {
+                                "maxLength": 2000,
+                                "minLength": 1,
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Progress Note"
+                          }
+                        },
+                        "title": "GapEdit",
+                        "type": "object"
+                      }
+                    },
+                    "title": "Gap Edits",
+                    "type": "object"
+                  },
                   "upsert": {
                     "additionalProperties": {
                       "patternProperties": {
@@ -18553,6 +20610,20 @@
                         "items": {
                           "additionalProperties": false,
                           "properties": {
+                            "progress_note": {
+                              "anyOf": [
+                                {
+                                  "maxLength": 2000,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null,
+                              "title": "Progress Note"
+                            },
                             "target_key": {
                               "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                               "title": "Target Key",
@@ -19432,6 +21503,20 @@
                             "items": {
                               "additionalProperties": false,
                               "properties": {
+                                "progress_note": {
+                                  "anyOf": [
+                                    {
+                                      "maxLength": 2000,
+                                      "minLength": 1,
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "default": null,
+                                  "title": "Progress Note"
+                                },
                                 "target_key": {
                                   "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                                   "title": "Target Key",

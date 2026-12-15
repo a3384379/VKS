@@ -10,9 +10,9 @@ from fastapi import Depends, Query, Request
 from pydantic import Field
 from sqlalchemy import select
 
-from .business_graph_contracts import GraphDigest, GraphGapStatus, GraphKey, GraphRecord
+from .business_graph_contracts import GraphDigest, GraphEvidenceInput, GraphGapStatus, GraphKey, GraphRecord
 from .business_graph_generation import StoredGraphProposal
-from .business_graphs import MAX_GRAPH_ARCHIVE_BYTES
+from .business_graphs import MAX_GRAPH_ARCHIVE_BYTES, supplement_refs
 from .graph_evolution import MAX_EVOLUTION_SNAPSHOT_BYTES, _decode_snapshot
 from .graph_evolution_models import GraphEvolutionFactTarget, GraphOfflineReplay
 from .graph_evolution_projection import claim_passages
@@ -47,7 +47,21 @@ class GraphReplayVersion(GraphRecord):
     root_sha256: GraphDigest
 
 
+class ReplayJudgment(GraphRecord):
+    supplements: list[GraphEvidenceInput] | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
+    inputs: list[GraphKey] = Field(min_length=1)
+    members: list[GraphKey] = Field(max_length=3)
+    answerability: Literal["answerable", "insufficient", "conflicting", "unknown"]
+    quotes: list[str] = Field(max_length=3)
+    reason: str = Field(min_length=1, max_length=400)
+
+
 class GraphReplayPacket(GraphRecord):
+    gap_invalidations: dict[GraphDigest, Literal["stale", "supplement"]] | None = Field(
+        default=None, exclude_if=lambda v: v is None,
+    )
+    gap_ids: dict[GraphDigest, GraphDigest] | None = Field(default=None, exclude_if=lambda v: v is None)
+    gap_judgments: dict[GraphDigest, ReplayJudgment] | None = Field(default=None, exclude_if=lambda v: v is None)
     format: Literal["vks.graph-replay.v1"]
     project_id: UUID
     graph_key: GraphKey
@@ -174,6 +188,12 @@ class GraphReplay:
         self.service = evolution.service
         self.versions = VersionService(self.service)
 
+    def _verify_supplements(self, s, actor, pid, tree, root, selected):
+        refs = supplement_refs(selected)
+        if refs:
+            choices = {eid: row["id"] for eid, row in tree.records(pid, root, "entities")}
+            self.evolution._visible(s, actor, pid, choices, refs)
+
     def export(self, actor, pid, graph_key, commit_id, revision_id):
         with self.evolution.graphs.reading.db() as s:
             self.versions.authorize_read_scope(s, actor, pid, None)
@@ -184,6 +204,7 @@ class GraphReplay:
                 raise missing()
             source = read_record(self.evolution, s, actor, pid, tree, ref, graph_key, revision_id=revision_id)
             selected = source.record
+            self._verify_supplements(s, actor, pid, tree, commit.root_hash, selected)
             self.evolution.authoring._validate_links(
                 s, actor, pid, source.origin, source.graph, existing=True, selection=(tree, commit.root_hash),
             )
@@ -207,6 +228,8 @@ class GraphReplay:
                 format="vks.graph-replay.v1", project_id=pid, graph_key=graph_key, operation_id=revision_id,
                 source_commit_id=source_id, release_id=source.origin.release.id,
                 release_sha256=source.origin.release.manifest_sha256,
+                gap_invalidations=selected.get("gap_invalidations"),
+                gap_ids=selected.get("gap_ids"), gap_judgments=selected.get("gap_judgments"),
                 gap_reviews=selected.get("gap_reviews"), gap_proof_sets=selected.get("gap_proof_sets"),
                 auto_resolved_gaps=selected.get("auto_resolved_gaps"), gap_statuses=selected.get("gap_statuses"),
                 selection_sha256=ref, previous_graph_ref=selected.get("previous_graph_ref"),
@@ -409,6 +432,14 @@ class GraphReplay:
         from .business_graphs import graph_gap_key
 
         keys = {graph_gap_key(graph.graph_key, gap) for gap in graph.gaps}
+        if packet.gap_invalidations is not None:
+            if any((packet.gap_statuses or {}).get(key) != "待验证" for key in packet.gap_invalidations):
+                raise invalid("失效原因与冻结状态不一致")
+            selected["gap_invalidations"] = packet.gap_invalidations
+        if packet.gap_ids is not None:
+            if packet.gap_ids.keys() != keys or len(set(packet.gap_ids.values())) != len(keys):
+                raise invalid("问题标识与图谱不一致")
+            selected["gap_ids"] = packet.gap_ids
         if packet.auto_resolved_gaps is not None:
             if (packet.auto_resolved_gaps.keys() - keys
                     or set(packet.auto_resolved_gaps.values()) - {item.key for item in graph.evidence}):
@@ -421,6 +452,20 @@ class GraphReplay:
                         or len(members) < 2 or members != sorted(set(members)) or set(members) - allowed):
                     raise invalid("联合核实依据与图谱问题或章节不一致")
             selected["gap_proof_sets"] = packet.gap_proof_sets
+        if packet.gap_judgments is not None:
+            from .graph_proofs import proof_keys, proof_map
+            allowed = {item.key for item in graph.evidence}
+            for gap, item in packet.gap_judgments.items():
+                extra = {ref.key for ref in item.supplements or ()}
+                proof = set(proof_keys(proof_map(selected).get(gap)))
+                if (gap not in keys or set(item.inputs) - allowed - extra or set(item.members) - set(item.inputs)
+                        or extra & allowed or extra - set(item.inputs) or (extra and proof)
+                        or len(item.members) != len(item.quotes)
+                        or (item.answerability == "answerable" and (
+                            not item.members or (not extra and set(item.members) != proof)))):
+                    raise invalid("核实结论与引用范围不一致")
+            selected["gap_judgments"] = {k: v.model_dump(mode="json") for k, v in packet.gap_judgments.items()}
+            self._verify_supplements(s, actor, pid, tree, root, selected)
         if packet.gap_reviews is not None:
             if packet.gap_reviews.keys() - keys:
                 raise invalid("图谱复核原因与当前问题不一致")

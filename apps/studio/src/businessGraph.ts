@@ -182,6 +182,9 @@ export type GraphGapLocation = {
 export type GraphGapStatus = "未补资料" | "待验证" | "待补资料" | "已核实";
 
 export type GraphGapItem = {
+  progress_note?: string;
+  review_detail?: string;
+  review_notice?: string;
   verification_evidence?: GraphEvidence[];
   gap_id?: string;
   review_reason?: "scope_changed" | "proof_changed" | "missing_answer" | "conflicting_proofs";
@@ -217,6 +220,8 @@ export type GraphGapModule = {
   release_no?: string;
   source_release_id?: string;
   source_release_no?: string;
+  checklist_release_id?: string;
+  checklist_release_no?: string;
   scenarios: { key: string; label: string }[];
   gaps: GraphGapItem[];
   open_gap_count?: number;

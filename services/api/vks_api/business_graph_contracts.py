@@ -151,6 +151,7 @@ class GraphEvidenceInput(GraphRecord):
 
 
 class GraphGap(GraphRecord):
+    progress_note: GraphText | None = Field(default=None, exclude_if=lambda v: v is None)
     target_key: GraphKey
     question: GraphText
     missing_evidence: GraphText
@@ -240,6 +241,8 @@ class GraphAssessmentState(GraphRecord):
 
 
 class GraphGapOverviewItem(GraphGapState):
+    review_notice: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    review_detail: str | None = Field(default=None, exclude_if=lambda v: v is None)
     verification_evidence: list[GraphEvidence] = Field(default_factory=list, exclude_if=lambda value: not value)
     gap_id: GraphDigest | None = Field(default=None, exclude_if=lambda v: v is None)
     review_reason: Literal["scope_changed", "proof_changed", "missing_answer", "conflicting_proofs"] | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -275,6 +278,8 @@ class GraphGapOverviewModule(GraphRecord):
     release_no: GraphLabel | None = None
     source_release_id: UUID | None = None
     source_release_no: GraphLabel | None = None
+    checklist_release_id: UUID | None = Field(default=None, exclude_if=lambda v: v is None)
+    checklist_release_no: GraphLabel | None = Field(default=None, exclude_if=lambda v: v is None)
     scenarios: list[GraphScenarioSummary]
     gaps: list[GraphGapOverviewItem]
     open_gap_count: int | None = Field(default=None, ge=0)

@@ -1314,9 +1314,13 @@ class MaterialService:
         previous_meta = previous.metadata_json[ROOT] if previous else {}
         if previous_meta.get("purpose") and previous_meta["purpose"] != purpose:
             raise DomainError("VKS_INVALID_INPUT", "请通过图谱补充资料入口更新此资料", 422)
-        fingerprint = sha(
-            canonical({"files": [(n, sha(b)) for n, b in files], "entry": parsed["entry"], "format": parsed["format"]})
-        )
+        file_hashes = [(n, sha(b)) for n, b in files]
+        snapshot_input = {"files": file_hashes, "entry": parsed["entry"], "format": parsed["format"]}
+        # Distinct incremental submissions can yield the same merged Markdown.
+        # The immutable snapshot owns both the merged files and the original uploads.
+        if original_files:
+            snapshot_input["submitted"] = [(n, sha(b)) for n, b in original_files]
+        fingerprint = sha(canonical(snapshot_input))
         snapshot = s.scalar(
             select(SourceSnapshot).where(
                 SourceSnapshot.project_id == pid,
@@ -1340,7 +1344,7 @@ class MaterialService:
             self._artifact(s, pid, snapshot.id, "inputs/" + str(i) + "/" + PurePosixPath(n).name, b)
             for i, (n, b) in enumerate(files)
         ]
-        current_bytes = {sha(raw) for _, raw in files}
+        current_bytes = {digest for _, digest in file_hashes}
         inputs.extend(
             self._artifact(s, pid, snapshot.id, "submitted/" + str(i) + "/" + PurePosixPath(name).name, raw)
             for i, (name, raw) in enumerate(original_files) if sha(raw) not in current_bytes

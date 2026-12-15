@@ -11715,6 +11715,19 @@
       },
       "GraphGapState": {
         "properties": {
+          "progress_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Note"
+          },
           "target_key": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9_-]{0,95}$",
@@ -12422,6 +12435,59 @@
       },
       "GraphReplayPacket": {
         "properties": {
+          "gap_invalidations": {
+            "anyOf": [
+              {
+                "patternProperties": {
+                  "^[0-9a-f]{64}$": {
+                    "type": "string",
+                    "enum": [
+                      "stale",
+                      "supplement"
+                    ]
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Invalidations"
+          },
+          "gap_ids": {
+            "anyOf": [
+              {
+                "patternProperties": {
+                  "^[0-9a-f]{64}$": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Ids"
+          },
+          "gap_judgments": {
+            "anyOf": [
+              {
+                "patternProperties": {
+                  "^[0-9a-f]{64}$": {
+                    "$ref": "#/components/schemas/ReplayJudgment"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Judgments"
+          },
           "format": {
             "type": "string",
             "const": "vks.graph-replay.v1",
@@ -15686,6 +15752,77 @@
           "document_revision_id"
         ],
         "title": "ReferenceTarget"
+      },
+      "ReplayJudgment": {
+        "properties": {
+          "supplements": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/GraphEvidenceInput"
+                },
+                "type": "array",
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supplements"
+          },
+          "inputs": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Inputs"
+          },
+          "members": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "title": "Members"
+          },
+          "answerability": {
+            "type": "string",
+            "enum": [
+              "answerable",
+              "insufficient",
+              "conflicting",
+              "unknown"
+            ],
+            "title": "Answerability"
+          },
+          "quotes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 3,
+            "title": "Quotes"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 400,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "inputs",
+          "members",
+          "answerability",
+          "quotes",
+          "reason"
+        ],
+        "title": "ReplayJudgment"
       },
       "RestoreConfirmation": {
         "properties": {

@@ -3729,6 +3729,156 @@
         }
       }
     },
+    "/api/v3/projects/{pid}/business-graphs/gaps/detail": {
+      "post": {
+        "summary": "Detail",
+        "operationId": "detail_api_v3_projects__pid__business_graphs_gaps_detail_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GapQuery"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_GraphGapOverviewItem_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/projects/{pid}/business-graphs/gaps/evidence": {
+      "post": {
+        "summary": "Evidence",
+        "operationId": "evidence_api_v3_projects__pid__business_graphs_gaps_evidence_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvidenceSubmission"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_GraphGapOverviewItem_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/projects/{pid}/business-graphs/gaps/reassess": {
+      "post": {
+        "summary": "Review",
+        "operationId": "review_api_v3_projects__pid__business_graphs_gaps_reassess_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GapReview"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_GraphGapOverview_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v3/projects/{pid}/business-graphs/{graph_key}/authoring": {
       "get": {
         "summary": "Get Business Graph Authoring",
@@ -3930,6 +4080,56 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PrototypeEnvelope_GraphImportSaved_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/projects/{pid}/business-graphs/supplements/repair": {
+      "post": {
+        "summary": "Repair Graph Supplements",
+        "operationId": "repair_graph_supplements_api_v3_projects__pid__business_graphs_supplements_repair_post",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BindingRepair"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_BindingReport_"
                 }
               }
             }
@@ -8852,6 +9052,71 @@
         ],
         "title": "BindingEdit"
       },
+      "BindingRepair": {
+        "properties": {
+          "analysis_set_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Analysis Set Id"
+          },
+          "expected_plan": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Plan"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id"
+        ],
+        "title": "BindingRepair"
+      },
+      "BindingReport": {
+        "properties": {
+          "plan": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Plan"
+          },
+          "applied": {
+            "type": "boolean",
+            "title": "Applied"
+          },
+          "relocated": {
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "type": "array",
+            "title": "Relocated"
+          },
+          "unresolved": {
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "type": "array",
+            "title": "Unresolved"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "plan",
+          "applied",
+          "relocated",
+          "unresolved"
+        ],
+        "title": "BindingReport"
+      },
       "BusinessGraphInput": {
         "properties": {
           "schema_version": {
@@ -10507,6 +10772,79 @@
         ],
         "title": "EvidenceRef"
       },
+      "EvidenceSubmission": {
+        "properties": {
+          "analysis_set_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Analysis Set Id"
+          },
+          "graph_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Graph Key"
+          },
+          "gap_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Gap Id"
+          },
+          "release_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Release Id"
+          },
+          "base_graph_version": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Base Graph Version"
+          },
+          "gap_key": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Gap Key"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/GraphEvidenceInput"
+            },
+            "type": "array",
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Evidence"
+          },
+          "progress_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Note"
+          },
+          "reassess": {
+            "type": "boolean",
+            "title": "Reassess",
+            "default": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id",
+          "graph_key",
+          "gap_id",
+          "release_id",
+          "base_graph_version",
+          "gap_key",
+          "evidence"
+        ],
+        "title": "EvidenceSubmission"
+      },
       "Exclusion": {
         "properties": {
           "analysis_set_id": {
@@ -11046,6 +11384,28 @@
               }
             ],
             "title": "Gap Key"
+          },
+          "gap_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Gap Id"
+          },
+          "review_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Reason"
           }
         },
         "additionalProperties": false,
@@ -11117,6 +11477,121 @@
           "page_title"
         ],
         "title": "FunctionTokenUsage"
+      },
+      "GapEdit": {
+        "properties": {
+          "question": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question"
+          },
+          "missing_evidence": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missing Evidence"
+          },
+          "progress_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "GapEdit"
+      },
+      "GapQuery": {
+        "properties": {
+          "analysis_set_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Analysis Set Id"
+          },
+          "graph_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Graph Key"
+          },
+          "gap_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Gap Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id",
+          "graph_key",
+          "gap_id"
+        ],
+        "title": "GapQuery"
+      },
+      "GapReview": {
+        "properties": {
+          "operation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Id"
+          },
+          "analysis_set_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Analysis Set Id"
+          },
+          "graph_key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Graph Key"
+          },
+          "gap_ids": {
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "type": "array",
+            "maxItems": 120,
+            "title": "Gap Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "analysis_set_id",
+          "graph_key"
+        ],
+        "title": "GapReview"
       },
       "GraphAssessmentResult": {
         "properties": {
@@ -11688,6 +12163,19 @@
       },
       "GraphGap": {
         "properties": {
+          "progress_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Note"
+          },
           "target_key": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9_-]{0,95}$",
@@ -11717,6 +12205,19 @@
       },
       "GraphGapInput": {
         "properties": {
+          "progress_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Note"
+          },
           "target_key": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9_-]{0,95}$",
@@ -11933,6 +12434,19 @@
       },
       "GraphGapOverviewItem": {
         "properties": {
+          "progress_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Note"
+          },
           "target_key": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9_-]{0,95}$",
@@ -11965,6 +12479,28 @@
             ],
             "title": "Status",
             "default": "未补资料"
+          },
+          "review_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Notice"
+          },
+          "review_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Detail"
           },
           "verification_evidence": {
             "items": {
@@ -12152,6 +12688,31 @@
             ],
             "title": "Source Release No"
           },
+          "checklist_release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checklist Release Id"
+          },
+          "checklist_release_no": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checklist Release No"
+          },
           "scenarios": {
             "items": {
               "$ref": "#/components/schemas/GraphScenarioSummary"
@@ -12231,6 +12792,19 @@
       },
       "GraphGapState": {
         "properties": {
+          "progress_note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Note"
+          },
           "target_key": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9_-]{0,95}$",
@@ -13064,6 +13638,16 @@
       },
       "GraphPatch": {
         "properties": {
+          "gap_edits": {
+            "patternProperties": {
+              "^[0-9a-f]{64}$": {
+                "$ref": "#/components/schemas/GapEdit"
+              }
+            },
+            "type": "object",
+            "maxProperties": 120,
+            "title": "Gap Edits"
+          },
           "upsert": {
             "additionalProperties": {
               "patternProperties": {
@@ -17578,6 +18162,24 @@
         ],
         "title": "PrototypeEnvelope[AssistanceOutput]"
       },
+      "PrototypeEnvelope_BindingReport_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/BindingReport"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[BindingReport]"
+      },
       "PrototypeEnvelope_ConversationOutput_": {
         "properties": {
           "data": {
@@ -17721,6 +18323,24 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[GraphEntryResult]"
+      },
+      "PrototypeEnvelope_GraphGapOverviewItem_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/GraphGapOverviewItem"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[GraphGapOverviewItem]"
       },
       "PrototypeEnvelope_GraphGapOverview_": {
         "properties": {

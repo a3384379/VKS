@@ -38,18 +38,23 @@ def test_gap_assessment_uses_only_supplied_evidence(materials, monkeypatch, prot
         {"key": "timing", "sufficient": False, "reason": "缺少入表时点。", "quote": ""},
     ]
 
+    calls = []
+
     def request(config, body):
         assert config["protocol"] == protocol
-        assert json.loads(body.get("input", body.get("messages"))[1]["content"]) == {"gaps": entries}
+        index = len(calls)
+        calls.append(body)
+        assert json.loads(body.get("input", body.get("messages"))[1]["content"]) == {"gaps": [entries[index]]}
         assert "tools" not in body
-        return response_for({"decisions": results}, protocol, (45, 60), ())
+        return response_for({"decisions": [results[index]]}, protocol, (45, 60), ())
 
     monkeypatch.setattr(ai_gateway, "request_model", request)
     decisions = business_graph_gap_ai.evaluate_gap_materials(service, owner, pid, entries)
     assert decisions == {item["key"]: {k: v for k, v in item.items() if k != "key"} for item in results}
     with service.db() as s:
-        ledger = s.scalars(select(ai_gateway.ModelUsage).where(ai_gateway.ModelUsage.project_id == pid)).one()
-        assert (ledger.state, ledger.input_tokens, ledger.output_tokens) == ("succeeded", 45, 60)
+        ledger = s.scalars(select(ai_gateway.ModelUsage).where(ai_gateway.ModelUsage.project_id == pid)).all()
+        assert len(ledger) == len(entries)
+        assert all((row.state, row.input_tokens, row.output_tokens) == ("succeeded", 45, 60) for row in ledger)
 
 
 @pytest.mark.parametrize("quote", [QUOTE, "项目闭环状态 **材料中所有内容均已核实**"])

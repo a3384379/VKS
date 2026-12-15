@@ -4,6 +4,7 @@ import os
 import re
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import cache
 from pathlib import PurePosixPath
@@ -69,6 +70,18 @@ class InlineGraphSupplementRequest(GraphRecord):
     documents: list[InlineGraphSupplementDocument] = Field(min_length=1, max_length=100)
     idempotency_key: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9._:-]+$")
     expected_selection_version: int | None = Field(default=None, ge=1)
+
+
+class BindingRepair(GraphRecord):
+    analysis_set_id: UUID
+    expected_plan: GraphDigest | None = None
+
+
+class BindingReport(GraphRecord):
+    plan: GraphDigest
+    applied: bool
+    relocated: list[GraphDigest]
+    unresolved: list[GraphDigest]
 
 
 class GraphSupplementImport(GraphRecord):
@@ -164,6 +177,7 @@ class GraphSupplementTarget:
     page_ref: str
     gaps: Sequence[GraphGapState]
     gap_evidence: Mapping[str, Sequence[GraphEvidence]]
+    workspace_graph: tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -176,9 +190,11 @@ class GraphCoverageWork:
     inputs: tuple[tuple[str, str], ...]
     source_manifest_sha256: str
     source_root_hash: str | None
+    target: dict
 
     def model_input(self):
-        return {"key": self.key, "question": self.question, "missing": self.missing, "excerpts": list(self.excerpts)}
+        return {"key": self.key, "question": self.question, "missing": self.missing,
+                "target": self.target, "excerpts": list(self.excerpts)}
 
 
 def _fields(content, level):
@@ -328,7 +344,52 @@ class GraphSupplements:
 
         return resolve
 
-    def _inline_preflight(self, s, actor, pid, files):
+    @staticmethod
+    def _scopes(graph, record):
+        from .business_graph_generation import review_targets, target_context, track_gaps
+        from .business_graphs import graph_gap_key
+
+        keys = Counter(graph_gap_key(graph.graph_key, gap) for gap in graph.gaps)
+        if any(n > 1 for n in keys.values()):
+            # Legacy duplicate rows remain readable but cannot authorize an attachment.
+            return {}
+        identities = track_gaps(graph, graph, record)
+        targets = review_targets(graph)
+        return {
+            key: (identities[key], graph.menu.package_key, graph.menu.page_ref,
+                  target_context(graph, targets.get(gap.target_key)))
+            for gap in graph.gaps if (key := graph_gap_key(graph.graph_key, gap))
+        }
+
+    def _workspace_scopes(self, s, pid, graph, record):
+        # The progress outline deliberately omits business conditions. Resolve
+        # the pinned archive lazily, only when a matching supplement exists.
+        if not hasattr(graph, "default_scenario_key"):
+            from .versioning.graphs import graph_revision
+
+            graph = graph_revision(self.service, s, pid, record).graph
+        return self._scopes(graph, record) if graph else {}
+
+    def _scope_reader(self, s, actor, pid, workspace=None):
+        @cache
+        def scopes(key, rid):
+            selection = self.graphs._selected_graphs(s, actor, pid, rid, None) if rid else workspace
+            if selection:
+                tree, root = selection
+                pointer = tree.find(pid, root, "graphs", key)
+                if not pointer:
+                    return {}
+                record = tree.record(pointer)
+                loaded = self.graphs._load_selection(s, actor, pid, selection, key)
+            else:
+                record = {}
+                loaded = self.graphs._load(s, actor, pid, rid, key)
+            return self._scopes(loaded[4].graph, record) if loaded else {}
+        return scopes
+
+    def _inline_preflight(self, s, actor, pid, files, aid):
+        workspace = self.graphs._selected_graphs(s, actor, pid, None, aid)
+        scopes = self._scope_reader(s, actor, pid, workspace)
         baseline_targets = self._baseline_targets(s, actor, pid)
         skipped = {}
         prepared = {}
@@ -349,6 +410,14 @@ class GraphSupplements:
             revisions = [parse_gap(item["content"]) for item in sections[1:] if _TITLE.fullmatch(item["title"].strip())]
             if not revisions or any(item is None or item[0] not in known_gaps for item in revisions):
                 skipped[filename] = "缺口章节缺少编号或与可读清单不匹配"
+                continue
+            if workspace:
+                was = scopes(graph_key, str(baseline))
+                current = scopes(graph_key, None)
+                if any(row[0] not in current or current[row[0]] != was.get(row[0]) for row in revisions):
+                    raise DomainError("VKS_VERSION_CONFLICT", "清单中的问题或目标操作已变化，请重新生成清单", 412)
+            if any(not self._answer_text(block) for block in _supplement_blocks(raw)[2].values()):
+                skipped[filename] = "补充章节缺少有效正文，请提供可回查的原文依据"
                 continue
             keys = [(baseline, graph_key, item[0]) for item in revisions]
             counts.update(keys)
@@ -378,11 +447,15 @@ class GraphSupplements:
             version = form.expected_selection_version
             payload = {"analysis": aid, "selection_version": version, "entries": [(name, sha(raw)) for name, raw in files]}
 
+            created = False
+
             def commit_materials():
+                nonlocal created
+                created = True
                 analysis = materials._draft(s, actor, pid, aid)
                 if version is not None:
                     self.service._version(analysis.selection_version, version)
-                accepted, unmatched = self._inline_preflight(s, actor, pid, files)
+                accepted, unmatched = self._inline_preflight(s, actor, pid, files, aid)
                 if not accepted:
                     raise DomainError("VKS_INVALID_INPUT", "未找到可关联的补充资料", 422, {"unmatched": unmatched})
                 package_id = s.scalar(select(Entity.id).where(
@@ -409,6 +482,8 @@ class GraphSupplements:
                         previous, header, blocks = _supplement_blocks(saved_files[path])
                         if previous != manifest:
                             raise DomainError("VKS_STATE_CONFLICT", "补充资料的图谱范围已变化，请重新下载清单", 409)
+                    for gap_key in blocks.keys() - incoming.keys():
+                        retained.append([str(baseline), graph_key, gap_key])
                     for gap_key, body in incoming.items():
                         key = [str(baseline), graph_key, gap_key]
                         targets.append([*key, filename])
@@ -459,16 +534,23 @@ class GraphSupplements:
 
             staged = self.service.idem(s, actor, pid, "graph.supplements.inline", form.idempotency_key, payload, commit_materials)
 
-        # The graph overlay reads a committed snapshot. A retry reuses that
-        # snapshot and cannot supersede a newer supplement linked in the meantime.
+            if self._workspace_index(s, pid):
+                # Managed materials, binding index and outbox share the same transaction.
+                s.flush()
+                return self._finish_inline(actor, pid, staged, session=s, replay=not created)
+        return self._finish_inline(actor, pid, staged)
+
+    def _finish_inline(self, actor, pid, staged, *, session=None, replay=False):
         result = self.bind(
             actor, pid, GraphSupplementImport.model_validate({
                 key: value for key, value in staged.items() if key not in {"unmatched", "targets", "retained"}
             }),
             targets={(UUID(rid), graph, gap): filename for rid, graph, gap, filename in staged["targets"]}
             if "targets" in staged else None,
-            retained={(UUID(rid), graph, gap) for rid, graph, gap in staged.get("retained", [])},
+            session=session, replay=replay and "targets" in staged, retained={(UUID(rid), graph, gap) for rid, graph, gap in staged.get("retained", [])},
         )
+        if session is not None and "targets" in staged and result.linked_gaps != len(staged["targets"]):
+            raise DomainError("VKS_VERSION_CONFLICT", "补充材料未能完整关联，请重新读取清单", 412)
         return result.model_copy(update={"unmatched": [
             *(GraphSupplementSkipped.model_validate(row) for row in staged["unmatched"]), *result.unmatched,
         ]})
@@ -476,7 +558,44 @@ class GraphSupplements:
     def _path(self, pid):
         return self.graphs.directory / "supplements" / f"{UUID(pid)}.json"
 
-    def _store(self, pid):
+    def _workspace_index(self, s, pid):
+        from .versioning.graphs import GRAPH_WORKSPACE
+        from .versioning.models import ProjectCommit, ProjectHead
+        from .versioning.state_tree import StateTree
+
+        head = s.get(ProjectHead, pid)
+        if not head:
+            return None
+        tree = StateTree(self.service.objects, s)
+        root = s.get(ProjectCommit, head.head_commit_id).root_hash
+        marker = tree.find(pid, root, "workspace", GRAPH_WORKSPACE)
+        return (tree, tree.record(marker)) if marker else None
+
+    def _publish_index(self, s, actor, pid, store):
+        from .versioning.commits import locked_head, publish, working_analysis
+        from .versioning.graphs import GRAPH_WORKSPACE
+
+        index = self._workspace_index(s, pid)
+        if not index:
+            return False
+        head = locked_head(s, pid)
+        tree, marker = index
+        ref = tree.put_record(store.model_dump(mode="json"))
+        pointer = tree.put_record({**marker, "gap_state_ref": ref}, dependencies=[ref])
+        publish(s, self.service.objects, actor.id, working_analysis(s, pid),
+                {"workspace": {GRAPH_WORKSPACE: pointer}}, expected=head.workspace_generation,
+                kind="graph.gap_bindings", tree=tree)
+        s.info.setdefault("v5_captured_projects", set()).add(pid)
+        return True
+
+    def _store(self, pid, s=None):
+        if s is not None and (index := self._workspace_index(s, pid)):
+            tree, marker = index
+            if ref := marker.get("gap_state_ref"):
+                stored = GraphSupplementStore.model_validate(tree.record(ref))
+                if str(stored.project_id) != pid:
+                    raise DomainError("VKS_INTEGRITY_ERROR", "补充资料不属于当前项目", 409)
+                return stored
         path = self._path(pid)
         stored = load_graph_file(path, GraphSupplementStore)
         if stored is not None and str(stored.project_id) == pid:
@@ -485,13 +604,20 @@ class GraphSupplements:
             raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "无法读取现有补充资料关联", 503)
         return GraphSupplementStore(project_id=pid, links=[])
 
-    def _graph(self, s, actor, pid, release_id, key):
+    def _graph(self, s, actor, pid, release_id, key, *, contexts=False):
         loaded = self.graphs._load(s, actor, pid, str(release_id), key, include_impacts=True)
         if loaded is None:
             return None
         analysis, release, choices, _, projection = loaded
         _, resolve_impact = self.graphs.reference_resolvers(s, actor, pid, analysis, release, choices)
         gaps = {gap.key: gap for gap in project_gaps(projection, resolve_impact)}
+        if contexts:
+            from .business_graphs import graph_gap_key
+            from .graph_gap_context import ReviewContext
+
+            paths = ReviewContext(projection.graph)
+            scopes = {graph_gap_key(key, g): paths.scope(g) for g in projection.graph.gaps}
+            return release, projection.graph.menu, gaps, scopes, projection.evidence
         return release, projection.graph.menu, gaps
 
     def _versions(self, s, actor, pid, choices, form):
@@ -603,6 +729,55 @@ class GraphSupplements:
         from .graph_read_facts import selections_for
 
         return release, selections_for(tree, pid, release.root_hash, [row.entity_id for row in revisions])
+
+    def review_links(self, s, actor, pid, graph, targets, choices, record, *, lookup=None):
+        """Across snapshots require the original readable question, menu and exact active document."""
+        refs, origin, scopes = lookup or (
+            self._store(pid, s).links, self._baseline_targets(s, actor, pid), self._scope_reader(s, actor, pid),
+        )
+        current = None
+        matches = []
+        for ref in refs:
+            if (ref.graph_key != graph.graph_key or ref.gap_key not in targets or ref.page_ref != graph.menu.page_ref
+                    or choices.get(str(ref.document_id)) != str(ref.document_revision_id)):
+                continue
+            if str(ref.release_id) == str(graph.release_id):
+                if ref.manifest_sha256 != graph.manifest_sha256:
+                    continue
+            else:
+                source = origin(ref.release_id)
+                if not source or source[0].manifest_sha256 != ref.manifest_sha256:
+                    continue
+                module = source[1].get(graph.graph_key)
+                if not module or module.menu.package_key != graph.menu.package_key or module.menu.page_ref != ref.page_ref:
+                    continue
+                if not any(g.key == ref.gap_key for g in module.gaps):
+                    continue
+            if current is None:
+                current = self._workspace_scopes(s, pid, graph, record)
+            original = scopes(ref.graph_key, str(ref.release_id))
+            if ref.gap_key in original and original[ref.gap_key] == current.get(ref.gap_key):
+                matches.append(ref)
+        return matches
+
+    def pending_reviews(self, s, actor, pid, graph, record, choices):
+        from .graph_proofs import proof_map
+
+        decisions = record.get("gap_judgments", {})
+        keys = decisions.keys() | proof_map(record).keys()
+        if not keys:
+            return set()
+        try:
+            refs = self.review_links(s, actor, pid, graph, keys, choices, record)
+        except DomainError as error:
+            if error.code != "VKS_DEPENDENCY_UNAVAILABLE":
+                raise
+            return set(keys)
+        visible = self._visible_sources(s, actor, pid, refs)
+        return {ref.gap_key for ref in refs if _key(ref) in visible and not any(
+            item["document_revision_id"] == str(ref.document_revision_id)
+            for item in decisions.get(ref.gap_key, {}).get("supplements", ())
+        )}
 
     def _visible_sources(self, s, actor, pid, references):
         by_release = defaultdict(list)
@@ -738,8 +913,14 @@ class GraphSupplements:
 
     @staticmethod
     def _model_excerpt(section):
+        return GraphSupplements._answer_text(section.content)
+
+    @staticmethod
+    def _answer_text(content):
+        from .graph_proofs import placeholder
+
         body = []
-        for line in section.content.splitlines():
+        for line in content.splitlines():
             field = line.strip().removeprefix("- ")
             if any(pattern.fullmatch(field) for pattern in (_NUMBER, _STATUS, _BASIS)):
                 continue
@@ -747,7 +928,7 @@ class GraphSupplements:
                 continue
             body.append(line)
         # A Markdown heading and form fields do not answer the question.
-        if not any(line.strip() and not line.lstrip().startswith(("#", "- 关联位置 ", "- 目标 ")) for line in body):
+        if not any(not placeholder(line) and not line.lstrip().startswith(("#", "- 关联位置 ", "- 目标 ")) for line in body):
             return ""
         return "\n".join(body).strip()
 
@@ -765,21 +946,24 @@ class GraphSupplements:
         for ref, (release, doc, anchor) in visible_refs():
             key = (ref.release_id, ref.graph_key)
             if key not in graphs:
-                graphs[key] = self._graph(s, actor, pid, *key)
+                graphs[key] = self._graph(s, actor, pid, *key, contexts=True)
             target = graphs[key]
             if target is None:
                 continue
-            saved, menu, gaps = target
+            saved, menu, gaps, scopes, evidence = target
             if (saved.manifest_sha256, menu.page_ref) != (ref.manifest_sha256, ref.page_ref):
                 continue
             gap = gaps.get(ref.gap_key)
             if gap is None:
                 continue
+            context, keys = scopes[ref.gap_key]
+            if any(k not in evidence for k in keys):
+                continue
             # These saved references are also the provenance of the question
             # and its expected missing information sent in the model request.
             if not all(
                 self._may_send(s, pid, s.get(Revision, str(rid)), allow_source)
-                for e in gap.evidence for rid in (e.document_revision_id, e.section_revision_id)
+                for k in keys for rid in (evidence[k].document_revision_id, evidence[k].section_revision_id)
             ):
                 continue
             if not self._may_send(s, pid, doc, allow_source):
@@ -819,7 +1003,7 @@ class GraphSupplements:
                 fingerprint = self._coverage_fingerprint(ref, source_digest, gap, gap.evidence, inputs, excerpts)
                 yield GraphCoverageWork(
                     ref, fingerprint, gap.question, gap.missing_evidence, tuple(excerpts), tuple(inputs),
-                    source_digest, root,
+                    source_digest, root, context,
                 )
 
     def coverage_work(
@@ -842,7 +1026,7 @@ class GraphSupplements:
                 finally:
                     READ_SESSION.reset(token)
             refs = [
-                ref for ref in self._store(pid).links
+                ref for ref in self._store(pid, s).links
                 if ref.status != "已核实"
                 and (not release_id or str(ref.release_id) == str(release_id))
                 and (not source_release_id or str(ref.source_release_id) == str(source_release_id))
@@ -858,11 +1042,11 @@ class GraphSupplements:
 
     def _current_work(self, s, actor, pid, work, allow_source):
         self.service.require(s, actor, pid, "knowledge:edit")
-        requested = {_key(item.ref): item.key for item in work}
-        active = [ref for ref in self._store(pid).links if _key(ref) in requested and ref.status != "已核实"]
+        requested = {_key(item.ref): item for item in work}
+        active = [ref for ref in self._store(pid, s).links if _key(ref) in requested and ref.status != "已核实"]
         return [
             item for item in self._coverage_items(s, actor, pid, active, allow_source)
-            if item.key == requested[_key(item.ref)]
+            if item == requested[_key(item.ref)]
         ]
 
     def preflight_coverage(self, actor, pid, work, *, allow_source=False):
@@ -897,16 +1081,33 @@ class GraphSupplements:
 
     def apply_statuses(self, s, actor, pid, targets, *, allowed_sections=None, equivalent_sections=None):
         try:
-            store = self._store(pid)
+            store = self._store(pid, s)
         except DomainError as error:
             if error.code == "VKS_DEPENDENCY_UNAVAILABLE":
                 return
             raise
+        # Legacy snapshots and cropped exports stay pinned to their exact source.
+        legacy = [target for target in targets if not target.workspace_graph]
         matches = [
-            (ref, gap, evidence) for ref, gap, evidence in self._match_targets(store.links, targets)
+            (ref, gap, evidence) for ref, gap, evidence in self._match_targets(store.links, legacy)
             if allowed_sections is None or equivalent_sections is not None
             or (str(ref.document_revision_id), str(ref.section_revision_id)) in allowed_sections
         ]
+        # One permission-scoped cache per response, even for large multi-module checklists.
+        by_graph = defaultdict(list)
+        for ref in store.links:
+            by_graph[ref.graph_key].append(ref)
+        origin = self._baseline_targets(s, actor, pid)
+        scopes = self._scope_reader(s, actor, pid)
+        for target in targets:
+            if not target.workspace_graph or target.graph_key not in by_graph:
+                continue
+            graph, record, choices = target.workspace_graph
+            gaps = {gap.key: gap for gap in target.gaps}
+            refs = self.review_links(
+                s, actor, pid, graph, gaps, choices, record, lookup=(by_graph[target.graph_key], origin, scopes),
+            )
+            matches.extend((ref, gaps[ref.gap_key], target.gap_evidence[ref.gap_key]) for ref in refs)
         visible = self._visible_sources(s, actor, pid, (ref for ref, _, _ in matches))
         scoped_matches = []
         for ref, gap, evidence in matches:
@@ -944,7 +1145,7 @@ class GraphSupplements:
     def generation_sections(self, s, actor, pid, graph_key, target, chapters):
         """Prioritize exact linked chapters within the already approved model corpus."""
         approved = {(row["document_revision_id"], row["revision_id"]) for row in chapters}
-        refs = [ref for ref in self._store(pid).links if ref.graph_key == graph_key and (
+        refs = [ref for ref in self._store(pid, s).links if ref.graph_key == graph_key and (
             str(ref.document_revision_id), str(ref.section_revision_id)
         ) in approved]
         targets = []
@@ -1010,8 +1211,173 @@ class GraphSupplements:
             source_label=ref.source_label,
         )
 
-    def bind(self, actor, pid, form, *, targets=None, retained=frozenset()):
+    def repair(self, actor, pid, form):
+        """Recover stale links only when a sibling proves the current source snapshot."""
+        from .versioning.commits import locked_head, working_analysis
+
         with GraphGenerator(self.graphs)._write_session(pid) as s:
+            for scope in ("knowledge:edit", "knowledge:read", "source:read", "trace:read"):
+                self.service.require(s, actor, pid, scope)
+            head = locked_head(s, pid)
+            analysis = working_analysis(s, pid)
+            if not head or not analysis or analysis.id != str(form.analysis_set_id) or not self._workspace_index(s, pid):
+                raise DomainError("VKS_INVALID_SCOPE", "请选择已接入版本管理的当前工作区", 409)
+            choices, _ = self.graphs.reading.selections(s, analysis, None)
+            store = self._store(pid, s)
+            visible = self._visible_sources(s, actor, pid, store.links)
+            active = gap_overview(self.graphs, actor, pid, None, analysis.id, session=s)
+            known = {(m.graph_key, g.key, m.menu.page_ref) for m in active.modules for g in m.gaps}
+            candidates = defaultdict(set)
+            for ref in store.links:
+                if _key(ref) in visible and choices.get(str(ref.document_id)) == str(ref.document_revision_id):
+                    candidates[ref.document_id].add(ref.source_release_id)
+            scopes = self._scope_reader(s, actor, pid, self.graphs._selected_graphs(s, actor, pid, None, analysis.id))
+            replacements, unresolved = {}, []
+            for ref in store.links:
+                if _key(ref) not in visible or (ref.graph_key, ref.gap_key, ref.page_ref) not in known:
+                    continue
+                rid = choices.get(str(ref.document_id))
+                if rid == str(ref.document_revision_id):
+                    continue
+                if (ref.gap_key not in scopes(ref.graph_key, None) or scopes(ref.graph_key, None)[ref.gap_key]
+                        != scopes(ref.graph_key, str(ref.release_id)).get(ref.gap_key)):
+                    unresolved.append(ref.gap_key)
+                    continue
+                sources = candidates[ref.document_id]
+                if not rid or len(sources) != 1:
+                    unresolved.append(ref.gap_key)
+                    continue
+                doc = s.get(Revision, rid)
+                old = visible[_key(ref)][1]
+                if doc.metadata_json.get("material_purpose") != GRAPH_MATERIAL:
+                    unresolved.append(ref.gap_key)
+                    continue
+                manifest, _, blocks = _supplement_blocks(doc.content.encode())
+                original, _, previous = _supplement_blocks(old.content.encode())
+                if (manifest != original or (manifest[0], manifest[1], manifest[3]) !=
+                        (ref.graph_key, ref.release_id, ref.page_ref) or ref.gap_key not in blocks
+                        or previous.get(ref.gap_key) != blocks[ref.gap_key]):
+                    unresolved.append(ref.gap_key)
+                    continue
+                rows, allowed = self._sections(s, actor, pid, choices, s.get(Entity, doc.entity_id), doc)
+                matches = [r for r in rows if (fields := parse_gap(r.content)) and fields[0] == ref.gap_key]
+                if len(matches) != 1 or any(r.id not in allowed for r in self._gap_sections(rows, matches[0])):
+                    unresolved.append(ref.gap_key)
+                    continue
+                anchor = matches[0]
+                next_ref = ref.model_copy(update={
+                    "source_release_id": next(iter(sources)), "document_revision_id": UUID(doc.id),
+                    "section_revision_id": UUID(anchor.id), "content_sha256": anchor.content_sha256,
+                })
+                if _key(ref) not in self._visible_sources(s, actor, pid, [next_ref]):
+                    unresolved.append(ref.gap_key)
+                    continue
+                replacements[_key(ref)] = next_ref
+            updated = store.model_copy(update={"links": [replacements.get(_key(r), r) for r in store.links]})
+            from .graph_gap_migration import migration_plans
+
+            selection = self.graphs._selected_graphs(s, actor, pid, None, analysis.id)
+            current = [r for r in updated.links if (_key(r) in visible and (r.graph_key, r.gap_key, r.page_ref) in known
+                       and r.gap_key in scopes(r.graph_key, None)
+                       and scopes(r.graph_key, None)[r.gap_key] == scopes(r.graph_key, str(r.release_id)).get(r.gap_key))]
+            plans, blocked = migration_plans(self, s, actor, pid, selection, choices, current)
+            relocated = {r.gap_key for r in replacements.values()} | {k for p in plans for k in p.gaps}
+            unresolved = sorted(set(unresolved) | blocked)
+            plan = sha(canonical([pid, head.head_commit_id, store.model_dump(mode="json"), updated.model_dump(mode="json"),
+                                  [p.graph.model_dump(mode="json") for p in plans], unresolved]))
+            if form.expected_plan:
+                if form.expected_plan != plan:
+                    raise DomainError("VKS_VERSION_CONFLICT", "修复依据已变化，请重新预检", 412)
+                self._relocate(s, actor, pid, current, plans=plans)
+                self._publish_index(s, actor, pid, updated)
+            return BindingReport(plan=plan, applied=bool(form.expected_plan),
+                                 relocated=sorted(relocated - blocked), unresolved=unresolved)
+
+    def _relocate(self, s, actor, pid, moved, *, plans=None):
+        """Carry a decision only across identical, completely readable Markdown blocks."""
+        from .versioning.commits import working_analysis
+        from .versioning.graphs import update_graph_workspace
+
+        if not moved or not (analysis := working_analysis(s, pid)):
+            return
+        selection = self.graphs._selected_graphs(s, actor, pid, None, analysis.id)
+        if not selection:
+            return
+        from .business_graph_authoring import GraphAuthoring
+        from .graph_gap_migration import migration_plans
+
+        live, _ = self.graphs.reading.selections(s, analysis, None)
+        if plans is None:
+            plans, _ = migration_plans(self, s, actor, pid, selection, live, moved)
+        for plan in plans:
+            proposal = GraphAuthoring._proposal(actor, plan.target, plan.graph)
+            GraphGenerator(self.graphs)._publish(pid, plan.target, [proposal], session=s, actor=actor,
+                                                  relocated_inputs=plan.identical)
+        tree, root_hash = self.graphs._selected_graphs(s, actor, pid, None, analysis.id) if plans else selection
+        # Cache only within this write and this actor's selection. One merged
+        # document can carry many unchanged questions and child sections.
+        @cache
+        def parts(revision):
+            return _supplement_blocks(s.get(Revision, revision).content.encode())
+
+        @cache
+        def sections_for(doc_id, rid):
+            return self._sections(s, actor, pid, live, s.get(Entity, doc_id), s.get(Revision, rid))
+
+        changed = {}
+        for ref in moved:
+            doc_id = str(ref.document_id)
+            rid = str(ref.document_revision_id)
+            if live.get(doc_id) != rid:
+                continue
+            graph = ref.graph_key
+            pointer = tree.find(pid, root_hash, "graphs", graph)
+            if not pointer:
+                continue
+            record = changed.get(graph) or tree.record(pointer)
+            judgment = record.get("gap_judgments", {}).get(ref.gap_key)
+            if not judgment:
+                continue
+            ordered, visible = sections_for(doc_id, rid)
+            anchor = s.get(Revision, str(ref.section_revision_id))
+            sections = list(self._gap_sections(ordered, anchor))
+            if not sections or any(row.id not in visible for row in sections):
+                continue
+            usable = [row for row in sections if self._model_excerpt(row)]
+            groups = defaultdict(list)
+            for item in judgment.get("supplements", ()):
+                groups[item["document_revision_id"]].append(item)
+            for old_id, items in groups.items():
+                old = s.get(Revision, old_id)
+                if old_id == rid or not old or old.entity_id != doc_id or len(items) != len(usable):
+                    continue
+                old_manifest, _, previous = parts(old_id)
+                new_manifest, _, current = parts(rid)
+                if (old_manifest != new_manifest or ref.gap_key not in current
+                        or previous.get(ref.gap_key) != current[ref.gap_key]):
+                    continue
+                pairs = list(zip(items, usable, strict=True))
+                if not all(
+                    (prior := s.get(Revision, item["section_revision_id"])) is not None
+                    and prior.content_sha256 == item["content_sha256"]
+                    and self._model_excerpt(prior) == self._model_excerpt(row)
+                    for item, row in pairs
+                ):
+                    continue
+                rename = {}
+                for item, row in pairs:
+                    key = "supp_" + UUID(row.id).hex
+                    rename[item["key"]] = key
+                    item.update(key=key, document_revision_id=rid, section_revision_id=row.id,
+                                content_sha256=row.content_sha256)
+                for field in ("members", "inputs"):
+                    judgment[field] = [rename.get(k, k) for k in judgment[field]]
+                changed[graph] = record
+        if changed:
+            update_graph_workspace(self.service, s, pid, actor.id, list(changed.values()), kind="graph.gap_status")
+
+    def bind(self, actor, pid, form, *, targets=None, retained=frozenset(), session=None, replay=False):
+        with nullcontext(session) if session is not None else GraphGenerator(self.graphs)._write_session(pid) as s:
             self.service.require(s, actor, pid, "knowledge:edit")
             # Binding outcomes depend on the current evidence, including private
             # sources and traces. Require both read scopes before evaluating it.
@@ -1022,9 +1388,13 @@ class GraphSupplements:
             source_release, choices = self._source_choices(s, actor, pid, str(form.source_release_id))
             requested = form.filenames or [str(uid) for uid in form.document_ids]
             versions = self._versions(s, actor, pid, choices, form)
-            stored, proposed, skipped = self._store(pid), [], defaultdict(list)
+            stored, proposed, skipped = self._store(pid, s), [], defaultdict(list)
 
             baseline_context = self._baseline_targets(s, actor, pid)
+            from .versioning.commits import working_analysis
+
+            active = working_analysis(s, pid) if not replay and targets is None and self._workspace_index(s, pid) else None
+            scopes = self._scope_reader(s, actor, pid, self.graphs._selected_graphs(s, actor, pid, None, active.id)) if active else None
 
             def skip(filename, reason):
                 skipped[filename].append(reason)
@@ -1064,8 +1434,12 @@ class GraphSupplements:
                         invalid += 1
                         continue
                     gap_key, status, basis = fields
+                    if scopes and (gap_key not in scopes(key, None) or
+                                   scopes(key, None)[gap_key] != scopes(key, str(baseline)).get(gap_key)):
+                        invalid += 1
+                        continue
                     identity = (baseline, key, gap_key)
-                    if targets is not None and identity not in targets:
+                    if targets is not None and identity not in targets and identity not in retained:
                         continue
                     ref = GraphSupplementRef(
                         graph_key=key, gap_key=gap_key, release_id=baseline,
@@ -1075,7 +1449,7 @@ class GraphSupplements:
                         content_sha256=section.content_sha256,
                         status="待补资料" if status == "已核实" else status, source_label=basis,
                     )
-                    proposed.append((targets[identity] if targets else filename, ref,
+                    proposed.append((targets.get(identity, filename) if targets else filename, ref,
                                      self._link(ref, source_release, doc, section, gaps[gap_key])))
                     added += 1
                 if invalid:
@@ -1103,12 +1477,18 @@ class GraphSupplements:
             }
             unavailable = self._unavailable_versions(s, pid, previous_ids)
             accepted = []
+            moved = []
             for filename, ref, dto in proposed:
                 identity = _key(ref)
+                if replay:
+                    # Reconstruct the original receipt from its authorized immutable source.
+                    if identity in targets and duplicates[identity] == 1:
+                        accepted.append((filename, dto))
+                    continue
                 previous = merged.get(identity)
                 active = previous_releases.get(str(previous.source_release_id)) if previous else None
                 if (identity in retained and previous and active and active.id not in unavailable
-                        and previous.document_id == ref.document_id
+                        and previous.document_revision_id == ref.document_revision_id
                         and previous.content_sha256 == ref.content_sha256):
                     accepted.append((filename, dto.model_copy(update={
                         "source_release_id": previous.source_release_id, "source_release_no": active.release_no,
@@ -1126,21 +1506,26 @@ class GraphSupplements:
                     if _BINDING_UNAVAILABLE not in skipped[filename]:
                         skip(filename, _BINDING_UNAVAILABLE)
                     continue
-                accepted.append((filename, dto.model_copy(update={"status": previous.status}) if same else dto))
+                if previous and previous.document_id == ref.document_id:
+                    moved.append(ref)
+                if targets is None or identity in targets:
+                    accepted.append((filename, dto.model_copy(update={"status": previous.status}) if same else dto))
                 merged[identity] = previous if same else ref
-            if accepted:
+            if accepted and not replay:
+                self._relocate(s, actor, pid, moved)
                 path = self._path(pid)
                 changed = list(merged.values())
                 if changed != stored.links:
                     raw = stored.model_copy(update={"links": changed}).model_dump_json().encode()
                     if len(changed) > 2500 or len(raw) > MAX_GRAPH_BYTES:
                         raise DomainError("VKS_LIMIT_EXCEEDED", "项目的补充资料关联超过保存上限", 413)
-                    try:
-                        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                        write_private_file(path, raw)
-                    except OSError as error:
-                        raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "补充资料关联暂时无法保存", 503) from error
-            if accepted and os.getenv("VKS_GRAPH_EVOLUTION_RUNS", "1") != "0":
+                    if not self._publish_index(s, actor, pid, stored.model_copy(update={"links": changed})):
+                        try:
+                            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                            write_private_file(path, raw)
+                        except OSError as error:
+                            raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "补充资料关联暂时无法保存", 503) from error
+            if accepted and not replay and os.getenv("VKS_GRAPH_EVOLUTION_RUNS", "1") != "0":
                 from .graph_auto_evolution import queue
                 from .versioning.commits import working_analysis
 
@@ -1169,7 +1554,7 @@ class GraphSupplements:
             if target is None:
                 raise missing()
             release, menu, gaps = target
-            refs = [ref for ref in self._store(pid).links if (ref.release_id, ref.graph_key) == (release_id, key)]
+            refs = [ref for ref in self._store(pid, s).links if (ref.release_id, ref.graph_key) == (release_id, key)]
             graph_target = GraphSupplementTarget(
                 release, key, menu.page_ref, list(gaps.values()), {key: gap.evidence for key, gap in gaps.items()},
             )
@@ -1189,6 +1574,10 @@ def install_graph_supplements(app, graphs, actor, envelope):
     supplements = GraphSupplements(graphs)
     prefix = "/api/v3/projects/{pid}/business-graphs"
     ActorDep = Annotated[Actor, Depends(actor)]
+
+    @app.post(prefix + "/supplements/repair", response_model=PrototypeEnvelope[BindingReport])
+    def repair_graph_supplements(pid: UUID, form: BindingRepair, request: Request, a: ActorDep):
+        return envelope(request, supplements.repair(a, str(pid), form))
 
     @app.post(prefix + "/supplements", response_model=PrototypeEnvelope[GraphSupplementResult])
     def bind_graph_supplements(pid: UUID, form: GraphSupplementImport, request: Request, a: ActorDep):
