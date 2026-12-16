@@ -42,6 +42,7 @@ from .graph_evolution_schedule import _snapshot
 from .graph_outcomes import OutcomeSources, existing_outcomes, matches_effect
 from .graph_proofs import _gap_passage
 from .graph_scenario_discovery import ScenarioSources, related_changes, scene_writes
+from .graph_source_text import at_metadata_line, informative, routing
 from .jobs import current_actor, job_timing
 from .models import Entity, Job, Release, Revision, now, uid
 from .prototype_contracts import PrototypeEnvelope
@@ -444,6 +445,8 @@ def _require_current_effects(graph, groups):
 
 def _structured(assertion, target, source, index):
     quote = source.quote
+    if not informative(quote) or any(routing(line) for line in quote.splitlines()):
+        return None
     common = {"source": source, "step_key": target.step_key, "scenario_key": target.scenario_key}
     matched, effect_text = _effect_clause(quote)
     condition = assertion.condition or (matched["condition"] if matched else None)
@@ -1229,6 +1232,8 @@ def run_auto_job(scan, jid, attempt, pid, payload):
                             review.append(AutoReview(kind="evidence", message="章节的原文位置已变化，无法唯一定位。"))
                         continue
                     assertion = assertion.model_copy(update={"start": start})
+                if at_metadata_line(content, start):
+                    continue
                 words = _terms(assertion.quote)
                 explicit = set(STEP_KEYS.findall(assertion.quote))
                 positions = {pos for word in words for pos in by_term.get(word, ())}

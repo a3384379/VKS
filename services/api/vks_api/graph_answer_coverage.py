@@ -179,7 +179,83 @@ def requirements(question):
         context = part
 
 
+# Facets explicitly requested in an enumerated specification. Keep the
+# vocabulary independent of individual workflows and source identifiers.
+_FACETS = {
+    "fields": re.compile(r"字段|参数|属性"),
+    "interface": re.compile(r"接口|端点|调用方式"),
+    "failure": re.compile(r"(?:失败|异常|错误)(?:时的?|的)?(?:处置|处理|恢复|分支|策略|流程|响应)"),
+}
+_LIST = re.compile(r"[,、]|以及|及|和|与")
+_SPEC = re.compile(r"(?P<objects>.+?)的(?:具体|相关|必要|所需)?(?P<details>.+)")
+_IDENTIFIER = re.compile(r"(?<![A-Za-z])[a-z]+(?:[A-Z][A-Za-z0-9]*|_[a-z0-9_]+)")
+_CALL = re.compile(r"(?i)\b(?:get|post|put|delete|patch)\s+/|/[a-z][\w/-]+|[a-z_]+\(|接口|调用|请求|回调")
+_EXCEPTION = re.compile(r"失败|异常|错误|不符|缺失|为空|无效|失效|超时|不通过|不满足|未匹配|拒绝")
+_DISPOSITION = re.compile(
+    r"停止|终止|拒绝|阻断|返回|重试|重选|刷新|回滚|跳过|提示|转入|记录|抛出|补偿|告警|中止|取消|拦截"
+)
+_REPORT = re.compile(r"(?:覆盖|测试|用例|抽查|样本|实测|回归|核对进度|统计结果)")
+
+
+def specification_covered(question, quotes):
+    """Match requested objects and dimensions across substantive propositions."""
+    from .graph_source_text import cells_of, heading, metadata
+
+    normalized = ",".join(sentences(question))
+    spec = _SPEC.fullmatch(normalized)
+    details = spec["details"] if spec else normalized
+    facets = {name for name, pattern in _FACETS.items() if pattern.search(details)}
+    if len(facets) < 2 or not _LIST.search(details):
+        return True
+    subjects = []
+    if spec:
+        # A shared trailing action qualifies the list, not just its last object.
+        objects = re.sub(r"(?:复核|核对|检查|验证|校验|处理|查询|审批|审核|操作|管理)$", "", spec["objects"])
+        subjects = [part for part in _LIST.split(objects) if _anchors(part)]
+    # Shared suffixes do not identify an object (e.g. two different accounts).
+    heads = {subject: subject if subject.isascii() or sum(
+        other.endswith(subject[-2:]) for other in subjects
+    ) > 1 else subject[-2:] for subject in set(subjects)}
+    remaining = set(heads)
+    for quote in quotes:
+        for line in quote.splitlines():
+            if metadata(line) or heading(line) or _REPORT.search(line.split("。", 1)[0]):
+                continue
+            cells = cells_of(line)
+            topic = cells[0].strip().casefold() if len(cells) > 1 else ""
+            for part in re.split(r"[。；;！!？?]", line):
+                if not part.strip() or _REPORT.search(part):
+                    continue
+                content = _normalize(part.casefold())
+                identifier = bool(_IDENTIFIER.search(part))
+                if not (
+                    identifier
+                    or classify(part).operation
+                    or _CALL.search(part)
+                    or _DISPOSITION.search(part)
+                    or re.search(r"字段|参数|属性|取值|必填|非空", content)
+                ):
+                    continue
+                # Match the head of each enumerated object. A shared prefix
+                # such as a tier name does not establish the requested object.
+                # A parameter read from another object does not, by itself,
+                # document that object's validation. Prefer a matching row topic.
+                scope = topic if topic and any(head in topic for head in heads.values()) else content
+                for subject, head in heads.items():
+                    if head in scope:
+                        remaining.discard(subject)
+                if identifier or re.search(r"(?:字段|参数|属性).{1,18}(?:为|含|是|取|填|[:：])|必填项", content):
+                    facets.discard("fields")
+                if _CALL.search(part) and (identifier or re.search(r"/[a-z]|[a-z_]{2,}\(|接口.{2,}", content)):
+                    facets.discard("interface")
+                if (event := _EXCEPTION.search(part)) and _DISPOSITION.search(part, event.end()):
+                    facets.discard("failure")
+    return not facets and not remaining
+
+
 def covers(question, quotes):
+    if not specification_covered(question, quotes):
+        return False
     needs = list(requirements(question)) or [Requirement("business", question)]
     propositions = [(_normalize(line), classify(line)) for q in quotes for line in sentences(q)]
     if not all(any(need.matches(text, f) for text, f in propositions) for need in needs):

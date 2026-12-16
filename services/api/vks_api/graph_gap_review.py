@@ -26,7 +26,7 @@ from .business_graph_overview import gap_overview
 from .business_graph_supplements import GraphSupplements, _key
 from .business_graphs import graph_gap_key, missing, review_evidence
 from .chatgpt_plan import studio_plan
-from .graph_gap_rules import branch_conflicts, rejection
+from .graph_gap_rules import Rule, Witness, branch_conflicts, find_conflict, rejection
 from .graph_proofs import compact, proof_keys, proof_map
 from .graph_review_citations import CitationIndex, ReplyRejected, resolve
 from .graph_review_sources import aligned_sources, anchor_key
@@ -256,9 +256,9 @@ def prepare(graphs, s, actor, pid, form, config):
                 )
                 supplements.setdefault(key, []).append(pin.model_dump(mode="json"))
                 # Both names bind the same model input. Prefer the current pin for the returned quote.
-                index.add(alias, section.id, section.content, claim=claim)
+                index.add(alias, section.id, section.content, claim=claim, document=doc.id)
                 claim = None
-            index.add(k, section.id, section.content, claim=claim)
+            index.add(k, section.id, section.content, claim=claim, document=doc.id)
         if key in blocked:
             continue
         for citation, excerpt in linked.get(key, []):
@@ -267,7 +267,7 @@ def prepare(graphs, s, actor, pid, form, config):
             if citation.key in index.inputs:
                 continue
             chapter = s.get(Revision, str(citation.section_revision_id))
-            index.add(citation.key, chapter.id, excerpt, original=chapter.content)
+            index.add(citation.key, chapter.id, excerpt, original=chapter.content, document=citation.document_revision_id)
             supplements.setdefault(key, []).append(citation.model_dump(mode="json"))
         context["target_kind"] = target_kinds[key]
         citations[key] = index
@@ -512,6 +512,7 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, receip
     decisions = evaluate_gap_materials(
         service, actor, pid, list(requests.values()), structured=True,
         expected_config=config, preflight=preflight,
+        on_correction=lambda issue: setattr(receipt, "first_issue", issue),
     )
     with authoring.generator._write_session(pid) as s:
         if not s.get(Idempotency, slot_id):
@@ -522,36 +523,44 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, receip
         if gap_model_config(service, actor, pid, session=s) != config:
             raise DomainError("VKS_VERSION_CONFLICT", "模型设置已变化", 412)
         for key, decision in decisions.items():
+            from .graph_review_history import archive
+
+            if previous := record.get("gap_judgments", {}).get(key):
+                archive(record, key, previous, "reassessed")
             for field in ("auto_resolved_gaps", "gap_proof_sets", "gap_reviews", "gap_statuses", "gap_invalidations"):
                 record.get(field, {}).pop(key, None)
             index = citations[key]
             quotes = decision["quotes"]
-            issue = None
-            if decision["answerability"] == "answerable":
-                issue = rejection(requests[key]["question"], quotes, target=requests[key]["target"], passages=index.excerpts)
-            if issue == "conflict":
-                # A one-sided answer is not a valid pair of conflicting quotations.
-                # Keep the question open without inventing a second model citation.
-                quotes = []
-                decision = {
-                    "answerability": "unknown", "quotes": quotes,
-                    "reason": "核实引文与当前操作或其他原文规则冲突，请核对适用条件和生效版本。",
-                }
             item = requests[key]
             resolved = decision.pop("_resolved", None)
             if resolved is None:
                 resolved = resolve(item, quotes)
             members = index.members(resolved)
+            pair = []
+            model_conflict = decision["answerability"] == "conflicting"
             if decision["answerability"] == "answerable":
-                if issue:
-                    raise ReplyRejected("insufficient_support", "引文不能直接回答问题或存在冲突")
-                # Graph proof maps may only reference evidence in the graph itself.
-                if key not in supplements:
-                    proof = compact(members)
-                    field = "auto_resolved_gaps" if isinstance(proof, str) else "gap_proof_sets"
-                    record.setdefault(field, {})[key] = proof
-            else:
-                record.setdefault("gap_reviews", {})[key] = "proof_changed"
+                issue = rejection(item["question"], quotes, target=item["target"], passages=index.excerpts, conflicts=pair)
+                if issue == "conflict":
+                    decision["answerability"] = "conflicting"
+                    decision["reason"] = "核实引文与当前操作或其他原文规则冲突，请核对适用条件和生效版本。"
+                elif issue:
+                    raise ReplyRejected("insufficient_support", "引文未覆盖问题要求的业务对象、条件或操作。")
+            elif model_conflict:
+                pair = find_conflict(quotes, quotes)
+                if not pair and len(quotes) == 2:
+                    # A semantic disagreement may have no machine-readable
+                    # predicate. Preserve the model's exact pair without
+                    # inventing a scope, action or actor for either side.
+                    pair = [Witness(i, text, Rule("", "", True)) for i, text in enumerate(quotes)]
+            if pair:
+                decision["conflict"] = index.conflict(pair, members, quoted_pair=model_conflict).model_dump(mode="json")
+            if receipt.first_issue:
+                decision["first_issue"] = receipt.first_issue
+            # Graph proof maps may only reference evidence in the graph itself.
+            if decision["answerability"] == "answerable" and key not in supplements:
+                proof = compact(members)
+                field = "auto_resolved_gaps" if isinstance(proof, str) else "gap_proof_sets"
+                record.setdefault(field, {})[key] = proof
             record.setdefault("gap_judgments", {})[key] = {
                 **decision,
                 **({"supplements": supplements[key]} if key in supplements else {}),

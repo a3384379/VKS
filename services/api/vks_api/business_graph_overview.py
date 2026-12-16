@@ -580,6 +580,10 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                         gap.assessment_state = GraphAssessmentState(
                             origin="service_model", answerability=judgment["answerability"], validity="current",
                         )
+                    if not summary:
+                        from .graph_review_history import project_history
+
+                        project_history(gap, record, evidence, judgment)
                     frozen_reason = record.get("gap_invalidations", {}).get(gap.key) if release_id else None
                     if gap.key in pending or frozen_reason == "supplement":
                         if invalidation_sink is not None:
@@ -615,7 +619,11 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                     if has_proof and gap.status == "已核实":
                         resolved.append(gap)
                     if not summary:
-                        gap.review_reason = pinned[plan.key].get("gap_reviews", {}).get(gap.key)
+                        from .graph_review_history import decision_reason
+
+                        gap.review_reason = decision_reason(judgment) if readable else (
+                            None if judgment else record.get("gap_reviews", {}).get(gap.key)
+                        )
                         if has_proof and not judgment:
                             members = [evidence[k] for k in proof_keys(proofs[gap.key])]
                             gap.verification_evidence = [verification_citation(e, e.claim) for e in members]
@@ -694,6 +702,12 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             gap.status = "已核实"
             if not summary:
                 gap.auto_updated = True
+        if not summary:
+            from .knowledge_assessments import project_legacy_states
+
+            # Apply once, after supplement, review and proof precedence has
+            # been settled, including for frozen snapshots without live lookup.
+            project_legacy_states(gap for gaps in module_gaps.values() for gap in gaps)
         open_count = closed = 0
         for module in modules:
             gaps = module_gaps[module.graph_key]

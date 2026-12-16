@@ -1,3 +1,4 @@
+import { GraphReviewDetails } from "./GraphReviewDetails";
 import { api, mutation } from "../../web/src/api";
 import { GraphGapComparison } from "./GraphGapComparison";
 import { countChecks, InspectionDetails, InspectionSummary, useInspection, type InspectionRow } from "./GraphInspection";
@@ -263,12 +264,15 @@ function ModuleGaps({
               </button>}
               {gap.auto_updated ? <p>已由资料补齐</p> : gap.assessment_state && <p>{assessmentText(gap.assessment_state)}</p>}
               {gap.progress_note && <p>补充进度 · {gap.progress_note}</p>}
+              <GraphReviewDetails gap={gap} />
               {gap.review_detail && <p>核实结论 · {gap.review_detail}</p>}
               {gap.status !== "已核实" && !gap.review_detail && gap.review_reason && (
                 <p>{gap.review_reason === "conflicting_proofs"
                   ? "核实依据存在相反规则或不同限额，请对照下方原文核对适用条件。"
                   : gap.review_reason === "missing_answer"
                   ? "原依据只列出了问题或待办事项，请补充能回答问题的规则或实际结果。"
+                  : gap.review_reason === "undetermined"
+                  ? "现有资料尚不足以作出判断。"
                   : gap.review_reason === "scope_changed"
                   ? "待补范围已更新，可继续补充剩余资料。"
                   : "原核实依据或关联步骤已变化，需要重新核对。"}</p>

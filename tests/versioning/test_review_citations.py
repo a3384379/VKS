@@ -83,6 +83,7 @@ def test_correct_once_never_replay_or_write_invalid_source(x, monkeypatch, corre
             assert receipt["outcome"] == "rejected" and receipt["citation_issue"] == "unknown_id"
             assert ANSWER not in response.text and x.read()["status"] != "已核实"
         assert receipt["model_calls"] == 2 and receipt["operation_id"] == args["operation_id"]
+        assert receipt["first_issue"] == "unknown_id"
 
 
 @gap

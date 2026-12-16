@@ -3612,6 +3612,86 @@
       },
       "outputSchema": {
         "$defs": {
+          "ConflictSource": {
+            "additionalProperties": false,
+            "properties": {
+              "text": {
+                "title": "Text",
+                "type": "string"
+              },
+              "condition": {
+                "title": "Condition",
+                "type": "string"
+              },
+              "actor": {
+                "title": "Actor",
+                "type": "string"
+              },
+              "operation": {
+                "title": "Operation",
+                "type": "string"
+              },
+              "evidence_key": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Evidence Key"
+              },
+              "target_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Path"
+              },
+              "document_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Document Revision Id"
+              },
+              "section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Section Revision Id"
+              }
+            },
+            "required": [
+              "text",
+              "condition",
+              "actor",
+              "operation"
+            ],
+            "title": "ConflictSource",
+            "type": "object"
+          },
           "GraphAssessmentState": {
             "additionalProperties": false,
             "properties": {
@@ -3665,6 +3745,23 @@
               "validity"
             ],
             "title": "GraphAssessmentState",
+            "type": "object"
+          },
+          "GraphConflict": {
+            "additionalProperties": false,
+            "properties": {
+              "cited": {
+                "$ref": "#/$defs/ConflictSource"
+              },
+              "opposing": {
+                "$ref": "#/$defs/ConflictSource"
+              }
+            },
+            "required": [
+              "cited",
+              "opposing"
+            ],
+            "title": "GraphConflict",
             "type": "object"
           },
           "GraphEvidence": {
@@ -3952,6 +4049,36 @@
                 "title": "Status",
                 "type": "string"
               },
+              "review_conflict": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphConflict"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "review_history": {
+                "items": {
+                  "$ref": "#/$defs/ReviewEvent"
+                },
+                "title": "Review History",
+                "type": "array"
+              },
+              "first_issue": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "First Issue"
+              },
               "review_receipt": {
                 "anyOf": [
                   {
@@ -4014,7 +4141,8 @@
                       "scope_changed",
                       "proof_changed",
                       "missing_answer",
-                      "conflicting_proofs"
+                      "conflicting_proofs",
+                      "undetermined"
                     ],
                     "type": "string"
                   },
@@ -4348,6 +4476,18 @@
           "GraphReviewReceipt": {
             "additionalProperties": false,
             "properties": {
+              "first_issue": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "First Issue"
+              },
               "operation_id": {
                 "anyOf": [
                   {
@@ -4536,6 +4676,53 @@
               "closed_gap_count"
             ],
             "title": "GraphWorkspaceCheck",
+            "type": "object"
+          },
+          "ReviewEvent": {
+            "additionalProperties": false,
+            "properties": {
+              "answerability": {
+                "enum": [
+                  "answerable",
+                  "insufficient",
+                  "conflicting",
+                  "unknown"
+                ],
+                "title": "Answerability",
+                "type": "string"
+              },
+              "change": {
+                "enum": [
+                  "reassessed",
+                  "scope_changed",
+                  "proof_changed"
+                ],
+                "title": "Change",
+                "type": "string"
+              },
+              "recorded_at": {
+                "title": "Recorded At",
+                "type": "string"
+              },
+              "first_issue": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "First Issue"
+              }
+            },
+            "required": [
+              "answerability",
+              "change",
+              "recorded_at"
+            ],
+            "title": "ReviewEvent",
             "type": "object"
           }
         },
@@ -6626,6 +6813,86 @@
       },
       "outputSchema": {
         "$defs": {
+          "ConflictSource": {
+            "additionalProperties": false,
+            "properties": {
+              "text": {
+                "title": "Text",
+                "type": "string"
+              },
+              "condition": {
+                "title": "Condition",
+                "type": "string"
+              },
+              "actor": {
+                "title": "Actor",
+                "type": "string"
+              },
+              "operation": {
+                "title": "Operation",
+                "type": "string"
+              },
+              "evidence_key": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Evidence Key"
+              },
+              "target_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Path"
+              },
+              "document_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Document Revision Id"
+              },
+              "section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Section Revision Id"
+              }
+            },
+            "required": [
+              "text",
+              "condition",
+              "actor",
+              "operation"
+            ],
+            "title": "ConflictSource",
+            "type": "object"
+          },
           "GraphAssessmentState": {
             "additionalProperties": false,
             "properties": {
@@ -6679,6 +6946,23 @@
               "validity"
             ],
             "title": "GraphAssessmentState",
+            "type": "object"
+          },
+          "GraphConflict": {
+            "additionalProperties": false,
+            "properties": {
+              "cited": {
+                "$ref": "#/$defs/ConflictSource"
+              },
+              "opposing": {
+                "$ref": "#/$defs/ConflictSource"
+              }
+            },
+            "required": [
+              "cited",
+              "opposing"
+            ],
+            "title": "GraphConflict",
             "type": "object"
           },
           "GraphEvidence": {
@@ -6853,6 +7137,36 @@
                 "title": "Status",
                 "type": "string"
               },
+              "review_conflict": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphConflict"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "review_history": {
+                "items": {
+                  "$ref": "#/$defs/ReviewEvent"
+                },
+                "title": "Review History",
+                "type": "array"
+              },
+              "first_issue": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "First Issue"
+              },
               "review_receipt": {
                 "anyOf": [
                   {
@@ -6915,7 +7229,8 @@
                       "scope_changed",
                       "proof_changed",
                       "missing_answer",
-                      "conflicting_proofs"
+                      "conflicting_proofs",
+                      "undetermined"
                     ],
                     "type": "string"
                   },
@@ -7000,6 +7315,18 @@
           "GraphReviewReceipt": {
             "additionalProperties": false,
             "properties": {
+              "first_issue": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "First Issue"
+              },
               "operation_id": {
                 "anyOf": [
                   {
@@ -7130,6 +7457,53 @@
               "citation_id"
             ],
             "title": "GraphVerificationEvidence",
+            "type": "object"
+          },
+          "ReviewEvent": {
+            "additionalProperties": false,
+            "properties": {
+              "answerability": {
+                "enum": [
+                  "answerable",
+                  "insufficient",
+                  "conflicting",
+                  "unknown"
+                ],
+                "title": "Answerability",
+                "type": "string"
+              },
+              "change": {
+                "enum": [
+                  "reassessed",
+                  "scope_changed",
+                  "proof_changed"
+                ],
+                "title": "Change",
+                "type": "string"
+              },
+              "recorded_at": {
+                "title": "Recorded At",
+                "type": "string"
+              },
+              "first_issue": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "First Issue"
+              }
+            },
+            "required": [
+              "answerability",
+              "change",
+              "recorded_at"
+            ],
+            "title": "ReviewEvent",
             "type": "object"
           }
         },
@@ -7282,6 +7656,86 @@
       },
       "outputSchema": {
         "$defs": {
+          "ConflictSource": {
+            "additionalProperties": false,
+            "properties": {
+              "text": {
+                "title": "Text",
+                "type": "string"
+              },
+              "condition": {
+                "title": "Condition",
+                "type": "string"
+              },
+              "actor": {
+                "title": "Actor",
+                "type": "string"
+              },
+              "operation": {
+                "title": "Operation",
+                "type": "string"
+              },
+              "evidence_key": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Evidence Key"
+              },
+              "target_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Path"
+              },
+              "document_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Document Revision Id"
+              },
+              "section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Section Revision Id"
+              }
+            },
+            "required": [
+              "text",
+              "condition",
+              "actor",
+              "operation"
+            ],
+            "title": "ConflictSource",
+            "type": "object"
+          },
           "GraphAssessmentState": {
             "additionalProperties": false,
             "properties": {
@@ -7335,6 +7789,23 @@
               "validity"
             ],
             "title": "GraphAssessmentState",
+            "type": "object"
+          },
+          "GraphConflict": {
+            "additionalProperties": false,
+            "properties": {
+              "cited": {
+                "$ref": "#/$defs/ConflictSource"
+              },
+              "opposing": {
+                "$ref": "#/$defs/ConflictSource"
+              }
+            },
+            "required": [
+              "cited",
+              "opposing"
+            ],
+            "title": "GraphConflict",
             "type": "object"
           },
           "GraphEvidence": {
@@ -7509,6 +7980,36 @@
                 "title": "Status",
                 "type": "string"
               },
+              "review_conflict": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphConflict"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "review_history": {
+                "items": {
+                  "$ref": "#/$defs/ReviewEvent"
+                },
+                "title": "Review History",
+                "type": "array"
+              },
+              "first_issue": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "First Issue"
+              },
               "review_receipt": {
                 "anyOf": [
                   {
@@ -7571,7 +8072,8 @@
                       "scope_changed",
                       "proof_changed",
                       "missing_answer",
-                      "conflicting_proofs"
+                      "conflicting_proofs",
+                      "undetermined"
                     ],
                     "type": "string"
                   },
@@ -7656,6 +8158,18 @@
           "GraphReviewReceipt": {
             "additionalProperties": false,
             "properties": {
+              "first_issue": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "First Issue"
+              },
               "operation_id": {
                 "anyOf": [
                   {
@@ -7787,6 +8301,53 @@
             ],
             "title": "GraphVerificationEvidence",
             "type": "object"
+          },
+          "ReviewEvent": {
+            "additionalProperties": false,
+            "properties": {
+              "answerability": {
+                "enum": [
+                  "answerable",
+                  "insufficient",
+                  "conflicting",
+                  "unknown"
+                ],
+                "title": "Answerability",
+                "type": "string"
+              },
+              "change": {
+                "enum": [
+                  "reassessed",
+                  "scope_changed",
+                  "proof_changed"
+                ],
+                "title": "Change",
+                "type": "string"
+              },
+              "recorded_at": {
+                "title": "Recorded At",
+                "type": "string"
+              },
+              "first_issue": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "First Issue"
+              }
+            },
+            "required": [
+              "answerability",
+              "change",
+              "recorded_at"
+            ],
+            "title": "ReviewEvent",
+            "type": "object"
           }
         },
         "properties": {
@@ -7866,6 +8427,86 @@
       },
       "outputSchema": {
         "$defs": {
+          "ConflictSource": {
+            "additionalProperties": false,
+            "properties": {
+              "text": {
+                "title": "Text",
+                "type": "string"
+              },
+              "condition": {
+                "title": "Condition",
+                "type": "string"
+              },
+              "actor": {
+                "title": "Actor",
+                "type": "string"
+              },
+              "operation": {
+                "title": "Operation",
+                "type": "string"
+              },
+              "evidence_key": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Evidence Key"
+              },
+              "target_path": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Target Path"
+              },
+              "document_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Document Revision Id"
+              },
+              "section_revision_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Section Revision Id"
+              }
+            },
+            "required": [
+              "text",
+              "condition",
+              "actor",
+              "operation"
+            ],
+            "title": "ConflictSource",
+            "type": "object"
+          },
           "GraphAssessmentState": {
             "additionalProperties": false,
             "properties": {
@@ -7919,6 +8560,23 @@
               "validity"
             ],
             "title": "GraphAssessmentState",
+            "type": "object"
+          },
+          "GraphConflict": {
+            "additionalProperties": false,
+            "properties": {
+              "cited": {
+                "$ref": "#/$defs/ConflictSource"
+              },
+              "opposing": {
+                "$ref": "#/$defs/ConflictSource"
+              }
+            },
+            "required": [
+              "cited",
+              "opposing"
+            ],
+            "title": "GraphConflict",
             "type": "object"
           },
           "GraphEvidence": {
@@ -8206,6 +8864,36 @@
                 "title": "Status",
                 "type": "string"
               },
+              "review_conflict": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphConflict"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "review_history": {
+                "items": {
+                  "$ref": "#/$defs/ReviewEvent"
+                },
+                "title": "Review History",
+                "type": "array"
+              },
+              "first_issue": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "First Issue"
+              },
               "review_receipt": {
                 "anyOf": [
                   {
@@ -8268,7 +8956,8 @@
                       "scope_changed",
                       "proof_changed",
                       "missing_answer",
-                      "conflicting_proofs"
+                      "conflicting_proofs",
+                      "undetermined"
                     ],
                     "type": "string"
                   },
@@ -8602,6 +9291,18 @@
           "GraphReviewReceipt": {
             "additionalProperties": false,
             "properties": {
+              "first_issue": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "First Issue"
+              },
               "operation_id": {
                 "anyOf": [
                   {
@@ -8790,6 +9491,53 @@
               "closed_gap_count"
             ],
             "title": "GraphWorkspaceCheck",
+            "type": "object"
+          },
+          "ReviewEvent": {
+            "additionalProperties": false,
+            "properties": {
+              "answerability": {
+                "enum": [
+                  "answerable",
+                  "insufficient",
+                  "conflicting",
+                  "unknown"
+                ],
+                "title": "Answerability",
+                "type": "string"
+              },
+              "change": {
+                "enum": [
+                  "reassessed",
+                  "scope_changed",
+                  "proof_changed"
+                ],
+                "title": "Change",
+                "type": "string"
+              },
+              "recorded_at": {
+                "title": "Recorded At",
+                "type": "string"
+              },
+              "first_issue": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "First Issue"
+              }
+            },
+            "required": [
+              "answerability",
+              "change",
+              "recorded_at"
+            ],
+            "title": "ReviewEvent",
             "type": "object"
           }
         },

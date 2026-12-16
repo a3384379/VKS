@@ -14,7 +14,8 @@ from .association_inference import usage
 from .business_graph_contracts import GraphRecord
 from .business_graphs import unique_object
 from .chatgpt_plan import current_selection
-from .graph_review_citations import _METADATA, MAX_SUPPORTS, CitationError, ReplyRejected, Support, resolve
+from .graph_review_citations import MAX_SUPPORTS, CitationError, ReplyRejected, Support, resolve
+from .graph_source_text import informative
 from .reading import ReadingService
 from .service import DomainError
 from .token_budget import request_input_tokens
@@ -193,7 +194,7 @@ def _judgments(protocol, response, items):
             raise ValueError("Empty assessment reason")
         if output.sufficient and (
             sum(c.isalnum() for c in quote) < 8
-            or _METADATA.match(quote)
+            or not informative(quote)
             or quote in (item["question"].strip(), item["missing"].strip())
             or rejection(item["question"], [quote], target=item.get("target"), passages=item["excerpts"])
             or not any(quote in excerpt for excerpt in item["excerpts"])
@@ -230,7 +231,7 @@ def _structured_judgments(protocol, response, items):
     return decisions
 
 
-def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, expected_config=None, structured=False):
+def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, expected_config=None, structured=False, on_correction=None):
     """Assess only the supplied egress-approved excerpts and settle actual model usage."""
     if not materials:
         return {}
@@ -293,6 +294,8 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
         try:
             result = send(items, body)
         except CitationError as first:
+            if on_correction is not None:
+                on_correction(first.details["citation_issue"])
             # No model output is echoed. Each new send has its own reservation,
             # authorization and version fence. Never retry transport failures.
             messages = body.get("input") or body["messages"]

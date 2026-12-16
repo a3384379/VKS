@@ -54,13 +54,30 @@ createRoot(document.getElementById("app")).render(<GraphGapComparison project="p
             if release == "new":
                 for index, ref in enumerate(refs):
                     ref["citation_id"] = str(index) * 64
+            diagnostics = {}
+            if release == "new":
+                source = {"evidence_key": "same", "condition": "提交后", "actor": "系统", "operation": "重试"}
+                diagnostics = {
+                    "first_issue": "unknown_id",
+                    "review_conflict": {
+                        "cited": dict(source, text="提交后允许重试"),
+                        "opposing": dict(source, text="提交后禁止重试"),
+                    },
+                    "review_history": [
+                        {
+                            "answerability": "unknown",
+                            "change": "proof_changed",
+                            "recorded_at": "2026-01-01T00:00:00Z",
+                        }
+                    ],
+                }
             data = {
                 "release_id": release,
                 "modules": [
                     {
                         "graph_key": "billing",
                         "gaps": [
-                            {"key": "gap", "status": "已核实", "verification_evidence": refs},
+                            {"key": "gap", "status": "已核实", "verification_evidence": refs, **diagnostics},
                         ],
                     }
                 ],
@@ -80,10 +97,18 @@ createRoot(document.getElementById("app")).render(<GraphGapComparison project="p
             page.goto("http://127.0.0.1/")
             for release in ("new", "legacy"):
                 page.get_by_label("对比保存版").select_option(release)
-                page.locator(".gap-compare summary").click()
-                expect(page.locator("blockquote")).to_have_count(2)
-                expect(page.locator("blockquote").first).to_contain_text("保存凭证")
-                expect(page.locator("blockquote").last).to_contain_text("核对流水")
+                page.locator(".gap-compare summary").first.click()
+                if release == "new":
+                    expect(page.get_by_text("首次引用校验未通过", exact=False)).to_be_visible()
+                    page.get_by_text("对照冲突原文").click()
+                    expect(page.get_by_text("提交后允许重试")).to_be_visible()
+                    expect(page.get_by_text("提交后禁止重试")).to_be_visible()
+                    page.get_by_text("过往核实记录", exact=False).click()
+                    expect(page.get_by_text("原结论为尚无法判断", exact=False)).to_be_visible()
+                else:
+                    expect(page.get_by_text("对照冲突原文")).to_have_count(0)
+                expect(page.locator("blockquote").filter(has_text="保存凭证")).to_have_count(1)
+                expect(page.locator("blockquote").filter(has_text="核对流水")).to_have_count(1)
             assert not errors
         finally:
             browser.close()

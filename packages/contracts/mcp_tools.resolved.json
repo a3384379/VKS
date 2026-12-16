@@ -15329,11 +15329,265 @@
                             "title": "Status",
                             "type": "string"
                           },
+                          "review_conflict": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "cited": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": {
+                                        "title": "Text",
+                                        "type": "string"
+                                      },
+                                      "condition": {
+                                        "title": "Condition",
+                                        "type": "string"
+                                      },
+                                      "actor": {
+                                        "title": "Actor",
+                                        "type": "string"
+                                      },
+                                      "operation": {
+                                        "title": "Operation",
+                                        "type": "string"
+                                      },
+                                      "evidence_key": {
+                                        "anyOf": [
+                                          {
+                                            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Evidence Key"
+                                      },
+                                      "target_path": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Target Path"
+                                      },
+                                      "document_revision_id": {
+                                        "anyOf": [
+                                          {
+                                            "format": "uuid",
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Document Revision Id"
+                                      },
+                                      "section_revision_id": {
+                                        "anyOf": [
+                                          {
+                                            "format": "uuid",
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Section Revision Id"
+                                      }
+                                    },
+                                    "required": [
+                                      "text",
+                                      "condition",
+                                      "actor",
+                                      "operation"
+                                    ],
+                                    "title": "ConflictSource",
+                                    "type": "object"
+                                  },
+                                  "opposing": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": {
+                                        "title": "Text",
+                                        "type": "string"
+                                      },
+                                      "condition": {
+                                        "title": "Condition",
+                                        "type": "string"
+                                      },
+                                      "actor": {
+                                        "title": "Actor",
+                                        "type": "string"
+                                      },
+                                      "operation": {
+                                        "title": "Operation",
+                                        "type": "string"
+                                      },
+                                      "evidence_key": {
+                                        "anyOf": [
+                                          {
+                                            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Evidence Key"
+                                      },
+                                      "target_path": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Target Path"
+                                      },
+                                      "document_revision_id": {
+                                        "anyOf": [
+                                          {
+                                            "format": "uuid",
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Document Revision Id"
+                                      },
+                                      "section_revision_id": {
+                                        "anyOf": [
+                                          {
+                                            "format": "uuid",
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Section Revision Id"
+                                      }
+                                    },
+                                    "required": [
+                                      "text",
+                                      "condition",
+                                      "actor",
+                                      "operation"
+                                    ],
+                                    "title": "ConflictSource",
+                                    "type": "object"
+                                  }
+                                },
+                                "required": [
+                                  "cited",
+                                  "opposing"
+                                ],
+                                "title": "GraphConflict",
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
+                          "review_history": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "answerability": {
+                                  "enum": [
+                                    "answerable",
+                                    "insufficient",
+                                    "conflicting",
+                                    "unknown"
+                                  ],
+                                  "title": "Answerability",
+                                  "type": "string"
+                                },
+                                "change": {
+                                  "enum": [
+                                    "reassessed",
+                                    "scope_changed",
+                                    "proof_changed"
+                                  ],
+                                  "title": "Change",
+                                  "type": "string"
+                                },
+                                "recorded_at": {
+                                  "title": "Recorded At",
+                                  "type": "string"
+                                },
+                                "first_issue": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "default": null,
+                                  "title": "First Issue"
+                                }
+                              },
+                              "required": [
+                                "answerability",
+                                "change",
+                                "recorded_at"
+                              ],
+                              "title": "ReviewEvent",
+                              "type": "object"
+                            },
+                            "title": "Review History",
+                            "type": "array"
+                          },
+                          "first_issue": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "First Issue"
+                          },
                           "review_receipt": {
                             "anyOf": [
                               {
                                 "additionalProperties": false,
                                 "properties": {
+                                  "first_issue": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "First Issue"
+                                  },
                                   "operation_id": {
                                     "anyOf": [
                                       {
@@ -15520,7 +15774,8 @@
                                   "scope_changed",
                                   "proof_changed",
                                   "missing_answer",
-                                  "conflicting_proofs"
+                                  "conflicting_proofs",
+                                  "undetermined"
                                 ],
                                 "type": "string"
                               },
@@ -17998,11 +18253,265 @@
                 "title": "Status",
                 "type": "string"
               },
+              "review_conflict": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "cited": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "text": {
+                            "title": "Text",
+                            "type": "string"
+                          },
+                          "condition": {
+                            "title": "Condition",
+                            "type": "string"
+                          },
+                          "actor": {
+                            "title": "Actor",
+                            "type": "string"
+                          },
+                          "operation": {
+                            "title": "Operation",
+                            "type": "string"
+                          },
+                          "evidence_key": {
+                            "anyOf": [
+                              {
+                                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Evidence Key"
+                          },
+                          "target_path": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Target Path"
+                          },
+                          "document_revision_id": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Document Revision Id"
+                          },
+                          "section_revision_id": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Section Revision Id"
+                          }
+                        },
+                        "required": [
+                          "text",
+                          "condition",
+                          "actor",
+                          "operation"
+                        ],
+                        "title": "ConflictSource",
+                        "type": "object"
+                      },
+                      "opposing": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "text": {
+                            "title": "Text",
+                            "type": "string"
+                          },
+                          "condition": {
+                            "title": "Condition",
+                            "type": "string"
+                          },
+                          "actor": {
+                            "title": "Actor",
+                            "type": "string"
+                          },
+                          "operation": {
+                            "title": "Operation",
+                            "type": "string"
+                          },
+                          "evidence_key": {
+                            "anyOf": [
+                              {
+                                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Evidence Key"
+                          },
+                          "target_path": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Target Path"
+                          },
+                          "document_revision_id": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Document Revision Id"
+                          },
+                          "section_revision_id": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Section Revision Id"
+                          }
+                        },
+                        "required": [
+                          "text",
+                          "condition",
+                          "actor",
+                          "operation"
+                        ],
+                        "title": "ConflictSource",
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "cited",
+                      "opposing"
+                    ],
+                    "title": "GraphConflict",
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "review_history": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "answerability": {
+                      "enum": [
+                        "answerable",
+                        "insufficient",
+                        "conflicting",
+                        "unknown"
+                      ],
+                      "title": "Answerability",
+                      "type": "string"
+                    },
+                    "change": {
+                      "enum": [
+                        "reassessed",
+                        "scope_changed",
+                        "proof_changed"
+                      ],
+                      "title": "Change",
+                      "type": "string"
+                    },
+                    "recorded_at": {
+                      "title": "Recorded At",
+                      "type": "string"
+                    },
+                    "first_issue": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "First Issue"
+                    }
+                  },
+                  "required": [
+                    "answerability",
+                    "change",
+                    "recorded_at"
+                  ],
+                  "title": "ReviewEvent",
+                  "type": "object"
+                },
+                "title": "Review History",
+                "type": "array"
+              },
+              "first_issue": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "First Issue"
+              },
               "review_receipt": {
                 "anyOf": [
                   {
                     "additionalProperties": false,
                     "properties": {
+                      "first_issue": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "First Issue"
+                      },
                       "operation_id": {
                         "anyOf": [
                           {
@@ -18189,7 +18698,8 @@
                       "scope_changed",
                       "proof_changed",
                       "missing_answer",
-                      "conflicting_proofs"
+                      "conflicting_proofs",
+                      "undetermined"
                     ],
                     "type": "string"
                   },
@@ -18629,11 +19139,265 @@
                 "title": "Status",
                 "type": "string"
               },
+              "review_conflict": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "cited": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "text": {
+                            "title": "Text",
+                            "type": "string"
+                          },
+                          "condition": {
+                            "title": "Condition",
+                            "type": "string"
+                          },
+                          "actor": {
+                            "title": "Actor",
+                            "type": "string"
+                          },
+                          "operation": {
+                            "title": "Operation",
+                            "type": "string"
+                          },
+                          "evidence_key": {
+                            "anyOf": [
+                              {
+                                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Evidence Key"
+                          },
+                          "target_path": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Target Path"
+                          },
+                          "document_revision_id": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Document Revision Id"
+                          },
+                          "section_revision_id": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Section Revision Id"
+                          }
+                        },
+                        "required": [
+                          "text",
+                          "condition",
+                          "actor",
+                          "operation"
+                        ],
+                        "title": "ConflictSource",
+                        "type": "object"
+                      },
+                      "opposing": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "text": {
+                            "title": "Text",
+                            "type": "string"
+                          },
+                          "condition": {
+                            "title": "Condition",
+                            "type": "string"
+                          },
+                          "actor": {
+                            "title": "Actor",
+                            "type": "string"
+                          },
+                          "operation": {
+                            "title": "Operation",
+                            "type": "string"
+                          },
+                          "evidence_key": {
+                            "anyOf": [
+                              {
+                                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Evidence Key"
+                          },
+                          "target_path": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Target Path"
+                          },
+                          "document_revision_id": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Document Revision Id"
+                          },
+                          "section_revision_id": {
+                            "anyOf": [
+                              {
+                                "format": "uuid",
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "Section Revision Id"
+                          }
+                        },
+                        "required": [
+                          "text",
+                          "condition",
+                          "actor",
+                          "operation"
+                        ],
+                        "title": "ConflictSource",
+                        "type": "object"
+                      }
+                    },
+                    "required": [
+                      "cited",
+                      "opposing"
+                    ],
+                    "title": "GraphConflict",
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "review_history": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "answerability": {
+                      "enum": [
+                        "answerable",
+                        "insufficient",
+                        "conflicting",
+                        "unknown"
+                      ],
+                      "title": "Answerability",
+                      "type": "string"
+                    },
+                    "change": {
+                      "enum": [
+                        "reassessed",
+                        "scope_changed",
+                        "proof_changed"
+                      ],
+                      "title": "Change",
+                      "type": "string"
+                    },
+                    "recorded_at": {
+                      "title": "Recorded At",
+                      "type": "string"
+                    },
+                    "first_issue": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "First Issue"
+                    }
+                  },
+                  "required": [
+                    "answerability",
+                    "change",
+                    "recorded_at"
+                  ],
+                  "title": "ReviewEvent",
+                  "type": "object"
+                },
+                "title": "Review History",
+                "type": "array"
+              },
+              "first_issue": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "First Issue"
+              },
               "review_receipt": {
                 "anyOf": [
                   {
                     "additionalProperties": false,
                     "properties": {
+                      "first_issue": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "First Issue"
+                      },
                       "operation_id": {
                         "anyOf": [
                           {
@@ -18820,7 +19584,8 @@
                       "scope_changed",
                       "proof_changed",
                       "missing_answer",
-                      "conflicting_proofs"
+                      "conflicting_proofs",
+                      "undetermined"
                     ],
                     "type": "string"
                   },
@@ -19487,11 +20252,265 @@
                             "title": "Status",
                             "type": "string"
                           },
+                          "review_conflict": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "cited": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": {
+                                        "title": "Text",
+                                        "type": "string"
+                                      },
+                                      "condition": {
+                                        "title": "Condition",
+                                        "type": "string"
+                                      },
+                                      "actor": {
+                                        "title": "Actor",
+                                        "type": "string"
+                                      },
+                                      "operation": {
+                                        "title": "Operation",
+                                        "type": "string"
+                                      },
+                                      "evidence_key": {
+                                        "anyOf": [
+                                          {
+                                            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Evidence Key"
+                                      },
+                                      "target_path": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Target Path"
+                                      },
+                                      "document_revision_id": {
+                                        "anyOf": [
+                                          {
+                                            "format": "uuid",
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Document Revision Id"
+                                      },
+                                      "section_revision_id": {
+                                        "anyOf": [
+                                          {
+                                            "format": "uuid",
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Section Revision Id"
+                                      }
+                                    },
+                                    "required": [
+                                      "text",
+                                      "condition",
+                                      "actor",
+                                      "operation"
+                                    ],
+                                    "title": "ConflictSource",
+                                    "type": "object"
+                                  },
+                                  "opposing": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "text": {
+                                        "title": "Text",
+                                        "type": "string"
+                                      },
+                                      "condition": {
+                                        "title": "Condition",
+                                        "type": "string"
+                                      },
+                                      "actor": {
+                                        "title": "Actor",
+                                        "type": "string"
+                                      },
+                                      "operation": {
+                                        "title": "Operation",
+                                        "type": "string"
+                                      },
+                                      "evidence_key": {
+                                        "anyOf": [
+                                          {
+                                            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Evidence Key"
+                                      },
+                                      "target_path": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Target Path"
+                                      },
+                                      "document_revision_id": {
+                                        "anyOf": [
+                                          {
+                                            "format": "uuid",
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Document Revision Id"
+                                      },
+                                      "section_revision_id": {
+                                        "anyOf": [
+                                          {
+                                            "format": "uuid",
+                                            "type": "string"
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "default": null,
+                                        "title": "Section Revision Id"
+                                      }
+                                    },
+                                    "required": [
+                                      "text",
+                                      "condition",
+                                      "actor",
+                                      "operation"
+                                    ],
+                                    "title": "ConflictSource",
+                                    "type": "object"
+                                  }
+                                },
+                                "required": [
+                                  "cited",
+                                  "opposing"
+                                ],
+                                "title": "GraphConflict",
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
+                          "review_history": {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "answerability": {
+                                  "enum": [
+                                    "answerable",
+                                    "insufficient",
+                                    "conflicting",
+                                    "unknown"
+                                  ],
+                                  "title": "Answerability",
+                                  "type": "string"
+                                },
+                                "change": {
+                                  "enum": [
+                                    "reassessed",
+                                    "scope_changed",
+                                    "proof_changed"
+                                  ],
+                                  "title": "Change",
+                                  "type": "string"
+                                },
+                                "recorded_at": {
+                                  "title": "Recorded At",
+                                  "type": "string"
+                                },
+                                "first_issue": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "default": null,
+                                  "title": "First Issue"
+                                }
+                              },
+                              "required": [
+                                "answerability",
+                                "change",
+                                "recorded_at"
+                              ],
+                              "title": "ReviewEvent",
+                              "type": "object"
+                            },
+                            "title": "Review History",
+                            "type": "array"
+                          },
+                          "first_issue": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "title": "First Issue"
+                          },
                           "review_receipt": {
                             "anyOf": [
                               {
                                 "additionalProperties": false,
                                 "properties": {
+                                  "first_issue": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "First Issue"
+                                  },
                                   "operation_id": {
                                     "anyOf": [
                                       {
@@ -19678,7 +20697,8 @@
                                   "scope_changed",
                                   "proof_changed",
                                   "missing_answer",
-                                  "conflicting_proofs"
+                                  "conflicting_proofs",
+                                  "undetermined"
                                 ],
                                 "type": "string"
                               },

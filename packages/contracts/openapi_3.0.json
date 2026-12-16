@@ -9266,6 +9266,82 @@
         ],
         "title": "BusinessGraphInput"
       },
+      "ConflictSource": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "condition": {
+            "type": "string",
+            "title": "Condition"
+          },
+          "actor": {
+            "type": "string",
+            "title": "Actor"
+          },
+          "operation": {
+            "type": "string",
+            "title": "Operation"
+          },
+          "evidence_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Key"
+          },
+          "target_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Path"
+          },
+          "document_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text",
+          "condition",
+          "actor",
+          "operation"
+        ],
+        "title": "ConflictSource"
+      },
       "ContextBinding": {
         "properties": {
           "id": {
@@ -11851,6 +11927,23 @@
         ],
         "title": "GraphAuthoringSave"
       },
+      "GraphConflict": {
+        "properties": {
+          "cited": {
+            "$ref": "#/components/schemas/ConflictSource"
+          },
+          "opposing": {
+            "$ref": "#/components/schemas/ConflictSource"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cited",
+          "opposing"
+        ],
+        "title": "GraphConflict"
+      },
       "GraphDataObject": {
         "properties": {
           "key": {
@@ -12480,6 +12573,34 @@
             "title": "Status",
             "default": "未补资料"
           },
+          "review_conflict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphConflict"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review_history": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewEvent"
+            },
+            "type": "array",
+            "title": "Review History"
+          },
+          "first_issue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Issue"
+          },
           "review_receipt": {
             "anyOf": [
               {
@@ -12539,7 +12660,8 @@
                   "scope_changed",
                   "proof_changed",
                   "missing_answer",
-                  "conflicting_proofs"
+                  "conflicting_proofs",
+                  "undetermined"
                 ]
               },
               {
@@ -13902,6 +14024,17 @@
       },
       "GraphReviewReceipt": {
         "properties": {
+          "first_issue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Issue"
+          },
           "operation_id": {
             "anyOf": [
               {
@@ -20944,6 +21077,52 @@
           "analysis_set_id"
         ],
         "title": "RestoreMaterialVersion"
+      },
+      "ReviewEvent": {
+        "properties": {
+          "answerability": {
+            "type": "string",
+            "enum": [
+              "answerable",
+              "insufficient",
+              "conflicting",
+              "unknown"
+            ],
+            "title": "Answerability"
+          },
+          "change": {
+            "type": "string",
+            "enum": [
+              "reassessed",
+              "scope_changed",
+              "proof_changed"
+            ],
+            "title": "Change"
+          },
+          "recorded_at": {
+            "type": "string",
+            "title": "Recorded At"
+          },
+          "first_issue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Issue"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "answerability",
+          "change",
+          "recorded_at"
+        ],
+        "title": "ReviewEvent"
       },
       "RuntimePackage": {
         "properties": {

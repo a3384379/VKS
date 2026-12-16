@@ -98,3 +98,12 @@ save_workspace_snapshot 推荐携带 expected_selection_version。可同时按 e
 - 补证成功但返回 review_notice 时，先回读问题再独立核实。已明确未发送的操作重新执行时使用新的 operation_id。模型判断资料仍不足时，按 review_detail 补充具体证据。
 
 专项回归见 tests/documents/test_documents.py、tests/versioning/test_gap_rules.py 和 tests/versioning/test_gap_source_alignment.py。真实项目验收在一致的私有副本中进行，逐项对比永久问题编号、当前范围键、核实前后状态、阻塞原因、发送次数和旧保存版。使用模拟模型时，只能据此确认核实流程行为。
+
+## 联合核实与冲突回读
+
+- 章节原文与证据键保留不变。解析时区分标题、清单定位行、表格主题和业务动作。主题可以说明对象，不能单独推断出许可。对同章、同段也比较相反规则，并检查主体、适用时间、动作及对象。自动演进使用同一套定位行识别，自动规则提取版本为 `graph-actions-v3`，旧缓存命中时仍核对原文位置。
+- 询问多个对象的字段、接口和异常处置时，允许分散在多条引文中说明。服务端检查可识别的对象和事实维度，测试数量与覆盖摘要不能替代业务事实。通过结构检查仍需模型判断可回答。模型判断与引用校验均通过后才写入已核实。
+- 结构化判断中的 `review_reason` 分别为 `conflicting_proofs`（当前规则相反）、`missing_answer`（缺少答案）和 `undetermined`（无法判断）。`proof_changed` 用于原依据或关联业务上下文变化，`scope_changed` 用于问题范围变化。旧版已丢弃的引文和纠错信息无法恢复。
+- `review_conflict.cited` 和 `opposing` 指向核实引文和相反规则。原文一侧附证据键及文档、章节修订，图谱一侧附 `target_path`。只显示能从原文识别的条件和主体。模型报告多条语义分歧且无法唯一配对时，保留各条 `verification_evidence` 与判断说明。回读先检查输入可见性及冲突引文修订。
+- 首次校验失败且进入纠正流程时，`review_receipt.first_issue` 保留首次问题类别。最终拒绝原因仍读 `citation_issue`。同一操作编号重放时不重复发送，回执不持久化原文、章节数量和重点引用数量。重新核实与输入失效按永久问题编号保留最近 16 条可回读的状态转换。历史事件只记录原判断、变化原因、时间、校验类别与输入键。权限不足时不展示相应内容。保存版保留当时的判断，无来源的已核实记录统一显示 `legacy / unknown / unknown`。
+- `tests/versioning/test_review_boundaries.py` 独立枚举八条合成引文的 255 个非空组合，验证联合覆盖及同章相反规则。另测真实任务写入、同号重放、换版与失效。私有业务引文仅在隔离副本中复核，不随测试分发。区分同步完成、扫描成功和图谱实际写入，后者须同时核对任务、图谱差异和旧版回读。

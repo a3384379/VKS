@@ -66,6 +66,10 @@ def group_matches(groups, matching, evidence_for):
 
 
 def _gap_passage(line):
+    from .graph_source_text import metadata
+
+    if metadata(line):
+        return False
     # A copied checklist item is not an observation, even in a targeted supplement.
     text = re.sub(r"^(?:[-*+]|[0-9]+[.)、])?\s*(?:\[[ xX]\]\s*)?", "", line.strip(" |*"))
     # A pending-gap note and a description of missing evidence can both

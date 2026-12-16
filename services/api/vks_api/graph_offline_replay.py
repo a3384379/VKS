@@ -10,7 +10,15 @@ from fastapi import Depends, Query, Request
 from pydantic import Field
 from sqlalchemy import select
 
-from .business_graph_contracts import GraphDigest, GraphEvidenceInput, GraphGapStatus, GraphKey, GraphRecord
+from .business_graph_contracts import (
+    GraphConflict,
+    GraphDigest,
+    GraphEvidenceInput,
+    GraphGapStatus,
+    GraphKey,
+    GraphRecord,
+    ReviewEvent,
+)
 from .business_graph_generation import StoredGraphProposal
 from .business_graphs import MAX_GRAPH_ARCHIVE_BYTES, supplement_refs
 from .graph_evolution import MAX_EVOLUTION_SNAPSHOT_BYTES, _decode_snapshot
@@ -49,6 +57,8 @@ class GraphReplayVersion(GraphRecord):
 
 
 class ReplayJudgment(GraphRecord):
+    conflict: GraphConflict | None = Field(default=None, exclude_if=lambda v: v is None)
+    first_issue: str | None = Field(default=None, exclude_if=lambda v: v is None)
     supplements: list[GraphEvidenceInput] | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
     inputs: list[GraphKey] = Field(min_length=1)
     members: list[GraphKey] = Field(max_length=MAX_SUPPORTS)
@@ -57,7 +67,13 @@ class ReplayJudgment(GraphRecord):
     reason: str = Field(min_length=1, max_length=400)
 
 
+class ReplayReviewEvent(GraphRecord):
+    event: ReviewEvent
+    inputs: list[GraphKey] = Field(min_length=1)
+
+
 class GraphReplayPacket(GraphRecord):
+    review_history: dict[GraphDigest, list[ReplayReviewEvent]] | None = Field(default=None, exclude_if=lambda v: v is None)
     gap_invalidations: dict[GraphDigest, Literal["stale", "supplement"]] | None = Field(
         default=None, exclude_if=lambda v: v is None,
     )
@@ -229,7 +245,7 @@ class GraphReplay:
                 format="vks.graph-replay.v1", project_id=pid, graph_key=graph_key, operation_id=revision_id,
                 source_commit_id=source_id, release_id=source.origin.release.id,
                 release_sha256=source.origin.release.manifest_sha256,
-                gap_invalidations=selected.get("gap_invalidations"),
+                review_history=selected.get("review_history"), gap_invalidations=selected.get("gap_invalidations"),
                 gap_ids=selected.get("gap_ids"), gap_judgments=selected.get("gap_judgments"),
                 gap_reviews=selected.get("gap_reviews"), gap_proof_sets=selected.get("gap_proof_sets"),
                 auto_resolved_gaps=selected.get("auto_resolved_gaps"), gap_statuses=selected.get("gap_statuses"),
@@ -453,10 +469,21 @@ class GraphReplay:
                         or len(members) < 2 or members != sorted(set(members)) or set(members) - allowed):
                     raise invalid("联合核实依据与图谱问题或章节不一致")
             selected["gap_proof_sets"] = packet.gap_proof_sets
+        if packet.review_history is not None:
+            if packet.review_history.keys() - keys:
+                raise invalid("核实历史与缺口不一致")
+            selected["review_history"] = {
+                k: [event.model_dump(mode="json") for event in events] for k, events in packet.review_history.items()
+            }
         if packet.gap_judgments is not None:
             from .graph_proofs import proof_keys, proof_map
             allowed = {item.key for item in graph.evidence}
             for gap, item in packet.gap_judgments.items():
+                if item.conflict and (item.answerability != "conflicting" or any(
+                    row.evidence_key not in item.inputs for row in (item.conflict.cited, item.conflict.opposing)
+                    if not row.target_path
+                )):
+                    raise invalid("冲突引文与核实输入不一致")
                 extra = {ref.key for ref in item.supplements or ()}
                 proof = set(proof_keys(proof_map(selected).get(gap)))
                 if (gap not in keys or set(item.inputs) - allowed - extra or set(item.members) - set(item.inputs)

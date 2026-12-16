@@ -1,12 +1,11 @@
 """Conservative checks on verbatim graph evidence, independent of model confidence."""
 
 import re
-import unicodedata
 from dataclasses import dataclass
 
-_BOUNDARY = re.compile(r"[。;!?\n]+")
+from .graph_source_text import fragments
+
 _SEPARATOR = re.compile(r"[,、:|]+")
-_BULLET = re.compile(r"^(?:>\s*)*(?:(?:[-*+] |\d+[.)、]\s*)|\[[ xX]\]\s*)*")
 _MODAL = re.compile(r"不得不|不能不|不允许|不可以|禁止|不得|严禁|不应|不能|不可|允许|可以|必须|应当")
 _POSITIVE = {"允许", "可以", "必须", "应当", "不得不", "不能不"}
 # Bare negation belongs to an action, not to a noun or an event condition.
@@ -16,10 +15,8 @@ _CONDITION = re.compile(r"^(.+?(?:之后|之前|以后|以前|时(?!后|前|时)
 
 
 def sentences(text):
-    for raw in _BOUNDARY.split(unicodedata.normalize("NFKC", text).casefold()):
-        line = _BULLET.sub("", raw.strip()).strip("|* ")
-        if line:
-            yield re.sub(r"\s+", "", line)
+    for fragment in fragments(text):
+        yield fragment.normalized
 
 
 @dataclass(frozen=True)
@@ -47,14 +44,22 @@ class Rule:
             return False
         if self.operation == other.operation:
             return True
-        # A terse prohibition may omit qualifiers between noun and verb.
+        # A noun nested inside a different predicate is not the action.
+        # Allow omitted modifiers only between a common verb and its object.
         short, long = sorted((self.operation, other.operation), key=len)
-        if len(short) < 4:
-            return False
-        return any(
-            (start := long.find(short[:i])) >= 0 and short[i:] in long[start + i :]
-            for i in range(2, min(len(short) - 1, 32))
-        )
+        if match := _ACTION.match(short):
+            verb = match["verb"]
+            if long.startswith(verb) and long.endswith(short[len(verb):]):
+                return True
+        # Condensed object + predicate (e.g. 仓库查询) may expand to
+        # 通过仓库编号查询库存. Require the same predicate, in order.
+        if match := _FINAL_ACTION.fullmatch(short):
+            subject, verb = match.groups()
+            return any(
+                long.startswith(prefix + subject) and verb in long[len(prefix + subject):]
+                for prefix in _INSTRUMENTS
+            )
+        return False
 
 
 def rules(sentence):
@@ -100,58 +105,96 @@ _NEGATIVE = ("不",) + tuple(m for m in _MODAL.pattern.split("|") if m not in _P
 _LIMIT = ("上限", "最多", "至多", "至少", "不超过", "限额", "最大值")
 
 
-def conflicts_with_quotes(quotes, passages):
+@dataclass(frozen=True)
+class Witness:
+    index: int
+    text: str
+    rule: Rule
+    path: str = ""
+
+
+def _claims(text, index, path="", label=None):
+    for part in fragments(text):
+        sentence = part.normalized
+        # Topics are usable for coverage, but not implicit affirmative rules.
+        if part.topic and not (_MODAL.search(sentence) or _PREDICATE.search(sentence)
+                               or _ACTION.match(sentence) or _NEGATED_ACTION.match(sentence)):
+            continue
+        if _CONDITION.fullmatch(part.qualifier):
+            sentence = part.qualifier + "," + sentence
+        for rule in rules(sentence):
+            yield Witness(index, part.original, rule, path)
+        if label and sentence.startswith(label.casefold()):
+            for rule in rules(sentence[len(label):]):
+                yield Witness(index, part.original, rule, path)
+
+
+def find_conflict(quotes, passages, *, paths=None, label=None):
+    """Return the original matching pair, including the exact source positions in the input list."""
     from .graph_proofs import contradictory
 
-    # Two affirmative clauses cannot oppose each other unless both specify
-    # a bound. Filter before constructing the rule pairs for a large batch.
-    normalized = list(dict.fromkeys(s for q in quotes for s in sentences(q)))
-    if not normalized:
-        return False
-    checks_bounds = any(marker in q for q in normalized for marker in _LIMIT)
-    check_all = any(marker in q for q in normalized for marker in _NEGATIVE)
-    cited = [rule for q in normalized for rule in rules(q)] if check_all else None
-    for passage in passages:
-        if not check_all and not checks_bounds and not any(m[0] in passage for m in _NEGATIVE):
+    if not quotes or not passages:
+        return None
+    checks_bounds = any(marker in q for q in quotes for marker in _LIMIT)
+    check_all = any(marker in q for q in quotes for marker in _NEGATIVE)
+    cited = None
+    for i, passage in enumerate(passages):
+        if not (check_all or checks_bounds or any(m[0] in passage for m in _NEGATIVE)):
             continue
-        for sentence in sentences(passage):
-            if checks_bounds and contradictory([*normalized, sentence]):
-                return True
-            if cited is None:
-                cited = [rule for q in normalized for rule in rules(q)]
-            for rule in rules(sentence):
-                if any(rule.opposes(other) for other in cited):
-                    return True
-    return False
+        if cited is None:
+            cited = [w for j, q in enumerate(quotes) for w in _claims(q, j, label=label)]
+        for other in _claims(passage, i, paths[i] if paths else ""):
+            for quote in cited:
+                if other.rule.opposes(quote.rule) or (
+                    checks_bounds and any(m in other.text for m in _LIMIT)
+                    and contradictory([quote.text, other.text])
+                ):
+                    return quote, other
+    return None
+
+
+def conflicts_with_quotes(quotes, passages):
+    return find_conflict(quotes, passages) is not None
 
 
 def branch_claim(condition, outcome):
-    """Keep structured actions at a clause boundary, including their own modality."""
     return "，".join(part for part in (condition, outcome) if part)
 
 
-def target_conflict(target, quotes):
-    # Within a single step its label may be repeated in the condition.
-    label = target.get("label")
-    if label:
-        quotes = [re.sub(r"^(?:\s*\d+[.)、]\s*)?" + re.escape(label), "", q) for q in quotes] + list(quotes)
-    for path in target.get("paths", ()):
+def branch_claims(condition, outcome):
+    """A structured destination names the step entered by a transition."""
+    yield branch_claim(condition, outcome)
+    if outcome and not (_MODAL.match(outcome) or _NEGATED_ACTION.match(outcome)
+                        or outcome.startswith(("进入", "转入"))):
+        for verb in ("进入", "转入"):
+            yield branch_claim(condition, verb + outcome)
+
+
+def find_target_conflict(target, quotes, prefix="target"):
+    for i, path in enumerate(target.get("paths", ())):
+        root = f"{prefix}.paths[{i}]"
+        for n, scene in enumerate(path.get("scenarios", ())):
+            if pair := find_target_conflict(scene, quotes, f"{root}.scenarios[{n}]"):
+                return pair
+        for side in ("source", "destination"):
+            if pair := find_target_conflict(path[side], quotes, f"{root}.{side}"):
+                return pair
         edge = path["transition"]
-        if any(target_conflict(scope, quotes) for scope in path.get("scenarios", ())):
-            return True
-        if any(target_conflict(path[side], quotes) for side in ("source", "destination")):
-            return True
-        if conflicts_with_quotes(quotes, [branch_claim(edge.get("condition"), edge.get("outcome"))]):
-            return True
-    return conflicts_with_quotes(
-        quotes,
-        [
-            target[k]
-            for k in ("action", "condition", "outcome", "operation", "after", "basis", "applicability")
-            if isinstance(target.get(k), str)
-        ]
-        + [item["text"] for item in target.get("knowledge") or () if item.get("text")],
-    )
+        claim = branch_claim(edge.get("condition"), edge.get("outcome"))
+        for variant in branch_claims(edge.get("condition"), edge.get("outcome")):
+            if pair := find_conflict(quotes, [variant], paths=[root + ".transition"], label=target.get("label")):
+                # Keep the stored wording, even when the verb is implicit.
+                return pair[0], Witness(0, claim, pair[1].rule, pair[1].path)
+    fields = {f"{prefix}.{k}": target[k]
+              for k in ("action", "condition", "outcome", "operation", "after", "basis", "applicability")
+              if isinstance(target.get(k), str)}
+    fields.update({f"{prefix}.knowledge[{i}]": item["text"]
+                   for i, item in enumerate(target.get("knowledge") or ()) if item.get("text")})
+    return find_conflict(quotes, list(fields.values()), paths=list(fields), label=target.get("label"))
+
+
+def target_conflict(target, quotes):
+    return find_target_conflict(target, quotes) is not None
 
 
 _COUNT = re.compile(r"(?:\d+(?:\.\d+)?|[一二三四五六七八九十百千万]+)(?:项|个|条|张|份|次|笔|组|例|套|%|件|页)")
@@ -163,10 +206,13 @@ _RESULT = re.compile(r"(?:已|全部|均已?|全数)?(?:完成|通过|成功|无
 _MEASURE = re.compile(r"\d+[/／]\d+|(?:成功|失败|通过|未通过|合格|异常|总计|共)\d+|(?:通过|成功|合格|覆盖|失败)率")
 _REPORTING = re.compile(r"测试|用例|回归|样本|报告|统计|验证结果")
 # Imperative and causal clauses can contain quantities and evidence nouns.
-_ACTION = re.compile(
-    r"(?P<verb>按|依据|使用|通过|根据|执行|提交|上传|发送|接收|选择|点击|打开|进入|返回|更新|写入|生成|查询|回查|"
-    r"调用|撤销|取消|关闭|重试|核对|打印|补打|保留|记录|转入|同步|释放|通知|保存|标记|改为|变为|设为|转为).{2,}"
+_INSTRUMENTS = ("", "按", "依据", "使用", "通过", "根据")
+_VERBS = (
+    r"执行|提交|上传|发送|接收|选择|点击|打开|进入|返回|更新|写入|生成|查询|回查|"
+    r"调用|撤销|取消|关闭|重试|核对|打印|补打|保留|记录|转入|同步|释放|通知|保存|标记|改为|变为|设为|转为"
 )
+_ACTION = re.compile(r"(?P<verb>" + "|".join(_INSTRUMENTS[1:]) + "|" + _VERBS + r").{2,}")
+_FINAL_ACTION = re.compile(r"(.{2,})(" + _VERBS + r")")
 _PREDICATE = re.compile(
     r"必须|应当|不得|禁止|允许|需要|若|如果|一旦|每(?:笔|次|个)|通过.+(?:查询|回查)|(?:后|时|前).{3,}|(?:并|再|然后).{2,}"
 )
@@ -226,12 +272,14 @@ def substantive_quote(quote, question):
     return classify(quote).supports(question)
 
 
-def rejection(question, quotes, *, target=None, passages=()):
+def rejection(question, quotes, *, target=None, passages=(), conflicts=None):
     """Single decision for a proposed answer, regardless of how it was found."""
     from .graph_answer_coverage import covers
     from .graph_proofs import answers_supported
 
-    if target_conflict(target or {}, quotes) or conflicts_with_quotes(quotes, passages):
+    if pair := find_target_conflict(target or {}, quotes) or find_conflict(quotes, passages or quotes):
+        if conflicts is not None:
+            conflicts.extend(pair)
         return "conflict"
     if not quotes or not answers_supported(quotes) or not covers(question, quotes):
         return "insufficient"
@@ -247,7 +295,7 @@ def change_block(change, step):
         return "引文只说明资料进度或统计结果，请补充实际业务规则。"
     claims = [quote]
     if change.kind == "branch":
-        claims.append(branch_claim(change.condition, change.label))
+        claims.extend(branch_claims(change.condition, change.label))
     if change.kind == "rule" and change.condition:
         # Explicitly scoped rules use the structured comparison in projection.
         step = {
@@ -282,7 +330,8 @@ def branch_conflicts(graph):
         destination = steps[edge.to_step]
         condition = edge.condition or ""
         # The subject is frequently omitted inside the originating step.
-        claims = [branch_claim(prefix, edge.outcome) for prefix in {condition, condition.removeprefix(source.label)}]
+        claims = [claim for prefix in {condition, condition.removeprefix(source.label)}
+                  for claim in branch_claims(prefix, edge.outcome)]
         region = (source, destination, *scopes[edge.key])
         for row in region:
             if target_conflict(row.model_dump(), claims):

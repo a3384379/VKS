@@ -1275,6 +1275,10 @@ class GraphGenerator:
                         joint = {gap: value for gap, value in verified.items() if isinstance(value, list)}
                         if joint:
                             selection["gap_proof_sets"] = joint
+                    if previous:
+                        from .graph_review_history import carry_history
+
+                        carry_history(record_before, selection)
                 if evolution_hash is not None:
                     selection["evolution_hash"] = evolution_hash
                 if history_refs:

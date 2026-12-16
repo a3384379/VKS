@@ -454,6 +454,10 @@ def project_assessment_states(service, s, actor, pid, targets):
                 )
             }
         )
-    for key, gap in by_key.items():
-        if key not in assessments and gap.status == "已核实":
+
+
+def project_legacy_states(gaps):
+    """Only the final closed status can lack an assessment's provenance."""
+    for gap in gaps:
+        if gap.assessment_state is None and gap.status == "已核实":
             gap.assessment_state = GraphAssessmentState(origin="legacy", answerability="unknown", validity="unknown")

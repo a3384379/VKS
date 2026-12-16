@@ -245,7 +245,31 @@ class GraphAssessmentState(GraphRecord):
     validity: Literal["current", "stale", "unavailable", "unknown"]
 
 
+class ConflictSource(GraphRecord):
+    text: str
+    condition: str
+    actor: str
+    operation: str
+    evidence_key: GraphKey | None = None
+    target_path: str | None = None
+    document_revision_id: UUID | None = None
+    section_revision_id: UUID | None = None
+
+
+class GraphConflict(GraphRecord):
+    cited: ConflictSource
+    opposing: ConflictSource
+
+
+class ReviewEvent(GraphRecord):
+    answerability: Literal["answerable", "insufficient", "conflicting", "unknown"]
+    change: Literal["reassessed", "scope_changed", "proof_changed"]
+    recorded_at: str
+    first_issue: str | None = None
+
+
 class GraphReviewReceipt(GraphRecord):
+    first_issue: str | None = Field(default=None, exclude_if=lambda v: v is None)
     operation_id: UUID | None
     outcome: Literal["written", "rejected", "not_sent", "unconfirmed"]
     model_calls: int = Field(ge=0)
@@ -256,12 +280,15 @@ class GraphReviewReceipt(GraphRecord):
 
 
 class GraphGapOverviewItem(GraphGapState):
+    review_conflict: GraphConflict | None = Field(default=None, exclude_if=lambda v: v is None)
+    review_history: list[ReviewEvent] = Field(default_factory=list, exclude_if=lambda v: not v)
+    first_issue: str | None = Field(default=None, exclude_if=lambda v: v is None)
     review_receipt: GraphReviewReceipt | None = Field(default=None, exclude_if=lambda v: v is None)
     review_notice: str | None = Field(default=None, exclude_if=lambda v: v is None)
     review_detail: str | None = Field(default=None, exclude_if=lambda v: v is None)
     verification_evidence: list[GraphVerificationEvidence] = Field(default_factory=list, exclude_if=lambda value: not value)
     gap_id: GraphDigest | None = Field(default=None, exclude_if=lambda v: v is None)
-    review_reason: Literal["scope_changed", "proof_changed", "missing_answer", "conflicting_proofs"] | None = Field(default=None, exclude_if=lambda v: v is None)
+    review_reason: Literal["scope_changed", "proof_changed", "missing_answer", "conflicting_proofs", "undetermined"] | None = Field(default=None, exclude_if=lambda v: v is None)
     auto_updated: bool | None = Field(default=None, exclude_if=lambda value: value is None)
     target_kind: Literal["graph", "scenario", "module", "step", "transition", "data_object", "effect", "impact"]
     target_label: GraphText

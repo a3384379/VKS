@@ -9276,6 +9276,82 @@
         ],
         "title": "ConflictResolution"
       },
+      "ConflictSource": {
+        "properties": {
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "condition": {
+            "type": "string",
+            "title": "Condition"
+          },
+          "actor": {
+            "type": "string",
+            "title": "Actor"
+          },
+          "operation": {
+            "type": "string",
+            "title": "Operation"
+          },
+          "evidence_key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Key"
+          },
+          "target_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Path"
+          },
+          "document_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Revision Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "text",
+          "condition",
+          "actor",
+          "operation"
+        ],
+        "title": "ConflictSource"
+      },
       "DefaultReadingInput": {
         "properties": {
           "release_id": {
@@ -10676,6 +10752,23 @@
           "after"
         ],
         "title": "GraphChangeGroup"
+      },
+      "GraphConflict": {
+        "properties": {
+          "cited": {
+            "$ref": "#/components/schemas/ConflictSource"
+          },
+          "opposing": {
+            "$ref": "#/components/schemas/ConflictSource"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "cited",
+          "opposing"
+        ],
+        "title": "GraphConflict"
       },
       "GraphDataObject": {
         "properties": {
@@ -12446,6 +12539,25 @@
       },
       "GraphReplayPacket": {
         "properties": {
+          "review_history": {
+            "anyOf": [
+              {
+                "patternProperties": {
+                  "^[0-9a-f]{64}$": {
+                    "items": {
+                      "$ref": "#/components/schemas/ReplayReviewEvent"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review History"
+          },
           "gap_invalidations": {
             "anyOf": [
               {
@@ -15766,6 +15878,27 @@
       },
       "ReplayJudgment": {
         "properties": {
+          "conflict": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphConflict"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "first_issue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Issue"
+          },
           "supplements": {
             "anyOf": [
               {
@@ -15834,6 +15967,29 @@
           "reason"
         ],
         "title": "ReplayJudgment"
+      },
+      "ReplayReviewEvent": {
+        "properties": {
+          "event": {
+            "$ref": "#/components/schemas/ReviewEvent"
+          },
+          "inputs": {
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Inputs"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "event",
+          "inputs"
+        ],
+        "title": "ReplayReviewEvent"
       },
       "RestoreConfirmation": {
         "properties": {
@@ -16472,6 +16628,52 @@
           "state"
         ],
         "title": "RevertField"
+      },
+      "ReviewEvent": {
+        "properties": {
+          "answerability": {
+            "type": "string",
+            "enum": [
+              "answerable",
+              "insufficient",
+              "conflicting",
+              "unknown"
+            ],
+            "title": "Answerability"
+          },
+          "change": {
+            "type": "string",
+            "enum": [
+              "reassessed",
+              "scope_changed",
+              "proof_changed"
+            ],
+            "title": "Change"
+          },
+          "recorded_at": {
+            "type": "string",
+            "title": "Recorded At"
+          },
+          "first_issue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Issue"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "answerability",
+          "change",
+          "recorded_at"
+        ],
+        "title": "ReviewEvent"
       },
       "SaveMaterialVersion": {
         "properties": {

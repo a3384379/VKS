@@ -1,18 +1,14 @@
 """Bind model references to authorized chapter text within a single review."""
 
-import re
 from dataclasses import dataclass, field
 
 from pydantic import Field
 
-from .business_graph_contracts import GraphRecord
+from .business_graph_contracts import ConflictSource, GraphConflict, GraphRecord
+from .graph_source_text import at_metadata_line, informative
 from .service import DomainError
 
 MAX_SUPPORTS = 12
-_METADATA = re.compile(
-    r"^\s*(?:[-*+]\s*)?(?:项目闭环状态\s*(?:[*：:]|$)|(?:处理结果|处理状态)[*：:\s]*(?:待验证|待补资料|已核实|已补齐)"
-    r"|(?:缺口编号|资料依据)\s*[:：·`])"
-)
 
 
 class Support(GraphRecord):
@@ -37,13 +33,16 @@ class CitationIndex:
     """Keep revision identity even when two chapters contain identical text."""
 
     inputs: dict[str, int] = field(default_factory=dict)
+    revisions: dict[str, tuple[str, str]] = field(default_factory=dict)
     chapters: dict[str, int] = field(default_factory=dict)
     excerpts: list[str] = field(default_factory=list)
     focus: list[dict[str, str]] = field(default_factory=list)
     selected: dict[str, str] = field(default_factory=dict)
     originals: dict[int, str] = field(default_factory=dict)
 
-    def add(self, key, revision, excerpt, *, claim=None, original=None):
+    def add(self, key, revision, excerpt, *, claim=None, original=None, document=None):
+        if document:
+            self.revisions[key] = (str(document), str(revision))
         index = self.chapters.setdefault(str(revision), len(self.excerpts))
         if index == len(self.excerpts):
             self.excerpts.append(excerpt)
@@ -55,6 +54,30 @@ class CitationIndex:
             self.focus.append({"id": ref, "chapter": f"C{index + 1}", "quote": claim})
             self.selected[ref] = key
 
+    def conflict(self, pair, members, *, quoted_pair=False):
+        """Bind both sides of a deterministic conflict to the authorized input."""
+        left, right = pair
+
+        def source(witness, key=None):
+            doc, section = self.revisions.get(key, (None, None))
+            rule = witness.rule
+            return ConflictSource(
+                text=witness.text,
+                condition=rule.condition,
+                actor=rule.actor,
+                operation=rule.operation,
+                evidence_key=key,
+                target_path=witness.path or None,
+                document_revision_id=doc,
+                section_revision_id=section,
+            )
+
+        if quoted_pair:
+            key = members[right.index]
+        else:
+            key = None if right.path else self.members([("", right.index, right.text)])[0]
+        return GraphConflict(cited=source(left, members[left.index]), opposing=source(right, key))
+
     def members(self, resolved):
         results = []
         for ref, index, quote in resolved:
@@ -64,8 +87,9 @@ class CitationIndex:
                 results.append(self.selected[ref])
                 continue
             # A chapter reference is scoped to its revision, even for legacy responses.
-            candidates = [entry for entry in self.focus
-                          if entry["chapter"] == f"C{index + 1}" and quote in entry["quote"]]
+            candidates = [
+                entry for entry in self.focus if entry["chapter"] == f"C{index + 1}" and quote in entry["quote"]
+            ]
             if candidates:
                 # Prefer an exact selection, then the smallest enclosing one.
                 match = min(candidates, key=lambda e: (len(e["quote"]), self.selected[e["id"]]))
@@ -96,7 +120,7 @@ def resolve(item, supports):
             quote = support.quote.strip() or (selected or "").strip()
         if not 8 <= len(quote) <= 400 and not (selected and quote == selected.strip() and len(quote) >= 8):
             raise CitationError("length", "逐字引文需为 8 至 400 字符。引用整条重点证据时请只填证据编号并留空引文。")
-        if _METADATA.match(quote) or quote in (item["question"].strip(), item["missing"].strip()):
+        if not informative(quote) or quote in (item["question"].strip(), item["missing"].strip()):
             raise CitationError("metadata", "引文不能是问题、缺失说明或核实状态。")
         # The old protocol supplied each distinct excerpt once. Keep that
         # equivalence only for unnumbered responses. Every revision remains
@@ -112,6 +136,8 @@ def resolve(item, supports):
             if text.find(scope, start + 1) >= 0 or scope.find(quote, scope.index(quote) + 1) >= 0:
                 raise CitationError("ambiguous", "原文中有重复引文，请增加能唯一定位的上下文。")
             start += scope.index(quote)
+            if "\n" not in quote and at_metadata_line(text, start):
+                raise CitationError("metadata", "引文来自定位或核实状态行，请选择业务原文。")
             positions.append((i, start, start + len(quote)))
         if not positions:
             raise CitationError("not_found", "在指定原文位置没有找到连续逐字引文。")
