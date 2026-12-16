@@ -4518,7 +4518,8 @@
                   "written",
                   "rejected",
                   "not_sent",
-                  "unconfirmed"
+                  "unconfirmed",
+                  "failed"
                 ],
                 "title": "Outcome",
                 "type": "string"
@@ -7357,7 +7358,8 @@
                   "written",
                   "rejected",
                   "not_sent",
-                  "unconfirmed"
+                  "unconfirmed",
+                  "failed"
                 ],
                 "title": "Outcome",
                 "type": "string"
@@ -8200,7 +8202,8 @@
                   "written",
                   "rejected",
                   "not_sent",
-                  "unconfirmed"
+                  "unconfirmed",
+                  "failed"
                 ],
                 "title": "Outcome",
                 "type": "string"
@@ -9351,7 +9354,8 @@
                   "written",
                   "rejected",
                   "not_sent",
-                  "unconfirmed"
+                  "unconfirmed",
+                  "failed"
                 ],
                 "title": "Outcome",
                 "type": "string"

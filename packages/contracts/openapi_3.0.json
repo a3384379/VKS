@@ -14070,7 +14070,8 @@
               "written",
               "rejected",
               "not_sent",
-              "unconfirmed"
+              "unconfirmed",
+              "failed"
             ],
             "title": "Outcome"
           },
