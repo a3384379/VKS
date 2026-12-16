@@ -161,7 +161,13 @@ def test_batch_review_paged_markdown_regenerate_remove_and_atomic_save_retry(mat
 
         def preview_value(identifier):
             long = identifier == "preview-0"
-            return {"title": f"生成标题 {identifier}", "explanation": "**完整预览正文** [1]\n\n|规则|结果|\n|---|---|\n|条件|保留|\n\n```json\n{\"full\":true}\n```\n" + ("\n\n长说明" * 150 if long else "短说明"), "sections": [{"revision_id": "section-exact", "document_revision_id": "document-exact", "document_name": "准确文档", "name": "准确章节", "content": "# 准确原文\n\n**保留原文内容**"}], "unknowns": [], "confidence": .95, "baseline": {"title": "已保存标题", "explanation": "原有规则\n\n旧公式：月单价 × 月数\n", "binding_version": 3, "point_revision_id": "old-point", "sections": []}, "preview_id": identifier, "can_confirm": True, "saved": False, "selection_version": 10}
+            context = [
+                {"position": 1, "revision_id": "section-exact", "name": "准确章节", "document_name": "准确文档",
+                 "changed": True, "citation": 1},
+                {"position": 2, "revision_id": "old", "name": "其他章节", "document_name": "准确文档",
+                 "changed": True, "citation": None},
+            ]
+            return {"revision_context": context, "title": f"生成标题 {identifier}", "explanation": "**完整预览正文** [1]\n\n|规则|结果|\n|---|---|\n|条件|保留|\n\n```json\n{\"full\":true}\n```\n" + ("\n\n长说明" * 150 if long else "短说明"), "sections": [{"revision_id": "section-exact", "document_revision_id": "document-exact", "document_name": "准确文档", "name": "准确章节", "content": "# 准确原文\n\n**保留原文内容**"}], "unknowns": [], "confidence": .95, "baseline": {"title": "已保存标题", "explanation": "原有规则\n\n旧公式：月单价 × 月数\n", "binding_version": 3, "point_revision_id": "old-point", "sections": []}, "preview_id": identifier, "can_confirm": True, "saved": False, "selection_version": 10}
 
         def preview(route):
             route.fulfill(json={"data": preview_value(route.request.url.rsplit("/", 1)[-1])})
@@ -218,6 +224,19 @@ def test_batch_review_paged_markdown_regenerate_remove_and_atomic_save_retry(mat
             expect(dialog.locator(".association-review-list li")).to_have_count(25)
             detail = dialog.get_by_role("article", name="本项完整关联预览")
             expect(detail.get_by_text("生成标题 preview-0", exact=True)).to_be_visible()
+            coverage = detail.locator(".association-review-coverage")
+            expect(coverage).to_contain_text("已对齐 2 章 · 正文变化 2 章 · 新稿未引用 1 章")
+            expect(coverage.locator("summary")).to_contain_text("有变化但未引用 1 章")
+            coverage.locator("summary").click()
+            expect(coverage).to_contain_text("核对原引用 [2]")
+            expect(coverage.get_by_text("未引用", exact=True)).to_be_visible()
+            coverage.get_by_role("button", name="新 [1]", exact=True).click()
+            source = page.get_by_role("dialog", name="关联预览引用原文", exact=True)
+            expect(source.locator("strong", has_text="保留原文内容")).to_be_visible()
+            source.get_by_role("button", name="关闭预览引用原文", exact=True).click()
+            expect(coverage.locator("summary")).to_contain_text("有变化但未引用 1 章")
+            coverage.locator("summary").click()
+            expect(coverage).to_contain_text("核对原引用 [2]")
             comparison = detail.get_by_role("region", name="关联文档新旧对比", exact=True)
             expect(comparison.get_by_role("tab", name="新旧对比", exact=True)).to_have_attribute("aria-selected", "true")
             expect(comparison.locator(".association-diff-deleted code", has_text="旧公式")).to_be_visible()
@@ -433,6 +452,12 @@ def test_batch_filters_find_later_failures_and_retries_can_overlap(materials, tm
             search = dialog.get_by_label("搜索关联预览", exact=True)
             save_button = dialog.get_by_role("button", name="整批保存", exact=True)
             expect(dialog.locator(".association-review-list li")).to_have_count(25)
+            expect(save_button).to_be_disabled()
+            dialog.get_by_role("button", name="跳过全部 3 项未完成预览").click()
+            expect(dialog.get_by_role("button", name="保存保留的 62 项")).to_be_enabled()
+            assert not confirms
+            dialog.get_by_role("button", name="撤销跳过").click()
+            expect(dialog.locator(".association-review-list li")).to_have_count(3)
             expect(save_button).to_be_disabled()
             status_filter.select_option("failed")
             expect(dialog.locator(".association-review-list li")).to_have_count(2)

@@ -549,7 +549,10 @@ class ReassociationBatchService:
                     "code": outcome.get("error_code", "VKS_MODEL_FAILED"),
                     "message": "当前模型可用的资料不包含本项原关联的完整依据。可核对依据后重试，或从本次移除。"
                     if restricted
-                    else "本项预览未完成，可修改方向后重试。",
+                    else {
+                        "outside_candidates": "引用的章节不在本项候选范围内，请重新生成。",
+                        "unmapped_citation": "正文引用编号没有对应章节，请重新生成本项。",
+                    }.get(outcome.get("reason_code"), "本项预览未完成，可修改方向后重试。"),
                 }
             elif status == "insufficient" and outcome.get("detail_loss"):
                 row["error"] = {"code": "VKS_INVALID_EVIDENCE", "message": outcome["detail_loss"]}
@@ -640,7 +643,9 @@ def run_reassociation_batch(service, jid):
         except DomainError as error:
             if error.code in {"VKS_CANCELLED", "VKS_UNAUTHENTICATED", "VKS_FORBIDDEN", "VKS_VERSION_CONFLICT"}:
                 raise
-            return {"status": "failed", "error_code": error.code}
+            reason = error.details.get("reason_code")
+            return {"status": "failed", "error_code": error.code,
+                    **({"reason_code": reason} if reason in ("outside_candidates", "unmapped_citation") else {})}
 
     def persist(identity, value):
         with service.db() as s:

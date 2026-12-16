@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ from sqlalchemy import select, text
 from packages.private_files import write_private_file
 
 from . import ai_gateway
+from .graph_proofs import combine, contradictory, proof_keys, proof_map, visible_proof
 from .business_graph_append import append_inputs, append_scenarios
 from .business_graph_contracts import (
     MAX_GRAPH_SCENARIOS,
@@ -537,6 +539,171 @@ def compile_scenarios(draft):
     return scenarios, list(transitions.values())
 
 
+def background_survives(old, new, claim, question):
+    """Legacy summaries may join several paragraphs. Never use this for a primary proof."""
+    if not old or not claim:
+        return False
+    parts = [p.strip() for p in claim.splitlines() if p.strip()]
+    if len(parts) == 1 and claim not in old:
+        parts = re.split(r"(?<=[。！？])\s+", claim.strip())
+    for body in (old, new):
+        pos = 0
+        for part in parts:
+            start = body.find(part)
+            if start < pos or body.find(part, start + 1) >= 0:
+                return False
+            pos = start + len(part)
+    if not parts:
+        return False
+    # Only independent blocks or unrelated table rows can move around the quotation.
+    from collections import Counter
+
+    before, after = old.splitlines(), new.splitlines()
+    removed, added = Counter(before) - Counter(after), Counter(after) - Counter(before)
+    changed = [line.strip() for line in (*removed, *added) if line.strip()]
+    if not changed or any(part in line for part in parts for line in changed):
+        return False
+    if any(not line.startswith("|") for line in removed if line.strip()):
+        return False
+    if [x for x in before if x not in removed] != [x for x in after if x not in added]:
+        # Blank lines can also be inserted around new paragraphs.
+        if ([x for x in before if x.strip() and x not in removed]
+                != [x for x in after if x.strip() and x not in added]):
+            return False
+    text = " ".join(changed)
+    if re.search(r"不再|禁止(?!重复)|例外|废止|取消上述|改为|仅限|不得|更正|不适用|推翻", text):
+        return False
+    terms = set(re.findall(r"[A-Za-z0-9]{3,}", question)) | set(re.findall(r"(?=([一-鿿]{3}))", question))
+    if "禁止重复" in text and ("重复" in question or "重复" in claim):
+        return False
+    return not any(word and word.casefold() in text.casefold() for word in terms)
+
+
+def retained_gap_proofs(before, after, proofs, *, session=None, incoming=None):
+    """Carry proof only while the gap, source section and supporting graph facts survive."""
+    from .business_graphs import graph_gap_key
+
+    def facts(graph):
+        return {(field, row.key): row for field in (
+            "steps", "transitions", "effects", "impacts", "data_objects", "scenarios"
+        ) for row in getattr(graph, field)}
+
+    prior_facts, current_facts = facts(before), facts(after)
+
+    @lru_cache(maxsize=None)
+    def supports_survive(proof, incoming_keys):
+        # An independent citation can enrich an existing fact without replacing
+        # the assertion that closed this gap. Keep all other fields exact.
+        locations = {k for k, row in prior_facts.items() if proof in row.evidence_keys}
+        if not locations or locations != {k for k, row in current_facts.items() if proof in row.evidence_keys}:
+            return False
+        for location in locations:
+            old, new = prior_facts[location], current_facts[location]
+            if old == new:
+                continue
+            if not set(old.evidence_keys).issubset(new.evidence_keys):
+                return False
+            # A newly added exception can reverse an existing rule, even when
+            # the original quotation has not been edited.
+            added = set(new.evidence_keys) - set(old.evidence_keys) - set(incoming_keys)
+            if added and contradictory([original[proof].claim, *(current[k].claim for k in added if k in current)]):
+                return False
+            if location[0] == "steps":
+                # Keep the previous knowledge entries in order. Additional notes
+                # must be backed by newly attached evidence, not by this proof.
+                previous = set(old.evidence_keys)
+                entries = [item for item in new.knowledge if item.evidence_key in previous]
+                if entries != old.knowledge:
+                    return False
+                new = new.model_copy(update={"knowledge": entries})
+            if old != new.model_copy(update={"evidence_keys": old.evidence_keys}):
+                return False
+        return True
+
+    original = {e.key: e for e in before.evidence}
+    current = {e.key: e for e in after.evidence}
+
+    @lru_cache(maxsize=None)
+    def retained(key, primary, question):
+        old, new = original.get(key), current.get(key)
+        if not old or not new or old.claim != new.claim:
+            return False
+        if old == new:
+            return True
+        if session is None:
+            return False
+        # A reimport can change the revision and digest even for byte-identical text.
+        for field in ("document_revision_id", "section_revision_id"):
+            a, b = getattr(old, field), getattr(new, field)
+            if a == b:
+                continue
+            previous, latest = (session.get(Revision, str(rid)) for rid in (a, b))
+            if not previous or not latest or previous.entity_id != latest.entity_id:
+                return False
+            if field == "section_revision_id":
+                if previous.name != latest.name:
+                    return False
+                if previous.content != latest.content:
+                    # Check independent background changes separately. The
+                    # actual supporting passage must survive in its original context.
+                    if not primary:
+                        if background_survives(previous.content, latest.content, old.claim, question):
+                            continue
+                        return False
+                    from .graph_evolution_repairs import local_context, unique_passage
+
+                    old_doc, new_doc = (session.get(Revision, str(e.document_revision_id)) for e in (old, new))
+                    if not old_doc or not new_doc:
+                        return False
+                    left = unique_passage(old_doc, previous, old.claim)
+                    right = unique_passage(new_doc, latest, new.claim)
+                    if not left or not right or local_context(previous, left) != local_context(latest, right):
+                        return False
+        return True
+
+    remaining = {}
+    prior = {graph_gap_key(before.graph_key, g): g for g in before.gaps}
+    for gap in after.gaps:
+        key = graph_gap_key(after.graph_key, gap)
+        proof = proofs.get(key)
+        if not proof or key not in prior or set(gap.evidence_keys) != set(prior[key].evidence_keys):
+            continue
+        members = proof_keys(proof)
+        if not all(retained(k, True, gap.question) for k in members) or not all(
+            retained(k, False, gap.question) for k in gap.evidence_keys if k not in members
+        ):
+            continue
+        incoming_keys = proof_keys((incoming or {}).get(key))
+        if all(supports_survive(k, incoming_keys) for k in members):
+            remaining[key] = proof
+    return remaining
+
+
+def gap_reviews(before, after, record, resolved):
+    from collections import Counter
+    from .business_graphs import gap_tracking_id, graph_gap_key
+
+    def identity(gap):
+        return gap_tracking_id(after.graph_key, gap)
+
+    old = Counter(map(identity, before.gaps))
+    new = Counter(map(identity, after.gaps))
+    previous = {identity(g): graph_gap_key(before.graph_key, g) for g in before.gaps}
+    reasons = {}
+    for gap in after.gaps:
+        key = graph_gap_key(after.graph_key, gap)
+        if key in resolved:
+            continue
+        group = identity(gap)
+        if key in record.get("auto_resolved_gaps", {}) or key in record.get("gap_proof_sets", {}):
+            reasons[key] = "proof_changed"
+        elif key in record.get("gap_reviews", {}):
+            reasons[key] = record["gap_reviews"][key]
+        elif old[group] == new[group] == 1 and previous[group] != key:
+            reasons[key] = "scope_changed"
+    return reasons
+
+
 class GraphGenerator:
     def __init__(self, graphs):
         from .interactive_ai import InteractiveAssistant
@@ -938,16 +1105,33 @@ class GraphGenerator:
                         record_before = tree.record(previous)
                         if evolution_hash or record_before.get("evolution_hash") or record_before.get("previous_graph_ref"):
                             selection["previous_graph_ref"] = previous
-                    if resolved_gaps is not None:
+                    retained = {}
+                    if previous:
+                        from .versioning.graphs import graph_revision
+
+                        original = graph_revision(self.service, session, pid, record_before)
+                        retained = retained_gap_proofs(
+                            original.graph, proposal.graph, proof_map(record_before), session=session, incoming=resolved_gaps,
+                        )
+                        reviews = gap_reviews(original.graph, proposal.graph, record_before, retained | (resolved_gaps or {}))
+                        if reviews:
+                            selection["gap_reviews"] = reviews
+                    if resolved_gaps is not None or (previous and proof_map(record_before)):
                         from .business_graphs import graph_gap_key
 
                         current = {graph_gap_key(key, gap) for gap in proposal.graph.gaps}
-                        verified = record_before.get("auto_resolved_gaps", {}) if previous else {}
-                        evidence = {ref.key for ref in proposal.graph.evidence}
+                        evidence = {ref.key: ref for ref in proposal.graph.evidence}
+                        verified = combine(retained, resolved_gaps or {}, evidence)
+                        if any(gap not in current or not visible_proof(value, evidence)
+                               for gap, value in verified.items()):
+                            raise DomainError("VKS_INVALID_EVIDENCE", "问题或联合核实依据已变化，请重新生成预览", 422)
+                        # Keep the original single-proof schema readable by earlier clients.
                         selection["auto_resolved_gaps"] = {
-                            gap: proof for gap, proof in (verified | resolved_gaps).items()
-                            if gap in current and proof in evidence
+                            gap: value for gap, value in verified.items() if isinstance(value, str)
                         }
+                        joint = {gap: value for gap, value in verified.items() if isinstance(value, list)}
+                        if joint:
+                            selection["gap_proof_sets"] = joint
                 if evolution_hash is not None:
                     selection["evolution_hash"] = evolution_hash
                 if history_refs:

@@ -202,6 +202,119 @@ def project_references(extension, documents, rows):
     return {**extension, "index_state": "partial" if warnings else "ready", "references": references, "warnings": list(warnings.values())}
 
 
+def _reference_bindings(
+    service, s, actor, pid, caps, rows, choices, section_ids, package_ids, source_edges,
+    visible_edge, cutoff, revisions, artifacts, relation_ids, evidence_ids,
+):
+    """Keep review-only module notes out of current bindings, graph inputs and model context."""
+    from .explanation_batches import saved_explanations
+    from .reading import ReadingService, chunks
+
+    anchors = []
+    citations = defaultdict(list)
+    for edge in source_edges:
+        if edge["excluded"]:
+            continue
+        if edge["relation_type"] == "supported_by_section":
+            citations[edge["from_revision_id"]].append(edge)
+        if edge["relation_type"] != "has_business_point" or edge["validity_status"] != "stale":
+            continue
+        if edge["from_revision_id"] not in rows or edge["to_revision_id"] not in rows:
+            continue
+        action = rows[edge["from_revision_id"]][1]
+        anchor = action.metadata_json.get("interactive_anchor", {})
+        if (anchor.get("package_id") in package_ids and anchor["target"].get("selector") == "body"
+                and visible_edge(edge)):
+            anchors.append((edge, action, anchor, rows[edge["to_revision_id"]][1]))
+    if not anchors:
+        return []
+
+    # Follow immutable entity identities only. Never use title search to repair citations.
+    ids = {e["to_revision_id"] for _, _, _, point in anchors for e in citations[point.id]}
+    ids.update(rid for _, _, _, point in anchors for rid in point.metadata_json.get("citation_revision_ids", []))
+    old = {r.id: r for r in ReadingService(service).revision_rows(s, ids, metadata_only=True)}
+    history = defaultdict(list)
+    for batch in chunks({action.entity_id for _, action, _, _ in anchors}):
+        query = select(Revision).where(Revision.project_id == pid, Revision.entity_id.in_(batch))
+        if cutoff:
+            query = query.where(Revision.created_at <= cutoff)
+        for revision in s.scalars(query.order_by(Revision.created_at.desc(), Revision.id.desc())):
+            history[revision.entity_id].append(revision)
+
+    result, candidates, sources = [], [], {}
+    for edge, action, anchor, point in anchors:
+        links = ordered_citation_edges(point, citations[point.id])
+        original = point.metadata_json.get("citation_revision_ids")
+        if not original or len(original) != len(links):
+            continue
+        # A document edit can repoint an edge without rewriting the immutable text.
+        # Preserve numbering from the point, and require an authorized bijection.
+        by_entity = {}
+        for item in links:
+            linked = old.get(item["to_revision_id"])
+            if (not linked or linked.project_id != pid or linked.entity_id in by_entity
+                    or item["validity_status"] not in {"valid", "stale"} or not visible_edge(item)
+                    or not service._visible_revision(s, actor, pid, linked)
+                    or not allow_artifact(s.get(Artifact, linked.artifact_id), caps, s)):
+                break
+            by_entity[linked.entity_id] = linked
+        if len(by_entity) != len(original):
+            continue
+        mapped = {}
+        for rid in original:
+            prior = old.get(rid)
+            if not prior or prior.project_id != pid or prior.entity_id not in by_entity:
+                break
+            linked = by_entity[prior.entity_id]
+            if linked.name != prior.name or linked.metadata_json.get("document_key") != prior.metadata_json.get("document_key"):
+                break
+            current_id = choices.get(prior.entity_id)
+            if current_id not in section_ids or current_id not in rows:
+                break
+            current = rows[current_id][1]
+            if (not prior.metadata_json.get("document_key") or prior.name != current.name
+                    or prior.metadata_json["document_key"] != current.metadata_json.get("document_key")
+                    or not service._visible_revision(s, actor, pid, prior)
+                    or not allow_artifact(s.get(Artifact, prior.artifact_id), caps, s)):
+                break
+            mapped[prior.id] = current_id
+        if len(set(mapped.values())) != len(original):
+            continue
+        note = {
+            "id": edge["id"], "package_id": anchor["package_id"], "target": anchor["target"],
+            "scope": "module", "title": point.name, "summary": point.content,
+            "section_ids": list(mapped.values()), "validity_status": "stale",
+        }
+        result.append(note)
+        revisions.update([action.id, point.id, *original])
+        for item in [edge, *links]:
+            relation_ids.add(item["id"])
+            evidence_ids.update(item.get("evidence_ids", []))
+        # The package can have changed. Require the same logical action, exact original
+        # target, point and ordered source revisions before reading a historical answer.
+        for rev in history[action.entity_id]:
+            previous = rev.metadata_json.get("interactive_anchor", {})
+            if (not rev.artifact_id or previous.get("package_id") != rev.artifact_id
+                    or previous.get("target") != anchor["target"]
+                    or not service._visible_revision(s, actor, pid, rev)
+                    or not allow_artifact(s.get(Artifact, rev.artifact_id), caps, s)):
+                continue
+            key = (edge["id"], rev.id)
+            candidates.append(dict(id=key, point_revision_id=point.id, section_ids=original,
+                                   package_id=rev.artifact_id, target=previous["target"]))
+            sources[key] = note, mapped
+    for key, (artifact_id, answer) in saved_explanations(service, s, pid, candidates, caps, cutoff=cutoff).items():
+        note, mapped = sources[key]
+        if "historical_explanation" in note:
+            continue
+        note["historical_explanation"] = {
+            "explanation": answer["explanation"], "section_ids": [mapped[rid] for rid in answer["section_ids"]],
+        }
+        artifacts.add(artifact_id)
+        revisions.add(key[1])
+    return result
+
+
 def projection(
     service, s, actor, pid, release_id, caps, document_mode="project", document_ids=None, *,
     explanation_cutoff=None, include_linked_graphs=False, snapshot_override=None, frozen_graphs=None,
@@ -438,20 +551,18 @@ def projection(
         service._relations(s, s.get(Analysis, release.analysis_set_id), release)
         if include_documents and include_prototype else ()
     )
-    edges = [
-        edge
-        for edge in source_edges
-        if edge["from_revision_id"] in rows
-        and edge["to_revision_id"] in rows
-        and not edge["excluded"]
-        and edge["validity_status"] == "valid"
-        and service._visible_relation(s, actor, pid, export_relation(release, edge))
-        and all(
+    def visible_edge(edge):
+        return service._visible_relation(s, actor, pid, export_relation(release, edge)) and all(
             (ev := export_evidence(s, release, eid))
             and service._visible_evidence(s, actor, pid, ev)
             and allow_artifact(s.get(Artifact, ev.artifact_id), caps, s)
             for eid in edge.get("evidence_ids", [])
         )
+
+    edges = [
+        edge for edge in source_edges
+        if edge["from_revision_id"] in rows and edge["to_revision_id"] in rows
+        and not edge["excluded"] and edge["validity_status"] == "valid" and visible_edge(edge)
     ]
     citation_edges = {}
     for edge in edges:
@@ -494,6 +605,10 @@ def projection(
             artifact_id, answer = saved
             artifacts.add(artifact_id)
             binding["saved_explanation"] = answer
+    references = _reference_bindings(
+        service, s, actor, pid, caps, rows, choices, section_ids, package_ids, source_edges,
+        visible_edge, explanation_cutoff, revisions, artifacts, relation_ids, evidence_ids,
+    )
     for eid in evidence_ids:
         ev = s.get(Evidence, eid)
         if (
@@ -558,6 +673,8 @@ def projection(
         "ai": {"base_url": "https://api.openai.com/v1", "protocol": "responses", "model": ""},
         "chatgpt_plan": {"section_ids": sorted(model_section_ids)},
     }
+    if references:
+        payload["reference_bindings"] = references
     from .document_references import reference_extension
 
     extension = reference_extension(service, s, actor, release) if include_documents else None

@@ -488,6 +488,49 @@ const vksDocumentHost = (() => {
     P("fh-ai-panel")
       .querySelector(".fh-ai-head-actions")
       .insertBefore(popout, P("fh-ai-close"));
+    const close = P("fh-ai-close");
+    const settings = Re("button", "fh-ai-icon");
+    settings.type = "button";
+    settings.setAttribute("aria-label", "打开助手设置");
+    const preferences = P("fh-ai-tab-settings");
+    const goBack = Re("button", "fh-ai-back-chat", "← 返回问答");
+    goBack.type = "button";
+    goBack.onclick = () => {
+      document.querySelector('[data-ai-tab="chat"]').click();
+      settings.focus();
+    };
+    settings.onclick = () => {
+      if (preferences.hidden) document.querySelector('[data-ai-tab="settings"]').click();
+      else goBack.click();
+    };
+    settings.setAttribute("aria-controls", preferences.id);
+    function updateSettingsButton() {
+      settings.setAttribute("aria-expanded", String(!preferences.hidden));
+      settings.title = preferences.hidden ? "打开助手设置" : "返回问答";
+    }
+    new MutationObserver(updateSettingsButton).observe(preferences, {
+      attributes: true, attributeFilter: ["hidden"],
+    });
+    updateSettingsButton();
+    close.before(settings);
+    const ns = "http://www.w3.org/2000/svg";
+    function headerIcon(d) {
+      const svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("aria-hidden", "true");
+      const path = document.createElementNS(ns, "path");
+      path.setAttribute("d", d);
+      svg.append(path);
+      return svg;
+    }
+    for (const [button, d] of [
+      [popout, "M7 7h10v10M7 17 17 7"],
+      [settings, "M20 7h-9M14 17H5M4 7a3 3 0 1 0 6 0 3 3 0 1 0-6 0M14 17a3 3 0 1 0 6 0 3 3 0 1 0-6 0"],
+      [close, "M18 6 6 18M6 6l12 12"],
+    ]) {
+      button.replaceChildren(headerIcon(d));
+      button.title = button.getAttribute("aria-label");
+    }
     document.addEventListener("input", (event) => {
       if (event.target === P("fh-ai-question"))
         bridge()?.snapshot(window, null, P("fh-ai-question").value);
@@ -547,7 +590,7 @@ const vksDocumentHost = (() => {
         const tabButton = document.querySelector('[data-ai-tab="settings"]');
         tabButton.textContent = "助手设置";
         const intro = Re("div", "fh-ai-settings-intro");
-        intro.append(Re("span", "", "偏好与记录"), action);
+        intro.append(goBack, action);
         const layout = Re("div", "fh-ai-window-options fh-ai-preference-group");
         layout.append(Re("h4", "", "窗口布局"));
         const layoutRow = Re("div", "fh-ai-setting-row");
@@ -606,6 +649,14 @@ const vksDocumentHost = (() => {
     P("fh-ai-panel").querySelector(".fh-ai-tabs").after(hostStatus);
     const expand = P("fh-ai-layout-toggle");
     if (expand) {
+      // The handbook restores its text label when toggling the reading layout.
+      const renderLayoutIcon = () => {
+        expand.replaceChildren(headerIcon(expand.getAttribute("aria-pressed") === "true"
+          ? "M8 3v5H3M21 8h-5V3M3 16h5v5M16 21v-5h5"
+          : "M8 3H3v5M21 8V3h-5M3 16v5h5M16 21h5v-5"));
+      };
+      renderLayoutIcon();
+      new MutationObserver(renderLayoutIcon).observe(expand, {attributes: true, attributeFilter: ["aria-pressed"]});
       const fit = () => {
         expand.hidden = !!current.detached || parent.innerWidth <= 700;
       };
@@ -627,7 +678,21 @@ const vksDocumentHost = (() => {
         attributeFilter: ["aria-pressed"],
       });
     document.body.classList.add("fh-ai-open");
-    P("fh-ai-panel").querySelector("h2").firstChild.textContent = "知识助手 ";
+    const heading = P("fh-ai-panel").querySelector("h2");
+    heading.firstChild.textContent = "知识助手 ";
+    const grip = document.createElementNS(ns, "svg");
+    grip.setAttribute("viewBox", "0 0 24 24");
+    grip.setAttribute("aria-hidden", "true");
+    for (const y of [9, 15]) {
+      for (const x of [5, 12, 19]) {
+        const dot = document.createElementNS(ns, "circle");
+        dot.setAttribute("cx", String(x));
+        dot.setAttribute("cy", String(y));
+        dot.setAttribute("r", "2");
+        grip.append(dot);
+      }
+    }
+    heading.prepend(grip);
     document.querySelectorAll("[data-ai-example]").forEach((button, i) => {
       const questions = [
         "这份资料主要说明什么？",

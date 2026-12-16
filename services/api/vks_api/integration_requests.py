@@ -3,6 +3,7 @@
 import logging
 import os
 import re
+import sqlite3
 from collections import Counter, OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -15,7 +16,7 @@ from time import monotonic
 from uuid import UUID
 
 from sqlalchemy import create_engine, delete, event, func, select, text, tuple_, update
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
 from .connector_source import ROOT  # noqa: F401 - load the shared connector
@@ -150,6 +151,19 @@ class RequestCollector:
         finally:
             writer.dispose()
 
+    def _persist(self, transaction, rows):
+        # Retrying in a new transaction is safe: only newly inserted request IDs count.
+        for delay in (0.05, 0.15, 0.4, 0.8, 1.6, None):
+            try:
+                with transaction() as session:
+                    persist_observations(session, rows)
+                return
+            except OperationalError as exc:
+                code = getattr(exc.orig, "sqlite_errorcode", 0) or 0
+                if code & 0xff not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or delay is None:
+                    raise
+                self.stop.wait(delay)
+
     def flush(self, transaction):
         last_cleanup = monotonic()
         while not self.stop.is_set() or not self.queue.empty():
@@ -169,11 +183,13 @@ class RequestCollector:
                 pass
             if rows:
                 try:
-                    with transaction() as session:
-                        persist_observations(session, rows)
+                    self._persist(transaction, rows)
                 except (DomainError, OSError, SQLAlchemyError) as exc:
                     self.drop(rows)
-                    logging.getLogger(__name__).warning("Integration observation flush failed (%s)", type(exc).__name__)
+                    logging.getLogger(__name__).warning(
+                        "Integration observation flush failed (%s, %s, %d rows)", type(exc).__name__,
+                        getattr(getattr(exc, "orig", None), "sqlite_errorname", "unknown"), len(rows),
+                    )
             if monotonic() - last_cleanup > 300:
                 last_cleanup = monotonic()
                 try:

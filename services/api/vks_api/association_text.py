@@ -22,6 +22,16 @@ def formula_key(text: str) -> str:
     return text.replace(r"\times", "×").replace(r"\div", "÷").translate(str.maketrans("*−", "×-"))
 
 
+def _row_codes(line: str):
+    """Accept a dedicated code cell or inline code before the formula label."""
+    if "|" not in line:
+        return set()
+    return {
+        code for match in re.finditer(r"(?:^|\|)\s*(?:`([0-9]{5,8})`|([0-9]{5,8})(?=\s*\|))", line)
+        if (code := match[1] or match[2])
+    }
+
+
 def formula_anchors(body: str) -> dict[str, str]:
     """Extract identifiable formula codes and symbolic expressions from a working draft."""
     anchors = {}
@@ -34,10 +44,9 @@ def formula_anchors(body: str) -> dict[str, str]:
             if re.search(r"公式|计算式", heading[2]):
                 formula_level = level
             continue
-        if (formula_level is not None or re.search(r"公式|计算式|[×÷]", line)) and (
-            code := re.match(r"\s*\|\s*`?([0-9]{5,8})`?\s*\|", line)
-        ):
-            anchors[code[1]] = code[1]
+        if formula_level is not None or re.search(r"公式|计算式|[×÷]", line):
+            for code in sorted(_row_codes(line)):
+                anchors[code] = code
         # Keep calculation cells and explicitly delimited inline expressions;
         # prose surrounding them is free to change during revision.
         segments = line.split("|") if line.lstrip().startswith("|") else re.findall(r"\*\*([^*]+)\*\*|`([^`]+)`|\$([^$]+)\$", line)
@@ -82,17 +91,36 @@ def reassociation_detail_loss(baseline: str, candidate: str, instruction: str) -
             return None
     old_size = len(baseline.strip())
     new_size = len(candidate.strip())
-    if old_size < 800 or 10 * new_size > 7 * old_size:
-        return None
-
+    # Replacing a formula table with unrelated prose can increase text length.
+    # Formula identifiers are checked independently of the size heuristic.
     old_codes = [code for code in formula_anchors(baseline) if code.isascii() and code.isdigit()]
     normalized = formula_key(candidate)
     dropped_codes = [code for code in old_codes if not contains_formula(normalized, code)]
+    missing_formulas = len(dropped_codes) >= 2 and 2 * len(dropped_codes) >= len(old_codes)
+    # Keeping a list of codes while replacing the actual calculations with prose
+    # is a common silent regression, including for long replacement drafts.
+    def calculation_rows(text):
+        rows = set()
+        for line in text.splitlines():
+            if "|" not in line or not re.search(r"[\w)]\s*[×÷*＝=]\s*[\w(]", line.replace("**", "")):
+                continue
+            # An optional category column or a code followed by a label does not
+            # change the calculation. Avoid treating sample amounts as codes.
+            rows.update(_row_codes(line))
+        return rows
+
+    before_rows = calculation_rows(baseline).intersection(old_codes)
+    lost_rows = before_rows - calculation_rows(candidate)
+    if (not missing_formulas and len(lost_rows) >= 2 and 2 * len(lost_rows) >= len(before_rows)
+            and not re.search(r"改为文字|不用表格|去掉表格|改成列表", instruction)):
+        return (f"{DETAIL_LOSS_PREFIX}。有 {len(lost_rows)} 个编码缺少原有计算表行"
+                f"（例如 {'、'.join(sorted(lost_rows)[:4])}）。请核对计算式、单位与适用条件。")
+    if not missing_formulas and (old_size < 800 or 10 * new_size > 7 * old_size):
+        return None
     old_rows = len(re.findall(r"(?m)^\s*\|[^\n]+", baseline))
     new_rows = len(re.findall(r"(?m)^\s*\|[^\n]+", candidate))
     old_sections = len(re.findall(r"(?m)^#{1,6}\s", baseline))
     new_sections = len(re.findall(r"(?m)^#{1,6}\s", candidate))
-    missing_formulas = len(dropped_codes) >= 2 and 2 * len(dropped_codes) >= len(old_codes)
     missing_tables = old_rows >= 6 and 5 * new_rows <= 3 * old_rows
     missing_sections = old_sections >= 5 and 5 * new_sections <= 3 * old_sections
     if not (missing_formulas or missing_tables or missing_sections):
@@ -107,10 +135,48 @@ def reassociation_detail_loss(baseline: str, candidate: str, instruction: str) -
     )
 
 
-def has_unmapped_citations(body: str, count: int) -> bool:
-    """Check numbered Markdown prose citations, excluding code and links."""
+def normalize_citation_order(body, revisions):
+    """Collapse duplicate IDs while preserving numbers in code and link syntax."""
+    unique = list(dict.fromkeys(revisions))
+    if len(revisions) == len(unique):
+        return body, unique
+    mapping = [unique.index(rid) + 1 for rid in revisions]
+    matches = list(re.finditer(r"\[([0-9]+)\]", body))
+    if not matches:
+        return body, unique
+
+    # Match text-token positions without rewriting code, destinations or link labels.
+    # A reference definition can change Markdown parsing when its label changes.
+    # Reject ambiguous numbering rather than editing any link in that case.
+    serial = iter(range(len(matches)))
+    marked = re.sub(r"\[([0-9]+)\]", lambda _: f"[{next(serial)}]", body)
+    positions = list(prose_numbers(marked))
+    if any(len(n) > 8 or int(n) >= len(matches) for n in positions):
+        raise ValueError("ambiguous citation numbering")
+    offsets = [int(n) for n in positions]
+    if [matches[i][1] for i in offsets] != list(prose_numbers(body)):
+        raise ValueError("ambiguous citation numbering")
+    result, expected, start = [], [], 0
+    for i in offsets:
+        match = matches[i]
+        raw = match[1].lstrip("0")
+        if match.start() < start or not raw or len(raw) > 2 or int(raw) > len(mapping):
+            raise ValueError("invalid citation number")
+        number = str(mapping[int(raw) - 1])
+        result.extend((body[start:match.start()], f"[{number}]"))
+        start = match.end()
+        expected.append(number)
+    result.append(body[start:])
+    rewritten = "".join(result)
+    if list(prose_numbers(rewritten)) != expected:
+        raise ValueError("ambiguous citation numbering")
+    return rewritten, unique
+
+
+def prose_numbers(body):
+    """Yield numbered Markdown prose citations, excluding code and links."""
     if not re.search(r"\[\d+\]", body):
-        return False
+        return
     for block in MarkdownIt("commonmark").parse(body):
         link_depth = 0
         for token in block.children or []:
@@ -119,10 +185,14 @@ def has_unmapped_citations(body: str, count: int) -> bool:
             elif token.type == "link_close":
                 link_depth -= 1
             elif token.type == "text" and not link_depth:
-                for number in re.findall(r"\[([0-9]+)\]", token.content):
-                    digits = number.lstrip("0")
-                    if not digits or len(digits) > 2 or int(digits) > count:
-                        return True
+                yield from re.findall(r"\[([0-9]+)\]", token.content)
+
+
+def has_unmapped_citations(body: str, count: int) -> bool:
+    for number in prose_numbers(body):
+        digits = number.lstrip("0")
+        if not digits or len(digits) > 2 or int(digits) > count:
+            return True
     return False
 
 

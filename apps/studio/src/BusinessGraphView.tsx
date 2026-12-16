@@ -560,7 +560,7 @@ function Details({
           </dl>
           {scene.gaps.filter((gap) => gap.target_key === impact.key && gap.status !== "已核实").map((gap) => (
             <p key={gap.question} className="business-graph-metric-gap">
-              <b>{gap.question}</b> {gap.missing_evidence}
+              <b>{gap.status === "待验证" && "待验证 · "}{gap.question}</b> {gap.missing_evidence}
             </p>
           ))}
           <button type="button" className="business-graph-open-impact" onClick={() => onOpen({
@@ -726,7 +726,7 @@ function ScenarioGaps({ scene, gaps }: {
             {gaps.map((gap, index) => (
               <li key={gap.key ?? `${gap.target_key}:${index}`}>
                 {locations.has(gap.target_key) && <small>{locations.get(gap.target_key)}</small>}
-                <b>{gap.question}</b>
+                <b>{gap.status === "待验证" && "待验证 · "}{gap.question}</b>
                 <span>{gap.missing_evidence}</span>
               </li>
             ))}

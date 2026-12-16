@@ -1,3 +1,4 @@
+import { GraphGapComparison } from "./GraphGapComparison";
 import { countChecks, InspectionDetails, InspectionSummary, useInspection, type InspectionRow } from "./GraphInspection";
 import { graphRunActive, type GraphAutoRun } from "./graphAutomatic";
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
@@ -252,6 +253,15 @@ function ModuleGaps({
               <small>{targetKinds[gap.target_kind]} · {gap.target_label}</small>
               <h4>{gap.question}</h4>
               {gap.auto_updated ? <p>已由资料补齐</p> : gap.assessment_state && <p>{assessmentText(gap.assessment_state)}</p>}
+              {gap.status !== "已核实" && gap.review_reason && (
+                <p>{gap.review_reason === "conflicting_proofs"
+                  ? "核实依据存在相反规则或不同限额，请对照下方原文核对适用条件。"
+                  : gap.review_reason === "missing_answer"
+                  ? "原依据只列出了问题或待办事项，请补充能回答问题的规则或实际结果。"
+                  : gap.review_reason === "scope_changed"
+                  ? "待补范围已更新，可继续补充剩余资料。"
+                  : "原核实依据或关联步骤已变化，需要重新核对。"}</p>
+              )}
               <p>{gap.missing_evidence}</p>
               {gap.locations.length > 0 && (
                 <div className="graph-gap-overview-locations">
@@ -267,6 +277,22 @@ function ModuleGaps({
                     </button>
                   ))}
                 </div>
+              )}
+              {release && !!gap.verification_evidence?.length && (
+                <details className="graph-gap-overview-evidence">
+                  <summary>核实依据 <span>{gap.verification_evidence.length}</span></summary>
+                  <ul>
+                    {gap.verification_evidence.map((source) => (
+                      <li key={source.key}>
+                        <button type="button" onClick={() => onNavigate({
+                          view: "documents", analysis: "", release, doc: source.document_revision_id,
+                          section: source.section_revision_id, reader: "standard",
+                        })}>{source.document_label} · {source.label}</button>
+                        <p>{source.claim}</p>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
               )}
               {release && gap.evidence.length > 0 && (
                 <details className="graph-gap-overview-evidence">
@@ -379,6 +405,7 @@ export default function BusinessGraphGapsPanel({
     onRead,
   );
   const overview = response.phase === "ready" ? response.data : undefined;
+  const [compare, setCompare] = useState(false);
   const [inspectKeys, setInspectKeys] = useState<string[]>();
   const inspection = useInspection(project, scope, `${refreshKey}:${assessmentRevision}:${retry}:${automatic?.id}:${automatic?.state}`,
     Boolean(overview) && !graphRunActive(automatic));
@@ -407,6 +434,7 @@ export default function BusinessGraphGapsPanel({
   const showSelectAll = canSelect && visibleKeys.length > 0;
   const showResultCount = !!(query.trim() || filteredModule || mode !== "todo");
   const shownChecks = modules.reduce((total, row) => total + countChecks(inspection.rows?.get(row.module.graph_key)), 0);
+  const pendingReview = modules.reduce((total, row) => total + row.gaps.filter(gap => gap.status === "待验证").length, 0);
   const shownGaps = modules.reduce((total, row) => total + row.gaps.filter(gap => gap.status !== "已核实").length, 0);
   useEffect(() => {
     const node = modal.current;
@@ -492,6 +520,8 @@ export default function BusinessGraphGapsPanel({
               </div>
               <div className="graph-gap-overview-actions">
                 <button type="button" disabled={busy} onClick={() => selected.length ? setInspectKeys(selected) : inspection.refresh()}>检查业务完整性</button>
+                {overview.analysis_set_id && <button type="button" aria-expanded={compare}
+                  onClick={() => setCompare(!compare)}>{compare ? "收起对比" : "对比核实状态"}</button>}
                 {canUpdate && onImport && (
                   <button type="button" onClick={onImport}>
                     <Upload size={15} aria-hidden="true" /> 导入补充资料
@@ -577,6 +607,8 @@ export default function BusinessGraphGapsPanel({
                 {showFindings ? "收起补齐清单" : "查看补齐清单"}
               </button>} />}
           </section>
+          {compare && overview.analysis_set_id && <GraphGapComparison project={project} current={overview}
+            key={JSON.stringify([project, overview.analysis_set_id, refreshKey, assessmentRevision])} />}
           {findingsRun && (showFindings || currentDisclosure) && <div id={findingsId} hidden={!showFindings}>
             {showFindings && <CoverageAnalysis project={project} id={findingsRun.id} labels={labels} busy={busy}
               onGenerate={onGeneratePreviews ? (keys) => void generate(keys) : undefined} />}
@@ -592,7 +624,7 @@ export default function BusinessGraphGapsPanel({
                 {showSelectAll && <ScopeCheckbox label="全选当前结果" showLabel
                   keys={visibleKeys} selection={selection} disabled={busy} onToggle={toggleSelection} />}
                 {showResultCount &&
-                  <p role="status">当前显示 {modules.length} 个模块 · {shownGaps} 处待补资料{!dialog && shownChecks > shownGaps && ` · ${shownChecks} 项待完善`}</p>}
+                  <p role="status">当前显示 {modules.length} 个模块 · {shownGaps - pendingReview} 处待补资料{pendingReview > 0 && ` · ${pendingReview} 处待验证`}{!dialog && shownChecks > shownGaps && ` · ${shownChecks} 项待完善`}</p>}
               </div>}
             {!overview.modules.length ? (
               <p role="status">当前范围没有可查看的模块图谱。</p>

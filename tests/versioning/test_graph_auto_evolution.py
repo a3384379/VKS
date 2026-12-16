@@ -150,7 +150,7 @@ def test_gap_matching_scopes_thresholds_and_reuses_prepared_text(monkeypatch):
     assert graph_auto_evolution._reconcile(graph, groups, targeted) == {
         scene: graph_auto_evolution.evidence_for(linked).key,
         module: graph_auto_evolution.evidence_for(branch).key,
-        step: graph_auto_evolution.evidence_for(rule).key,
+        step: sorted([graph_auto_evolution.evidence_for(group).key for group in (branch, rule)]),
     }
 
 
@@ -720,6 +720,70 @@ def test_gap_closes_only_after_formal_branch_and_evidence_are_readable(auto, mon
         assert module["scenarios"]
     assert len(index_builds) == 1
     assert data(web.get(overview, params={"release_id": frozen["release_id"]}))["closed_gap_count"] == 0
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_snapshot_authoring_retains_unchanged_proofs_and_rejects_pending_evidence(auto):
+    from tests.interactive.test_business_graph_authoring import authoring, save, writer
+
+    pilot, pid, aid, _, _, versions, _ = auto
+    service, owner = pilot["service"], pilot["owner"]
+    text = "# 渠道回查\n\n4. 审批退款超时时进入渠道回查原单。\n"
+    job, package = import_document(auto, text, with_package=True)
+    service.process_job(job)
+    assert scene(auto)["gaps"][0]["status"] == "已核实"
+    saved = versions.save_workspace(owner, pid, {"name": "核实后", "analysis_set_id": aid}, "checked")
+    headers = writer(pilot)
+    context = authoring(pilot, headers, saved["release_id"])
+    edited = {**context["graph"], "title": "仅修改标题"}
+    response = save(pilot, headers, context, edited)
+    assert response.is_success, response.text
+    assert data(save(pilot, headers, context, edited)) == data(response)
+    assert scene(auto)["gaps"][0]["status"] == "已核实"
+
+    job = import_document(auto, text.replace("进入", "禁止进入"), package_id=package["package_id"])
+    service.cancel_job(owner, job, pid=pid)
+    changed = versions.save_workspace(owner, pid, {"name": "原文修订", "analysis_set_id": aid}, "changed")
+    draft = authoring(pilot, headers, changed["release_id"])
+    [candidate] = draft["pending_evidence"].values()
+    assert "禁止进入" in candidate["claim"]
+    assert draft["save_blockers"]
+    failure = save(pilot, headers, draft, draft["graph"])
+    assert failure.status_code == 422
+    assert set(failure.json()["error"]["details"]["evidence_keys"]) == set(draft["pending_evidence"])
+    assert authoring(pilot, headers, saved["release_id"])["graph"] == edited
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_verify_graph_save_in_workspace_without_changing_frozen_gaps(auto):
+    from tests.interactive.test_business_graph_authoring import authoring, save, writer
+
+    pilot, pid, aid, _, csrf, versions, frozen = auto
+    web, prefix = pilot["web"], pilot["prefix"]
+    headers = writer(pilot)
+    rid = frozen["release_id"]
+    scope = {"release_id": rid}
+    old = authoring(pilot, headers, rid)
+    assert len(old["graph"]["gaps"]) == 1
+    updated = {**old["graph"], "gaps": []}
+    stored = data(save(pilot, headers, old, updated))
+    check = stored["workspace_check"]
+    assert check["analysis_set_id"] == aid and check["graph_key"] == "example"
+    assert check["open_gap_count"] == check["closed_gap_count"] == 0
+    assert data(save(pilot, headers, old, updated)) == stored == authoring(pilot, headers, rid)
+
+    snapshot = data(web.get(prefix + "/gaps/overview", params=scope))
+    assert snapshot["gap_count"] == 1
+    assert snapshot["modules"][0]["workspace_check"] == check
+    plan = prefix + "/improvement-plan"
+    report = data(web.post(plan, json={**scope, "graph_key": "example"}, headers={"X-CSRF-Token": csrf}))
+    assert report["modules"][0]["workspace_check"] == check
+    assert report["modules"][0]["counts"]["evidence_needed"] == 1
+    params = {key: check[key] for key in ("analysis_set_id", "graph_key")}
+    live = data(web.post(plan, json=params, headers={"X-CSRF-Token": csrf}))
+    assert "evidence_needed" not in live["modules"][0]["counts"]
+    new = versions.save_workspace(pilot["owner"], pid, {"name": "复查", "analysis_set_id": aid}, "verify")
+    assert data(web.get(prefix + "/gaps/overview", params={"release_id": new["release_id"]}))["gap_count"] == 0
 
 
 def test_document_revision_enriches_the_same_step_and_reanchors_old_evidence(auto):
@@ -2132,3 +2196,147 @@ def test_outcome_writes_keep_each_payment_condition_after_partial_save():
     assert pending() == {"线上支付"}
     effects.append(SimpleNamespace(operation="create", step_key="submit", object_key="payment", condition="线上支付"))
     assert pending() == set()
+
+def test_gap_resolution_requires_question_terms_in_one_passage():
+    from types import SimpleNamespace as Row
+
+    gap = Row(target_key="check", question="各支付渠道怎样定义终态、未知和超时？",
+              missing_evidence="待补本项目渠道策略、状态映射及原单回查入口。")
+    graph = Row(graph_key="billing", gaps=[gap])
+
+    def matches(text):
+        change = Row(kind="rule", step_key="check", scenario_key="pay",
+                     source=Row(section_revision_id="source", quote=text))
+        return graph_auto_evolution._matching_gaps(graph, [Row(id="test", change=change)], set())["test"]
+
+    assert not matches("| 页面栏目 | 怎样使用 | 开票项目、订单状态和发票入口 |")
+    assert not matches("| 支付 |\n| 渠道 |\n| 终态 |\n| 未知 |\n| 超时 |")
+    assert matches("支付渠道超时返回未知，需回查原单确认终态。")
+
+
+def test_gap_proof_reimport_checks_logical_identity_and_text():
+    from types import SimpleNamespace as Row
+
+    from vks_api.business_graph_generation import retained_gap_proofs
+
+    gap = Row(target_key="step", question="如何核对收款？", missing_evidence="收款规则", evidence_keys=["context"])
+    key = graph_auto_evolution.graph_gap_key("billing", gap)
+    refs = {key: "proof"}
+    rows = {}
+    def graph(version):
+        evidence = []
+        for name in ("proof", "context"):
+            rid = name + version
+            rows[rid] = Row(entity_id=name, name=name, content="请核对原收款。")
+            evidence.append(Row(key=name, document_revision_id="doc", section_revision_id=rid,
+                                claim="核对原收款", content_sha256=version))
+        return Row(evidence=evidence, graph_key="billing", gaps=[gap], transitions=[], effects=[],
+                   steps=[Row(key="step", evidence_keys=["proof"])], impacts=[], data_objects=[], scenarios=[])
+
+    before, after = graph("a"), graph("b")
+    session = Row(get=lambda model, rid: rows.get(rid))
+    rows["contextb"].content += "\n\n其他操作说明"
+    assert retained_gap_proofs(before, after, refs, session=session) == refs
+    rows["proofb"].entity_id = "unrelated"
+    assert not retained_gap_proofs(before, after, refs, session=session)
+    rows["proofb"].entity_id = "proof"
+    rows["proofb"].content = "禁止核对原收款"
+    assert not retained_gap_proofs(before, after, refs, session=session)
+
+
+def test_append_independent_step_evidence_keeps_original_gap_proof():
+    from types import SimpleNamespace as Row
+
+    from vks_api.business_graph_contracts import GraphKnowledgeEntry, GraphStep
+    from vks_api.business_graph_generation import retained_gap_proofs
+
+    gap = Row(target_key="unknown", question="退款超时如何处理？", missing_evidence="渠道回执", evidence_keys=["source"])
+    proof = {graph_auto_evolution.graph_gap_key("refund", gap): "source"}
+    rule = GraphKnowledgeEntry(kind="exception", text="超时按原单查终态", evidence_key="source")
+    step = GraphStep(key="unknown", module_key="desk", label="查原单", action="核对终态",
+                     knowledge=[rule], evidence_keys=["source"])
+    graph = Row(graph_key="refund", gaps=[gap], steps=[step], transitions=[], effects=[], impacts=[],
+                data_objects=[], scenarios=[], evidence=[Row(key="source", claim=rule.text)])
+    updated = deepcopy(graph)
+    new = updated.steps[0]
+    for name in ("check", "lock"):
+        new.evidence_keys.append(name)
+        new.knowledge.append(GraphKnowledgeEntry(kind="rule", text="核对" + name, evidence_key=name))
+        updated.evidence.append(Row(key=name, claim=name))
+    assert retained_gap_proofs(graph, updated, proof) == proof
+    for change in ({"action": "重新发起退款"}, {"knowledge": new.knowledge[1:]},
+                   {"knowledge": [*new.knowledge, rule.model_copy(update={"text": "禁止回查"})]},
+                   {"evidence_keys": ["check", "lock"]}):
+        revised = deepcopy(updated)
+        revised.steps[0] = new.model_copy(update=change)
+        assert not retained_gap_proofs(graph, revised, proof)
+
+
+def test_targeted_checklist_copy_cannot_close_its_own_gap():
+    from types import SimpleNamespace as Row
+
+    gap = Row(target_key="unknown", question="退款超时如何确认终态？",
+              missing_evidence="补同一退款申请号的超时回执及恢复操作。")
+    graph = Row(graph_key="refund", gaps=[gap])
+    key = graph_auto_evolution.graph_gap_key("refund", gap)
+
+    def matches(text):
+        change = Row(kind="rule", step_key="unknown", scenario_key="refund",
+                     source=Row(section_revision_id="section", quote=text))
+        return graph_auto_evolution._matching_gaps(graph, [Row(id="check", change=change)], {(key, "section")})["check"]
+
+    assert not matches("- [ ] " + gap.missing_evidence)
+    assert not matches(gap.question.rstrip("？"))
+    assert not matches("待补退款超时回执及恢复操作")
+    assert matches("退款超时后按原退款申请号回查终态。") == [key]
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_multiple_sources_round_trip_through_formal_graph(auto):
+    pilot, pid, aid, _, _, versions, _ = auto
+    web, service, owner = pilot["web"], pilot["service"], pilot["owner"]
+    endpoint = pilot["prefix"] + "/gaps/overview"
+    first = "审批退款时必须核对原单的超时时间。"
+    second = "审批退款时应当核对原单的回查结果。"
+    for idx, quote in enumerate((first, second)):
+        job = import_document(auto, f"# 退款规则{idx}\n\n{quote}\n", f"refund-{idx}.md")
+        service.process_job(job)
+        out = data(web.get(auto[3] + "/automatic/" + job))
+        assert out["state"] == "applied"
+    [update] = out["updates"]
+    packet = data(web.get(
+        f"/api/v5/projects/{pid}/graph-evolution/revisions/{update['revision_id']}/offline-package",
+        params={"graph_key": "example", "commit_id": update["commit_id"]},
+    ))
+    [members] = packet["gap_proof_sets"].values()
+    assert members == sorted(set(members)) and len(members) == 2
+    replay_path = f"/api/v5/projects/{pid}/graph-evolution/offline-replays"
+    headers = {"X-CSRF-Token": auto[4]}
+    invalid = deepcopy(packet)
+    invalid["gap_proof_sets"][next(iter(packet["gap_proof_sets"]))] = [members[0], members[0]]
+    assert web.post(replay_path, json=invalid, headers=headers).status_code == 422
+    replay = data(web.post(replay_path, json=packet, headers=headers))
+    assert replay["state"] == "applied" and replay["commit_id"] == update["commit_id"]
+
+    def read(params):
+        gap = data(web.get(endpoint, params=params))["modules"][0]["gaps"][0]
+        assert gap["status"] == "已核实", gap
+        return {item["claim"] for item in gap["verification_evidence"]}
+    assert read({"analysis_set_id": aid}) == {first, second}
+    saved = versions.save_workspace(owner, pid, {"name": "联合依据", "analysis_set_id": aid}, "joint-evidence")
+    assert read({"release_id": saved["release_id"]}) == {first, second}
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_downstream_rule_does_not_replace_original_step_proof(auto):
+    pilot, _, aid, _, _, _, _ = auto
+    first = "审批退款超时时进入渠道回查原单。"
+    downstream = "审批退款时必须核对渠道回查原单的超时结果。"
+    for idx, quote in enumerate((first, downstream)):
+        job = import_document(auto, f"# 退款规则{idx}\n\n{quote}\n", f"refund-{idx}.md")
+        pilot["service"].process_job(job)
+        update = data(pilot["web"].get(auto[3] + "/automatic/" + job))["updates"][0]
+        assert (update["step_key"] == "secret_step") == (idx == 0)
+    endpoint = pilot["prefix"] + "/gaps/overview"
+    gap = data(pilot["web"].get(endpoint, params={"analysis_set_id": aid}))["modules"][0]["gaps"][0]
+    assert [item["claim"] for item in gap["verification_evidence"]] == [first]

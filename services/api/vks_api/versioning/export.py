@@ -98,16 +98,30 @@ def _compile(s, tree, pid, root, choices, scope, service, *, include_graphs=True
         frozen_relations=relation_rows,
     )
     s.info.setdefault("vks_export_snapshot_indexes", {})[identity] = FrozenIndex.build(manifest)
-    return compiled, graphs_at_root(service, s, tree, pid, root) if include_graphs else {}
+    graphs = graphs_at_root(service, s, tree, pid, root) if include_graphs else {}
+    if include_graphs:
+        graphs.named_snapshot = bool(scope.get("release_id"))
+    return compiled, graphs
+
+
+class FrozenGraphs(dict):
+    """Keep selection metadata separate from immutable, potentially shared archives."""
+
+    def __init__(self):
+        super().__init__()
+        self.selections = {}
+        self.named_snapshot = True
 
 
 def graphs_at_root(service, s, tree, pid, root):
     from .graphs import graph_revision
 
-    return {
-        (record["release_id"], record["graph_key"]): graph_revision(service, s, pid, record)
-        for _, record in tree.records(pid, root, "graphs")
-    }
+    graphs = FrozenGraphs()
+    for _, record in tree.records(pid, root, "graphs"):
+        key = record["release_id"], record["graph_key"]
+        graphs[key] = graph_revision(service, s, pid, record)
+        graphs.selections[key] = record
+    return graphs
 
 
 def commit_projection(service, s, actor, pid, scope, *, include_graphs=True, graph_coverage_only=False):

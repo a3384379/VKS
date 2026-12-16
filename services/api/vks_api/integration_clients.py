@@ -104,13 +104,35 @@ def client_view(row, last_seen=None, kind=None):
     }
 
 
-def request_view(row, client_label=None):
+def later_graph_saves(session, rows):
+    # Historical calls do not identify the graph. Report a subsequent tool success,
+    # never infer that the same graph was retried from timing alone.
+    failures = [r.id for r in rows if r.operation == "save_business_graph" and r.state == "failed"
+                and r.client_id and not r.parent_id]
+    if not failures:
+        return {}
+    later = aliased(AccessRequest)
+    first = select(later.created_at).where(
+        later.project_id == AccessRequest.project_id, later.client_id == AccessRequest.client_id,
+        later.operation == AccessRequest.operation, later.origin == AccessRequest.origin,
+        later.sync_id.is_not_distinct_from(AccessRequest.sync_id), later.parent_id.is_(None),
+        later.state == "succeeded", later.created_at > AccessRequest.created_at,
+    ).order_by(later.created_at).limit(1).correlate(AccessRequest).scalar_subquery()
+    matches = session.execute(select(AccessRequest.id, AccessRequest.created_at, first).where(
+        AccessRequest.id.in_(failures),
+    ))
+    return {rid: end for rid, start, end in matches if end and
+            datetime.fromisoformat(end) - datetime.fromisoformat(start) <= timedelta(minutes=30)}
+
+
+def request_view(row, client_label=None, later=None):
     return {
         "id": row.id, "created_at": row.created_at, "client_id": row.client_id, "sync_id": row.sync_id,
         "client_label": client_label,
         "access": access_mode(row.operation), "check_kind": row.check_kind,
         "origin": row.origin, "operation": row.operation, "parent_id": row.parent_id, "state": row.state,
         "duration_ms": row.duration_ms, "http_status": row.http_status, "error_code": row.error_code,
+        **({"later_graph_save_at": later[row.id]} if later and row.id in later else {}),
     }
 
 
@@ -364,8 +386,9 @@ def install_client_routes(app, service, actor, envelope, collector):
             labels = dict(session.execute(select(ExternalClient.id, ExternalClient.label).where(
                 ExternalClient.project_id == pid, ExternalClient.id.in_(known),
             )).all())
+            later = later_graph_saves(session, rows[:limit])
             return envelope(request, [
-                {**request_view(row, labels.get(row.client_id)), "sync_id": row.sync_id or (str(sync_id) if sync_id else None)}
+                {**request_view(row, labels.get(row.client_id), later), "sync_id": row.sync_id or (str(sync_id) if sync_id else None)}
                 for row in rows[:limit]
             ], next_cursor=next_cursor(rows, limit, scope),
                             collection_enabled=collector.enabled, process_dropped=collector.dropped(pid))
@@ -405,7 +428,7 @@ def install_client_routes(app, service, actor, envelope, collector):
             client_row = session.get(ExternalClient, row.client_id) if row.client_id else None
             label = client_row.label if client_row and client_row.project_id == pid else None
             return envelope(request, {
-                **request_view(row, label), "sync_id": sync_id,
+                **request_view(row, label, later_graph_saves(session, [row])), "sync_id": sync_id,
                 "can_classify": a.human and (bool(row.check_kind) or check_eligible(row.operation, row.parent_id, sync_id))
                 and service._can(session, a, pid, "project:manage"),
                 "children": [request_view(child, label) for child in children[:child_limit]],

@@ -450,3 +450,40 @@ test("proxies Studio 5.2 integration records and tasks with Site identity", asyn
   assert.equal((await worker.fetch(new Request(site + integrations + "/requests"), env)).status, 401);
   assert.equal(forwarded.mock.callCount(), 10);
 });
+
+test("Site replays a graph save on the standby after losing the reply, not other writes or business errors", async (context) => {
+  const env = { VKS_MAC_GATEWAY: "https://primary.example", VKS_MAC_GATEWAY_FALLBACK: "https://standby.example", VKS_SITES_GATEWAY_TOKEN: "fixture-token" };
+  const calls = [];
+  let failure = "stream";
+  context.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push([url.host, new TextDecoder().decode(init.body)]);
+    assert.equal(init.headers.get("x-vks-sites-gateway"), "fixture-token");
+    assert.equal(init.headers.get("x-vks-site-mcp-email"), "owner@example.test");
+    assert.equal(init.redirect, "manual");
+    if (url.host === "primary.example") {
+      if (failure === "stream") return new Response(new ReadableStream({start(c) { c.error(new Error("lost")); }}));
+      if (failure === "connect") throw new Error("connect");
+      return new Response(null, {status: failure});
+    }
+    return Response.json({jsonrpc:"2.0",id:1,result:{ok:true}});
+  });
+  const call = (name) => worker.fetch(new Request(site + "/mcp", {
+    method:"POST", headers:{...user,"oai-authenticated-user-email":"owner@example.test","Content-Type":"application/json"},
+    body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/call",params:{name,arguments:{title:"测试"}}}),
+  }),env);
+  for (failure of ["stream","connect",530,502]) {
+    calls.length = 0;
+    assert.equal((await call("save_business_graph")).status, 200);
+    assert.deepEqual(calls.map(c=>c[0]), ["primary.example","standby.example"]);
+    assert.equal(calls[0][1], calls[1][1]);
+  }
+  for (const name of ["save_workspace_document","begin_sync_session","unlisted"]) {
+    calls.length = 0;
+    assert.equal((await call(name)).status,503);
+    assert.equal(calls.length,1);
+  }
+  failure = 422;
+  calls.length = 0;
+  assert.equal((await call("save_business_graph")).status,422);
+  assert.equal(calls.length,1);
+});

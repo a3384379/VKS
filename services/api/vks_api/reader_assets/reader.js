@@ -806,18 +806,32 @@
           binding.target.label === context?.target?.label),
     );
   }
+  function moduleReference(context) {
+    if (context?.scope !== "module") return null;
+    const matches = (data.reference_bindings || []).filter((binding) =>
+      binding.scope === "module" && binding.package_id === state.prototype &&
+      targetKey(binding.target) === targetKey(context.target) &&
+      binding.target.label === context.target.label &&
+      binding.section_ids?.length && binding.section_ids.every((id) => sectionMap.has(id)),
+    );
+    return matches.length === 1 ? matches[0] : null;
+  }
   function currentExplanation(context = state.context) {
     const session = state.explanations.get(explanationKey(context));
     if (session) return session;
     const saved = explanationSourceBindings(context).find((binding) => binding.saved_explanation)?.saved_explanation;
-    if (!saved?.explanation || !saved.section_ids?.length) return null;
-    const refs = saved.section_ids.map((id) => sectionMap.get(id));
+    const historical = !saved && !relatedBindings(context).length
+      ? moduleReference(context)?.historical_explanation : null;
+    const answer = saved || historical;
+    if (!answer?.explanation || !answer.section_ids?.length) return null;
+    const refs = answer.section_ids.map((id) => sectionMap.get(id));
     if (refs.some((ref) => !ref)) return null;
     return {
       role: "assistant",
-      content: saved.explanation,
+      content: answer.explanation,
+      historical: !!historical,
       refs,
-      mode: "已保存 AI 讲解",
+      mode: historical ? "历史讲解 · 请按本版原文核对" : "已保存 AI 讲解",
       finished: true,
       exported: true,
     };
@@ -2000,7 +2014,7 @@
     reveal({
       package_id: source.package_id,
       target: prototypeGraphTarget(source),
-      scope: source.selector ? "control" : "module",
+      scope: source.selector && source.selector !== "body" ? "control" : "module",
     });
   }
 
@@ -4000,7 +4014,7 @@
           node.style.outline = outline;
           node.style.outlineOffset = offset;
         }, 2400);
-        const located = context(current.win, current.path, current.route, node);
+        const located = context(current.win, current.path, current.route, target.selector === "body" ? null : node);
         send("context", located);
         send("result", {
           ok: true,
@@ -4344,7 +4358,7 @@
       saved = JSON.parse(localStorage.getItem(documentWindowKey()) || "null");
     } catch {}
     documentWindowState = {
-      mode: saved?.mode === "floating" ? "floating" : "docked",
+      mode: saved?.mode === "docked" ? "docked" : "floating",
       width: Number.isFinite(saved?.width) ? saved.width : 560,
       box:
         saved?.box &&
@@ -5011,6 +5025,11 @@
           ),
         );
     } else if (context) {
+      const reference = moduleReference(context);
+      if (reference) {
+        ui.assistantBody.append(savedKnowledge(reference, "knowledge-card", "历史模块说明 · 待核对"));
+        return;
+      }
       const found = lexical(contextQuery(context), 5);
       ui.assistantBody.append(el("div", { class: "eyebrow" }, "本地自动匹配"));
       for (const { section } of found) {
@@ -5154,7 +5173,8 @@
     });
     if (answer) {
       ui.explanationAnswer.append(
-        el("div", { class: "eyebrow" }, "AI 讲解"),
+        el("div", { class: "eyebrow" }, answer.historical ? "历史讲解" : "AI 讲解"),
+        answer.historical ? referenceNotice() : null,
         answer.content || answer.error
           ? chatMessageNode(answer)
           : el(
@@ -5178,6 +5198,10 @@
       );
     }
   }
+  function referenceNotice() {
+    return el("p", { class: "settings-note" },
+      "资料已更新，以下内容来自旧版。引用打开本版对应章节，规则以本版原文为准。");
+  }
   function savedKnowledge(binding, className, label) {
     const refs = (binding.section_ids || [])
       .map((id) => sectionMap.get(id))
@@ -5198,17 +5222,18 @@
       "section",
       { class: className },
       el("div", { class: "eyebrow" }, label),
+      binding.validity_status === "stale" ? referenceNotice() : null,
       title,
       el("div", { class: "knowledge-summary" }, content),
-      sourceCards(refs),
+      sourceCards(refs, binding.validity_status === "stale"),
     );
   }
-  function sourceCards(refs) {
+  function sourceCards(refs, historical = false) {
     if (!refs?.length) return null;
     return el(
       "details",
       { class: "chat-citations" },
-      el("summary", {}, `查看 ${refs.length} 处原文依据`),
+      el("summary", {}, historical ? `核对本版 ${refs.length} 处对应章节` : `查看 ${refs.length} 处原文依据`),
       refs.map((ref, index) =>
         el(
           "section",
@@ -5312,7 +5337,7 @@
       node.append(el("div", { class: "error" }, message.error));
     if (message.mode)
       node.append(el("div", { class: "settings-note" }, message.mode));
-    if (message.refs?.length) node.append(sourceCards(message.refs));
+    if (message.refs?.length) node.append(sourceCards(message.refs, message.historical));
     if (message.role === "assistant" && message.finished && message.content)
       node.append(
         el(

@@ -130,7 +130,7 @@ function sceneCanvas(
   return createElement(BusinessGraphCanvas, {
     key: JSON.stringify([scene.key, showImpacts]),
     scene,
-    inPreview, showImpacts, detailsContent,
+    inPreview, showImpacts, detailsContent, readableStart: !inPreview,
     stepKey: selected.kind === "step" ? selected.key : "",
     edgeKey: selected.kind === "edge" ? selected.key : "",
     effectKey: selected.kind === "effect" ? selected.key : "",
@@ -162,6 +162,7 @@ function diagram(
 
 function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; close: () => void }) {
   const iconPaths = {
+    panel: "M3 3h18v18H3zM10 3v18",
     graph: "M10 2h4v4h-4zM2 18h4v4H2zM10 18h4v4h-4zM18 18h4v4h-4zM12 6v12M4 18v-6h16v6",
     flow: "M4 3h5v5H4zM15 16h5v5h-5zM7 8v7a3 3 0 0 0 3 3h5",
     data: "M20 6c0 2-3.6 3.5-8 3.5S4 8 4 6s3.6-3.5 8-3.5S20 4 20 6Zm0 0v12c0 2-3.6 3.5-8 3.5S4 20 4 18V6m16 6c0 2-3.6 3.5-8 3.5S4 14 4 12",
@@ -237,18 +238,33 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
   const inspector = node("aside", "offline-graph-inspector");
   inspector.setAttribute("aria-label", "选中项详情");
   function toggleRegion(region: HTMLElement, container: HTMLElement, name: string) {
-    const toggle = action("收起" + name, () => {
+    const toggle = action("", () => {
       region.hidden = !region.hidden;
       container.classList.toggle("offline-graph-single", region.hidden);
-      toggle.textContent = (region.hidden ? "展开" : "收起") + name;
-      toggle.setAttribute("aria-expanded", String(!region.hidden));
+      if (region === sidebar) {
+        if (region.hidden) heading.prepend(toggle);
+        else sidebarHeading.append(toggle);
+        toggle.focus({ preventScroll: true });
+        if (!region.hidden) revealModule();
+      }
+      refresh();
     }, "offline-graph-toggle");
-    toggle.setAttribute("aria-expanded", "true");
+    function refresh() {
+      toggle.title = (region.hidden ? "展开" : "收起") + name;
+      toggle.setAttribute("aria-label", toggle.title);
+      toggle.setAttribute("aria-expanded", String(!region.hidden));
+    }
+    region.id = region === sidebar ? "offline-graph-menu" : "offline-graph-details";
+    toggle.setAttribute("aria-controls", region.id);
+    toggle.append(icon("panel"));
+    refresh();
     return toggle;
   }
+  const sidebarHeading = node("div", "offline-graph-sidebar-heading");
   const modulesToggle = toggleRegion(sidebar, root, "图谱模块");
   const detailsToggle = toggleRegion(inspector, columns, "节点详情");
-  sidebar.append(iconHeading("h2", "图谱模块", "graph"), search, rows);
+  sidebarHeading.append(iconHeading("h2", "图谱模块", "graph"), modulesToggle);
+  sidebar.append(sidebarHeading, search, rows);
   columns.append(main, inspector);
   frame.append(heading, scenes, tabs, columns);
   body.append(frame);
@@ -307,11 +323,7 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
     }));
     button.dataset.graph = graph.graph_key;
     button.append(node("span", "", graph.menu.label));
-    if (graph.release_no != null) {
-      const version = node("small", "offline-graph-module-version", String(graph.release_no));
-      version.setAttribute("aria-hidden", "true");
-      button.append(version);
-    }
+    if (graph.release_no != null) button.title = graph.menu.label + " · " + graph.release_no;
     if (current?.graph === graph.graph_key) button.setAttribute("aria-current", "page");
     row.append(button);
     return row;
@@ -322,6 +334,16 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
     if (!control) return;
     control.list.hidden = !open;
     control.button.setAttribute("aria-expanded", String(open));
+  }
+
+  function revealModule() {
+    requestAnimationFrame(() => {
+      const active = rows.querySelector<HTMLButtonElement>('button[aria-current="page"]');
+      if (!active?.offsetHeight || !rows.clientHeight) return;
+      const viewport = rows.getBoundingClientRect(), row = active.getBoundingClientRect();
+      if (row.top < viewport.top) rows.scrollTop += row.top - viewport.top;
+      else if (row.bottom > viewport.bottom) rows.scrollTop += row.bottom - viewport.bottom;
+    });
   }
 
   function moduleList() {
@@ -353,6 +375,7 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
       }, "offline-graph-menu-group-toggle");
       button.setAttribute("aria-controls", list.id);
       const count = node("small", "offline-graph-menu-group-count", String(modules.length));
+      count.hidden = true;
       count.setAttribute("aria-hidden", "true");
       button.append(node("span", "", group.label), count);
       groupControls.set(key, { button, list });
@@ -363,7 +386,10 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
     items.push(...looseModules.filter((graph) => matches(graph)).map(moduleRow));
     rows.replaceChildren(...(items.length ? items : [node("li", "offline-graph-muted", "没有匹配的图谱模块。")]));
   }
-  filter.addEventListener("input", moduleList);
+  filter.addEventListener("input", () => {
+    moduleList();
+    if (!filter.value.trim()) revealModule();
+  });
 
   function sourceCard(
     symbol: "book" | "prototype" | "graph",
@@ -377,7 +403,14 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
     const content = node("span", "offline-graph-source-content");
     content.append(node("strong", "", label));
     if (subtitle) content.append(node("small", "", subtitle));
-    if (claim) content.append(node("span", "", claim));
+    if (claim) {
+      const excerpt = claim.replace(/<a\b[^>]*>|<\/a>/gi, "")
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[*`]/g, "")
+        .split("\n").filter(line => !/^\s*\|?[\s:|-]+\|?\s*$/.test(line))
+        .map(line => line.replace(/^\s*\||\|\s*$/g, "").replace(/\s*\|\s*/g, " · ").trim())
+        .filter(Boolean).join("；");
+      if (excerpt) content.append(node("span", "", excerpt.length > 110 ? excerpt.slice(0, 109) + "…" : excerpt));
+    }
     button.append(icon(symbol), content, icon("arrow", 15));
     return button;
   }
@@ -394,14 +427,19 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
       }
       section.append(entries);
     }
-    const permitted = activeScene.evidence.filter((source) => keys.includes(source.key) && reader.hasSection(source));
+    const wanted = new Set(keys);
+    const permitted = activeScene.evidence.filter((source) => wanted.has(source.key) && reader.hasSection(source));
     if (permitted.length) {
       const entries = node("section", "offline-graph-inspector-section");
       entries.setAttribute("aria-label", "关联文档");
       entries.append(node("h3", "", "关联文档"));
-      for (const source of permitted) {
-        entries.append(sourceCard("book", source.label, (opener) => reader.previewSection(source, opener), source.document_label, source.claim));
-      }
+      const more = node("details", "offline-graph-more");
+      if (permitted.length > 3) more.append(node("summary", "", "更多文档依据（" + (permitted.length - 3) + "）"));
+      permitted.forEach((source, index) => {
+        (index < 3 ? entries : more).append(sourceCard("book", source.label,
+          (opener) => reader.previewSection(source, opener), source.document_label, source.claim));
+      });
+      if (permitted.length > 3) entries.append(more);
       section.append(entries);
     }
     return section.childElementCount ? section : null;
@@ -563,7 +601,7 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
       const item = node("li");
       const location = locations?.get(gap.target_key);
       if (location) item.append(node("small", "", location));
-      item.append(node("strong", "", gap.question));
+      item.append(node("strong", "", (gap.status === "待验证" ? "待验证 · " : "") + gap.question));
       if (gap.missing_evidence) item.append(node("p", "", gap.missing_evidence));
       list.append(item);
     }
@@ -686,6 +724,7 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
     const title = current.panel === "flow" ? "流程画布" : panels[current.panel];
     intro.append(iconHeading("h2", title, current.panel === "data" ? "data" : "flow"));
     const actions = node("div", "offline-graph-panel-actions");
+    actions.append(detailsToggle);
     if (activeScene.effects.length || current.panel === "data") {
       const inData = current.panel === "data";
       actions.append(action(inData ? "返回业务流程" : "查看全部数据变化", () => {
@@ -776,20 +815,17 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
         if (button.dataset.graph === graph.graph_key) button.setAttribute("aria-current", "page");
         else button.removeAttribute("aria-current");
       }
-      const groupList = group ? groupControls.get(group)?.list : undefined;
-      const activeRow = groupList?.querySelector<HTMLButtonElement>('button[aria-current="page"]');
-      if (groupList && activeRow) {
-        requestAnimationFrame(() => {
-          if (!activeRow.isConnected || current?.graph !== graph.graph_key) return;
-          const list = groupList.getBoundingClientRect(), row = activeRow.getBoundingClientRect();
-          if (row.top < list.top) groupList.scrollTop += row.top - list.top;
-          else if (row.bottom > list.bottom) groupList.scrollTop += row.bottom - list.bottom;
-        });
-      }
+      revealModule();
       const label = node("div", "offline-graph-title");
       label.append(iconHeading("h1", graph.title, "graph"));
-      if (graph.release_no != null) label.append(node("span", "offline-graph-version", `知识版本 ${graph.release_no}`));
-      heading.replaceChildren(modulesToggle, label, detailsToggle);
+      if (graph.release_no != null) {
+        const full = String(graph.release_no);
+        const short = full.replace(/^(?:v5-|graph-source-)([0-9a-f]{8})-[0-9a-f-]{27}$/i, "$1");
+        const tag = node("span", "offline-graph-version", "知识版本 " + short);
+        tag.title = full;
+        label.append(tag);
+      }
+      heading.replaceChildren(...(sidebar.hidden ? [modulesToggle] : []), label);
       if (reader.hasPrototype(graph.menu)) {
         const prototype = action("", () => reader.openPrototype(activeGraph.menu), "offline-graph-prototype-link");
         prototype.append(icon("prototype"), node("span", "", "打开模块原型"));

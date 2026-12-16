@@ -87,11 +87,11 @@ export function DocumentAssistant(props: {
     "vks.document-window:" + props.prefix + JSON.stringify(props.baseline);
   const [mode, setMode] = useState<"floating" | "docked">(() => {
     try {
-      return localStorage.getItem(windowKey + ":mode") === "floating"
-        ? "floating"
-        : "docked";
+      return localStorage.getItem(windowKey + ":mode") === "docked"
+        ? "docked"
+        : "floating";
     } catch {
-      return "docked";
+      return "floating";
     }
   });
   const [dockWidth, setDockWidth] = useState(() => {

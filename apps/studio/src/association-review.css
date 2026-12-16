@@ -1047,3 +1047,44 @@
   gap: 8px;
   margin-top: 16px;
 }
+
+.association-review-coverage {
+  margin: 12px 0;
+  border: 1px solid var(--vks-line);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.association-review-coverage summary {
+  padding: 10px 12px;
+  background: var(--vks-page);
+  border-radius: inherit;
+  cursor: pointer;
+}
+.association-review-coverage ol {
+  padding: 0;
+  margin: 0;
+}
+.association-review-coverage li {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr) auto 66px;
+  gap: 8px;
+  padding: 8px 12px;
+  align-items: center;
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--vks-line);
+}
+.association-review-coverage li span:nth-child(odd) {
+  color: var(--vks-muted);
+}
+.association-review-coverage strong {
+  color: #8c510c;
+  text-align: center;
+}
+@media (max-width: 760px) {
+  .association-review-coverage li {
+    grid-template-columns: 1fr auto;
+  }
+  .association-review-coverage li span:nth-child(2) {
+    grid-area: 1 / 1 / 2 / 3;
+  }
+}

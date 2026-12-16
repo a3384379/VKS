@@ -80,7 +80,7 @@ class GraphImport:
             try:
                 if str(graph.project_id) != pid:
                     raise DomainError("VKS_INVALID_INPUT", "图谱项目与导入目标不一致", 422)
-                target, current = self.authoring._read(s, actor, pid, graph.graph_key, form.release_id)
+                target, current = self.authoring._read(s, actor, pid, graph.graph_key, form.release_id, writing=True)
                 self.authoring._validate_identity(pid, graph.graph_key, current, graph)
                 entries.append(ImportEntry(
                     target, current, self.authoring._context(pid, graph.graph_key, target, graph),

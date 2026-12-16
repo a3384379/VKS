@@ -3575,7 +3575,7 @@
     {
       "name": "list_business_graphs",
       "title": "查找关联图谱和资料缺口",
-      "description": "按当前工作区或指定保存版本读取有权查看的图谱目录、准确 graph_key 和资料缺口。",
+      "description": "用 analysis_set_id 查询工作区图谱和当前缺口。release_id 仅查冻结快照，有后续写入时 workspace_check 单列工作区状态。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -3938,6 +3938,44 @@
                 "title": "Status",
                 "type": "string"
               },
+              "verification_evidence": {
+                "items": {
+                  "$ref": "#/$defs/GraphEvidence"
+                },
+                "title": "Verification Evidence",
+                "type": "array"
+              },
+              "gap_id": {
+                "anyOf": [
+                  {
+                    "pattern": "^[0-9a-f]{64}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Gap Id"
+              },
+              "review_reason": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "scope_changed",
+                      "proof_changed",
+                      "missing_answer",
+                      "conflicting_proofs"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Review Reason"
+              },
               "auto_updated": {
                 "anyOf": [
                   {
@@ -4012,6 +4050,17 @@
           "GraphGapOverviewModule": {
             "additionalProperties": false,
             "properties": {
+              "workspace_check": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphWorkspaceCheck"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "graph_key": {
                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                 "title": "Graph Key",
@@ -4240,6 +4289,42 @@
               "label"
             ],
             "title": "GraphScenarioSummary",
+            "type": "object"
+          },
+          "GraphWorkspaceCheck": {
+            "additionalProperties": false,
+            "properties": {
+              "analysis_set_id": {
+                "format": "uuid",
+                "title": "Analysis Set Id",
+                "type": "string"
+              },
+              "graph_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Graph Key",
+                "type": "string"
+              },
+              "open_gap_count": {
+                "title": "Open Gap Count",
+                "type": "integer"
+              },
+              "closed_gap_count": {
+                "title": "Closed Gap Count",
+                "type": "integer"
+              },
+              "note": {
+                "default": "该图谱已写入工作区。用 analysis_set_id 和 graph_key 复查，不传 release_id。原快照保留写入前的图谱。",
+                "title": "Note",
+                "type": "string"
+              }
+            },
+            "required": [
+              "analysis_set_id",
+              "graph_key",
+              "open_gap_count",
+              "closed_gap_count"
+            ],
+            "title": "GraphWorkspaceCheck",
             "type": "object"
           }
         },
@@ -4490,6 +4575,42 @@
             "title": "Finding",
             "type": "object"
           },
+          "GraphWorkspaceCheck": {
+            "additionalProperties": false,
+            "properties": {
+              "analysis_set_id": {
+                "format": "uuid",
+                "title": "Analysis Set Id",
+                "type": "string"
+              },
+              "graph_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Graph Key",
+                "type": "string"
+              },
+              "open_gap_count": {
+                "title": "Open Gap Count",
+                "type": "integer"
+              },
+              "closed_gap_count": {
+                "title": "Closed Gap Count",
+                "type": "integer"
+              },
+              "note": {
+                "default": "该图谱已写入工作区。用 analysis_set_id 和 graph_key 复查，不传 release_id。原快照保留写入前的图谱。",
+                "title": "Note",
+                "type": "string"
+              }
+            },
+            "required": [
+              "analysis_set_id",
+              "graph_key",
+              "open_gap_count",
+              "closed_gap_count"
+            ],
+            "title": "GraphWorkspaceCheck",
+            "type": "object"
+          },
           "Inspection": {
             "additionalProperties": false,
             "properties": {
@@ -4561,6 +4682,17 @@
           "InspectionModule": {
             "additionalProperties": false,
             "properties": {
+              "workspace_check": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphWorkspaceCheck"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "graph_key": {
                 "title": "Graph Key",
                 "type": "string"
@@ -4686,7 +4818,7 @@
     {
       "name": "get_business_graph_improvement_plan",
       "title": "获取图谱及文档补充任务",
-      "description": "返回待补图谱、需查证的问题、原文章节和源码线索，供 Codex 按证据补充。不会写入项目。",
+      "description": "返回缺口、原文和源码线索。保存后用 workspace_check.analysis_set_id 复查，不传旧 release_id。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -4908,6 +5040,42 @@
             "title": "Finding",
             "type": "object"
           },
+          "GraphWorkspaceCheck": {
+            "additionalProperties": false,
+            "properties": {
+              "analysis_set_id": {
+                "format": "uuid",
+                "title": "Analysis Set Id",
+                "type": "string"
+              },
+              "graph_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Graph Key",
+                "type": "string"
+              },
+              "open_gap_count": {
+                "title": "Open Gap Count",
+                "type": "integer"
+              },
+              "closed_gap_count": {
+                "title": "Closed Gap Count",
+                "type": "integer"
+              },
+              "note": {
+                "default": "该图谱已写入工作区。用 analysis_set_id 和 graph_key 复查，不传 release_id。原快照保留写入前的图谱。",
+                "title": "Note",
+                "type": "string"
+              }
+            },
+            "required": [
+              "analysis_set_id",
+              "graph_key",
+              "open_gap_count",
+              "closed_gap_count"
+            ],
+            "title": "GraphWorkspaceCheck",
+            "type": "object"
+          },
           "Inspection": {
             "additionalProperties": false,
             "properties": {
@@ -4979,6 +5147,17 @@
           "InspectionModule": {
             "additionalProperties": false,
             "properties": {
+              "workspace_check": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphWorkspaceCheck"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "graph_key": {
                 "title": "Graph Key",
                 "type": "string"
@@ -5104,7 +5283,7 @@
     {
       "name": "get_business_graph_authoring",
       "title": "读取图谱写入上下文",
-      "description": "读取指定保存版本的准确菜单、已有图谱和图谱版本。可在已有结构上编辑，并用图谱版本防止覆盖并发更新。",
+      "description": "使用目录中的保存版 release_id 读取图谱编辑稿。先检查 save_blockers 和 pending_evidence，逐项核对并替换或撤回全部旧引用后再保存。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -5284,6 +5463,17 @@
           "GraphAuthoringContext": {
             "additionalProperties": false,
             "properties": {
+              "workspace_check": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphWorkspaceCheck"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "graph_key": {
                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                 "title": "Graph Key",
@@ -5320,6 +5510,42 @@
                     "type": "null"
                   }
                 ]
+              },
+              "write_conflict": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Write Conflict"
+              },
+              "save_blockers": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Save Blockers",
+                "type": "array"
+              },
+              "pending_evidence": {
+                "description": "按证据键列出需核对的目标章节摘录。空值表示未找到。保存前须核对原文并替换或撤回旧引用。",
+                "patternProperties": {
+                  "^[a-z][a-z0-9_-]{0,95}$": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/GraphEvidenceInput"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "title": "Pending Evidence",
+                "type": "object"
               }
             },
             "required": [
@@ -6029,6 +6255,42 @@
             ],
             "title": "GraphTransition",
             "type": "object"
+          },
+          "GraphWorkspaceCheck": {
+            "additionalProperties": false,
+            "properties": {
+              "analysis_set_id": {
+                "format": "uuid",
+                "title": "Analysis Set Id",
+                "type": "string"
+              },
+              "graph_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Graph Key",
+                "type": "string"
+              },
+              "open_gap_count": {
+                "title": "Open Gap Count",
+                "type": "integer"
+              },
+              "closed_gap_count": {
+                "title": "Closed Gap Count",
+                "type": "integer"
+              },
+              "note": {
+                "default": "该图谱已写入工作区。用 analysis_set_id 和 graph_key 复查，不传 release_id。原快照保留写入前的图谱。",
+                "title": "Note",
+                "type": "string"
+              }
+            },
+            "required": [
+              "analysis_set_id",
+              "graph_key",
+              "open_gap_count",
+              "closed_gap_count"
+            ],
+            "title": "GraphWorkspaceCheck",
+            "type": "object"
           }
         },
         "properties": {
@@ -6056,7 +6318,7 @@
     {
       "name": "save_business_graph",
       "title": "保存关联图谱",
-      "description": "保存 Codex 提交的图谱结构，逐项验证保存版本内的原文章节和原型。使用读取所得 base_graph_version。相同更新可安全重试。",
+      "description": "用 base_graph_version 保存。已有图谱优先传 patch，首次传 graph，二选一。patch.upsert 按集合名和记录键局部修改，如 {\"steps\":{\"check\":{\"label\":\"核对\"}}}。remove 按集合名传删除键数组。gaps 和嵌套数组整组替换。断线时原样重发，版本冲突先回读。返回 workspace_check 时已写入工作区，按其中的 analysis_set_id 和 graph_key 复查。原 release_id 是写入依据，冻结内容不变。",
       "inputSchema": {
         "$defs": {
           "BusinessGraphInput": {
@@ -6652,6 +6914,120 @@
               "kind"
             ],
             "title": "GraphModule",
+            "type": "object"
+          },
+          "GraphPatch": {
+            "additionalProperties": false,
+            "properties": {
+              "upsert": {
+                "additionalProperties": {
+                  "patternProperties": {
+                    "^[a-z][a-z0-9_-]{0,95}$": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    }
+                  },
+                  "type": "object"
+                },
+                "propertyNames": {
+                  "enum": [
+                    "modules",
+                    "scenarios",
+                    "steps",
+                    "transitions",
+                    "data_objects",
+                    "effects",
+                    "impacts",
+                    "evidence"
+                  ]
+                },
+                "title": "Upsert",
+                "type": "object"
+              },
+              "remove": {
+                "additionalProperties": {
+                  "items": {
+                    "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "propertyNames": {
+                  "enum": [
+                    "modules",
+                    "scenarios",
+                    "steps",
+                    "transitions",
+                    "data_objects",
+                    "effects",
+                    "impacts",
+                    "evidence"
+                  ]
+                },
+                "title": "Remove",
+                "type": "object"
+              },
+              "gaps": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "$ref": "#/$defs/GraphGapInput"
+                    },
+                    "maxItems": 120,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Gaps"
+              },
+              "title": {
+                "anyOf": [
+                  {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Title"
+              },
+              "default_scenario_key": {
+                "anyOf": [
+                  {
+                    "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Default Scenario Key"
+              },
+              "evidence_keys": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Evidence Keys"
+              }
+            },
+            "title": "GraphPatch",
             "type": "object"
           },
           "GraphPrototypeRef": {
@@ -6918,7 +7294,26 @@
             "type": "string"
           },
           "graph": {
-            "$ref": "#/$defs/BusinessGraphInput"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/BusinessGraphInput"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "patch": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GraphPatch"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "project_id": {
             "type": "string",
@@ -6932,7 +7327,6 @@
         "required": [
           "release_id",
           "base_graph_version",
-          "graph",
           "project_id",
           "graph_key"
         ],
@@ -7093,6 +7487,17 @@
           "GraphAuthoringContext": {
             "additionalProperties": false,
             "properties": {
+              "workspace_check": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphWorkspaceCheck"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "graph_key": {
                 "pattern": "^[a-z][a-z0-9_-]{0,95}$",
                 "title": "Graph Key",
@@ -7129,6 +7534,42 @@
                     "type": "null"
                   }
                 ]
+              },
+              "write_conflict": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Write Conflict"
+              },
+              "save_blockers": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Save Blockers",
+                "type": "array"
+              },
+              "pending_evidence": {
+                "description": "按证据键列出需核对的目标章节摘录。空值表示未找到。保存前须核对原文并替换或撤回旧引用。",
+                "patternProperties": {
+                  "^[a-z][a-z0-9_-]{0,95}$": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/GraphEvidenceInput"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "title": "Pending Evidence",
+                "type": "object"
               }
             },
             "required": [
@@ -7589,6 +8030,49 @@
             "title": "GraphModule",
             "type": "object"
           },
+          "GraphPatchReceipt": {
+            "additionalProperties": false,
+            "properties": {
+              "graph_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Graph Key",
+                "type": "string"
+              },
+              "release_id": {
+                "format": "uuid",
+                "title": "Release Id",
+                "type": "string"
+              },
+              "graph_version": {
+                "pattern": "^[0-9a-f]{64}$",
+                "title": "Graph Version",
+                "type": "string"
+              },
+              "workspace_check": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphWorkspaceCheck"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "evidence_count": {
+                "title": "Evidence Count",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "graph_key",
+              "release_id",
+              "graph_version",
+              "evidence_count"
+            ],
+            "title": "GraphPatchReceipt",
+            "type": "object"
+          },
           "GraphPrototypeRef": {
             "additionalProperties": false,
             "properties": {
@@ -7838,11 +8322,55 @@
             ],
             "title": "GraphTransition",
             "type": "object"
+          },
+          "GraphWorkspaceCheck": {
+            "additionalProperties": false,
+            "properties": {
+              "analysis_set_id": {
+                "format": "uuid",
+                "title": "Analysis Set Id",
+                "type": "string"
+              },
+              "graph_key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Graph Key",
+                "type": "string"
+              },
+              "open_gap_count": {
+                "title": "Open Gap Count",
+                "type": "integer"
+              },
+              "closed_gap_count": {
+                "title": "Closed Gap Count",
+                "type": "integer"
+              },
+              "note": {
+                "default": "该图谱已写入工作区。用 analysis_set_id 和 graph_key 复查，不传 release_id。原快照保留写入前的图谱。",
+                "title": "Note",
+                "type": "string"
+              }
+            },
+            "required": [
+              "analysis_set_id",
+              "graph_key",
+              "open_gap_count",
+              "closed_gap_count"
+            ],
+            "title": "GraphWorkspaceCheck",
+            "type": "object"
           }
         },
         "properties": {
           "data": {
-            "$ref": "#/$defs/GraphAuthoringContext"
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GraphAuthoringContext"
+              },
+              {
+                "$ref": "#/$defs/GraphPatchReceipt"
+              }
+            ],
+            "title": "Data"
           },
           "meta": {
             "additionalProperties": true,
@@ -7854,7 +8382,7 @@
           "data",
           "meta"
         ],
-        "title": "PrototypeEnvelope[GraphAuthoringContext]",
+        "title": "PrototypeEnvelope[Union[GraphAuthoringContext, GraphPatchReceipt]]",
         "type": "object"
       },
       "annotations": {
