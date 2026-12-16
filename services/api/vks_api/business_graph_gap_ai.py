@@ -300,6 +300,16 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
             # authorization and version fence. Never retry transport failures.
             messages = body.get("input") or body["messages"]
             messages[0]["content"] += " 上次引用格式不合格。" + first.message
+            if first.details["citation_issue"] == "length":
+                messages[0]["content"] += json.dumps(first.details, ensure_ascii=False)
+                if items[0].get("focus"):
+                    # Constrain the correction at generation time. Never truncate,
+                    # merge, or reinterpret a malformed quote as a valid reference.
+                    schema = body["text"]["format"] if "input" in body else body["response_format"]["json_schema"]
+                    fields = schema["schema"]["$defs"]["Support"]["properties"]
+                    fields["quote"]["enum"] = [""]
+                    fields["evidence_id"]["enum"] = [e["id"] for e in items[0]["focus"]]
+                    messages[0]["content"] += " 本次仅选重点证据编号，quote 必须留空。不能覆盖所需事实时返回 unknown 并说明缺项。"
             if request_input_tokens(body) > config["max_input_tokens"]:
                 raise
             try:
@@ -309,7 +319,8 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
                 first.details["correction_not_sent"] = True
                 raise first from None
             except ReplyRejected as second:
-                second.details.update(first_issue=first.details["citation_issue"])
+                second.details.update(first_issue=first.details["citation_issue"], correction_attempted=True,
+                                      correction_failure_reason=second.details["citation_issue"])
                 raise
         decisions.update(result)
     return decisions

@@ -106,7 +106,7 @@ def resolve(item, supports):
     for focus in item.get("focus", []):
         sources[focus["id"]] = (sources[focus["chapter"]][0], focus["quote"])
     used, resolved = [], []
-    for support in supports:
+    for position, support in enumerate(supports, 1):
         # Legacy providers returned plain, unnumbered quotations.
         if isinstance(support, str):
             ref, quote, chapter, selected = "", support.strip(), None, None
@@ -119,7 +119,11 @@ def resolve(item, supports):
             chapter, selected = sources[ref]
             quote = support.quote.strip() or (selected or "").strip()
         if not 8 <= len(quote) <= 400 and not (selected and quote == selected.strip() and len(quote) >= 8):
-            raise CitationError("length", "逐字引文需为 8 至 400 字符。引用整条重点证据时请只填证据编号并留空引文。")
+            error = CitationError("length", "逐字引文需为 8 至 400 字符。引用整条重点证据时请只填证据编号并留空引文。")
+            error.details.update(citation_index=position, actual_length=len(quote), allowed_length=[8, 400])
+            if ref:
+                error.details["evidence_id"] = ref
+            raise error
         if not informative(quote) or quote in (item["question"].strip(), item["missing"].strip()):
             raise CitationError("metadata", "引文不能是问题、缺失说明或核实状态。")
         # The old protocol supplied each distinct excerpt once. Keep that

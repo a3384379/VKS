@@ -345,7 +345,12 @@ def _matching_rows(targets, menus):
 
 
 def _rank(index, assertion, context_name, *, words=None, explicit=None):
+    from .graph_source_text import non_fact, statements
+
+    if non_fact(assertion.quote) or not any(statements(assertion.quote)):
+        return None
     quote = assertion.quote.replace("审核", "审批")
+    exclusive = re.search(r"(?:仅|只)(?:适用|用于|限于)于?([^，。；;]+)", quote)
     words = _terms(assertion.quote) if words is None else words
     explicit = set(STEP_KEYS.findall(assertion.quote)) if explicit is None else explicit
     context = words | _terms(f"{context_name} {assertion.subject or ''}")
@@ -355,6 +360,13 @@ def _rank(index, assertion, context_name, *, words=None, explicit=None):
     text = context_name + " " + quote
     for target, step, scope, anchors in index:
         key_match = target.step_key in explicit
+        if exclusive and not key_match:
+            # A document title cannot override the explicit scope of a rule.
+            scope_text = exclusive[1]
+            if not any(len(term) >= 2 and term in scope_text for term in (
+                anchors[0], target.step_label, target.scenario_label, target.graph_key,
+            )):
+                continue
         label = target.step_label.replace("审核", "审批")
         exact = len(label) >= 3 and label in quote
         # All steps in a discovered workflow can cite one complete sequence
@@ -445,7 +457,9 @@ def _require_current_effects(graph, groups):
 
 def _structured(assertion, target, source, index):
     quote = source.quote
-    if not informative(quote) or any(routing(line) for line in quote.splitlines()):
+    from .graph_source_text import non_fact
+
+    if non_fact(quote) or not informative(quote) or any(routing(line) for line in quote.splitlines()):
         return None
     common = {"source": source, "step_key": target.step_key, "scenario_key": target.scenario_key}
     matched, effect_text = _effect_clause(quote)

@@ -531,10 +531,17 @@ def project(graph, groups, *, seed=None):
             if published_rule_conflicts("\n".join([step["action"], *relevant]), rule):
                 raise DomainError("VKS_STATE_CONFLICT", PUBLISHED_RULE_CONFLICT, 409)
             if change.knowledge_kind:
-                add_once(step.setdefault("knowledge", []), {
-                    "kind": change.knowledge_kind, "text": change.source.quote,
-                    "condition": change.condition, "evidence_key": source,
-                })
+                # Retain each independent source on the step, but publish a fact only once.
+                if not any(
+                    item["kind"] == change.knowledge_kind
+                    and normalized(item.get("condition") or "") == normalized(change.condition or "")
+                    and normalized(item["text"]) == normalized(change.source.quote)
+                    for item in knowledge
+                ):
+                    step.setdefault("knowledge", []).append({
+                        "kind": change.knowledge_kind, "text": change.source.quote,
+                        "condition": change.condition, "evidence_key": source,
+                    })
             elif not contains_statement(step["action"], rule):
                 step["action"] += "\n" + rule
         elif change.kind == "effect":

@@ -11629,6 +11629,11 @@
       },
       "GapReview": {
         "properties": {
+          "status_only": {
+            "type": "boolean",
+            "title": "Status Only",
+            "default": false
+          },
           "operation_id": {
             "anyOf": [
               {
@@ -12420,6 +12425,18 @@
       },
       "GraphGapOverview": {
         "properties": {
+          "operation_status": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Status"
+          },
           "versioned": {
             "anyOf": [
               {

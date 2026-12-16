@@ -17,7 +17,26 @@ _ROUTING = re.compile(
 _CELL = re.compile(r"(?<!\\)\|")
 _DECORATION = re.compile(r"^[:\s|-]+$")
 _CLAUSE = re.compile(r"([^。；;！？!?]+)([。；;！？!?]*)")
-_ASK = re.compile(r"^(?:问[:：]|请问|为什么|为何|如何|怎样|怎么|能否|可否|是否)|[吗呢]$")
+_ASK = re.compile(r"(?:^|[，,：:])(?:问[:：]|请问|为什么|为何|如何|怎样|怎么|能否|可否|是否|什么情况下)|[吗呢]$")
+_PENDING = re.compile(r"^(?:待.{0,8}(?:确认|核实|补充|验证)|尚待|待定|未确认|待办|需.{0,6}确认[:：]|TODO\b)", re.IGNORECASE)
+_REVISION = re.compile(
+    r"(?:章节|文档|资料|原文)?(?:修订(?:编号|版本|号)?|版本号|revision(?:_id)?)"
+    r"[：:\s`]*[0-9a-f]{8}(?:[0-9a-f-]{4,56})?", re.IGNORECASE,
+)
+_LINK = re.compile(r"!?\[[^\]]*\]\s*\([^)]*\)|(?:file:/+|https?://)\S+|[A-Za-z]:[\\/]\S+")
+
+
+def non_fact(text):
+    """Classify navigation and unresolved notes without altering the stored quote."""
+    plain = _MARKUP.sub("", text.strip()).strip("* ")
+    if _PENDING.match(plain):
+        return "pending"
+    residue = _REVISION.sub("", _LINK.sub("", plain))
+    if residue != plain and not re.search(r"\w{2}", residue):
+        return "navigation" if _LINK.search(plain) else "metadata"
+    if metadata(plain):
+        return "metadata"
+    return None
 
 
 def statements(text, *, include_questions=False):
@@ -72,8 +91,13 @@ def cells_of(line):
 
 def fragments(text, *, include_questions=False):
     for line in text.splitlines():
-        if metadata(line) or heading(line):
+        if metadata(line):
             continue
+        if heading(line):
+            # An explicit conditional rule can be a heading. A topic alone cannot.
+            line = re.sub(r"^#{1,6}\s+", "", line.lstrip())
+            if not re.search(r".{2,}(?:允许|可以|必须|禁止|不得|不能|不允许).{2,}", line):
+                continue
         cells = cells_of(line)
         qualifier = re.sub(r"\s+", "", cells[0].strip("* ").casefold()) if len(cells) > 1 else ""
         for index, cell in enumerate(cells):

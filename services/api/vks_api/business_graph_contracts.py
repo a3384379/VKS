@@ -332,6 +332,7 @@ class GraphGapOverviewModule(GraphRecord):
 
 
 class GraphGapOverview(GraphRecord):
+    operation_status: dict | None = Field(default=None, exclude_if=lambda value: value is None)
     versioned: bool | None = None
     can_analyze: bool | None = None
     can_replay: bool | None = None

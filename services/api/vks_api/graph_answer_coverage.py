@@ -300,6 +300,22 @@ def _recovery_coverage(question, propositions):
     return backend and recovery
 
 
+def requirement_supported(need, propositions):
+    if need.kind == "method" and need.subject in ("对齐", "对照", "核对", "复核"):
+        # Bind each side of a comparison to an operation. Generic project
+        # words and a bare mention of one side cannot establish the linkage.
+        scope = re.sub(r"^(?:当前|本)(?:项目|环境)", "", need.scope)
+        sides = [part for part in re.split(r"以及|和|与|及", scope) if _anchors(part)]
+        if len(sides) >= 2:
+            actions = [text for text, fact in propositions if fact.business and fact.operation
+                       and not _REPORT.search(text) and not _NON_ACTION.search(text)]
+            return all(any(_related(side, text) for text in actions) for side in sides) and any(
+                re.search(r"同一|关联|对应|匹配|根据|按|通过|比对|对照|绑定|核对", text)
+                and any(_related(side, text) for side in sides) for text in actions
+            )
+    return any(need.matches(text, fact) for text, fact in propositions)
+
+
 def covers(question, quotes):
     if not specification_covered(question, quotes):
         return False
@@ -310,7 +326,7 @@ def covers(question, quotes):
         return False
     if recovery is None and not needs:
         needs = [Requirement("business", question)]
-    if not all(any(need.matches(text, f) for text, f in propositions) for need in needs):
+    if not all(requirement_supported(need, propositions) for need in needs):
         return False
     # Supporting material can supply a separate condition or exception. A
     # pure progress report may only contribute a requested measurement.

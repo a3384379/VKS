@@ -201,7 +201,7 @@ def mcp_document():
              "使用编辑稿版本和当前 gap_key，逐字引用已保存章节，进度填 progress_note。默认调用 Studio AI 核实，reassess=false 可只保存。检查 review_notice，核实失败可单独重试。",
              EvidenceSubmission, write=True, key_limit=None, idempotent=False, result=GraphGapOverviewItem),
         tool("reassess_business_graph_gaps", "重新核实业务缺口",
-             "调用项目已配置的 Studio AI 核对图谱所引章节并更新工作区。指定 gap_ids 可强制核实，默认跳过已核实和依据未变的资料不足项。传 operation_id（UUID）防止断线重复发送。逐题检查 review_notice 和 review_receipt。模型引用格式错误时最多自动纠正一次，不触发图谱演进。",
+             "调用项目已配置的 Studio AI 核对图谱所引章节并更新工作区。指定 gap_ids 可强制核实，默认跳过已核实和依据未变的资料不足项。传 operation_id（UUID）防止断线重复发送。传 status_only=true 和原 operation_id 仅查询 operation_status，不调用模型。逐题检查 review_notice 和 review_receipt。模型引用格式错误时最多自动纠正一次，不触发图谱演进。",
              GapReview, write=True, key_limit=None, idempotent=False, result=GraphGapOverview),
         tool(
             "save_business_graph",

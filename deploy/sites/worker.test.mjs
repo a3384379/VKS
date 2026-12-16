@@ -479,11 +479,34 @@ test("Site replays a graph save on the standby after losing the reply, not other
   }
   for (const name of ["save_workspace_document","begin_sync_session","unlisted"]) {
     calls.length = 0;
-    assert.equal((await call(name)).status,503);
+    const reply = await (await call(name)).json();
+    assert.equal(reply.id, 1);
+    assert.equal(reply.result.isError, true);
+    assert.equal(reply.result.structuredContent.error.retryable, false);
     assert.equal(calls.length,1);
   }
   failure = 422;
   calls.length = 0;
   assert.equal((await call("save_business_graph")).status,422);
   assert.equal(calls.length,1);
+});
+
+
+test("tunnel failure preserves RPC id and never blindly retries a review or snapshot", async context => {
+  const env = {VKS_MAC_GATEWAY: "https://primary.example", VKS_MAC_GATEWAY_FALLBACK: "https://standby.example", VKS_SITES_GATEWAY_TOKEN: "fixture-token"};
+  let count = 0;
+  context.mock.method(globalThis, "fetch", async () => { count++; throw new Error("offline"); });
+  for (const name of ["list_business_graphs", "get_business_graph_gap", "save_workspace_snapshot", "reassess_business_graph_gaps"]) {
+    count = 0;
+    const response = await worker.fetch(new Request(site + "/mcp", {
+      method: "POST", headers: {...user,"oai-authenticated-user-email":"owner@example.test","Content-Type":"application/json"},
+      body: JSON.stringify({jsonrpc:"2.0", id:"readback", method:"tools/call", params:{name, arguments:{project_id:"p"}}}),
+    }), env);
+    const result = await response.json();
+    const read = name.startsWith("get") || name.startsWith("list");
+    assert.equal(result.id, "readback");
+    assert.equal(result.result.structuredContent.error.retryable, read);
+    assert.ok(result.result.structuredContent.error.request_id);
+    assert.equal(count, read ? 2 : 1);
+  }
 });

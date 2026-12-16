@@ -4,10 +4,10 @@ import json
 
 import httpx
 from fastapi import Request
-from starlette.requests import ClientDisconnect
 from fastapi.responses import JSONResponse, Response
 from jsonschema import Draft202012Validator, FormatChecker
 from mcp.types import CallToolResult, TextContent
+from starlette.requests import ClientDisconnect
 
 from .connector_source import ROOT  # noqa: F401 - make the connector available
 
@@ -139,7 +139,14 @@ def install_site_mcp(app):
                     if error.error.get("code") == "VKS_UNAUTHENTICATED":
                         observation.status = 401
                         raise DomainError("VKS_UNAUTHENTICATED", "VKS 凭据无效或已过期", 401) from error
-                    result = tool_reply({"error": error.error}, error=True)
+                    result = tool_reply({"error": {**error.error, "request_id": observation.id}}, error=True)
+                except Exception:  # noqa: BLE001 - keep internal exceptions out of the MCP transport
+                    observation.error_code = "VKS_INTERNAL_ERROR"
+                    observation.status = 500
+                    result = tool_reply({"error": {
+                        "code": observation.error_code, "request_id": observation.id, "retryable": False,
+                        "message": "工具未取得完整结果，请先核对工作区和原操作回执。",
+                    }}, error=True)
         else:
             return rpc_error(request_id, -32601, "Method not found")
         return JSONResponse({"jsonrpc": "2.0", "id": request_id, "result": result})
