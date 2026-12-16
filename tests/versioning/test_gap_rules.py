@@ -50,3 +50,49 @@ def test_explicit_scopes_on_both_sides_and_unrelated_followup():
     assert conflicts_with_quotes(quotes, ["冻结期间不得释放库存，改为人工确认。"])
     assert not conflicts_with_quotes(quotes, ["解冻后不得释放库存。"])
     assert not conflicts_with_quotes(["收银员允许撤销申请。"], ["管理员禁止撤销申请。"])
+
+
+@pytest.mark.parametrize("operation", ["再次扣款", "自动恢复库存", "重复创建订单"])
+@pytest.mark.parametrize("negative", ["不", "不再", "不得", "不允许", "禁止", "不能"])
+def test_polarity_and_scopes(operation, negative):
+    constraint = f"失败后，核对记录且不得{operation}"
+    assert not conflicts_with_quotes([f"失败后，{negative}{operation}"], [constraint])
+    assert conflicts_with_quotes([f"失败后，{operation}"], [constraint])
+    assert not conflicts_with_quotes([f"成功后，{operation}"], [constraint])
+    assert conflicts_with_quotes([f"失败后，{negative}{operation}"], [f"失败后，允许{operation}"])
+
+
+def test_branch_conflict_is_scoped_to_the_changed_region():
+    from types import SimpleNamespace
+
+    from vks_api.graph_gap_rules import validate_branches
+    from vks_api.service import DomainError
+
+    class Fact(SimpleNamespace):
+        def model_dump(self):
+            return vars(self)
+
+    def sample(action):
+        begin = Fact(key="start", label="申请", evidence_keys=[])
+        end = Fact(key="end", action=action, evidence_keys=[])
+        edge = Fact(key="retry", kind="conditional", from_step="start", to_step="end", evidence_keys=[],
+                    condition="失败后", outcome="再次扣款")
+        return Fact(steps=[begin, end], transitions=[edge], scenarios=[], evidence=[])
+
+    previous = sample("失败后禁止再次扣款")
+    unchanged = sample("失败后禁止再次扣款")
+    unchanged.title = "无关修改"
+    validate_branches(unchanged, previous)
+    with pytest.raises(DomainError) as error:
+        validate_branches(sample("失败后不得再次扣款"), previous)
+    assert error.value.details == {"branch_key": "retry", "from_step": "start", "to_step": "end",
+                                   "conflicting_target": "end"}
+    validate_branches(sample("失败后允许再次扣款"), previous)
+
+
+def test_structured_branch_preserves_negation_after_non_temporal_condition():
+    from vks_api.graph_gap_rules import branch_claim
+
+    claim = branch_claim("账户异常", "不重复发放权益")
+    assert not conflicts_with_quotes([claim], ["核对状态且不得重复发放权益"])
+    assert conflicts_with_quotes([claim], ["允许重复发放权益"])

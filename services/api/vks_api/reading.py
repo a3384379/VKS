@@ -412,7 +412,8 @@ def _artifact_policy(s, artifact, _active=None):
         source = source or current["requires_source_read"]
         trace = trace or current["requires_trace_read"]
     original = metadata.get("original_artifact_id")
-    if original:
+    draft = metadata.get("source_kind") == "platform_draft"
+    if original or draft:
         target = _policy_record(s, Artifact, original, artifact.project_id)
         current = (
             artifact_policy(s, target, active)
@@ -421,6 +422,10 @@ def _artifact_policy(s, artifact, _active=None):
         )
         source = source or current.get("requires_source_read", False)
         trace = trace or current.get("requires_trace_read", False)
+        if draft:
+            from .draft_policy import inherit_draft
+
+            metadata = inherit_draft(s, artifact, metadata, active, target, current)
     return dict(metadata, requires_source_read=bool(source), requires_trace_read=bool(trace))
 
 

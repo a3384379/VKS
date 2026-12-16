@@ -1,0 +1,150 @@
+"""Review a real workspace selection independently of automatic graph writes."""
+
+import pytest
+from vks_api.business_graph_gap_ai import _batches
+from vks_api.service import DomainError
+
+from tests.versioning import test_gap_incremental as fixtures
+from tests.versioning.test_gap_incremental import ANSWER, data, import_document, overview
+
+x, auto, materials, pilot = fixtures.x, fixtures.auto, fixtures.materials, fixtures.pilot
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+@pytest.mark.parametrize("change", ["other_section", "new_condition", "removed", "distant_paragraph", "ambiguous"])
+def test_reassess_against_current_revision_without_background_write(x, change):
+    initial = ANSWER + "\n\n处理结束。\n\n另一个流程。"
+    ref, pkg = x.add_doc(initial)
+    rid = x.snapshot("original")
+    x.change(rid, x.public)
+    # Only the cited passage and its neighbors are stable, not the whole chapter.
+    gap, _ = x.submit(rid, dict(ref, claim=ANSWER))
+    assert gap["status"] == "已核实"
+    version = x.snapshot("before document change")
+    updated = {
+        "other_section": initial + "\n\n## 另一个章节\n\n无关内容",
+        "new_condition": "限已支付订单。\n\n" + initial,
+        "ambiguous": initial + "\n\n" + ANSWER,
+        "removed": "规则已撤销。",
+        "distant_paragraph": initial + "\n\n独立流程增加编号。",
+    }[change]
+    job = import_document(x.auto, "# 渠道处理\n\n" + updated + "\n", package_id=pkg["package_id"])
+    x.s.cancel_job(x.o, job, pid=x.pid)
+    x.calls.clear()
+    # A change elsewhere in the document can create a new immutable
+    # revision even though this entire business chapter is identical.
+    prior = x.read()
+    assert prior["status"] == ("已核实" if change == "other_section" else "待验证")
+    if change == "other_section":
+        assert prior["verification_evidence"][0]["document_revision_id"] != ref["document_revision_id"]
+    response = x.review(gap_ids=[gap["gap_id"]])
+    if change in {"new_condition", "removed", "ambiguous"}:
+        assert response.status_code == 412 and not x.calls
+        assert x.read()["status"] == "待验证"
+    else:
+        assert response.status_code == 200 and len(x.calls) == 1
+        assert "无关内容" not in str(x.calls)
+        if change == "distant_paragraph":
+            assert "独立流程增加编号" in str(x.calls)
+        current = x.read()
+        assert current["status"] == "已核实" and current["gap_id"] == gap["gap_id"]
+        assert current["verification_evidence"][0]["document_revision_id"] != ref["document_revision_id"]
+        saved = x.snapshot("after independent review")
+        assert overview(x, saved)["gaps"][0]["status"] == "已核实"
+        # An authored save physically rebases graph evidence to the snapshot.
+        # The previous independent judgment already used this exact revision.
+        x.change(saved, lambda graph: graph.update(title="仅改图名"))
+        assert x.read()["status"] == "已核实"
+        data(x.review(gap_ids=[gap["gap_id"]]))
+        assert len(x.calls) == 2
+    historical = overview(x, version)["gaps"][0]
+    assert historical["status"] == "已核实"
+    assert historical["verification_evidence"][0]["document_revision_id"] == ref["document_revision_id"]
+
+
+def test_request_does_not_truncate_context_or_ignore_budget():
+    config = {"protocol": "responses", "model_id": "offline", "max_output_tokens": 500, "max_input_tokens": 1500}
+    long_text = "核对上下文" * 2000
+    item = {"key": "k", "excerpts": [long_text, "最后一条限制"]}
+    with pytest.raises(DomainError) as error:
+        _batches(config, [item], structured=True)
+    assert error.value.code == "VKS_LIMIT_EXCEEDED"
+    _, body = _batches(dict(config, max_input_tokens=50000), [item], structured=True)[0]
+    assert long_text in body["input"][1]["content"] and "最后一条限制" in body["input"][1]["content"]
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_association_budget_respects_project_settings_and_omission(x):
+    from sqlalchemy import select
+    from vks_api.ai_gateway import ModelPolicy
+    from vks_api.business_graph_gap_ai import gap_model_config
+
+    with x.s.db() as db:
+        policy = db.scalar(select(ModelPolicy).where(ModelPolicy.project_id == x.pid))
+        for limit, expected in ((None, 4000), (3000, 3000), (25000, 25000)):
+            policy.settings = dict(policy.settings, max_input_tokens=4000, association_max_input_tokens=limit)
+            db.flush()
+            assert gap_model_config(x.s, x.o, x.pid, session=db)["max_input_tokens"] == expected
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+@pytest.mark.parametrize("flag", ["allow_platform_llm", "allow_external"])
+def test_explicit_policy_denial_does_not_undo_the_evidence_write(x, flag):
+    from vks_api.models import Artifact, Revision
+
+    ref, _ = x.add_doc()
+    rid = x.snapshot("original")
+    x.change(rid, x.public)
+    with x.s.db() as db:
+        original = db.get(Revision, ref["document_revision_id"])
+        artifact = db.get(Artifact, original.artifact_id)
+        artifact.metadata_json = dict(artifact.metadata_json, **{flag: False})
+    gap, _ = x.submit(rid, ref)
+    assert not x.calls and "禁止发送" in gap["review_notice"]
+    assert ref["key"] in {row["key"] for row in x.read()["evidence"]}
+    response = x.review(gap_ids=[gap["gap_id"]])
+    assert response.status_code == 403 and not x.calls and "禁止发送" in response.text
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_background_enrichment_requires_preview_to_change_a_reviewed_scope(x):
+    from vks_api.models import Job
+
+    from tests.interactive.test_business_graph_authoring import authoring
+    from tests.versioning.test_gap_incremental import direct
+
+    _, _, gap, _, _ = direct(x)
+    assert gap["status"] == "已核实"
+    old = x.snapshot("reviewed")
+    rule = "审批退款时必须核对公共档案中的纸质回执。"
+    jid = import_document(x.auto, "# 通用规范\n\n" + rule + "\n", filename="additional.md")
+    x.s.process_job(jid)
+    with x.s.db() as session:
+        assert session.get(Job, jid).state == "succeeded"
+    new = x.snapshot("after scan")
+    for version in (old, new):
+        assert overview(x, version)["gaps"][0]["status"] == "已核实"
+        graph = authoring(x.p, x.h, version)["graph"]
+        step = next(s for s in graph["steps"] if s["key"] == gap["target_key"])
+        assert rule not in str(step)
+    assert len(x.calls) == 1 and x.read()["status"] == "已核实"
+
+
+@pytest.mark.parametrize("field", ["heading_path", "applicability", "unknown_scope", "name", "content", "entity_id"])
+def test_chapter_equivalence_keeps_business_scope_and_ignores_only_envelope(field):
+    from types import SimpleNamespace
+
+    from vks_api.graph_review_sources import same_chapter
+
+    doc = SimpleNamespace(entity_id="d", name="规则", project_id="p")
+    meta = {"heading_path": ["一般交易", "失败处理"], "ordinal": 1}
+    chapter = SimpleNamespace(id="1", entity_id="c", project_id="p", name="失败处理", content=ANSWER, metadata_json=meta)
+    latest = SimpleNamespace(**(vars(chapter) | {
+        "id": "2", "metadata_json": dict(meta, material_package_id="pkg", ordinal=7, identity_origin="explicit"),
+    }))
+    assert same_chapter(doc, doc, chapter, latest)
+    if field in {"name", "content", "entity_id"}:
+        setattr(latest, field, "其他内容")
+    else:
+        latest.metadata_json[field] = "其他范围"
+    assert not same_chapter(doc, doc, chapter, latest)

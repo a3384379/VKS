@@ -173,6 +173,11 @@ def stale_gap_inputs(record, gap, evidence, current_ids):
 
     judgment = record.get("gap_judgments", {}).get(gap.key)
     keys = judgment["inputs"] if judgment else proof_keys(proof_map(record).get(gap.key))
+    if judgment:
+        from .graph_review_sources import anchor_key
+
+        pins = {ref["key"] for ref in judgment.get("supplements", ())}
+        keys = [k for k in keys if anchor_key(gap.key, k) not in pins]
     return all(k in evidence for k in keys) and any(
         str(rid) not in current_ids for k in keys
         for rid in (evidence[k].document_revision_id, evidence[k].section_revision_id)
@@ -901,6 +906,10 @@ class BusinessGraphService:
                 if selection:
                     current_ids = set(choices.values()) if aid and not update_job_id and not release_id else None
                     evidence = review_evidence(self, s, actor, pid, choices, record, projection.evidence)
+                    if current_ids is not None:
+                        from .graph_review_sources import proof_evidence
+
+                        evidence = proof_evidence(self, s, actor, pid, choices, record, evidence)
                     pending = GraphSupplements(self).pending_reviews(
                         s, actor, pid, projection.graph, record, choices,
                     ) if current_ids is not None else set()

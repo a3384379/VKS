@@ -85,6 +85,12 @@ def gap_model_config(service, actor, pid, *, session=None):
         )
     if not (config["enabled"] and config["allow_external"] and config["model_id"]):
         raise DomainError("VKS_MODEL_NOT_CONFIGURED", "请在 AI 设置启用模型并允许使用项目资料", 503)
+    # A review is billed and reserved as association analysis. Respect its
+    # explicit input limit, retaining the ordinary ceiling when unset.
+    if config.get("association_max_input_tokens"):
+        from .token_budget import association_policy
+
+        config["max_input_tokens"] = association_policy(config)["max_input_tokens"]
     return config
 
 

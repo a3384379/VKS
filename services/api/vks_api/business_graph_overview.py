@@ -547,6 +547,10 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 evidence = review_evidence(graphs, s, actor, pid, choices, pinned[plan.key], projection.evidence)
 
                 record = pinned[plan.key]
+                if current_ids is not None:
+                    from .graph_review_sources import proof_evidence
+
+                    evidence = proof_evidence(graphs, s, actor, pid, choices, record, evidence)
                 pending = GraphSupplements(graphs).pending_reviews(
                     s, actor, pid, projection.graph, record, choices,
                 ) if aid and include_supplement_status else set()
@@ -590,7 +594,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                     if not summary:
                         gap.review_reason = pinned[plan.key].get("gap_reviews", {}).get(gap.key)
                         if has_proof and not judgment:
-                            members = [projection.evidence[k] for k in proof_keys(proofs[gap.key])]
+                            members = [evidence[k] for k in proof_keys(proofs[gap.key])]
                             gap.verification_evidence = members
                             if not release_id and gap.status == "待验证":
                                 gap.review_reason = ("conflicting_proofs" if contradictory(e.claim for e in members)

@@ -178,7 +178,12 @@ class GraphAuthoring:
             "menu": target.menu.model_dump(mode="json"),
             "graph": graph.model_dump(mode="json") if graph is not None else None,
         }))
+        from .graph_gap_rules import branch_conflicts, branch_message
+
+        warnings = [branch_message(edge, row) + "无关修改可继续保存。"
+                    for edge, row, _ in branch_conflicts(graph)] if graph else []
         return GraphAuthoringContext(
+            save_blockers=warnings,
             graph_key=key,
             release_id=release.id,
             release_no=release.release_no,

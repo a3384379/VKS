@@ -7,8 +7,11 @@ from dataclasses import dataclass
 _BOUNDARY = re.compile(r"[。;!?\n]+")
 _SEPARATOR = re.compile(r"[,、:|]+")
 _BULLET = re.compile(r"^(?:>\s*)*(?:(?:[-*+] |\d+[.)、]\s*)|\[[ xX]\]\s*)*")
-_MODAL = re.compile(r"不允许|不可以|禁止|不得|严禁|不应|不能|不可|允许|可以|必须|应当")
-_POSITIVE = {"允许", "可以", "必须", "应当"}
+_MODAL = re.compile(r"不得不|不能不|不允许|不可以|禁止|不得|严禁|不应|不能|不可|允许|可以|必须|应当")
+_POSITIVE = {"允许", "可以", "必须", "应当", "不得不", "不能不"}
+# Bare negation belongs to an action, not to a noun or an event condition.
+# Do not interpret e.g. a failed prerequisite as a prohibition.
+_NEGATED_ACTION = re.compile(r"^(?:并且|并|且|也|仍|均|都)?(?:不再(?!次)|不予|不)(?!仅|论|管|足|同|一致)(.+)$")
 _CONDITION = re.compile(r"^(.+?(?:之后|之前|以后|以前|时(?!后|前|时)|后|前|情况下|期间|内))")
 
 
@@ -75,6 +78,9 @@ def rules(sentence):
             prefix = prefix[temporal.end() :]
             actor = ""
         if modal:
+            if prefix.endswith(("且", "并", "同时")):
+                prefix = ""
+                actor = ""
             actor = prefix or actor
             operation = clause[modal.end() :]
             positive = modal[0] in _POSITIVE
@@ -83,11 +89,14 @@ def rules(sentence):
             continue
         else:
             operation = prefix
+        if negative := _NEGATED_ACTION.fullmatch(operation):
+            operation = negative[1]
+            positive = not positive
         if operation:
             yield Rule(condition, operation, positive, actor)
 
 
-_NEGATIVE = tuple(m for m in _MODAL.pattern.split("|") if m not in _POSITIVE)
+_NEGATIVE = ("不",) + tuple(m for m in _MODAL.pattern.split("|") if m not in _POSITIVE)
 _LIMIT = ("上限", "最多", "至多", "至少", "不超过", "限额", "最大值")
 
 
@@ -116,6 +125,11 @@ def conflicts_with_quotes(quotes, passages):
     return False
 
 
+def branch_claim(condition, outcome):
+    """Keep structured actions at a clause boundary, including their own modality."""
+    return "，".join(part for part in (condition, outcome) if part)
+
+
 def target_conflict(target, quotes):
     # Within a single step its label may be repeated in the condition.
     label = target.get("label")
@@ -127,7 +141,7 @@ def target_conflict(target, quotes):
             return True
         if any(target_conflict(path[side], quotes) for side in ("source", "destination")):
             return True
-        if conflicts_with_quotes(quotes, [(edge.get("condition") or "") + (edge.get("outcome") or "")]):
+        if conflicts_with_quotes(quotes, [branch_claim(edge.get("condition"), edge.get("outcome"))]):
             return True
     return conflicts_with_quotes(
         quotes,
@@ -232,7 +246,7 @@ def change_block(change, step):
         return "引文只说明资料进度或统计结果，请补充实际业务规则。"
     claims = [quote]
     if change.kind == "branch":
-        claims.append((change.condition or "") + change.label)
+        claims.append(branch_claim(change.condition, change.label))
     if change.kind == "rule" and change.condition:
         # Explicitly scoped rules use the structured comparison in projection.
         step = {
@@ -251,11 +265,9 @@ def change_block(change, step):
     return None
 
 
-def validate_branches(graph):
-    """Enforce the same invariant for authored, generated and projected graphs."""
+def branch_conflicts(graph):
+    """One diagnostic for each conflicting edge, including its exact business scope."""
     from collections import defaultdict
-
-    from .service import DomainError
 
     steps = {step.key: step for step in graph.steps}
     scopes = defaultdict(list)
@@ -269,6 +281,34 @@ def validate_branches(graph):
         destination = steps[edge.to_step]
         condition = edge.condition or ""
         # The subject is frequently omitted inside the originating step.
-        claims = [prefix + edge.outcome for prefix in {condition, condition.removeprefix(source.label)}]
-        if any(target_conflict(step.model_dump(), claims) for step in (source, destination, *scopes[edge.key])):
-            raise DomainError("VKS_STATE_CONFLICT", "条件分支与起点或终点的业务规则冲突，请先核对适用范围。", 409)
+        claims = [branch_claim(prefix, edge.outcome) for prefix in {condition, condition.removeprefix(source.label)}]
+        region = (source, destination, *scopes[edge.key])
+        for row in region:
+            if target_conflict(row.model_dump(), claims):
+                yield edge, row, region
+
+
+def branch_message(edge, row):
+    return (f"条件分支 {edge.key}（{edge.from_step} → {edge.to_step}）与 {row.key} 的业务规则冲突，"
+            "请核对适用条件和动作。")
+
+
+def validate_branches(graph, previous=None):
+    """Only unchanged conflicts outside the edit can remain in a historical graph."""
+    from .service import DomainError
+
+    conflicts = list(branch_conflicts(graph))
+    if not conflicts:
+        return
+    existing = {edge.key: (edge, region) for edge, _, region in branch_conflicts(previous)} if previous else {}
+    before = {ref.key: ref for ref in previous.evidence} if previous else {}
+    after = {ref.key: ref for ref in graph.evidence}
+    for edge, row, region in conflicts:
+        if existing.get(edge.key) == (edge, region) and all(
+            before.get(key) == after.get(key) for fact in (edge, *region) for key in fact.evidence_keys
+        ):
+            continue
+        raise DomainError("VKS_STATE_CONFLICT", branch_message(edge, row), 409, {
+            "branch_key": edge.key, "from_step": edge.from_step, "to_step": edge.to_step,
+            "conflicting_target": row.key,
+        })

@@ -750,6 +750,49 @@ def _finding_block(group, by_id):
     return None
 
 
+def independent_changes(graphs, s, actor, pid, aid, base, groups):
+    """Do not let automatically matched facts redefine a reviewed question.
+
+    Compare the actual projections, including incident edges, peer steps and
+    scenarios. An explicit preview can still adopt these facts. Changes to the
+    underlying source revisions are invalidated independently at read time.
+    """
+    from .business_graph_generation import review_contexts
+    from .graph_evolution_projection import project
+
+    if not groups:
+        return groups
+    selection = graphs._selected_graphs(s, actor, pid, None, str(aid))
+    if not selection:
+        return groups
+    tree, root = selection
+    ref = tree.find(pid, root, "graphs", base.graph_key)
+    judgments = tree.record(ref).get("gap_judgments", {}) if ref else {}
+    protected = {k for k, d in judgments.items() if d["answerability"] == "answerable"}
+    if not protected:
+        return groups
+    prior = review_contexts(base)
+
+    def compatible(batch):
+        contexts = review_contexts(project(base, batch))
+        return all(key in prior and contexts.get(key) == prior[key] for key in protected)
+
+    # Most batches are unrelated. Split only when a batch intersects the
+    # protected scopes. Recheck the combination before committing anything.
+    def select_groups(batch):
+        if compatible(batch):
+            return batch
+        if len(batch) == 1:
+            return []
+        mid = len(batch) // 2
+        return select_groups(batch[:mid]) + select_groups(batch[mid:])
+
+    independent = select_groups(groups)
+    if independent and len(independent) < len(groups) and not compatible(independent):
+        return []
+    return independent
+
+
 def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, facts=None, origins=None,
                  chosen=None, conflicts=None, preview_only=False, analyze_only=False, discovery=None, menus=None,
                  linked_documents=()):
@@ -881,7 +924,15 @@ def _apply_graph(scan, s, actor, pid, run, graph_key, changes, targeted, *, fact
             "run_id": run.id, "findings": {group.id: gap_keys[group.id] for group in findings},
         })
         return str(preview.id), questions
-    if preview_only:
+    if not preview_only and not chosen and safe:
+        independent = independent_changes(scan.graphs, s, actor, pid, aid, base, safe)
+        if len(independent) < len(safe):
+            questions.append(AutoReview(
+                graph_key=graph_key, kind="evidence",
+                message="部分候选会改变已核实问题的依据或适用范围，未自动写入。请生成图谱预览核对。",
+            ))
+        safe = independent
+    if not chosen:
         # A blocked prerequisite invalidates its dependants, not independent changes.
         available = {group.id for group in preview.groups if group.already_present}
         available.update(group.id for group in safe)

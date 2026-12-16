@@ -25,8 +25,9 @@ from .business_graph_overview import gap_overview
 from .business_graph_supplements import GraphSupplements, _key
 from .business_graphs import graph_gap_key, missing, review_evidence
 from .chatgpt_plan import studio_plan
-from .graph_gap_rules import rejection
+from .graph_gap_rules import branch_conflicts, rejection
 from .graph_proofs import compact, proof_keys, proof_map
+from .graph_review_sources import aligned_sources, anchor_key
 from .models import Entity, Idempotency, Revision
 from .prototype_contracts import PrototypeEnvelope
 from .service import Actor, DomainError
@@ -175,6 +176,9 @@ def prepare(graphs, s, actor, pid, form, config):
     analysis, _ = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, graph=True)
     choices, _ = graphs.reading.selections(s, analysis, None)
     current = graphs._evidence(s, actor, pid, choices, graph.evidence)
+    graph_keys = {r.key for r in graph.evidence}
+    conflicts = {edge.key for edge, _, _ in branch_conflicts(graph)}
+    problems = {}
     # Validate the inputs for each question independently. An unrelated hidden
     # step cannot authorize a partial decision or prevent a complete one.
     stale = set()
@@ -190,6 +194,13 @@ def prepare(graphs, s, actor, pid, form, config):
     from .graph_gap_context import ReviewContext
 
     paths = ReviewContext(graph)
+    scopes = {graph_gap_key(form.graph_key, gap): paths.scope(gap) for gap in graph.gaps
+              if graph_gap_key(form.graph_key, gap) in targets}
+    proofs = proof_map(record)
+    required = {k for key, (_, inputs) in scopes.items() for k in (*inputs, *proof_keys(proofs.get(key)))}
+    candidates = {k: ref for k, ref in loaded[4].evidence.items() if k in required and k not in current}
+    moved = aligned_sources(graphs, s, actor, pid, choices, candidates) if candidates else {}
+    current.update(moved)
     target_kinds = {g.key: g.target_kind for g in items.values()}
     linked, blocked = linked_materials(graphs, s, actor, pid, graph, targets, choices, config, record) if targets else ({}, set())
     readable = review_evidence(graphs, s, actor, pid, choices, record, current)
@@ -197,6 +208,7 @@ def prepare(graphs, s, actor, pid, form, config):
     for key in targets:
         prior = record.get("gap_judgments", {}).get(key, {})
         linked_keys = {citation.key for citation, _ in linked.get(key, ())}
+        linked_keys.update(anchor_key(key, k) for k in current)
         for ref in prior.get("supplements", ()):
             if ref["document_revision_id"] in selected_ids and (
                 ref["key"] not in readable or ref["key"] not in linked_keys
@@ -209,21 +221,39 @@ def prepare(graphs, s, actor, pid, form, config):
             continue
         if key in requests:
             raise DomainError("VKS_STATE_CONFLICT", "同一问题存在重复记录，请先合并", 409)
-        context, inputs = paths.scope(gap)
-        keys = dict.fromkeys((*inputs, *proof_keys(proof_map(record).get(key))))
+        context, inputs = scopes[key]
+        keys = dict.fromkeys((*inputs, *proof_keys(proofs.get(key))))
         if any(k not in loaded[4].evidence for k in keys):
             blocked.add(key)
             continue
-        if any(k not in current for k in keys):
+        outdated = [k for k in keys if k not in current]
+        if outdated:
             stale.add(key)
+            problems[key] = "需核对当前版本的引用 " + "、".join(outdated[:6]) + "，请在编辑稿检查旧引文与章节。"
+            continue
+        conflict = next((edge.key for edge in paths.paths.get(gap.target_key, ()) if edge.key in conflicts), None)
+        if conflict:
+            problems[key] = f"请先处理核实路径上的条件分支冲突 {conflict}。"
             continue
         passages = {}
         for k in keys:
             ref = current[k]
             doc, section = (s.get(Revision, str(rid)) for rid in (ref.document_revision_id, ref.section_revision_id))
             if not all(GraphSupplements._may_send(s, pid, row, config["allow_source"]) for row in (doc, section)):
+                problems[key] = f"当前模型策略禁止发送依据 {k}（{doc.name[:80]}），请核对资料策略。"
                 blocked.add(key)
                 break
+            if k in moved:
+                alias = anchor_key(key, k)
+                if alias in graph_keys:
+                    raise DomainError("VKS_INVALID_EVIDENCE", "核实引用与图谱证据键重复", 422)
+                pin = GraphEvidenceInput(
+                    key=alias, document_revision_id=ref.document_revision_id, section_revision_id=ref.section_revision_id,
+                    content_sha256=section.content_sha256, claim=ref.claim,
+                )
+                supplements.setdefault(key, []).append(pin.model_dump(mode="json"))
+                # Both names bind the same model input. Prefer the current pin for the returned quote.
+                passages[alias] = section.content
             # Provide original context, never a client-authored summary as evidence.
             passages[k] = section.content
         if key in blocked:
@@ -244,12 +274,22 @@ def prepare(graphs, s, actor, pid, form, config):
             "missing": gap.missing_evidence,
             "excerpts": list(dict.fromkeys(passages.values())),
         }
+    if len(targets) == 1 and problems:
+        key, message = next(iter(problems.items()))
+        if key in stale:
+            raise DomainError("VKS_EVIDENCE_STALE", message, 412)
+        if key in blocked:
+            raise DomainError("VKS_FORBIDDEN", message, 403)
+        raise DomainError("VKS_STATE_CONFLICT", message, 409)
+    if problems and not requests and not (stale or blocked):
+        raise DomainError("VKS_STATE_CONFLICT", next(iter(problems.values())), 409)
     if stale and not requests:
         raise DomainError("VKS_EVIDENCE_STALE", "请先对齐当前文档修订和图谱引用", 412)
     if blocked and not requests:
         raise DomainError("VKS_FORBIDDEN", "核实依据不可完整读取或发送，本次未写入模型结论", 403)
     skipped = {k: "核实依据不可完整读取或发送，本次已跳过。" for k in blocked}
     skipped.update({k: "依据修订已变化，请更新图谱引用后重新核实。" for k in stale})
+    skipped.update(problems)
     return root, record, requests, citations, supplements, skipped
 
 

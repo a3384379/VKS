@@ -1148,8 +1148,6 @@ class GraphGenerator:
         from .graph_gap_rules import validate_branches
         from .integration_sync import record
 
-        for proposal in proposals:
-            validate_branches(proposal.graph)
         release, directory = target.release, self.graphs.directory
         from .versioning.models import GraphSelection, ProjectHead
 
@@ -1158,6 +1156,10 @@ class GraphGenerator:
         database_graph = session.scalar(select(GraphSelection.graph_key).where(
             GraphSelection.project_id == pid, GraphSelection.release_id == release.id,
         ).limit(1))
+        managed = self._workspace_proposal(session, pid, release.id, proposals[0].graph.graph_key)[0] if versioned else None
+        if not managed:
+            for proposal in proposals:
+                validate_branches(proposal.graph)
         if versioned or synchronized or database_graph:
             established = load_active_graph_revisions(directory, release.id, session=session)
             graph_keys = set(established.revisions) if established else set()
@@ -1166,7 +1168,6 @@ class GraphGenerator:
             from .graph_progress_outline import record_published
             from .versioning.graphs import graph_selection_record, update_graph_workspace
 
-            managed, _ = self._workspace_proposal(session, pid, release.id, proposals[0].graph.graph_key)
             active_choices = self.graphs._active_choices(session, actor, pid) if managed else None
             selections = []
             for proposal in proposals:
@@ -1198,11 +1199,14 @@ class GraphGenerator:
                         record_before = tree.record(previous)
                         if evolution_hash or record_before.get("evolution_hash") or record_before.get("previous_graph_ref"):
                             selection["previous_graph_ref"] = previous
+                    if not previous:
+                        validate_branches(proposal.graph)
                     retained = {}
                     if previous:
                         from .versioning.graphs import graph_revision
 
                         original = graph_revision(self.service, session, pid, record_before)
+                        validate_branches(proposal.graph, original.graph)
                         retained = retained_gap_proofs(
                             original.graph, proposal.graph, proof_map(record_before), session=session, incoming=resolved_gaps,
                         )
@@ -1210,6 +1214,8 @@ class GraphGenerator:
                         # different passages or expose it through a smaller set of citations.
                         judgments = record_before.get("gap_judgments", {})
                         if judgments:
+                            from .graph_review_sources import same_review_input
+
                             old_refs = {e.key: e for e in original.graph.evidence}
                             new_refs = {e.key: e for e in proposal.graph.evidence}
                             old_scope = review_contexts(original.graph)
@@ -1218,10 +1224,13 @@ class GraphGenerator:
                             for gap_key, decision in judgments.items():
                                 if gap_key in (resolved_gaps or {}):
                                     continue
-                                extra = {ref["key"] for ref in decision.get("supplements", ())}
+                                pins = {ref["key"]: ref for ref in decision.get("supplements", ())}
+                                extra = set(pins)
                                 same = gap_key in old_scope and old_scope[gap_key] == new_scope.get(gap_key)
                                 same = same and not extra.intersection(new_refs) and all(
-                                    k in old_refs and (old_refs[k] == new_refs.get(k) or k in relocated_inputs)
+                                    k in relocated_inputs or same_review_input(
+                                        session, gap_key, k, old_refs.get(k), new_refs.get(k), pins,
+                                    )
                                     for k in decision["inputs"] if k not in extra
                                 )
                                 if same and (extra or gap_key in retained or decision["answerability"] != "answerable"):
