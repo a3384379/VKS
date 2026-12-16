@@ -15,8 +15,23 @@ _ROUTING = re.compile(
     re.IGNORECASE,
 )
 _CELL = re.compile(r"(?<!\\)\|")
-_END = re.compile(r"[。；;！？!?]+")
 _DECORATION = re.compile(r"^[:\s|-]+$")
+_CLAUSE = re.compile(r"([^。；;！？!?]+)([。；;！？!?]*)")
+_ASK = re.compile(r"^(?:问[:：]|请问|为什么|为何|如何|怎样|怎么|能否|可否|是否)|[吗呢]$")
+
+
+def statements(text, *, include_questions=False):
+    """Keep delimiters until question/answer roles have been distinguished."""
+    for match in _CLAUSE.finditer(text):
+        body, punctuation = match.groups()
+        plain = _MARKUP.sub("", body.strip()).strip("* ")
+        if not plain:
+            continue
+        if not include_questions and (
+            "？" in punctuation or "?" in punctuation or _ASK.search(plain)
+        ):
+            continue
+        yield body
 
 
 def routing(line):
@@ -55,14 +70,14 @@ def cells_of(line):
     return _CELL.split(line.strip().strip("|"))
 
 
-def fragments(text):
+def fragments(text, *, include_questions=False):
     for line in text.splitlines():
         if metadata(line) or heading(line):
             continue
         cells = cells_of(line)
         qualifier = re.sub(r"\s+", "", cells[0].strip("* ").casefold()) if len(cells) > 1 else ""
         for index, cell in enumerate(cells):
-            for part in _END.split(cell):
+            for part in statements(cell, include_questions=include_questions):
                 raw = part.strip()
                 plain = _MARKUP.sub("", unicodedata.normalize("NFKC", raw).casefold()).strip("* ")
                 if plain:

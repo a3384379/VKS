@@ -32,10 +32,12 @@ def visible_proof(value, evidence):
 
 def contradictory(claims):
     """Compare explicit opposing rules in the same textual scope, never across conditions."""
+    from .graph_source_text import statements
+
     rules = {}
     for claim in claims:
         text = unicodedata.normalize("NFKC", claim).casefold()
-        for sentence in re.split(r"[。；;！!\n]", text):
+        for sentence in statements(text.replace("\n", "。")):
             line = re.sub(r"\s+|\[\d+\]", "", sentence).strip("|*")
             # Include the subject, conditions and action in the identity.
             match = re.fullmatch(r"(.*?)(不允许|禁止|不得|允许)(.+)", line)

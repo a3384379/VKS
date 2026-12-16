@@ -21,7 +21,7 @@ _DIRECTED = re.compile(r"(?P<event>.+?)[:,]?(?:随后|然后|再|则)?(?:转入|
 
 def answers_procedure(question, quote, *, edge=None):
     """Require the method, action, object and event in the same affirmative clause."""
-    query = _METHOD.fullmatch(next(sentences(question), ""))
+    query = _METHOD.fullmatch(next(sentences(question, include_questions=True), ""))
     if not query:
         return False
     scope, operation = query.groups()
@@ -45,7 +45,7 @@ def answers_procedure(question, quote, *, edge=None):
 
 def legacy_answer_supported(question, claims):
     """Recheck only automatic method claims. Named snapshots keep their frozen status."""
-    if not _METHOD.fullmatch(next(sentences(question), "")):
+    if not _METHOD.fullmatch(next(sentences(question, include_questions=True), "")):
         return True
     return all(answers_procedure(question, quote) for quote in claims)
 

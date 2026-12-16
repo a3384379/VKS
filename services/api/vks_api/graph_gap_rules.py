@@ -14,8 +14,8 @@ _NEGATED_ACTION = re.compile(r"^(?:并且|并|且|也|仍|均|都)?(?:不再(?!�
 _CONDITION = re.compile(r"^(.+?(?:之后|之前|以后|以前|时(?!后|前|时)|后|前|情况下|期间|内))")
 
 
-def sentences(text):
-    for fragment in fragments(text):
+def sentences(text, *, include_questions=False):
+    for fragment in fragments(text, include_questions=include_questions):
         yield fragment.normalized
 
 

@@ -156,7 +156,7 @@ class Requirement:
 
 
 def requirements(question):
-    parts = [_normalize(part) for line in sentences(question) for part in _PART.split(line) if part]
+    parts = [_normalize(part) for line in sentences(question, include_questions=True) for part in _PART.split(line) if part]
     context = ""
     for part in parts:
         method = _PROCEDURE.search(part)
@@ -199,9 +199,9 @@ _REPORT = re.compile(r"(?:覆盖|测试|用例|抽查|样本|实测|回归|核�
 
 def specification_covered(question, quotes):
     """Match requested objects and dimensions across substantive propositions."""
-    from .graph_source_text import cells_of, heading, metadata
+    from .graph_source_text import cells_of, heading, metadata, statements
 
-    normalized = ",".join(sentences(question))
+    normalized = ",".join(sentences(question, include_questions=True))
     spec = _SPEC.fullmatch(normalized)
     details = spec["details"] if spec else normalized
     facets = {name for name, pattern in _FACETS.items() if pattern.search(details)}
@@ -223,7 +223,7 @@ def specification_covered(question, quotes):
                 continue
             cells = cells_of(line)
             topic = cells[0].strip().casefold() if len(cells) > 1 else ""
-            for part in re.split(r"[。；;！!？?]", line):
+            for part in statements(line):
                 if not part.strip() or _REPORT.search(part):
                     continue
                 content = _normalize(part.casefold())
@@ -253,11 +253,63 @@ def specification_covered(question, quotes):
     return not facets and not remaining
 
 
+# Topic-style questions can describe a recovery procedure without naming
+# the verbs used by an implementation. Match the event and the operation,
+# keeping the business object separate from generic system terminology.
+_FAILURE = re.compile(r"异常|失败|故障|超时|出错|报错|排障|中断")
+_VERIFY = re.compile(r"回查|回读|复查|核对|查验|重新查询|重新读取|核验|复核")
+_LOOKUP = re.compile(_VERIFY.pattern + r"|查询|读取|检查|检索")
+_SERVER = re.compile(r"服务端|后端|服务器")
+_SERVER_ACTION = re.compile(r"提交|写入|落库|校验|回滚|更新|保存|删除|执行|查询|读取")
+_NON_ACTION = re.compile(r"禁止|不能|不得|无需|不必|不支持|无法|尚未|待补|未执行|不允许|不需要|未能|不再|不要|[未不]$")
+
+
+def _recovery_coverage(question, propositions):
+    """Return None when ordinary subject or measurement matching applies."""
+    if not (_FAILURE.search(question) and _VERIFY.search(question)):
+        return None
+    subject = _GENERIC.sub("", _SERVER.sub("", _VERIFY.sub("", _FAILURE.sub("", question))))
+    subject = re.sub(r"以及|[及与和、,的]", " ", subject)
+    backend = not _SERVER.search(question)
+    recovery = False
+    for text, fact in propositions:
+        if not fact.business or _REPORT.search(text) or not _related(subject.strip(), text):
+            continue
+        failure_seen = False
+        for clause in re.split(r"[,、:|]", text):
+            server = _SERVER.search(clause)
+            if server or "事务" in clause:
+                operation = _SERVER_ACTION.search(clause)
+                if (operation and not _NON_ACTION.search(clause[:operation.start()])) or (
+                    server and "事务" in clause and not _NON_ACTION.search(clause)
+                ):
+                    backend = True
+            # A failed lookup is not an instruction to look up the result.
+            failure = _FAILURE.search(clause)
+            if failure:
+                failure_seen = True
+                clause = clause[failure.end():]
+            if not failure_seen:
+                continue
+            for action in _LOOKUP.finditer(clause):
+                before, after = clause[:action.start()], clause[action.end():]
+                if _NON_ACTION.search(before) or _FAILURE.search(after):
+                    continue
+                if _anchors(after) or _CALL.search(before):
+                    recovery = True
+    return backend and recovery
+
+
 def covers(question, quotes):
     if not specification_covered(question, quotes):
         return False
-    needs = list(requirements(question)) or [Requirement("business", question)]
+    needs = list(requirements(question))
     propositions = [(_normalize(line), classify(line)) for q in quotes for line in sentences(q)]
+    recovery = None if needs else _recovery_coverage(question, propositions)
+    if recovery is False:
+        return False
+    if recovery is None and not needs:
+        needs = [Requirement("business", question)]
     if not all(any(need.matches(text, f) for text, f in propositions) for need in needs):
         return False
     # Supporting material can supply a separate condition or exception. A

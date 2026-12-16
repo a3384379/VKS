@@ -258,3 +258,53 @@ def test_real_action_for_an_unrelated_question_is_not_an_answer():
     fact = "发货成功后按原始发货单回写订单中的物流编号。"
     assert rejection("发货成功后如何回写物流编号？", [fact]) is None
     assert rejection("如何解除会员冻结？", [fact]) == "insufficient"
+
+
+@pytest.mark.parametrize("ask", ["**为何不能取消预约？**", "为什么不能取消预约\n", "是否可以取消预约?", "能否取消预约？"])
+def test_faq_prompt_is_neither_rule_nor_evidence(ask):
+    rule = "排班开始前允许取消预约。"
+    assert not conflicts_with_quotes([rule], [ask + rule])
+    assert not conflicts_with_quotes(["禁止取消预约。"], [ask])
+    assert rejection("取消预约", [ask]) == "insufficient"
+    assert conflicts_with_quotes([rule], [ask + "排班开始前禁止取消预约。"])
+
+
+def test_question_is_not_an_opposing_permission_or_a_limit():
+    from vks_api.graph_proofs import contradictory
+
+    assert not contradictory(["每人上限为3次？每人上限为5次。"])
+    assert contradictory(["每人上限为3次。每人上限为5次。"])
+    assert conflicts_with_quotes(["允许撤销订单。"], ["能看到订单，为什么不能撤销订单？禁止撤销订单。"])
+    assert not conflicts_with_quotes(["允许撤销订单。"], ["能看到订单，为什么不能撤销订单？"])
+
+
+@pytest.mark.parametrize(
+    "check",
+    ["排障先回读包裹轨迹，再决定补发步骤。", "出错时按运单编号检索包裹记录。", "请求超时后重新读取包裹状态。"],
+)
+def test_joint_recovery_coverage_recognizes_equivalent_operations(check):
+    question = "服务器处理与包裹故障复查"
+    write = "后端将出库单和包裹绑定写入同一事务。"
+    assert rejection(question, [write, check]) is None
+    assert rejection(question, [check]) == "insufficient"
+    assert rejection(question, [write]) == "insufficient"
+    assert rejection(question, [write, check.replace("包裹", "发票")]) == "insufficient"
+
+
+@pytest.mark.parametrize(
+    "unsupported",
+    [
+        "排障时禁止查询包裹状态。", "故障复查测试全部通过。", "包裹出错后怎样重新读取包裹状态？",
+        "包裹超时后立即重新提交。", "查询包裹记录失败。", "先查询包裹状态，失败时重试。", "异常时不要再查询包裹记录。",
+    ],
+)
+def test_recovery_topic_needs_actual_instructions(unsupported):
+    assert rejection("包裹故障复查", [unsupported]) == "insufficient"
+
+
+def test_joint_recovery_binds_server_action_to_requested_object():
+    question = "服务端处理与包裹异常核对"
+    read = "超时后查询包裹轨迹。"
+    assert rejection(question, ["事务内重新查询包裹明细。", read]) is None
+    assert rejection(question, ["后端写入发票明细。", read]) == "insufficient"
+    assert rejection(question, ["后端不保存包裹明细。", read]) == "insufficient"

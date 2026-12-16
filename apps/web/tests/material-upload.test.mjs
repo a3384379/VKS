@@ -94,6 +94,11 @@ test("a slow Site backs off to one request and later regains throughput", async 
   });
   await running;
   assert.deepEqual(parts.slice(0, 2).map(p => p.previous), [null, null]);
-  assert.equal(parts[2].offset, 4 * block);
-  assert.ok(parts.some(p => p.previous !== null));
+  assert.deepEqual(parts.slice(0, 2).map(p => p.offset), [block, 3 * block]);
+  // Concurrent gzip can finish in either order. Verify the contiguous chain
+  // and the restored pipeline through the predecessor sent to the server.
+  assert.deepEqual(parts.slice(2).sort((a, b) => a.offset - b.offset), [
+    { offset: 4 * block, previous: null },
+    { offset: 6 * block, previous: String(4 * block) },
+  ]);
 });

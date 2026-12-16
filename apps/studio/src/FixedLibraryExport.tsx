@@ -336,7 +336,12 @@ function ExportControl({
         setSource(undefined);
         setSourceLoading(false);
         setShowHistory(false);
-        trigger.current?.focus();
+        // Native close restores focus before this queued event. Only supply
+        // a fallback if focus has not already moved to another control.
+        const owner = event.currentTarget.ownerDocument;
+        if (owner.activeElement === owner.body || event.currentTarget.contains(owner.activeElement)) {
+          trigger.current?.focus();
+        }
       }}
     >
       <header>
