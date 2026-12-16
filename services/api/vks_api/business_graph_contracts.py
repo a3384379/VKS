@@ -142,6 +142,11 @@ class GraphEvidence(GraphRecord):
     section_revision_id: UUID
 
 
+class GraphVerificationEvidence(GraphEvidence):
+    # key identifies a source. One source can supply multiple distinct excerpts.
+    citation_id: GraphDigest
+
+
 class GraphEvidenceInput(GraphRecord):
     key: GraphKey
     claim: GraphText
@@ -240,10 +245,21 @@ class GraphAssessmentState(GraphRecord):
     validity: Literal["current", "stale", "unavailable", "unknown"]
 
 
+class GraphReviewReceipt(GraphRecord):
+    operation_id: UUID | None
+    outcome: Literal["written", "rejected", "not_sent", "unconfirmed"]
+    model_calls: int = Field(ge=0)
+    focused_references: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    chapter_count: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    citation_issue: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    auto_evolution_triggered: Literal[False] = False
+
+
 class GraphGapOverviewItem(GraphGapState):
+    review_receipt: GraphReviewReceipt | None = Field(default=None, exclude_if=lambda v: v is None)
     review_notice: str | None = Field(default=None, exclude_if=lambda v: v is None)
     review_detail: str | None = Field(default=None, exclude_if=lambda v: v is None)
-    verification_evidence: list[GraphEvidence] = Field(default_factory=list, exclude_if=lambda value: not value)
+    verification_evidence: list[GraphVerificationEvidence] = Field(default_factory=list, exclude_if=lambda value: not value)
     gap_id: GraphDigest | None = Field(default=None, exclude_if=lambda v: v is None)
     review_reason: Literal["scope_changed", "proof_changed", "missing_answer", "conflicting_proofs"] | None = Field(default=None, exclude_if=lambda v: v is None)
     auto_updated: bool | None = Field(default=None, exclude_if=lambda value: value is None)

@@ -80,6 +80,7 @@ class EventView(BaseModel):
 
 
 class ChangeView(BaseModel):
+    job_state: str | None = Field(default=None, exclude_if=lambda v: v is None)
     kind: str
     target_id: str
     stable_id: str | None
@@ -389,7 +390,11 @@ def visible_link(service, session, actor, link):
     if link.target_kind == "document":
         revision = session.get(Revision, link.target_id)
         return bool(revision and service._visible_revision(session, actor, pid, revision, link.scope_id))
-    if link.target_kind == "job":
+    if link.target_kind in ("job", "graph_scan"):
+        if link.target_kind == "graph_scan" and not all(
+            service._can(session, actor, pid, scope) for scope in ("source:read", "trace:read")
+        ):
+            return False
         job = session.get(Job, link.target_id)
         return bool(job and job.project_id == pid and (
             job.created_by == actor.id or service._can(session, actor, pid, "audit:read")
@@ -438,6 +443,7 @@ def change_view(service, session, actor, link):
     elif link.target_kind == "graph":
         title = link.stable_id
     return ChangeView(
+        job_state=session.get(Job, link.target_id).state if link.target_kind == "graph_scan" else None,
         kind=link.target_kind, target_id=link.target_id, role=link.role, stable_id=link.stable_id,
         scope_id=link.scope_id, digest=link.digest, request_id=link.request_id, call_id=link.call_id,
         title=title, original_sync_id=original_sync(service, session, actor, link), created_at=link.created_at,

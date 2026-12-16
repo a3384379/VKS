@@ -160,7 +160,7 @@ class SaveMaterialVersion(Input):
     analysis_set_id: Ref
     name: str = Field(min_length=1, max_length=160)
     expected_selection_version: int | None = Field(default=None, ge=1)
-    expected_documents: list[ExpectedDocumentRevision] = Field(default_factory=list, max_length=100)
+    expected_documents: list[ExpectedDocumentRevision] = Field(default_factory=list, max_length=1000)
     saved_views: list[SavedViewReference] | None = Field(default=None, max_length=50)
 
     @field_validator("expected_documents")

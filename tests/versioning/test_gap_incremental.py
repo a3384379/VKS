@@ -121,6 +121,10 @@ def test_frozen_negative(x):
     assert g["status"] == "待补资料" and before[0] == "待验证"
     assert before == frozen
     assert state(overview(x, prior)["gaps"][0]) == state(g)
+    assert g["assessment_state"]["answerability"] == "insufficient"
+    assert overview(x, prior)["gaps"][0]["assessment_state"]["validity"] == "current"
+    assert x.read()["assessment_state"]["validity"] == "stale"
+    assert overview(x, saved)["gaps"][0]["assessment_state"]["validity"] == "stale"
 
 
 def scan(x):
@@ -242,8 +246,16 @@ console.log(prompt.split('```json')[1].split('```')[0]);"""
 
     r = send(m["release_id"], m["release_no"], "normal")
     assert r.is_success and m["release_id"] == new and m["release_no"] == new_no
-    data(x.review(gap_ids=[g["gap_id"]]))
+    review = x.review(gap_ids=[g["gap_id"]])
     assert ANSWER in str(x.calls)
+    if kind == "new":
+        # The UI selected the new notification question. The same lookup
+        # evidence must reach review, but cannot close a different question.
+        assert review.status_code == 422
+        assert review.json()["error"]["details"]["citation_issue"] == "insufficient_support"
+        assert next(item for item in gaps(x) if item["gap_id"] == g["gap_id"])["status"] != "已核实"
+    else:
+        data(review)
 
 
 def test_sibling_identity(x):

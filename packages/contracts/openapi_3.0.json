@@ -12480,6 +12480,16 @@
             "title": "Status",
             "default": "未补资料"
           },
+          "review_receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphReviewReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "review_notice": {
             "anyOf": [
               {
@@ -12504,7 +12514,7 @@
           },
           "verification_evidence": {
             "items": {
-              "$ref": "#/components/schemas/GraphEvidence"
+              "$ref": "#/components/schemas/GraphVerificationEvidence"
             },
             "type": "array",
             "title": "Verification Evidence"
@@ -13890,6 +13900,84 @@
         ],
         "title": "GraphPrototypeRef"
       },
+      "GraphReviewReceipt": {
+        "properties": {
+          "operation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Id"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "written",
+              "rejected",
+              "not_sent",
+              "unconfirmed"
+            ],
+            "title": "Outcome"
+          },
+          "model_calls": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Model Calls"
+          },
+          "focused_references": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Focused References"
+          },
+          "chapter_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapter Count"
+          },
+          "citation_issue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Citation Issue"
+          },
+          "auto_evolution_triggered": {
+            "type": "boolean",
+            "const": false,
+            "title": "Auto Evolution Triggered",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "operation_id",
+          "outcome",
+          "model_calls"
+        ],
+        "title": "GraphReviewReceipt"
+      },
       "GraphScenarioInput": {
         "properties": {
           "key": {
@@ -14555,6 +14643,60 @@
           "evidence_keys"
         ],
         "title": "GraphTransition"
+      },
+      "GraphVerificationEvidence": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "document_label": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Document Label"
+          },
+          "claim": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Claim"
+          },
+          "document_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Document Revision Id"
+          },
+          "section_revision_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Section Revision Id"
+          },
+          "citation_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Citation Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "document_label",
+          "claim",
+          "document_revision_id",
+          "section_revision_id",
+          "citation_id"
+        ],
+        "title": "GraphVerificationEvidence"
       },
       "GraphVersionSummary": {
         "properties": {
@@ -20893,7 +21035,7 @@
               "$ref": "#/components/schemas/ExpectedDocumentRevision"
             },
             "type": "array",
-            "maxItems": 100,
+            "maxItems": 1000,
             "title": "Expected Documents"
           },
           "saved_views": {

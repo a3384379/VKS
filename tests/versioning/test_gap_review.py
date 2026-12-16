@@ -163,7 +163,9 @@ async def test_sdk_submit_then_reassess(auto, monkeypatch):
         return response_for(
             {
                 "decisions": [
-                    {"key": item["key"], "answerability": "answerable", "reason": "回查规则明确", "quotes": [quote]}
+                    {"key": item["key"], "answerability": "answerable", "reason": "回查规则明确",
+                     "supports": [{"fact": "回查原单", "quote": "",
+                                   "evidence_id": next(r["id"] for r in item["focus"] if r["quote"] == quote)}]}
                 ]
             },
             config["protocol"],
@@ -204,6 +206,8 @@ async def test_sdk_submit_then_reassess(auto, monkeypatch):
             result = await call("submit_business_graph_gap_evidence", **args)
             assert result["status"] == "已核实" and not result.get("review_notice")
             assert result["progress_note"] == args["progress_note"]
+            assert result["review_receipt"]["model_calls"] == 1
+            assert result["assessment_state"]["origin"] == "service_model"
             assert (await call("reassess_business_graph_gaps", graph_key="example"))["gap_count"] == 0
             assert (await call("reassess_business_graph_gaps", graph_key="example", gap_ids=[gap["gap_id"]]))[
                 "gap_count"

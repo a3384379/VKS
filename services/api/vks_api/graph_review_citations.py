@@ -1,0 +1,127 @@
+"""Bind model references to authorized chapter text within a single review."""
+
+import re
+from dataclasses import dataclass, field
+
+from pydantic import Field
+
+from .business_graph_contracts import GraphRecord
+from .service import DomainError
+
+MAX_SUPPORTS = 12
+_METADATA = re.compile(
+    r"^\s*(?:[-*+]\s*)?(?:项目闭环状态\s*(?:[*：:]|$)|(?:处理结果|处理状态)[*：:\s]*(?:待验证|待补资料|已核实|已补齐)"
+    r"|(?:缺口编号|资料依据)\s*[:：·`])"
+)
+
+
+class Support(GraphRecord):
+    evidence_id: str = Field(strict=True)
+    fact: str = Field(strict=True)
+    quote: str = Field(strict=True)
+
+
+class ReplyRejected(DomainError):
+    """A response was received and definitively rejected before writeback."""
+
+    def __init__(self, issue, message, code="VKS_INVALID_EVIDENCE", *, status=422):
+        super().__init__(code, message, status, {"citation_issue": issue})
+
+
+class CitationError(ReplyRejected):
+    """A citation error that the model can correct in one bounded follow-up."""
+
+
+@dataclass
+class CitationIndex:
+    """Keep revision identity even when two chapters contain identical text."""
+
+    inputs: dict[str, int] = field(default_factory=dict)
+    chapters: dict[str, int] = field(default_factory=dict)
+    excerpts: list[str] = field(default_factory=list)
+    focus: list[dict[str, str]] = field(default_factory=list)
+    selected: dict[str, str] = field(default_factory=dict)
+    originals: dict[int, str] = field(default_factory=dict)
+
+    def add(self, key, revision, excerpt, *, claim=None, original=None):
+        index = self.chapters.setdefault(str(revision), len(self.excerpts))
+        if index == len(self.excerpts):
+            self.excerpts.append(excerpt)
+            if original is not None:
+                self.originals[index] = original
+        self.inputs[key] = index
+        if claim and claim.strip() and claim in self.excerpts[index]:
+            ref = f"E{len(self.focus) + 1}"
+            self.focus.append({"id": ref, "chapter": f"C{index + 1}", "quote": claim})
+            self.selected[ref] = key
+
+    def members(self, resolved):
+        results = []
+        for ref, index, quote in resolved:
+            if quote not in self.originals.get(index, self.excerpts[index]):
+                raise CitationError("not_contiguous", "引文跨越了原文中不连续的位置。")
+            if ref in self.selected:
+                results.append(self.selected[ref])
+                continue
+            # A chapter reference is scoped to its revision, even for legacy responses.
+            candidates = [entry for entry in self.focus
+                          if entry["chapter"] == f"C{index + 1}" and quote in entry["quote"]]
+            if candidates:
+                # Prefer an exact selection, then the smallest enclosing one.
+                match = min(candidates, key=lambda e: (len(e["quote"]), self.selected[e["id"]]))
+                results.append(self.selected[match["id"]])
+            else:
+                results.append(next(k for k, i in self.inputs.items() if i == index))
+        return results
+
+
+def resolve(item, supports):
+    """Resolve once. Keep source indexes for writeback, never match a different chapter later."""
+    excerpts = item["excerpts"]
+    sources = {f"C{i}": (i - 1, None) for i in range(1, len(excerpts) + 1)}
+    for focus in item.get("focus", []):
+        sources[focus["id"]] = (sources[focus["chapter"]][0], focus["quote"])
+    used, resolved = [], []
+    for support in supports:
+        # Legacy providers returned plain, unnumbered quotations.
+        if isinstance(support, str):
+            ref, quote, chapter, selected = "", support.strip(), None, None
+        else:
+            ref = support.evidence_id
+            if ref not in sources:
+                raise CitationError("unknown_id", "引文编号不属于本题，请使用提供的证据或章节编号。")
+            if not support.fact.strip():
+                raise CitationError("missing_fact", "请说明该条引文支持的业务事实。")
+            chapter, selected = sources[ref]
+            quote = support.quote.strip() or (selected or "").strip()
+        if not 8 <= len(quote) <= 400 and not (selected and quote == selected.strip() and len(quote) >= 8):
+            raise CitationError("length", "逐字引文需为 8 至 400 字符。引用整条重点证据时请只填证据编号并留空引文。")
+        if _METADATA.match(quote) or quote in (item["question"].strip(), item["missing"].strip()):
+            raise CitationError("metadata", "引文不能是问题、缺失说明或核实状态。")
+        # The old protocol supplied each distinct excerpt once. Keep that
+        # equivalence only for unnumbered responses. Every revision remains
+        # in inputs and must still pass permission and freshness checks.
+        candidates = range(len(excerpts)) if chapter is None else [chapter]
+        positions = []
+        for i in candidates:
+            text = excerpts[i]
+            scope = selected if selected is not None else quote
+            start = text.find(scope)
+            if start < 0 or quote not in scope:
+                continue
+            if text.find(scope, start + 1) >= 0 or scope.find(quote, scope.index(quote) + 1) >= 0:
+                raise CitationError("ambiguous", "原文中有重复引文，请增加能唯一定位的上下文。")
+            start += scope.index(quote)
+            positions.append((i, start, start + len(quote)))
+        if not positions:
+            raise CitationError("not_found", "在指定原文位置没有找到连续逐字引文。")
+        if len({excerpts[i] for i, _, _ in positions}) != 1:
+            raise CitationError("ambiguous", "引文对应多个章节，请明确证据编号。")
+        i, start, end = positions[0]
+        if any(prior == quote for _, _, prior in resolved) or any(
+            j == i and left < end and start < right for j, left, right in used
+        ):
+            raise CitationError("overlap", "联合引文重复或重叠，请分别选择独立原文位置。")
+        used.append(positions[0])
+        resolved.append((ref, i, quote))
+    return resolved

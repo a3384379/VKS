@@ -4781,7 +4781,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           }
         }
       },
@@ -5036,7 +5038,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           }
         }
       },
@@ -5293,7 +5297,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           }
         }
       },
@@ -5546,7 +5552,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           }
         }
       },
@@ -5791,7 +5799,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           },
           "candidates": {
             "type": "array",
@@ -6044,7 +6054,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           },
           "analysis_set_id": {
             "type": "string",
@@ -6806,7 +6818,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           }
         }
       },
@@ -7050,7 +7064,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           },
           "change_note": {
             "type": "string",
@@ -7155,7 +7171,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           }
         }
       },
@@ -8230,7 +8248,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           }
         },
         "required": [
@@ -9196,7 +9216,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           },
           "from_release_id": {
             "anyOf": [
@@ -10888,7 +10910,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           },
           "selection_version": {
             "type": "integer",
@@ -12559,7 +12583,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           },
           "sync_session_id": {
             "type": "string",
@@ -14739,7 +14765,7 @@
     {
       "name": "save_workspace_snapshot",
       "title": "保存当前资料版本",
-      "description": "将当前资料固定为不可变保存版本，保留日常编辑。返回保存版本 ID 和用于图谱写入的定位摘要，5.0 使用此版本的状态根摘要。",
+      "description": "将当前资料固定为不可变保存版本，保留日常编辑。建议传 expected_selection_version 锁定整个工作区，可另传 expected_documents 校验指定修订（最多 1000 篇）。返回保存版本 ID 和用于图谱写入的定位摘要，5.0 使用此版本的状态根摘要。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -14792,7 +14818,7 @@
               "title": "ExpectedDocumentRevision",
               "type": "object"
             },
-            "maxItems": 100,
+            "maxItems": 1000,
             "title": "Expected Documents",
             "type": "array"
           },
@@ -14838,7 +14864,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 80
+            "maxLength": 80,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           },
           "sync_session_id": {
             "type": "string",
@@ -15301,6 +15329,95 @@
                             "title": "Status",
                             "type": "string"
                           },
+                          "review_receipt": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "operation_id": {
+                                    "anyOf": [
+                                      {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "title": "Operation Id"
+                                  },
+                                  "outcome": {
+                                    "enum": [
+                                      "written",
+                                      "rejected",
+                                      "not_sent",
+                                      "unconfirmed"
+                                    ],
+                                    "title": "Outcome",
+                                    "type": "string"
+                                  },
+                                  "model_calls": {
+                                    "minimum": 0,
+                                    "title": "Model Calls",
+                                    "type": "integer"
+                                  },
+                                  "focused_references": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Focused References"
+                                  },
+                                  "chapter_count": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Chapter Count"
+                                  },
+                                  "citation_issue": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Citation Issue"
+                                  },
+                                  "auto_evolution_triggered": {
+                                    "const": false,
+                                    "default": false,
+                                    "title": "Auto Evolution Triggered",
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "operation_id",
+                                  "outcome",
+                                  "model_calls"
+                                ],
+                                "title": "GraphReviewReceipt",
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
                           "review_notice": {
                             "anyOf": [
                               {
@@ -15361,6 +15478,11 @@
                                   "format": "uuid",
                                   "title": "Section Revision Id",
                                   "type": "string"
+                                },
+                                "citation_id": {
+                                  "pattern": "^[0-9a-f]{64}$",
+                                  "title": "Citation Id",
+                                  "type": "string"
                                 }
                               },
                               "required": [
@@ -15369,9 +15491,10 @@
                                 "document_label",
                                 "claim",
                                 "document_revision_id",
-                                "section_revision_id"
+                                "section_revision_id",
+                                "citation_id"
                               ],
-                              "title": "GraphEvidence",
+                              "title": "GraphVerificationEvidence",
                               "type": "object"
                             },
                             "title": "Verification Evidence",
@@ -17875,6 +17998,95 @@
                 "title": "Status",
                 "type": "string"
               },
+              "review_receipt": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "operation_id": {
+                        "anyOf": [
+                          {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "title": "Operation Id"
+                      },
+                      "outcome": {
+                        "enum": [
+                          "written",
+                          "rejected",
+                          "not_sent",
+                          "unconfirmed"
+                        ],
+                        "title": "Outcome",
+                        "type": "string"
+                      },
+                      "model_calls": {
+                        "minimum": 0,
+                        "title": "Model Calls",
+                        "type": "integer"
+                      },
+                      "focused_references": {
+                        "anyOf": [
+                          {
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Focused References"
+                      },
+                      "chapter_count": {
+                        "anyOf": [
+                          {
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Chapter Count"
+                      },
+                      "citation_issue": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Citation Issue"
+                      },
+                      "auto_evolution_triggered": {
+                        "const": false,
+                        "default": false,
+                        "title": "Auto Evolution Triggered",
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "operation_id",
+                      "outcome",
+                      "model_calls"
+                    ],
+                    "title": "GraphReviewReceipt",
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "review_notice": {
                 "anyOf": [
                   {
@@ -17935,6 +18147,11 @@
                       "format": "uuid",
                       "title": "Section Revision Id",
                       "type": "string"
+                    },
+                    "citation_id": {
+                      "pattern": "^[0-9a-f]{64}$",
+                      "title": "Citation Id",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -17943,9 +18160,10 @@
                     "document_label",
                     "claim",
                     "document_revision_id",
-                    "section_revision_id"
+                    "section_revision_id",
+                    "citation_id"
                   ],
-                  "title": "GraphEvidence",
+                  "title": "GraphVerificationEvidence",
                   "type": "object"
                 },
                 "title": "Verification Evidence",
@@ -18411,6 +18629,95 @@
                 "title": "Status",
                 "type": "string"
               },
+              "review_receipt": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "operation_id": {
+                        "anyOf": [
+                          {
+                            "format": "uuid",
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "title": "Operation Id"
+                      },
+                      "outcome": {
+                        "enum": [
+                          "written",
+                          "rejected",
+                          "not_sent",
+                          "unconfirmed"
+                        ],
+                        "title": "Outcome",
+                        "type": "string"
+                      },
+                      "model_calls": {
+                        "minimum": 0,
+                        "title": "Model Calls",
+                        "type": "integer"
+                      },
+                      "focused_references": {
+                        "anyOf": [
+                          {
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Focused References"
+                      },
+                      "chapter_count": {
+                        "anyOf": [
+                          {
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Chapter Count"
+                      },
+                      "citation_issue": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "title": "Citation Issue"
+                      },
+                      "auto_evolution_triggered": {
+                        "const": false,
+                        "default": false,
+                        "title": "Auto Evolution Triggered",
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "operation_id",
+                      "outcome",
+                      "model_calls"
+                    ],
+                    "title": "GraphReviewReceipt",
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "review_notice": {
                 "anyOf": [
                   {
@@ -18471,6 +18778,11 @@
                       "format": "uuid",
                       "title": "Section Revision Id",
                       "type": "string"
+                    },
+                    "citation_id": {
+                      "pattern": "^[0-9a-f]{64}$",
+                      "title": "Citation Id",
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -18479,9 +18791,10 @@
                     "document_label",
                     "claim",
                     "document_revision_id",
-                    "section_revision_id"
+                    "section_revision_id",
+                    "citation_id"
                   ],
-                  "title": "GraphEvidence",
+                  "title": "GraphVerificationEvidence",
                   "type": "object"
                 },
                 "title": "Verification Evidence",
@@ -18779,7 +19092,7 @@
     {
       "name": "reassess_business_graph_gaps",
       "title": "重新核实业务缺口",
-      "description": "调用项目已配置的 Studio AI 核对图谱所引章节并更新工作区。指定 gap_ids 可强制核实，默认跳过已核实和依据未变的资料不足项。传 operation_id（UUID）防止断线重复发送。逐题检查 review_notice。",
+      "description": "调用项目已配置的 Studio AI 核对图谱所引章节并更新工作区。指定 gap_ids 可强制核实，默认跳过已核实和依据未变的资料不足项。传 operation_id（UUID）防止断线重复发送。逐题检查 review_notice 和 review_receipt。模型引用格式错误时最多自动纠正一次，不触发图谱演进。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -19174,6 +19487,95 @@
                             "title": "Status",
                             "type": "string"
                           },
+                          "review_receipt": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "operation_id": {
+                                    "anyOf": [
+                                      {
+                                        "format": "uuid",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "title": "Operation Id"
+                                  },
+                                  "outcome": {
+                                    "enum": [
+                                      "written",
+                                      "rejected",
+                                      "not_sent",
+                                      "unconfirmed"
+                                    ],
+                                    "title": "Outcome",
+                                    "type": "string"
+                                  },
+                                  "model_calls": {
+                                    "minimum": 0,
+                                    "title": "Model Calls",
+                                    "type": "integer"
+                                  },
+                                  "focused_references": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Focused References"
+                                  },
+                                  "chapter_count": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Chapter Count"
+                                  },
+                                  "citation_issue": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "default": null,
+                                    "title": "Citation Issue"
+                                  },
+                                  "auto_evolution_triggered": {
+                                    "const": false,
+                                    "default": false,
+                                    "title": "Auto Evolution Triggered",
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "operation_id",
+                                  "outcome",
+                                  "model_calls"
+                                ],
+                                "title": "GraphReviewReceipt",
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null
+                          },
                           "review_notice": {
                             "anyOf": [
                               {
@@ -19234,6 +19636,11 @@
                                   "format": "uuid",
                                   "title": "Section Revision Id",
                                   "type": "string"
+                                },
+                                "citation_id": {
+                                  "pattern": "^[0-9a-f]{64}$",
+                                  "title": "Citation Id",
+                                  "type": "string"
                                 }
                               },
                               "required": [
@@ -19242,9 +19649,10 @@
                                 "document_label",
                                 "claim",
                                 "document_revision_id",
-                                "section_revision_id"
+                                "section_revision_id",
+                                "citation_id"
                               ],
-                              "title": "GraphEvidence",
+                              "title": "GraphVerificationEvidence",
                               "type": "object"
                             },
                             "title": "Verification Evidence",
@@ -21930,9 +22338,10 @@
           "idempotency_key": {
             "maxLength": 80,
             "minLength": 1,
-            "pattern": "^[A-Za-z0-9._:-]+$",
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
             "title": "Idempotency Key",
-            "type": "string"
+            "type": "string",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           },
           "expected_selection_version": {
             "anyOf": [
@@ -22243,7 +22652,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           }
         },
         "title": "WorkspaceExport",
@@ -23379,7 +23790,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           }
         },
         "required": [
@@ -26036,7 +26449,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           }
         },
         "required": [
@@ -27151,7 +27566,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           },
           "operation": {},
           "view_id": {},
@@ -31098,7 +31515,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           },
           "analysis_set_id": {
             "format": "uuid",
@@ -36514,7 +36933,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           },
           "plan_fingerprint": {
             "pattern": "^[a-f0-9]{64}$",
@@ -38474,7 +38895,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           }
         },
         "required": [
@@ -38748,7 +39171,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128
+            "maxLength": 128,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           },
           "operation": {},
           "offset": {
@@ -39875,7 +40300,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 90
+            "maxLength": 90,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           }
         },
         "required": [
@@ -39998,6 +40425,18 @@
               "changes": {
                 "items": {
                   "properties": {
+                    "job_state": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Job State"
+                    },
                     "kind": {
                       "title": "Kind",
                       "type": "string"
@@ -40506,6 +40945,18 @@
               "changes": {
                 "items": {
                   "properties": {
+                    "job_state": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Job State"
+                    },
                     "kind": {
                       "title": "Kind",
                       "type": "string"
@@ -40714,7 +41165,7 @@
     },
     {
       "name": "get_sync_session",
-      "description": "读取本次同步的阶段和有权访问的实际回执。",
+      "description": "读取本次同步的阶段和有权访问的实际回执。graph_scan 为独立后台任务，请按 job_state 确认执行状态，同步完成不代表已演进。",
       "required_scopes": [
         "knowledge:read"
       ],
@@ -40899,6 +41350,18 @@
               "changes": {
                 "items": {
                   "properties": {
+                    "job_state": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Job State"
+                    },
                     "kind": {
                       "title": "Kind",
                       "type": "string"
@@ -46165,7 +46628,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 90
+            "maxLength": 90,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           },
           "sync_session_id": {
             "type": "string",
@@ -46771,7 +47236,9 @@
           "idempotency_key": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 90
+            "maxLength": 90,
+            "pattern": "^[!-~](?:[ -~]*[!-~])?$",
+            "description": "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
           }
         },
         "required": [

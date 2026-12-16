@@ -8775,6 +8775,17 @@
       },
       "ChangeView": {
         "properties": {
+          "job_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job State"
+          },
           "kind": {
             "type": "string",
             "title": "Kind"
@@ -15785,7 +15796,7 @@
               "pattern": "^[a-z][a-z0-9_-]{0,95}$"
             },
             "type": "array",
-            "maxItems": 3,
+            "maxItems": 12,
             "title": "Members"
           },
           "answerability": {
@@ -15803,7 +15814,7 @@
               "type": "string"
             },
             "type": "array",
-            "maxItems": 3,
+            "maxItems": 12,
             "title": "Quotes"
           },
           "reason": {
@@ -16493,7 +16504,7 @@
               "$ref": "#/components/schemas/ExpectedDocumentRevision"
             },
             "type": "array",
-            "maxItems": 100,
+            "maxItems": 1000,
             "title": "Expected Documents"
           },
           "saved_views": {

@@ -38,6 +38,18 @@
         "$defs": {
           "ChangeView": {
             "properties": {
+              "job_state": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Job State"
+              },
               "kind": {
                 "title": "Kind",
                 "type": "string"
@@ -565,6 +577,18 @@
         "$defs": {
           "ChangeView": {
             "properties": {
+              "job_state": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Job State"
+              },
               "kind": {
                 "title": "Kind",
                 "type": "string"
@@ -895,7 +919,7 @@
     },
     {
       "name": "get_sync_session",
-      "description": "读取本次同步的阶段和有权访问的实际回执。",
+      "description": "读取本次同步的阶段和有权访问的实际回执。graph_scan 为独立后台任务，请按 job_state 确认执行状态，同步完成不代表已演进。",
       "required_scopes": [
         "knowledge:read"
       ],
@@ -972,6 +996,18 @@
         "$defs": {
           "ChangeView": {
             "properties": {
+              "job_state": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Job State"
+              },
               "kind": {
                 "title": "Kind",
                 "type": "string"

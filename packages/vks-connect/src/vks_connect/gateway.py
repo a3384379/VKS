@@ -49,7 +49,7 @@ from .sidebar import (
     sidebar_actions,
     sidebar_tool,
 )
-from .sync import SYNC_TOOLS, SYNC_WRITE_TOOLS, merge_context
+from .sync import SYNC_TOOLS, SYNC_WRITE_TOOLS, merge_context, validate_idempotency_key
 
 VERSION = "5.2.0"
 HTTP_TOKEN: ContextVar[str | None] = ContextVar("vks_mcp_http_token", default=None)
@@ -229,7 +229,8 @@ class APIBridge:
                 headers["X-VKS-Sync-Operation"] = operation
             if optional:
                 headers["X-VKS-Sync-Optional"] = "1"
-        if key:
+        if key is not None:
+            validate_idempotency_key(key)
             headers["Idempotency-Key"] = key
         if if_match is not None:
             headers["If-Match"] = str(if_match)
@@ -719,6 +720,8 @@ def create_server(bridge: APIBridge, profile=FULL, *, default_project_id=None, s
                     raise tool_error("VKS_INVALID_SCOPE", "保存版本 ID 与选择方式只能选择一个")
             metadata = server.request_context.meta
             arguments = merge_context(name, arguments, metadata.model_dump() if metadata else None)
+            if "idempotency_key" in arguments:
+                validate_idempotency_key(arguments["idempotency_key"])
             if not validators[name].is_valid(arguments):
                 raise tool_error("VKS_INVALID_INPUT", "参数不符合工具契约")
             if readonly and name == "get_project_version_context" and not any(

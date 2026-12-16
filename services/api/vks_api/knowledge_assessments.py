@@ -436,7 +436,11 @@ def latest_assessments(service, s, actor, pid, subjects):
 
 
 def project_assessment_states(service, s, actor, pid, targets):
-    by_key = {(target.release.id, target.graph_key, gap.key): gap for target in targets for gap in target.gaps}
+    # Workspace judgments are bound to the actual graph and its selected sources.
+    by_key = {
+        (target.release.id, target.graph_key, gap.key): gap
+        for target in targets for gap in target.gaps if gap.assessment_state is None
+    }
     assessments = latest_assessments(service, s, actor, pid, by_key)
     for key, assessment in assessments.items():
         by_key[key].assessment_state = GraphAssessmentState(

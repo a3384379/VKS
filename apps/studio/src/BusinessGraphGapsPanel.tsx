@@ -294,7 +294,7 @@ function ModuleGaps({
                   <summary>核实依据 <span>{gap.verification_evidence.length}</span></summary>
                   <ul>
                     {gap.verification_evidence.map((source) => (
-                      <li key={source.key + source.claim}>
+                      <li key={source.citation_id ?? JSON.stringify([source.key, source.claim])}>
                         <button type="button" onClick={() => onNavigate({
                           view: "documents", analysis: overview.analysis_set_id || "",
                           release: overview.release_id || (overview.analysis_set_id ? "" : release), doc: source.document_revision_id,

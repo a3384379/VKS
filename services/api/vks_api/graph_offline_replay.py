@@ -18,6 +18,7 @@ from .graph_evolution_models import GraphEvolutionFactTarget, GraphOfflineReplay
 from .graph_evolution_projection import claim_passages
 from .graph_evolution_repairs import affected_fields
 from .graph_evolution_revert import historical_sources, read_record
+from .graph_review_citations import MAX_SUPPORTS
 from .integration_requests import REQUEST
 from .integration_sync import record
 from .models import Release, now
@@ -50,9 +51,9 @@ class GraphReplayVersion(GraphRecord):
 class ReplayJudgment(GraphRecord):
     supplements: list[GraphEvidenceInput] | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
     inputs: list[GraphKey] = Field(min_length=1)
-    members: list[GraphKey] = Field(max_length=3)
+    members: list[GraphKey] = Field(max_length=MAX_SUPPORTS)
     answerability: Literal["answerable", "insufficient", "conflicting", "unknown"]
-    quotes: list[str] = Field(max_length=3)
+    quotes: list[str] = Field(max_length=MAX_SUPPORTS)
     reason: str = Field(min_length=1, max_length=400)
 
 

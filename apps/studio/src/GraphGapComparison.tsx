@@ -29,7 +29,7 @@ function Evidence({ label, gap }: { label: string; gap: GraphGapItem }) {
   return <div>
     <strong>{label} · {gap.status}</strong>
     <p>{gap.missing_evidence}</p>
-    {gap.verification_evidence?.map(e => <blockquote key={e.key}>{e.claim}<footer>{e.document_label} · {e.label}</footer></blockquote>)}
+    {gap.verification_evidence?.map(e => <blockquote key={e.citation_id ?? JSON.stringify([e.key, e.claim])}>{e.claim}<footer>{e.document_label} · {e.label}</footer></blockquote>)}
   </div>;
 }
 

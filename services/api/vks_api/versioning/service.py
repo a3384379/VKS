@@ -487,11 +487,19 @@ class VersionService:
                         raise DomainError("VKS_INVALID_SCOPE", "请选择当前可编辑工作区", 409)
                     if (selection := payload.get("expected_selection_version")) is not None:
                         self.service._version(analysis.selection_version, selection)
-                    for item in payload.get("expected_documents", []):
-                        document = s.get(Entity, item["document_id"])
-                        choice = s.get(Selection, (aid, item["document_id"]))
-                        if (not document or document.project_id != pid or document.type != "document"
-                                or not choice or choice.entity_revision_id != item["revision_id"]):
+                    expected_docs = payload.get("expected_documents", [])
+                    for start in range(0, len(expected_docs), 400):
+                        batch = expected_docs[start:start + 400]
+                        # Check all pins against this workspace inside the same write fence.
+                        pins = dict(s.execute(
+                            select(Entity.id, Selection.entity_revision_id)
+                            .join(Selection, Selection.entity_id == Entity.id)
+                            .where(
+                                Entity.project_id == pid, Entity.type == "document", Selection.analysis_set_id == aid,
+                                Entity.id.in_([item["document_id"] for item in batch]),
+                            )
+                        ).all())
+                        if any(pins.get(item["document_id"]) != item["revision_id"] for item in batch):
                             raise DomainError("VKS_VERSION_CONFLICT", "待保存的文档修订已变化，请重新读取当前资料", 412)
                     s.flush()
                     if managed_graphs:

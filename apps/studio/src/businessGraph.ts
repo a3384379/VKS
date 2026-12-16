@@ -185,7 +185,7 @@ export type GraphGapItem = {
   progress_note?: string;
   review_detail?: string;
   review_notice?: string;
-  verification_evidence?: GraphEvidence[];
+  verification_evidence?: (GraphEvidence & { citation_id?: string })[];
   gap_id?: string;
   review_reason?: "scope_changed" | "proof_changed" | "missing_answer" | "conflicting_proofs";
   auto_updated?: boolean;

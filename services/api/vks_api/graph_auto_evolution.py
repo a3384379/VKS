@@ -269,7 +269,10 @@ def queue(service, s, actor, pid, aid, *, source, key, graph_keys=(), source_rel
     if analyze_only:
         form["auto_graph"]["analyze_only"] = True
 
+    relation = "reused"
+
     def enqueue():
+        nonlocal relation
         pending = {**form["auto_graph"], "selection_version": analysis.selection_version}
         if source == "documents" or (source == "supplement" and not source_release_id and not graph_keys):
             documents = select(Job).where(
@@ -282,6 +285,7 @@ def queue(service, s, actor, pid, aid, *, source, key, graph_keys=(), source_rel
                 if job:
                     prior = job.input_json["auto_graph"]
                     pending["revision_ids"] = sorted(set(prior.get("revision_ids", ())) | set(pending["revision_ids"]))
+                    relation = "coalesced"
                     job.input_json = {**job.input_json, "auto_graph": pending}
                     return {"id": job.id}
             elif job := s.scalar(documents.where(
@@ -290,10 +294,17 @@ def queue(service, s, actor, pid, aid, *, source, key, graph_keys=(), source_rel
             )):
                 return {"id": job.id}
         # The document command can finish its sync receipt while graph analysis runs independently.
+        relation = "scheduled"
         job = service._new_job(s, actor, pid, JOB_KIND, {**form, "auto_graph": pending}, linked_to_sync=False)
         return {"id": job.id}
 
-    return service.idem(s, actor, pid, "graph.auto.queue", key, form, enqueue)["id"]
+    from .integration_sync import record
+
+    job_id = service.idem(s, actor, pid, "graph.auto.queue", key, form, enqueue)["id"]
+    # Observation only. Never include the scan in jobs that gate sync completion.
+    if not preview and not analyze_only:
+        record(s, pid, "graph_scan", job_id, role=relation)
+    return job_id
 
 
 def queue_document_change(service, s, actor, analysis, revision_ids):

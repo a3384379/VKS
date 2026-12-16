@@ -46,8 +46,8 @@ def x(auto, monkeypatch):
     def public(graph):
         next(r for r in graph["steps"] if r["key"] == "secret_step")["evidence_keys"] = ["public"]
 
-    def add_doc(text=ANSWER):
-        job, package = import_document(auto, "# 渠道处理\n\n" + text + "\n", with_package=True)
+    def add_doc(text=ANSWER, **options):
+        job, package = import_document(auto, "# 渠道处理\n\n" + text + "\n", with_package=True, **options)
         s.cancel_job(o, job, pid=pid)
         with s.db() as db:
 
@@ -182,6 +182,7 @@ def test_supplement(x):
     restricted = x.w.get(x.path + "overview", params={"release_id": saved}, headers=reader)
     assert data(restricted)["gap_count"] == 1
     assert ANSWER not in restricted.text and "有回查规则" not in restricted.text
+    assert "service_model" not in restricted.text
     assert receipt["linked_gaps"] == 1 and ids
     assert any(ANSWER in text for batch in x.calls for item in batch for text in item["excerpts"]), (
         "已关联答案未进入模型请求"

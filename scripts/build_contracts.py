@@ -63,10 +63,12 @@ def build() -> dict:
     if len({tool["name"] for tool in catalog["tools"]}) != len(catalog["tools"]):
         raise ValueError("Duplicate MCP tool name")
     sys.path.insert(0, str(ROOT / "packages/vks-connect/src"))
-    from vks_connect.sync import SYNC_OPERATION_PATTERN, SYNC_WRITE_TOOLS
+    from vks_connect.sync import IDEMPOTENCY_HELP, IDEMPOTENCY_PATTERN, SYNC_OPERATION_PATTERN, SYNC_WRITE_TOOLS
 
     catalog["schema_version"] = extension["schema_version"]
     for tool in catalog["tools"]:
+        if key := tool["inputSchema"].get("properties", {}).get("idempotency_key"):
+            key.update(pattern="^" + IDEMPOTENCY_PATTERN + "$", description=IDEMPOTENCY_HELP)
         if tool["name"] in SYNC_WRITE_TOOLS:
             schema = tool["inputSchema"]
             schema["properties"].update({

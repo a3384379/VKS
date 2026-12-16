@@ -164,7 +164,7 @@ _MEASURE = re.compile(r"\d+[/／]\d+|(?:成功|失败|通过|未通过|合格|�
 _REPORTING = re.compile(r"测试|用例|回归|样本|报告|统计|验证结果")
 # Imperative and causal clauses can contain quantities and evidence nouns.
 _ACTION = re.compile(
-    r"(?:按|依据|使用|通过|根据|执行|提交|上传|发送|接收|选择|点击|打开|进入|返回|更新|写入|生成|查询|回查|"
+    r"(?P<verb>按|依据|使用|通过|根据|执行|提交|上传|发送|接收|选择|点击|打开|进入|返回|更新|写入|生成|查询|回查|"
     r"调用|撤销|取消|关闭|重试|核对|打印|补打|保留|记录|转入|同步|释放|通知|保存|标记|改为|变为|设为|转为).{2,}"
 )
 _PREDICATE = re.compile(
@@ -228,11 +228,12 @@ def substantive_quote(quote, question):
 
 def rejection(question, quotes, *, target=None, passages=()):
     """Single decision for a proposed answer, regardless of how it was found."""
+    from .graph_answer_coverage import covers
     from .graph_proofs import answers_supported
 
     if target_conflict(target or {}, quotes) or conflicts_with_quotes(quotes, passages):
         return "conflict"
-    if not quotes or not answers_supported(quotes) or not all(substantive_quote(q, question) for q in quotes):
+    if not quotes or not answers_supported(quotes) or not covers(question, quotes):
         return "insufficient"
     return None
 

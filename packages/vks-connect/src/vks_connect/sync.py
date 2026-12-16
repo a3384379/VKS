@@ -8,6 +8,18 @@ SYNC_WRITE_TOOLS = {
     "save_workspace_document", "save_workspace_snapshot", "save_named_version",
     "save_business_graph", "import_business_graph_supplements",
 }
+# Business idempotency keys travel as HTTP headers across both gateways.
+IDEMPOTENCY_PATTERN = r"[!-~](?:[ -~]*[!-~])?"
+IDEMPOTENCY_HELP = "idempotency_key 仅允许可打印 ASCII 字符，首尾不能有空格，建议使用 UUID。重试沿用同一个键。"
+
+
+def validate_idempotency_key(key):
+    from .gateway import tool_error
+
+    if not isinstance(key, str) or not re.fullmatch(IDEMPOTENCY_PATTERN, key):
+        raise tool_error("VKS_INVALID_INPUT", IDEMPOTENCY_HELP)
+
+
 SYNC_OPERATION_PATTERN = r"[A-Za-z0-9_.:-]{1,90}"
 SYNC_METADATA = {
     "vks/sync_id": "sync_session_id",

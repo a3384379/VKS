@@ -12,7 +12,7 @@ from mcp.types import CallToolResult, TextContent
 from .connector_source import ROOT  # noqa: F401 - make the connector available
 
 # isort: split
-from vks_connect.sync import SYNC_TOOLS, merge_context
+from vks_connect.sync import SYNC_TOOLS, merge_context, validate_idempotency_key
 
 # isort: split
 from .integration_requests import code_or_none, observe_site
@@ -114,6 +114,12 @@ def install_site_mcp(app):
                 arguments = merge_context(name, arguments, params.get("_meta"))
             except GatewayError:
                 return rpc_error(request_id, -32602, "Invalid sync context")
+            if "idempotency_key" in arguments:
+                try:
+                    validate_idempotency_key(arguments["idempotency_key"])
+                except GatewayError as error:
+                    result = tool_reply({"error": error.error}, error=True)
+                    return JSONResponse({"jsonrpc": "2.0", "id": request_id, "result": result})
             spec = TOOLS[name]
             checker = FormatChecker()
             if not Draft202012Validator(spec["inputSchema"], format_checker=checker).is_valid(arguments):

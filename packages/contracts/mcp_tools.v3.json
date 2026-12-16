@@ -3402,7 +3402,7 @@
     {
       "name": "save_workspace_snapshot",
       "title": "保存当前资料版本",
-      "description": "将当前资料固定为不可变保存版本，保留日常编辑。返回保存版本 ID 和用于图谱写入的定位摘要，5.0 使用此版本的状态根摘要。",
+      "description": "将当前资料固定为不可变保存版本，保留日常编辑。建议传 expected_selection_version 锁定整个工作区，可另传 expected_documents 校验指定修订（最多 1000 篇）。返回保存版本 ID 和用于图谱写入的定位摘要，5.0 使用此版本的状态根摘要。",
       "inputSchema": {
         "$defs": {
           "ExpectedDocumentRevision": {
@@ -3482,7 +3482,7 @@
             "items": {
               "$ref": "#/$defs/ExpectedDocumentRevision"
             },
-            "maxItems": 100,
+            "maxItems": 1000,
             "title": "Expected Documents",
             "type": "array"
           },
@@ -3952,6 +3952,17 @@
                 "title": "Status",
                 "type": "string"
               },
+              "review_receipt": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphReviewReceipt"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "review_notice": {
                 "anyOf": [
                   {
@@ -3978,7 +3989,7 @@
               },
               "verification_evidence": {
                 "items": {
-                  "$ref": "#/$defs/GraphEvidence"
+                  "$ref": "#/$defs/GraphVerificationEvidence"
                 },
                 "title": "Verification Evidence",
                 "type": "array"
@@ -4334,6 +4345,87 @@
             "title": "GraphMenuGroup",
             "type": "object"
           },
+          "GraphReviewReceipt": {
+            "additionalProperties": false,
+            "properties": {
+              "operation_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Operation Id"
+              },
+              "outcome": {
+                "enum": [
+                  "written",
+                  "rejected",
+                  "not_sent",
+                  "unconfirmed"
+                ],
+                "title": "Outcome",
+                "type": "string"
+              },
+              "model_calls": {
+                "minimum": 0,
+                "title": "Model Calls",
+                "type": "integer"
+              },
+              "focused_references": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Focused References"
+              },
+              "chapter_count": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Chapter Count"
+              },
+              "citation_issue": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Citation Issue"
+              },
+              "auto_evolution_triggered": {
+                "const": false,
+                "default": false,
+                "title": "Auto Evolution Triggered",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "operation_id",
+              "outcome",
+              "model_calls"
+            ],
+            "title": "GraphReviewReceipt",
+            "type": "object"
+          },
           "GraphScenarioSummary": {
             "additionalProperties": false,
             "properties": {
@@ -4354,6 +4446,60 @@
               "label"
             ],
             "title": "GraphScenarioSummary",
+            "type": "object"
+          },
+          "GraphVerificationEvidence": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Key",
+                "type": "string"
+              },
+              "label": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Label",
+                "type": "string"
+              },
+              "document_label": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Document Label",
+                "type": "string"
+              },
+              "claim": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Claim",
+                "type": "string"
+              },
+              "document_revision_id": {
+                "format": "uuid",
+                "title": "Document Revision Id",
+                "type": "string"
+              },
+              "section_revision_id": {
+                "format": "uuid",
+                "title": "Section Revision Id",
+                "type": "string"
+              },
+              "citation_id": {
+                "pattern": "^[0-9a-f]{64}$",
+                "title": "Citation Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "label",
+              "document_label",
+              "claim",
+              "document_revision_id",
+              "section_revision_id",
+              "citation_id"
+            ],
+            "title": "GraphVerificationEvidence",
             "type": "object"
           },
           "GraphWorkspaceCheck": {
@@ -6707,6 +6853,17 @@
                 "title": "Status",
                 "type": "string"
               },
+              "review_receipt": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphReviewReceipt"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "review_notice": {
                 "anyOf": [
                   {
@@ -6733,7 +6890,7 @@
               },
               "verification_evidence": {
                 "items": {
-                  "$ref": "#/$defs/GraphEvidence"
+                  "$ref": "#/$defs/GraphVerificationEvidence"
                 },
                 "title": "Verification Evidence",
                 "type": "array"
@@ -6838,6 +6995,141 @@
               "evidence"
             ],
             "title": "GraphGapOverviewItem",
+            "type": "object"
+          },
+          "GraphReviewReceipt": {
+            "additionalProperties": false,
+            "properties": {
+              "operation_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Operation Id"
+              },
+              "outcome": {
+                "enum": [
+                  "written",
+                  "rejected",
+                  "not_sent",
+                  "unconfirmed"
+                ],
+                "title": "Outcome",
+                "type": "string"
+              },
+              "model_calls": {
+                "minimum": 0,
+                "title": "Model Calls",
+                "type": "integer"
+              },
+              "focused_references": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Focused References"
+              },
+              "chapter_count": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Chapter Count"
+              },
+              "citation_issue": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Citation Issue"
+              },
+              "auto_evolution_triggered": {
+                "const": false,
+                "default": false,
+                "title": "Auto Evolution Triggered",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "operation_id",
+              "outcome",
+              "model_calls"
+            ],
+            "title": "GraphReviewReceipt",
+            "type": "object"
+          },
+          "GraphVerificationEvidence": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Key",
+                "type": "string"
+              },
+              "label": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Label",
+                "type": "string"
+              },
+              "document_label": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Document Label",
+                "type": "string"
+              },
+              "claim": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Claim",
+                "type": "string"
+              },
+              "document_revision_id": {
+                "format": "uuid",
+                "title": "Document Revision Id",
+                "type": "string"
+              },
+              "section_revision_id": {
+                "format": "uuid",
+                "title": "Section Revision Id",
+                "type": "string"
+              },
+              "citation_id": {
+                "pattern": "^[0-9a-f]{64}$",
+                "title": "Citation Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "label",
+              "document_label",
+              "claim",
+              "document_revision_id",
+              "section_revision_id",
+              "citation_id"
+            ],
+            "title": "GraphVerificationEvidence",
             "type": "object"
           }
         },
@@ -7217,6 +7509,17 @@
                 "title": "Status",
                 "type": "string"
               },
+              "review_receipt": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphReviewReceipt"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "review_notice": {
                 "anyOf": [
                   {
@@ -7243,7 +7546,7 @@
               },
               "verification_evidence": {
                 "items": {
-                  "$ref": "#/$defs/GraphEvidence"
+                  "$ref": "#/$defs/GraphVerificationEvidence"
                 },
                 "title": "Verification Evidence",
                 "type": "array"
@@ -7349,6 +7652,141 @@
             ],
             "title": "GraphGapOverviewItem",
             "type": "object"
+          },
+          "GraphReviewReceipt": {
+            "additionalProperties": false,
+            "properties": {
+              "operation_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Operation Id"
+              },
+              "outcome": {
+                "enum": [
+                  "written",
+                  "rejected",
+                  "not_sent",
+                  "unconfirmed"
+                ],
+                "title": "Outcome",
+                "type": "string"
+              },
+              "model_calls": {
+                "minimum": 0,
+                "title": "Model Calls",
+                "type": "integer"
+              },
+              "focused_references": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Focused References"
+              },
+              "chapter_count": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Chapter Count"
+              },
+              "citation_issue": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Citation Issue"
+              },
+              "auto_evolution_triggered": {
+                "const": false,
+                "default": false,
+                "title": "Auto Evolution Triggered",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "operation_id",
+              "outcome",
+              "model_calls"
+            ],
+            "title": "GraphReviewReceipt",
+            "type": "object"
+          },
+          "GraphVerificationEvidence": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Key",
+                "type": "string"
+              },
+              "label": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Label",
+                "type": "string"
+              },
+              "document_label": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Document Label",
+                "type": "string"
+              },
+              "claim": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Claim",
+                "type": "string"
+              },
+              "document_revision_id": {
+                "format": "uuid",
+                "title": "Document Revision Id",
+                "type": "string"
+              },
+              "section_revision_id": {
+                "format": "uuid",
+                "title": "Section Revision Id",
+                "type": "string"
+              },
+              "citation_id": {
+                "pattern": "^[0-9a-f]{64}$",
+                "title": "Citation Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "label",
+              "document_label",
+              "claim",
+              "document_revision_id",
+              "section_revision_id",
+              "citation_id"
+            ],
+            "title": "GraphVerificationEvidence",
+            "type": "object"
           }
         },
         "properties": {
@@ -7377,7 +7815,7 @@
     {
       "name": "reassess_business_graph_gaps",
       "title": "重新核实业务缺口",
-      "description": "调用项目已配置的 Studio AI 核对图谱所引章节并更新工作区。指定 gap_ids 可强制核实，默认跳过已核实和依据未变的资料不足项。传 operation_id（UUID）防止断线重复发送。逐题检查 review_notice。",
+      "description": "调用项目已配置的 Studio AI 核对图谱所引章节并更新工作区。指定 gap_ids 可强制核实，默认跳过已核实和依据未变的资料不足项。传 operation_id（UUID）防止断线重复发送。逐题检查 review_notice 和 review_receipt。模型引用格式错误时最多自动纠正一次，不触发图谱演进。",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -7768,6 +8206,17 @@
                 "title": "Status",
                 "type": "string"
               },
+              "review_receipt": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/GraphReviewReceipt"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
               "review_notice": {
                 "anyOf": [
                   {
@@ -7794,7 +8243,7 @@
               },
               "verification_evidence": {
                 "items": {
-                  "$ref": "#/$defs/GraphEvidence"
+                  "$ref": "#/$defs/GraphVerificationEvidence"
                 },
                 "title": "Verification Evidence",
                 "type": "array"
@@ -8150,6 +8599,87 @@
             "title": "GraphMenuGroup",
             "type": "object"
           },
+          "GraphReviewReceipt": {
+            "additionalProperties": false,
+            "properties": {
+              "operation_id": {
+                "anyOf": [
+                  {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Operation Id"
+              },
+              "outcome": {
+                "enum": [
+                  "written",
+                  "rejected",
+                  "not_sent",
+                  "unconfirmed"
+                ],
+                "title": "Outcome",
+                "type": "string"
+              },
+              "model_calls": {
+                "minimum": 0,
+                "title": "Model Calls",
+                "type": "integer"
+              },
+              "focused_references": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Focused References"
+              },
+              "chapter_count": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Chapter Count"
+              },
+              "citation_issue": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Citation Issue"
+              },
+              "auto_evolution_triggered": {
+                "const": false,
+                "default": false,
+                "title": "Auto Evolution Triggered",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "operation_id",
+              "outcome",
+              "model_calls"
+            ],
+            "title": "GraphReviewReceipt",
+            "type": "object"
+          },
           "GraphScenarioSummary": {
             "additionalProperties": false,
             "properties": {
@@ -8170,6 +8700,60 @@
               "label"
             ],
             "title": "GraphScenarioSummary",
+            "type": "object"
+          },
+          "GraphVerificationEvidence": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+                "title": "Key",
+                "type": "string"
+              },
+              "label": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Label",
+                "type": "string"
+              },
+              "document_label": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Document Label",
+                "type": "string"
+              },
+              "claim": {
+                "maxLength": 2000,
+                "minLength": 1,
+                "title": "Claim",
+                "type": "string"
+              },
+              "document_revision_id": {
+                "format": "uuid",
+                "title": "Document Revision Id",
+                "type": "string"
+              },
+              "section_revision_id": {
+                "format": "uuid",
+                "title": "Section Revision Id",
+                "type": "string"
+              },
+              "citation_id": {
+                "pattern": "^[0-9a-f]{64}$",
+                "title": "Citation Id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "label",
+              "document_label",
+              "claim",
+              "document_revision_id",
+              "section_revision_id",
+              "citation_id"
+            ],
+            "title": "GraphVerificationEvidence",
             "type": "object"
           },
           "GraphWorkspaceCheck": {

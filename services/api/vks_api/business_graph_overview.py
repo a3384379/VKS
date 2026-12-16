@@ -8,6 +8,7 @@ from functools import cache, partial
 from sqlalchemy import select
 
 from .business_graph_contracts import (
+    GraphAssessmentState,
     GraphGapLocation,
     GraphGapOverview,
     GraphGapOverviewItem,
@@ -15,6 +16,7 @@ from .business_graph_contracts import (
     GraphMenu,
     GraphMenuInput,
     GraphScenarioSummary,
+    GraphVerificationEvidence,
     GraphWorkspaceCheck,
 )
 from .business_graph_generation import load_active_graph_revisions, load_generated_graph
@@ -48,6 +50,19 @@ class OverviewMenu:
     page: PreviewTarget
     releases: list[str]
     implicit: bool = False
+
+
+def verification_citation(source, quote):
+    """Derive per-excerpt identity on authorized reads, including older snapshots."""
+    from .service import canonical, sha
+
+    # The exact quote is unique within a chapter or its selected passage.
+    # Include the enclosing selection for a partial quote to preserve its scope.
+    scope = source.claim if quote in source.claim else None
+    identity = [str(source.document_revision_id), str(source.section_revision_id), scope, quote]
+    return GraphVerificationEvidence(
+        **source.model_dump(exclude={"claim"}), claim=quote, citation_id=sha(canonical(identity)),
+    )
 
 
 def evidence_identity(ref):
@@ -560,6 +575,11 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                         gap.gap_id = record.get("gap_ids", {}).get(gap.key, gap.gap_id)
                     gap.status = selected_gap_status(pinned[plan.key], gap, evidence, frozen=bool(release_id))
                     judgment = pinned[plan.key].get("gap_judgments", {}).get(gap.key)
+                    readable = judgment and visible_proof(judgment["inputs"], evidence)
+                    if not summary and readable:
+                        gap.assessment_state = GraphAssessmentState(
+                            origin="service_model", answerability=judgment["answerability"], validity="current",
+                        )
                     frozen_reason = record.get("gap_invalidations", {}).get(gap.key) if release_id else None
                     if gap.key in pending or frozen_reason == "supplement":
                         if invalidation_sink is not None:
@@ -567,6 +587,8 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                         reviewed.append((gap, "待验证", "关联补充资料已更新，请重新核实。"))
                         if not summary:
                             gap.review_reason = "proof_changed"
+                            if readable:
+                                gap.assessment_state.validity = "stale"
                         continue
                     if frozen_reason == "stale" or (current_ids is not None and stale_gap_inputs(record, gap, evidence, current_ids)) or (
                         release_id and judgment and judgment["answerability"] in ("answerable", "insufficient")
@@ -577,13 +599,14 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                         reviewed.append((gap, "待验证", "核实依据已变化，请核对引用后重新核实。"))
                         if not summary:
                             gap.review_reason = "proof_changed"
+                            if readable:
+                                gap.assessment_state.validity = "stale"
                         continue
                     if judgment:
-                        readable = visible_proof(judgment["inputs"], evidence)
                         reviewed.append((gap, gap.status, judgment["reason"] if readable else None))
                         if not summary and readable:
                             gap.verification_evidence = [
-                                evidence[k].model_copy(update={"claim": quote})
+                                verification_citation(evidence[k], quote)
                                 for k, quote in zip(judgment["members"], judgment["quotes"], strict=True)
                             ]
                     elif not release_id and pinned[plan.key].get("gap_reviews", {}).get(gap.key) == "proof_changed":
@@ -595,7 +618,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                         gap.review_reason = pinned[plan.key].get("gap_reviews", {}).get(gap.key)
                         if has_proof and not judgment:
                             members = [evidence[k] for k in proof_keys(proofs[gap.key])]
-                            gap.verification_evidence = members
+                            gap.verification_evidence = [verification_citation(e, e.claim) for e in members]
                             if not release_id and gap.status == "待验证":
                                 gap.review_reason = ("conflicting_proofs" if contradictory(e.claim for e in members)
                                                      else "missing_answer")

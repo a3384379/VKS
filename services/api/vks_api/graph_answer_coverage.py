@@ -1,0 +1,207 @@
+"""Bind each requested operation and measurement to original propositions.
+
+These are conservative checks on a model judgment. A fact label never supplies
+a missing value or an operation, and a measurement cannot migrate across clauses.
+"""
+
+import re
+from dataclasses import dataclass
+from typing import Literal
+
+from .graph_gap_rules import _ACTION, _PROCEDURE, Evidence, classify, conflicts_with_quotes, sentences
+
+# A quantity noun in a method question is the object of the operation. Only
+# explicit value requests (or standalone metric questions) require a number.
+_UNIT = r"毫秒|分钟|小时|工作日|个月|万元|秒|分|天|日|周|月|年|元|角|次|项|个|条|张|份|笔|组|例|套|件|页|人|%|[a-z]+"
+_NUMBER = r"(?:\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万亿]+)"
+_VALUE = re.compile(rf"(?P<number>{_NUMBER})(?P<unit>{_UNIT})?")
+_ASK = re.compile(rf"(?:多少|几(?={_UNIT}))(?P<unit>{_UNIT})?")
+_METRIC = re.compile(r"数量|总数|合计|通过率")
+_DIMENSION = re.compile(r"间隔|耗时|时长|通过率|成功率|失败率|占比|频率")
+_CONNECTOR = re.compile(r"[,、:|]|(?:并且|然后|并|再)(?=.{2,})")
+_PART = re.compile(r"[,;、]|(?:以及|并且|和|及|并)(?=如何|怎么|怎样|何时|多少)")
+_GENERIC = re.compile(
+    r"如何|怎样|怎么|何时|什么|是否|哪些|多少|处理(?:方式|流程)?|步骤|具体|需要|可以|最多|至少|一共|总共|通过了|操作"
+)
+_WORD = re.compile(r"[a-z][a-z0-9_]*|[\u3400-\u9fff]+")
+
+
+def _normalize(text):
+    return text.replace("每隔", "间隔").replace("每次相隔", "间隔").replace("用时", "耗时")
+
+
+def _anchors(text):
+    """Use lexical anchors from the requested subject, excluding question syntax."""
+    result = set()
+    for word in _WORD.findall(_GENERIC.sub(" ", text)):
+        if word.isascii():
+            result.add(word)
+        else:
+            result.update(word[i : i + 2] for i in range(len(word) - 1))
+    return result
+
+
+def _related(subject, text):
+    anchors = _anchors(subject)
+    if not anchors or anchors.intersection(_anchors(text)):
+        return True
+    # An abbreviation may expand inside a single proposition. Match the
+    # requested characters in order and bound the gaps between them.
+    compact = _GENERIC.sub("", subject)
+    if not 2 <= len(compact) <= 12:
+        return False
+    return any(_expanded(compact, word) for word in _WORD.findall(text))
+
+
+def _expanded(compact, word):
+    start = word.find(compact[0])
+    while start != -1:
+        pos = start
+        for char in compact[1:]:
+            pos = word.find(char, pos + 1, pos + 4)
+            if pos < 0:
+                break
+        else:
+            return True
+        start = word.find(compact[0], start + 1)
+    return False
+
+
+def _measurements(text):
+    for match in _VALUE.finditer(text):
+        if match["unit"] or match["number"][0].isdigit():
+            yield match["number"], match["unit"] or ""
+
+
+def _measure_matches(subject, unit, text):
+    previous = ""
+    dimension = _DIMENSION.search(subject)
+    for clause in _CONNECTOR.split(text):
+        for _, found in _measurements(clause):
+            if unit and found != unit:
+                continue
+            # A bare value may continue the immediately preceding subject.
+            # Never use the subject of a different quantified clause.
+            context = clause
+            if not _anchors(_VALUE.sub("", clause)) and not any(_measurements(previous)):
+                context = previous + " " + clause
+            if dimension:
+                # Time and rate dimensions can share a unit and a subject.
+                # Neither alone identifies the requested value.
+                if dimension[0] not in context:
+                    continue
+                if not _related(subject[: dimension.start()].rstrip("的"), context):
+                    continue
+            if _related(subject, context):
+                return True
+        previous = clause
+    return False
+
+
+_EVENT = re.compile(r"^(.+?)(之后|之前|后|前|(?<![超延耗计])时(?![间限候后前时])|期间)")
+_FORMULA = re.compile(r"[=+*/−]|减去|加上|乘以|除以")
+
+
+def _same_event(scope, text):
+    """Reject explicit mismatches, without requiring repetition of implicit context."""
+    expected = _EVENT.match(scope)
+    stated = _EVENT.match(text)
+    if not expected or not stated:
+        return True
+    if expected[2].endswith("前") != stated[2].endswith("前"):
+        return False
+    # A shared result alone does not identify the preceding business event.
+    left, right = expected[1], stated[1]
+    if left[-2:] == right[-2:] and left.endswith(("成功", "失败", "完成", "通过", "拒绝")):
+        left, right = left[:-2], right[:-2]
+        return not left or not right or _related(left, right)
+    return _related(left[-2:], right) or _related(right[-2:], left)
+
+
+def _method_matches(subject, text):
+    if match := _ACTION.match(subject):
+        # Matching the verb alone must not license a different business object.
+        obj = subject[len(match["verb"]) :]
+        if _anchors(obj):
+            verb = match["verb"]
+            # Retain the head noun when matching a qualified object. A
+            # shared modifier (e.g. historical) cannot identify an object.
+            verb_hit = _related(verb, text) or len(verb) > 1 and verb[-1] in text
+            if not verb_hit:
+                return False
+            if obj in text or any(_expanded(obj, word) for word in _WORD.findall(text)):
+                return True
+            # A short document name can expand to a qualified record name.
+            if obj.endswith("单") and len(obj) > 1:
+                return _expanded(obj[:-1] + "记录", text)
+            return False
+    return _related(subject, text)
+
+
+@dataclass(frozen=True)
+class Requirement:
+    kind: Literal["method", "measure", "business"]
+    subject: str
+    unit: str = ""
+    scope: str = ""
+
+    def matches(self, text: str, fact: Evidence) -> bool:
+        if not _same_event(self.scope, text):
+            return False
+        if self.kind == "measure":
+            return _measure_matches(self.subject, self.unit, text)
+        if self.kind == "method":
+            return (fact.operation or bool(_FORMULA.search(text))) and _method_matches(self.subject, text)
+        return fact.business and _related(self.subject, text)
+
+
+def requirements(question):
+    parts = [_normalize(part) for line in sentences(question) for part in _PART.split(line) if part]
+    context = ""
+    for part in parts:
+        method = _PROCEDURE.search(part)
+        asks = list(_ASK.finditer(part))
+        if method:
+            action = part[method.end() : asks[0].start() if asks else None]
+            scope = part[: method.start()] or context
+            subject = action if _anchors(action) else scope
+            yield Requirement("method", subject, scope=scope)
+        for i, ask in enumerate(asks):
+            after = part[ask.end() : asks[i + 1].start() if i + 1 < len(asks) else None]
+            before = part[asks[i - 1].end() if i else 0 : ask.start()]
+            # Separate a temporal condition from the metric being requested.
+            before = re.split(r"(?:之后|以后|后|之前|以前|前)", before)[-1] or before
+            subject = after if _anchors(after) else before
+            unit = ask["unit"] or ("%" if re.search(r"率|占比", subject) else "")
+            yield Requirement("measure", subject, unit, scope=part)
+        if not method and not asks and _METRIC.search(part):
+            yield Requirement("measure", part if "率" in part else _METRIC.sub("", part), "%" if "率" in part else "")
+        context = part
+
+
+def covers(question, quotes):
+    needs = list(requirements(question)) or [Requirement("business", question)]
+    propositions = [(_normalize(line), classify(line)) for q in quotes for line in sentences(q)]
+    if not all(any(need.matches(text, f) for text, f in propositions) for need in needs):
+        return False
+    # Supporting material can supply a separate condition or exception. A
+    # pure progress report may only contribute a requested measurement.
+    return all(
+        classify(q).business
+        or any(
+            need.kind == "measure" and need.matches(_normalize(line), classify(line))
+            for need in needs
+            for line in sentences(q)
+        )
+        for q in quotes
+    )
+
+
+def grounded_fact(fact, quote):
+    """Do not permit a summary to change the polarity or invent a quantity."""
+    if fact.strip() == quote:
+        return True
+    if conflicts_with_quotes([fact], [quote]):
+        return False
+    values = {value for line in sentences(quote) for value in _measurements(line)}
+    return all(value in values for line in sentences(fact) for value in _measurements(line))
