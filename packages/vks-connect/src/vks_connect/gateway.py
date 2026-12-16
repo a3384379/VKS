@@ -107,10 +107,22 @@ MAX_READONLY_RESULT_BYTES = 256 * 1024
 MAX_PREVIEW_API_BYTES = 320 * 1024
 
 
+# GapReview and BusinessGraphInput each allow up to 120 questions.
+# A missing/empty selection means all eligible questions, not zero.
+MAX_GRAPH_GAPS = 120
+# Two sequential model requests (initial + citation correction), plus
+# per-question source revalidation, credential refresh and writeback.
+GAP_REVIEW_SECONDS = 2 * 120 + 60
+
+
 class GatewayError(Exception):
     def __init__(self, error: dict):
         self.error = error
         super().__init__(error.get("message", "VKS request failed"))
+
+
+class TransportError(GatewayError):
+    """No reliable API response was received."""
 
 
 def tool_error(code, message):
@@ -253,7 +265,7 @@ class APIBridge:
                         async with client.stream(method, target, json=body, params=params, headers=headers) as response:
                             raw = b"" if response.is_redirect else await limited_body(response, response_limit)
             except (httpx.RequestError, TimeoutError):
-                raise GatewayError(
+                raise TransportError(
                     {
                         "code": "VKS_DEPENDENCY_UNAVAILABLE",
                         "message": "无法连接 VKS API；可用原幂等键重试",
@@ -410,7 +422,25 @@ class APIBridge:
         gap_actions = {"get_business_graph_gap": "detail", "submit_business_graph_gap_evidence": "evidence",
                        "reassess_business_graph_gaps": "reassess"}
         if name in gap_actions:
-            return await self.request("POST", f"/api/v3/projects/{project}/business-graphs/gaps/{gap_actions[name]}", body=a)
+            action = gap_actions[name]
+            path = f"/api/v3/projects/{project}/business-graphs/gaps/{action}"
+            if action == "detail":
+                return await self.request("POST", path, body=a)
+            if action == "reassess":
+                count = min(len(a.get("gap_ids") or ()) or MAX_GRAPH_GAPS, MAX_GRAPH_GAPS)
+            else:
+                count = 1 if a.get("reassess", True) else 0
+            try:
+                return await self.request("POST", path, body=a, read_timeout=30 + count * GAP_REVIEW_SECONDS)
+            except TransportError as exc:
+                # A lost response does not cancel the server-side write.
+                replayable = action == "reassess" and bool(a.get("operation_id"))
+                message = "未收到完整回执，服务端可能仍在执行。请先回读缺口。"
+                if replayable:
+                    message += "重试须沿用原 operation_id 和全部原参数。"
+                else:
+                    message += "请勿自动重复提交。"
+                raise GatewayError({**exc.error, "message": message, "retryable": replayable}) from None
         if name == "list_business_graphs":
             return await self.request("GET", f"/api/v3/projects/{project}/business-graphs/gaps/overview", params=a)
         if name in {"get_business_graph_authoring", "save_business_graph"}:
