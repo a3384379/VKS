@@ -436,7 +436,11 @@ def latest_assessments(service, s, actor, pid, subjects):
 
 
 def project_assessment_states(service, s, actor, pid, targets):
-    by_key = {(target.release.id, target.graph_key, gap.key): gap for target in targets for gap in target.gaps}
+    # Workspace judgments are bound to the actual graph and its selected sources.
+    by_key = {
+        (target.release.id, target.graph_key, gap.key): gap
+        for target in targets for gap in target.gaps if gap.assessment_state is None
+    }
     assessments = latest_assessments(service, s, actor, pid, by_key)
     for key, assessment in assessments.items():
         by_key[key].assessment_state = GraphAssessmentState(
@@ -450,6 +454,10 @@ def project_assessment_states(service, s, actor, pid, targets):
                 )
             }
         )
-    for key, gap in by_key.items():
-        if key not in assessments and gap.status == "已核实":
+
+
+def project_legacy_states(gaps):
+    """Only the final closed status can lack an assessment's provenance."""
+    for gap in gaps:
+        if gap.assessment_state is None and gap.status == "已核实":
             gap.assessment_state = GraphAssessmentState(origin="legacy", answerability="unknown", validity="unknown")

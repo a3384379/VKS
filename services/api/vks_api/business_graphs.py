@@ -21,6 +21,7 @@ from .business_graph_contracts import (
     GraphDigest,
     GraphEntryResult,
     GraphEvidence,
+    GraphEvidenceInput,
     GraphGapOverview,
     GraphGapState,
     GraphImpactSidecar,
@@ -151,13 +152,51 @@ def graph_gap_key(graph_key, gap):
 
 
 def gap_tracking_id(graph_key, gap):
-    # Progress text changes the verification key but not the question being tracked.
+    # Scope edits change the verification key while preserving the tracked question.
     return sha(canonical([graph_key, gap.target_key, gap.question]))
+
+
+def supplement_refs(record):
+    return [GraphEvidenceInput.model_validate(ref) for judgment in record.get("gap_judgments", {}).values()
+            for ref in judgment.get("supplements", ())]
+
+
+def review_evidence(graphs, s, actor, pid, choices, record, evidence):
+    refs = supplement_refs(record)
+    if not refs:
+        return evidence
+    return evidence | graphs._evidence(s, actor, pid, choices, refs)
+
+
+def stale_gap_inputs(record, gap, evidence, current_ids):
+    from .graph_proofs import proof_keys, proof_map
+
+    judgment = record.get("gap_judgments", {}).get(gap.key)
+    keys = judgment["inputs"] if judgment else proof_keys(proof_map(record).get(gap.key))
+    if judgment:
+        from .graph_review_sources import anchor_key
+
+        pins = {ref["key"] for ref in judgment.get("supplements", ())}
+        keys = [k for k in keys if anchor_key(gap.key, k) not in pins]
+    return all(k in evidence for k in keys) and any(
+        str(rid) not in current_ids for k in keys
+        for rid in (evidence[k].document_revision_id, evidence[k].section_revision_id)
+    )
 
 
 def selected_gap_status(record, gap, evidence, *, frozen):
     from .graph_proofs import answers_supported, proof_keys, visible_proof
 
+    judgment = record.get("gap_judgments", {}).get(gap.key)
+    if judgment:
+        if not visible_proof(judgment["inputs"], evidence):
+            return "未补资料"
+        if frozen and judgment["answerability"] in ("answerable", "insufficient") and record.get("gap_statuses", {}).get(gap.key) == "待验证":
+            return "待验证"
+        if judgment.get("supplements") and judgment["answerability"] == "answerable":
+            return "已核实" if judgment["quotes"] and answers_supported(judgment["quotes"]) else "待验证"
+        if judgment["answerability"] != "answerable":
+            return "待补资料" if judgment["answerability"] == "insufficient" else "待验证"
     proof = record.get("gap_proof_sets", {}).get(gap.key) or record.get("auto_resolved_gaps", {}).get(gap.key)
     if proof:
         if not visible_proof(proof, evidence):
@@ -167,16 +206,22 @@ def selected_gap_status(record, gap, evidence, *, frozen):
 
         # A legacy match may consist entirely of a question or a request.
         # Re-evaluate the visible quotation without rewriting the saved decision.
-        claims = [evidence[key].claim for key in proof_keys(proof)]
+        claims = judgment["quotes"] if judgment else [evidence[key].claim for key in proof_keys(proof)]
+        if not frozen and not judgment:
+            from .graph_gap_verification import legacy_answer_supported
+
+            if not legacy_answer_supported(getattr(gap, "question", ""), claims):
+                return "待验证"
         if not answers_supported(claims):
             return "待验证"
         return "已核实"
     if frozen and gap.key in record.get("gap_statuses", {}):
         return record["gap_statuses"][gap.key]
-    if gap.status == "未补资料":
-        reason = record.get("gap_reviews", {}).get(gap.key)
-        if reason:
-            return "待验证" if reason == "proof_changed" else "待补资料"
+    reason = record.get("gap_reviews", {}).get(gap.key)
+    if reason == "proof_changed":
+        return "待验证"
+    if gap.status == "未补资料" and reason:
+        return "待补资料"
     return gap.status
 
 
@@ -245,7 +290,8 @@ class BusinessGraphProjection:
             | {row.key for row in impacts}
         )
         gaps = [GraphGapState(key=graph_gap_key(self.graph.graph_key, gap), target_key=gap.target_key,
-                              question=gap.question, missing_evidence=gap.missing_evidence)
+                              question=gap.question, missing_evidence=gap.missing_evidence,
+                              progress_note=getattr(gap, "progress_note", None))
                 for gap in self.graph.gaps if gap.target_key in visible_keys and self.supported(gap)]
         if gaps_only:
             return gaps
@@ -843,17 +889,36 @@ class BusinessGraphService:
             resolve, resolve_impact = self.reference_resolvers(s, actor, pid, analysis, release, choices, selection=selection)
             result = projection.scenario(scene, resolve, resolve_impact)
             if result.gaps and (not revision_id or update_job_id):
-                if not (selection and (release_id or update_job_id)):
-                    target = GraphSupplementTarget(
-                        release, graph_key, projection.graph.menu.page_ref, result.gaps, projection.gap_evidence(),
-                    )
-                    GraphSupplements(self).apply_statuses(s, actor, pid, [target])
                 if selection:
                     tree, root = selection
                     record = tree.record(tree.find(pid, root, "graphs", graph_key))
+                    if not update_job_id:
+                        workspace, saved = self.reading.baseline(
+                            s, actor, pid, analysis_set_id=aid, release_id=release_id, graph=True,
+                        )
+                        choices, _ = self.reading.selections(s, workspace, saved)
+                if not (selection and (release_id or update_job_id)):
+                    target = GraphSupplementTarget(
+                        release, graph_key, projection.graph.menu.page_ref, result.gaps, projection.gap_evidence(),
+                        workspace_graph=(projection.graph, record, choices) if selection else None,
+                    )
+                    GraphSupplements(self).apply_statuses(s, actor, pid, [target])
+                if selection:
+                    current_ids = set(choices.values()) if aid and not update_job_id and not release_id else None
+                    evidence = review_evidence(self, s, actor, pid, choices, record, projection.evidence)
+                    if current_ids is not None:
+                        from .graph_review_sources import proof_evidence
+
+                        evidence = proof_evidence(self, s, actor, pid, choices, record, evidence)
+                    pending = GraphSupplements(self).pending_reviews(
+                        s, actor, pid, projection.graph, record, choices,
+                    ) if current_ids is not None else set()
                     for gap in result.gaps:
+                        if gap.key in pending or (current_ids is not None and stale_gap_inputs(record, gap, evidence, current_ids)):
+                            gap.status = "待验证"
+                            continue
                         gap.status = selected_gap_status(
-                            record, gap, projection.evidence, frozen=bool(release_id or update_job_id),
+                            record, gap, evidence, frozen=bool(release_id or update_job_id),
                         )
             return result
 

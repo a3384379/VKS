@@ -1,5 +1,7 @@
 # VKS 1.0 候选版实施记录
 
+版本化图谱增量补充、缺口核实及历史关联修复见[缺口复核说明](upgrades/v5.2/GAP_REASSESSMENT.md)。
+
 2026-12-09 起，成品库插件跨宿主、取证和读取优化见[实施记录](upgrades/library-plugin-next/IMPLEMENTATION.md)。
 
 2026-12-07，按 5.3.1 方案改造关联图谱的工作区自动演进、接口和版本写入，见 [关联图谱自动演进](upgrades/v5.2/GRAPH_AUTO_EVOLUTION.md)。

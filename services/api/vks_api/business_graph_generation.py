@@ -6,7 +6,7 @@ import re
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
-from functools import lru_cache
+from functools import cache, lru_cache
 from itertools import zip_longest
 from pathlib import Path
 from typing import Annotated, Literal
@@ -19,7 +19,6 @@ from sqlalchemy import select, text
 from packages.private_files import write_private_file
 
 from . import ai_gateway
-from .graph_proofs import combine, contradictory, proof_keys, proof_map, visible_proof
 from .business_graph_append import append_inputs, append_scenarios
 from .business_graph_contracts import (
     MAX_GRAPH_SCENARIOS,
@@ -46,6 +45,7 @@ from .business_graph_contracts import (
     indexed,
 )
 from .chatgpt_plan import current_selection, studio_plan
+from .graph_proofs import combine, contradictory, proof_keys, proof_map, visible_proof
 from .models import Analysis, Job, Project, Release, Revision, now
 from .prototype_contracts import PrototypeEnvelope
 from .service import Actor, DomainError, canonical, sha
@@ -565,11 +565,10 @@ def background_survives(old, new, claim, question):
         return False
     if any(not line.startswith("|") for line in removed if line.strip()):
         return False
-    if [x for x in before if x not in removed] != [x for x in after if x not in added]:
-        # Blank lines can also be inserted around new paragraphs.
-        if ([x for x in before if x.strip() and x not in removed]
-                != [x for x in after if x.strip() and x not in added]):
-            return False
+    # Blank lines can also be inserted around new paragraphs.
+    if ([x for x in before if x.strip() and x not in removed]
+            != [x for x in after if x.strip() and x not in added]):
+        return False
     text = " ".join(changed)
     if re.search(r"不再|禁止(?!重复)|例外|废止|取消上述|改为|仅限|不得|更正|不适用|推翻", text):
         return False
@@ -577,6 +576,76 @@ def background_survives(old, new, claim, question):
     if "禁止重复" in text and ("重复" in question or "重复" in claim):
         return False
     return not any(word and word.casefold() in text.casefold() for word in terms)
+
+
+def review_targets(graph):
+    targets = {row.key: row for rows in (
+        getattr(graph, "modules", ()), graph.steps, graph.transitions, graph.effects,
+        graph.impacts, graph.data_objects, graph.scenarios,
+    ) for row in rows}
+    if hasattr(graph, "menu"):
+        targets[graph.graph_key] = (graph.menu, graph.evidence_keys, graph.default_scenario_key)
+    return targets
+
+
+def track_gaps(before, after, record):
+    """Assign once on publication, before any reader-specific projection."""
+    from collections import Counter
+    from secrets import token_hex
+
+    from .business_graphs import gap_tracking_id, graph_gap_key
+
+    def group(gap):
+        return gap_tracking_id(after.graph_key, gap)
+
+    old = before.gaps if before else ()
+    counts = Counter(map(group, old))
+    incoming = Counter(map(group, after.gaps))
+    prior = {}
+    single = {}
+    for gap in old:
+        key = graph_gap_key(after.graph_key, gap)
+        prior[key] = record.get("gap_ids", {}).get(key, group(gap) if counts[group(gap)] == 1 else key)
+        if counts[group(gap)] == 1:
+            single[group(gap)] = prior[key]
+    result = {}
+    for gap in after.gaps:
+        key = graph_gap_key(after.graph_key, gap)
+        if key in result:
+            raise DomainError("VKS_INVALID_INPUT", "存在完全重复的问题，请合并后再保存", 422)
+        identity = prior.get(key)
+        if identity is None and incoming[group(gap)] == 1:
+            identity = single.get(group(gap))
+        result[key] = identity or token_hex(32)
+    removed = Counter(group(g) for g in old if graph_gap_key(after.graph_key, g) not in result)
+    added = Counter(group(g) for g in after.gaps if graph_gap_key(after.graph_key, g) not in prior)
+    if any(counts[k] > 1 or incoming[k] > 1 for k in removed.keys() & added.keys()):
+        raise DomainError("VKS_VERSION_CONFLICT", "同名问题修改无法唯一对应，请重读并使用 gap_edits 按编号编辑", 412)
+    return result
+
+
+def target_context(graph, target):
+    """Business conditions only. Evidence and navigation handles are resolved separately."""
+    if target is graph or isinstance(target, tuple):
+        return {"menu": graph.menu.label, "default_scenario": graph.default_scenario_key}
+    if target is None:
+        return {}
+    fields = {
+        "label", "action", "condition", "applicability", "operation", "from_step", "to_step",
+        "timing", "before", "after", "field", "basis", "outcome", "kind", "start_step",
+        "terminal_steps", "main_path", "correlation_keys", "step_key", "object_key", "status",
+        "target_label", "source_step_key", "source_effect_keys", "module_key", "knowledge",
+    }
+    return target.model_dump(mode="json", include=fields, exclude_none=True)
+
+
+def review_contexts(graph):
+    from .business_graphs import graph_gap_key
+    from .graph_gap_context import ReviewContext
+
+    paths = ReviewContext(graph)
+    return {graph_gap_key(graph.graph_key, gap): paths.scope(gap)
+            for gap in graph.gaps}
 
 
 def retained_gap_proofs(before, after, proofs, *, session=None, incoming=None):
@@ -589,8 +658,9 @@ def retained_gap_proofs(before, after, proofs, *, session=None, incoming=None):
         ) for row in getattr(graph, field)}
 
     prior_facts, current_facts = facts(before), facts(after)
+    old_targets, new_targets = review_targets(before), review_targets(after)
 
-    @lru_cache(maxsize=None)
+    @cache
     def supports_survive(proof, incoming_keys):
         # An independent citation can enrich an existing fact without replacing
         # the assertion that closed this gap. Keep all other fields exact.
@@ -623,7 +693,7 @@ def retained_gap_proofs(before, after, proofs, *, session=None, incoming=None):
     original = {e.key: e for e in before.evidence}
     current = {e.key: e for e in after.evidence}
 
-    @lru_cache(maxsize=None)
+    @cache
     def retained(key, primary, question):
         old, new = original.get(key), current.get(key)
         if not old or not new or old.claim != new.claim:
@@ -666,21 +736,38 @@ def retained_gap_proofs(before, after, proofs, *, session=None, incoming=None):
     for gap in after.gaps:
         key = graph_gap_key(after.graph_key, gap)
         proof = proofs.get(key)
-        if not proof or key not in prior or set(gap.evidence_keys) != set(prior[key].evidence_keys):
+        if not proof or key not in prior or not set(prior[key].evidence_keys).issubset(gap.evidence_keys):
             continue
         members = proof_keys(proof)
+        added = set(gap.evidence_keys) - set(prior[key].evidence_keys)
+        if added - original.keys():
+            continue
+        if added and contradictory(current[k].claim for k in (*members, *added) if k in current):
+            continue
         if not all(retained(k, True, gap.question) for k in members) or not all(
-            retained(k, False, gap.question) for k in gap.evidence_keys if k not in members
+            retained(k, False, gap.question) for k in prior[key].evidence_keys if k not in members
         ):
             continue
         incoming_keys = proof_keys((incoming or {}).get(key))
-        if all(supports_survive(k, incoming_keys) for k in members):
+        # A direct citation can be attached to the question itself.
+        def survives(k, incoming_keys=incoming_keys, gap=gap, key=key):
+            target = old_targets.get(gap.target_key)
+            if target is None:
+                return False
+            attached = k in getattr(target, "evidence_keys", ())
+            if not attached and target != new_targets.get(gap.target_key):
+                return False
+            if any(k in row.evidence_keys for row in prior_facts.values()):
+                return supports_survive(k, incoming_keys)
+            return k in prior[key].evidence_keys or (gap.target_key == before.graph_key and k in before.evidence_keys)
+        if all(survives(k) for k in members):
             remaining[key] = proof
     return remaining
 
 
 def gap_reviews(before, after, record, resolved):
     from collections import Counter
+
     from .business_graphs import gap_tracking_id, graph_gap_key
 
     def identity(gap):
@@ -689,13 +776,16 @@ def gap_reviews(before, after, record, resolved):
     old = Counter(map(identity, before.gaps))
     new = Counter(map(identity, after.gaps))
     previous = {identity(g): graph_gap_key(before.graph_key, g) for g in before.gaps}
+    prior_evidence = {graph_gap_key(before.graph_key, g): set(getattr(g, "evidence_keys", ())) for g in before.gaps}
     reasons = {}
     for gap in after.gaps:
         key = graph_gap_key(after.graph_key, gap)
         if key in resolved:
             continue
         group = identity(gap)
-        if key in record.get("auto_resolved_gaps", {}) or key in record.get("gap_proof_sets", {}):
+        if ((key in prior_evidence and prior_evidence[key] != set(getattr(gap, "evidence_keys", ())))
+                or key in record.get("auto_resolved_gaps", {}) or key in record.get("gap_proof_sets", {})
+                or record.get("gap_judgments", {}).get(key, {}).get("answerability") == "answerable"):
             reasons[key] = "proof_changed"
         elif key in record.get("gap_reviews", {}):
             reasons[key] = record["gap_reviews"][key]
@@ -1053,8 +1143,9 @@ class GraphGenerator:
         except OSError as error:
             raise DomainError("VKS_DEPENDENCY_UNAVAILABLE", "图谱资料目录不可写", 503) from error
 
-    def _publish(self, pid, target, proposals, *, session, actor, evolution_hash=None, history_refs=None, resolved_gaps=None):
+    def _publish(self, pid, target, proposals, *, session, actor, evolution_hash=None, history_refs=None, resolved_gaps=None, gap_identities=None, relocated_inputs=frozenset()):
         from .business_graphs import load_graph_file
+        from .graph_gap_rules import validate_branches
         from .integration_sync import record
 
         release, directory = target.release, self.graphs.directory
@@ -1065,6 +1156,10 @@ class GraphGenerator:
         database_graph = session.scalar(select(GraphSelection.graph_key).where(
             GraphSelection.project_id == pid, GraphSelection.release_id == release.id,
         ).limit(1))
+        managed = self._workspace_proposal(session, pid, release.id, proposals[0].graph.graph_key)[0] if versioned else None
+        if not managed:
+            for proposal in proposals:
+                validate_branches(proposal.graph)
         if versioned or synchronized or database_graph:
             established = load_active_graph_revisions(directory, release.id, session=session)
             graph_keys = set(established.revisions) if established else set()
@@ -1073,7 +1168,6 @@ class GraphGenerator:
             from .graph_progress_outline import record_published
             from .versioning.graphs import graph_selection_record, update_graph_workspace
 
-            managed, _ = self._workspace_proposal(session, pid, release.id, proposals[0].graph.graph_key)
             active_choices = self.graphs._active_choices(session, actor, pid) if managed else None
             selections = []
             for proposal in proposals:
@@ -1105,17 +1199,66 @@ class GraphGenerator:
                         record_before = tree.record(previous)
                         if evolution_hash or record_before.get("evolution_hash") or record_before.get("previous_graph_ref"):
                             selection["previous_graph_ref"] = previous
+                    if not previous:
+                        validate_branches(proposal.graph)
                     retained = {}
                     if previous:
                         from .versioning.graphs import graph_revision
 
                         original = graph_revision(self.service, session, pid, record_before)
+                        validate_branches(proposal.graph, original.graph)
                         retained = retained_gap_proofs(
                             original.graph, proposal.graph, proof_map(record_before), session=session, incoming=resolved_gaps,
                         )
+                        # Keep the original AI input boundary. Never transfer a decision to
+                        # different passages or expose it through a smaller set of citations.
+                        judgments = record_before.get("gap_judgments", {})
+                        if judgments:
+                            from .graph_review_sources import same_review_input
+
+                            old_refs = {e.key: e for e in original.graph.evidence}
+                            new_refs = {e.key: e for e in proposal.graph.evidence}
+                            old_scope = review_contexts(original.graph)
+                            new_scope = review_contexts(proposal.graph)
+                            keep = {}
+                            for gap_key, decision in judgments.items():
+                                if gap_key in (resolved_gaps or {}):
+                                    continue
+                                pins = {ref["key"]: ref for ref in decision.get("supplements", ())}
+                                extra = set(pins)
+                                same = gap_key in old_scope and old_scope[gap_key] == new_scope.get(gap_key)
+                                same = same and not extra.intersection(new_refs) and all(
+                                    k in relocated_inputs or same_review_input(
+                                        session, gap_key, k, old_refs.get(k), new_refs.get(k), pins,
+                                    )
+                                    for k in decision["inputs"] if k not in extra
+                                )
+                                if same and (extra or gap_key in retained or decision["answerability"] != "answerable"):
+                                    keep[gap_key] = decision
+                                elif decision["answerability"] == "answerable":
+                                    retained.pop(gap_key, None)
+                            if keep:
+                                selection["gap_judgments"] = keep
                         reviews = gap_reviews(original.graph, proposal.graph, record_before, retained | (resolved_gaps or {}))
+                        for gap_key, decision in selection.get("gap_judgments", {}).items():
+                            if decision["answerability"] == "answerable":
+                                reviews.pop(gap_key, None)
                         if reviews:
                             selection["gap_reviews"] = reviews
+                    if gap_identities:
+                        if not previous:
+                            raise DomainError("VKS_VERSION_CONFLICT", "原图谱已变化，请重新读取", 412)
+                        prior_ids = track_gaps(original.graph, original.graph, record_before)
+                        if set(prior_ids.values()) != set(gap_identities.values()):
+                            raise DomainError("VKS_VERSION_CONFLICT", "原问题已变化，请重新读取", 412)
+                        for new_key, identity in gap_identities.items():
+                            if new_key in prior_ids and prior_ids[new_key] != identity:
+                                raise DomainError("VKS_INVALID_INPUT", "不可交换或复用其他问题的核实范围", 422)
+                            if new_key not in prior_ids:
+                                selection.setdefault("gap_reviews", {})[new_key] = "scope_changed"
+                    selection["gap_ids"] = gap_identities or track_gaps(
+                        original.graph if previous else None, proposal.graph, record_before if previous else {},
+                    )
                     if resolved_gaps is not None or (previous and proof_map(record_before)):
                         from .business_graphs import graph_gap_key
 
@@ -1132,6 +1275,10 @@ class GraphGenerator:
                         joint = {gap: value for gap, value in verified.items() if isinstance(value, list)}
                         if joint:
                             selection["gap_proof_sets"] = joint
+                    if previous:
+                        from .graph_review_history import carry_history
+
+                        carry_history(record_before, selection)
                 if evolution_hash is not None:
                     selection["evolution_hash"] = evolution_hash
                 if history_refs:

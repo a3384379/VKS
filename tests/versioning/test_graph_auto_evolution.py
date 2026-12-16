@@ -2296,8 +2296,8 @@ def test_multiple_sources_round_trip_through_formal_graph(auto):
     pilot, pid, aid, _, _, versions, _ = auto
     web, service, owner = pilot["web"], pilot["service"], pilot["owner"]
     endpoint = pilot["prefix"] + "/gaps/overview"
-    first = "审批退款时必须核对原单的超时时间。"
-    second = "审批退款时应当核对原单的回查结果。"
+    first = "审批退款超时时进入渠道回查原单。"
+    second = "审批退款超时后进入业务系统按交易流水号回查原单。"
     for idx, quote in enumerate((first, second)):
         job = import_document(auto, f"# 退款规则{idx}\n\n{quote}\n", f"refund-{idx}.md")
         service.process_job(job)

@@ -309,7 +309,7 @@ def adoption_candidates(service, s, actor, pid, aid):
             skipped.append(key)
             continue
         record["menu"] = module.menu.model_dump(mode="json")
-        record["gap_statuses"] = {gap.key: gap.status for gap in module.gaps if gap.status != "未补资料"}
+        record["gap_statuses"] = {gap.key: gap.status for gap in module.gaps}
         selected[key] = record, raw, proposal
     return selected, skipped
 
@@ -387,6 +387,9 @@ def adopt_graph_workspace(versions, actor, pid, *, fingerprint=None, key=None):
                         service.objects.put(s, raw)
                         s.add(GraphSelection(**{name: value for name, value in record.items()
                                                 if name not in {"menu", "gap_statuses", "title"}}))
+                    from ..business_graph_generation import track_gaps
+
+                    record["gap_ids"] = track_gaps(proposal.graph, proposal.graph, {})
                     record_published(s, record["payload_hash"], proposal)
                     pointers[graph] = put_graph_selection(tree, record, s.get(Release, record["release_id"]))
                 marker = tree.put_record({"version": 1})
@@ -444,15 +447,30 @@ def capture_graph_gap_statuses(service, s, actor, pid, analysis, head):
     root = s.get(ProjectCommit, head.head_commit_id).root_hash
     if not graph_workspace(tree, pid, root):
         return
-    overview = gap_overview(BusinessGraphService(service), actor, pid, None, analysis.id, session=s)
+    reasons = {}
+    overview = gap_overview(BusinessGraphService(service), actor, pid, None, analysis.id, session=s,
+                            invalidation_sink=reasons)
     changes = {}
     for module in overview.modules:
         ref = tree.find(pid, root, "graphs", module.graph_key)
         if not ref or not module.has_graph:
             continue
         record = tree.record(ref)
-        statuses = {gap.key: gap.status for gap in module.gaps if gap.status != "未补资料"}
-        if statuses != record.get("gap_statuses", {}):
+        # Never replace an unobserved question with a low-privilege projection.
+        statuses = dict(record.get("gap_statuses", {}))
+        invalidations = dict(record.get("gap_invalidations", {}))
+        for gap in module.gaps:
+            if gap.status == "未补资料" and gap.key in record.get("gap_judgments", {}):
+                continue
+            statuses[gap.key] = gap.status
+            invalidations.pop(gap.key, None)
+            if gap.key in reasons:
+                invalidations[gap.key] = reasons[gap.key]
+        if statuses != record.get("gap_statuses", {}) or invalidations != record.get("gap_invalidations", {}):
+            if invalidations:
+                record["gap_invalidations"] = invalidations
+            else:
+                record.pop("gap_invalidations", None)
             record["gap_statuses"] = statuses
             changes[module.graph_key] = put_graph_selection(tree, record, s.get(Release, record["release_id"]))
     if changes:

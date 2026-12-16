@@ -434,7 +434,7 @@ def list_issues(service, s, actor, pid, analysis_set_id, *, release_id=None, gra
             pid,
             release_id,
             analysis_set_id,
-            include_supplement_status=False,
+            include_supplement_status=True,
             session=s,
             graph_keys={graph_key} if graph_key else None,
             issue_limit=None if gap_key else offset + limit,

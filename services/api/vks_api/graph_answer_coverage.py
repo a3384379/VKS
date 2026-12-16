@@ -1,0 +1,351 @@
+"""Bind each requested operation and measurement to original propositions.
+
+These are conservative checks on a model judgment. A fact label never supplies
+a missing value or an operation, and a measurement cannot migrate across clauses.
+"""
+
+import re
+from dataclasses import dataclass
+from typing import Literal
+
+from .graph_gap_rules import _ACTION, _PROCEDURE, Evidence, classify, conflicts_with_quotes, sentences
+
+# A quantity noun in a method question is the object of the operation. Only
+# explicit value requests (or standalone metric questions) require a number.
+_UNIT = r"毫秒|分钟|小时|工作日|个月|万元|秒|分|天|日|周|月|年|元|角|次|项|个|条|张|份|笔|组|例|套|件|页|人|%|[a-z]+"
+_NUMBER = r"(?:\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万亿]+)"
+_VALUE = re.compile(rf"(?P<number>{_NUMBER})(?P<unit>{_UNIT})?")
+_ASK = re.compile(rf"(?:多少|几(?={_UNIT}))(?P<unit>{_UNIT})?")
+_METRIC = re.compile(r"数量|总数|合计|通过率")
+_DIMENSION = re.compile(r"间隔|耗时|时长|通过率|成功率|失败率|占比|频率")
+_CONNECTOR = re.compile(r"[,、:|]|(?:并且|然后|并|再)(?=.{2,})")
+_PART = re.compile(r"[,;、]|(?:以及|并且|和|及|并)(?=如何|怎么|怎样|何时|多少)")
+_GENERIC = re.compile(
+    r"如何|怎样|怎么|何时|什么|是否|哪些|多少|处理(?:方式|流程)?|步骤|具体|需要|可以|最多|至少|一共|总共|通过了|操作"
+)
+_WORD = re.compile(r"[a-z][a-z0-9_]*|[\u3400-\u9fff]+")
+
+
+def _normalize(text):
+    return text.replace("每隔", "间隔").replace("每次相隔", "间隔").replace("用时", "耗时")
+
+
+def _anchors(text):
+    """Use lexical anchors from the requested subject, excluding question syntax."""
+    result = set()
+    for word in _WORD.findall(_GENERIC.sub(" ", text)):
+        if word.isascii():
+            result.add(word)
+        else:
+            result.update(word[i : i + 2] for i in range(len(word) - 1))
+    return result
+
+
+def _related(subject, text):
+    anchors = _anchors(subject)
+    if not anchors or anchors.intersection(_anchors(text)):
+        return True
+    # An abbreviation may expand inside a single proposition. Match the
+    # requested characters in order and bound the gaps between them.
+    compact = _GENERIC.sub("", subject)
+    if not 2 <= len(compact) <= 12:
+        return False
+    return any(_expanded(compact, word) for word in _WORD.findall(text))
+
+
+def _expanded(compact, word):
+    start = word.find(compact[0])
+    while start != -1:
+        pos = start
+        for char in compact[1:]:
+            pos = word.find(char, pos + 1, pos + 4)
+            if pos < 0:
+                break
+        else:
+            return True
+        start = word.find(compact[0], start + 1)
+    return False
+
+
+def _measurements(text):
+    for match in _VALUE.finditer(text):
+        if match["unit"] or match["number"][0].isdigit():
+            yield match["number"], match["unit"] or ""
+
+
+def _measure_matches(subject, unit, text):
+    previous = ""
+    dimension = _DIMENSION.search(subject)
+    for clause in _CONNECTOR.split(text):
+        for _, found in _measurements(clause):
+            if unit and found != unit:
+                continue
+            # A bare value may continue the immediately preceding subject.
+            # Never use the subject of a different quantified clause.
+            context = clause
+            if not _anchors(_VALUE.sub("", clause)) and not any(_measurements(previous)):
+                context = previous + " " + clause
+            if dimension:
+                # Time and rate dimensions can share a unit and a subject.
+                # Neither alone identifies the requested value.
+                if dimension[0] not in context:
+                    continue
+                if not _related(subject[: dimension.start()].rstrip("的"), context):
+                    continue
+            if _related(subject, context):
+                return True
+        previous = clause
+    return False
+
+
+_EVENT = re.compile(r"^(.+?)(之后|之前|后|前|(?<![超延耗计])时(?![间限候后前时])|期间)")
+_FORMULA = re.compile(r"[=+*/−]|减去|加上|乘以|除以")
+
+
+def _same_event(scope, text):
+    """Reject explicit mismatches, without requiring repetition of implicit context."""
+    expected = _EVENT.match(scope)
+    stated = _EVENT.match(text)
+    if not expected or not stated:
+        return True
+    if expected[2].endswith("前") != stated[2].endswith("前"):
+        return False
+    # A shared result alone does not identify the preceding business event.
+    left, right = expected[1], stated[1]
+    if left[-2:] == right[-2:] and left.endswith(("成功", "失败", "完成", "通过", "拒绝")):
+        left, right = left[:-2], right[:-2]
+        return not left or not right or _related(left, right)
+    return _related(left[-2:], right) or _related(right[-2:], left)
+
+
+def _method_matches(subject, text):
+    if match := _ACTION.match(subject):
+        # Matching the verb alone must not license a different business object.
+        obj = subject[len(match["verb"]) :]
+        if _anchors(obj):
+            verb = match["verb"]
+            # Retain the head noun when matching a qualified object. A
+            # shared modifier (e.g. historical) cannot identify an object.
+            verb_hit = _related(verb, text) or len(verb) > 1 and verb[-1] in text
+            if not verb_hit:
+                return False
+            if obj in text or any(_expanded(obj, word) for word in _WORD.findall(text)):
+                return True
+            # A short document name can expand to a qualified record name.
+            if obj.endswith("单") and len(obj) > 1:
+                return _expanded(obj[:-1] + "记录", text)
+            return False
+    return _related(subject, text)
+
+
+@dataclass(frozen=True)
+class Requirement:
+    kind: Literal["method", "measure", "business"]
+    subject: str
+    unit: str = ""
+    scope: str = ""
+
+    def matches(self, text: str, fact: Evidence) -> bool:
+        if not _same_event(self.scope, text):
+            return False
+        if self.kind == "measure":
+            return _measure_matches(self.subject, self.unit, text)
+        if self.kind == "method":
+            return (fact.operation or bool(_FORMULA.search(text))) and _method_matches(self.subject, text)
+        return fact.business and _related(self.subject, text)
+
+
+def requirements(question):
+    parts = [_normalize(part) for line in sentences(question, include_questions=True) for part in _PART.split(line) if part]
+    context = ""
+    for part in parts:
+        method = _PROCEDURE.search(part)
+        asks = list(_ASK.finditer(part))
+        if method:
+            action = part[method.end() : asks[0].start() if asks else None]
+            scope = part[: method.start()] or context
+            subject = action if _anchors(action) else scope
+            yield Requirement("method", subject, scope=scope)
+        for i, ask in enumerate(asks):
+            after = part[ask.end() : asks[i + 1].start() if i + 1 < len(asks) else None]
+            before = part[asks[i - 1].end() if i else 0 : ask.start()]
+            # Separate a temporal condition from the metric being requested.
+            before = re.split(r"(?:之后|以后|后|之前|以前|前)", before)[-1] or before
+            subject = after if _anchors(after) else before
+            unit = ask["unit"] or ("%" if re.search(r"率|占比", subject) else "")
+            yield Requirement("measure", subject, unit, scope=part)
+        if not method and not asks and _METRIC.search(part):
+            yield Requirement("measure", part if "率" in part else _METRIC.sub("", part), "%" if "率" in part else "")
+        context = part
+
+
+# Facets explicitly requested in an enumerated specification. Keep the
+# vocabulary independent of individual workflows and source identifiers.
+_FACETS = {
+    "fields": re.compile(r"字段|参数|属性"),
+    "interface": re.compile(r"接口|端点|调用方式"),
+    "failure": re.compile(r"(?:失败|异常|错误)(?:时的?|的)?(?:处置|处理|恢复|分支|策略|流程|响应)"),
+}
+_LIST = re.compile(r"[,、]|以及|及|和|与")
+_SPEC = re.compile(r"(?P<objects>.+?)的(?:具体|相关|必要|所需)?(?P<details>.+)")
+_IDENTIFIER = re.compile(r"(?<![A-Za-z])[a-z]+(?:[A-Z][A-Za-z0-9]*|_[a-z0-9_]+)")
+_CALL = re.compile(r"(?i)\b(?:get|post|put|delete|patch)\s+/|/[a-z][\w/-]+|[a-z_]+\(|接口|调用|请求|回调")
+_EXCEPTION = re.compile(r"失败|异常|错误|不符|缺失|为空|无效|失效|超时|不通过|不满足|未匹配|拒绝")
+_DISPOSITION = re.compile(
+    r"停止|终止|拒绝|阻断|返回|重试|重选|刷新|回滚|跳过|提示|转入|记录|抛出|补偿|告警|中止|取消|拦截"
+)
+_REPORT = re.compile(r"(?:覆盖|测试|用例|抽查|样本|实测|回归|核对进度|统计结果)")
+
+
+def specification_covered(question, quotes):
+    """Match requested objects and dimensions across substantive propositions."""
+    from .graph_source_text import cells_of, heading, metadata, statements
+
+    normalized = ",".join(sentences(question, include_questions=True))
+    spec = _SPEC.fullmatch(normalized)
+    details = spec["details"] if spec else normalized
+    facets = {name for name, pattern in _FACETS.items() if pattern.search(details)}
+    if len(facets) < 2 or not _LIST.search(details):
+        return True
+    subjects = []
+    if spec:
+        # A shared trailing action qualifies the list, not just its last object.
+        objects = re.sub(r"(?:复核|核对|检查|验证|校验|处理|查询|审批|审核|操作|管理)$", "", spec["objects"])
+        subjects = [part for part in _LIST.split(objects) if _anchors(part)]
+    # Shared suffixes do not identify an object (e.g. two different accounts).
+    heads = {subject: subject if subject.isascii() or sum(
+        other.endswith(subject[-2:]) for other in subjects
+    ) > 1 else subject[-2:] for subject in set(subjects)}
+    remaining = set(heads)
+    for quote in quotes:
+        for line in quote.splitlines():
+            if metadata(line) or heading(line) or _REPORT.search(line.split("。", 1)[0]):
+                continue
+            cells = cells_of(line)
+            topic = cells[0].strip().casefold() if len(cells) > 1 else ""
+            for part in statements(line):
+                if not part.strip() or _REPORT.search(part):
+                    continue
+                content = _normalize(part.casefold())
+                identifier = bool(_IDENTIFIER.search(part))
+                if not (
+                    identifier
+                    or classify(part).operation
+                    or _CALL.search(part)
+                    or _DISPOSITION.search(part)
+                    or re.search(r"字段|参数|属性|取值|必填|非空", content)
+                ):
+                    continue
+                # Match the head of each enumerated object. A shared prefix
+                # such as a tier name does not establish the requested object.
+                # A parameter read from another object does not, by itself,
+                # document that object's validation. Prefer a matching row topic.
+                scope = topic if topic and any(head in topic for head in heads.values()) else content
+                for subject, head in heads.items():
+                    if head in scope:
+                        remaining.discard(subject)
+                if identifier or re.search(r"(?:字段|参数|属性).{1,18}(?:为|含|是|取|填|[:：])|必填项", content):
+                    facets.discard("fields")
+                if _CALL.search(part) and (identifier or re.search(r"/[a-z]|[a-z_]{2,}\(|接口.{2,}", content)):
+                    facets.discard("interface")
+                if (event := _EXCEPTION.search(part)) and _DISPOSITION.search(part, event.end()):
+                    facets.discard("failure")
+    return not facets and not remaining
+
+
+# Topic-style questions can describe a recovery procedure without naming
+# the verbs used by an implementation. Match the event and the operation,
+# keeping the business object separate from generic system terminology.
+_FAILURE = re.compile(r"异常|失败|故障|超时|出错|报错|排障|中断")
+_VERIFY = re.compile(r"回查|回读|复查|核对|查验|重新查询|重新读取|核验|复核")
+_LOOKUP = re.compile(_VERIFY.pattern + r"|查询|读取|检查|检索")
+_SERVER = re.compile(r"服务端|后端|服务器")
+_SERVER_ACTION = re.compile(r"提交|写入|落库|校验|回滚|更新|保存|删除|执行|查询|读取")
+_NON_ACTION = re.compile(r"禁止|不能|不得|无需|不必|不支持|无法|尚未|待补|未执行|不允许|不需要|未能|不再|不要|[未不]$")
+
+
+def _recovery_coverage(question, propositions):
+    """Return None when ordinary subject or measurement matching applies."""
+    if not (_FAILURE.search(question) and _VERIFY.search(question)):
+        return None
+    subject = _GENERIC.sub("", _SERVER.sub("", _VERIFY.sub("", _FAILURE.sub("", question))))
+    subject = re.sub(r"以及|[及与和、,的]", " ", subject)
+    backend = not _SERVER.search(question)
+    recovery = False
+    for text, fact in propositions:
+        if not fact.business or _REPORT.search(text) or not _related(subject.strip(), text):
+            continue
+        failure_seen = False
+        for clause in re.split(r"[,、:|]", text):
+            server = _SERVER.search(clause)
+            if server or "事务" in clause:
+                operation = _SERVER_ACTION.search(clause)
+                if (operation and not _NON_ACTION.search(clause[:operation.start()])) or (
+                    server and "事务" in clause and not _NON_ACTION.search(clause)
+                ):
+                    backend = True
+            # A failed lookup is not an instruction to look up the result.
+            failure = _FAILURE.search(clause)
+            if failure:
+                failure_seen = True
+                clause = clause[failure.end():]
+            if not failure_seen:
+                continue
+            for action in _LOOKUP.finditer(clause):
+                before, after = clause[:action.start()], clause[action.end():]
+                if _NON_ACTION.search(before) or _FAILURE.search(after):
+                    continue
+                if _anchors(after) or _CALL.search(before):
+                    recovery = True
+    return backend and recovery
+
+
+def requirement_supported(need, propositions):
+    if need.kind == "method" and need.subject in ("对齐", "对照", "核对", "复核"):
+        # Bind each side of a comparison to an operation. Generic project
+        # words and a bare mention of one side cannot establish the linkage.
+        scope = re.sub(r"^(?:当前|本)(?:项目|环境)", "", need.scope)
+        sides = [part for part in re.split(r"以及|和|与|及", scope) if _anchors(part)]
+        if len(sides) >= 2:
+            actions = [text for text, fact in propositions if fact.business and fact.operation
+                       and not _REPORT.search(text) and not _NON_ACTION.search(text)]
+            return all(any(_related(side, text) for text in actions) for side in sides) and any(
+                re.search(r"同一|关联|对应|匹配|根据|按|通过|比对|对照|绑定|核对", text)
+                and any(_related(side, text) for side in sides) for text in actions
+            )
+    return any(need.matches(text, fact) for text, fact in propositions)
+
+
+def covers(question, quotes):
+    if not specification_covered(question, quotes):
+        return False
+    needs = list(requirements(question))
+    propositions = [(_normalize(line), classify(line)) for q in quotes for line in sentences(q)]
+    recovery = None if needs else _recovery_coverage(question, propositions)
+    if recovery is False:
+        return False
+    if recovery is None and not needs:
+        needs = [Requirement("business", question)]
+    if not all(requirement_supported(need, propositions) for need in needs):
+        return False
+    # Supporting material can supply a separate condition or exception. A
+    # pure progress report may only contribute a requested measurement.
+    return all(
+        classify(q).business
+        or any(
+            need.kind == "measure" and need.matches(_normalize(line), classify(line))
+            for need in needs
+            for line in sentences(q)
+        )
+        for q in quotes
+    )
+
+
+def grounded_fact(fact, quote):
+    """Do not permit a summary to change the polarity or invent a quantity."""
+    if fact.strip() == quote:
+        return True
+    if conflicts_with_quotes([fact], [quote]):
+        return False
+    values = {value for line in sentences(quote) for value in _measurements(line)}
+    return all(value in values for line in sentences(fact) for value in _measurements(line))

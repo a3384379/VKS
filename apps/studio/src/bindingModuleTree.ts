@@ -268,3 +268,20 @@ export function bindingModuleTree(
   sort(roots);
   return { roots, nodes, byPage, hasMenu: menu.size > 0 };
 }
+
+// Count only the active module. Independent component previews are destinations,
+// never surrogate markers for similarly named controls in the parent page.
+export function moduleKnowledge<T extends ModuleBinding & {excluded?: boolean; validity_status?: string; target: { state?: string }}>(
+  rows: T[], packageId?: string, page?: {route: string; frame_path: string[]} | null,
+) {
+  if (!packageId || !page || !Array.isArray(page.frame_path)) return { current: undefined, components: [] as T[] };
+  const modules = rows.filter(row => row.package_id === packageId && !row.excluded &&
+    (!row.validity_status || row.validity_status === "valid") && row.target?.selector === "body" &&
+    !row.target.state && JSON.stringify(row.target.frame_path || []) === JSON.stringify(page.frame_path));
+  const exact = modules.filter(row => row.target.route === page.route);
+  const current = exact.length === 1 ? exact[0] : undefined;
+  if (!current || modules.length === 1) return { current, components: [] as T[] };
+  const owners = componentOwners(modules, new Set([packageId]));
+  const id = bindingPageKey(current);
+  return { current, components: modules.filter(row => owners.get(bindingPageKey(row)) === id) };
+}

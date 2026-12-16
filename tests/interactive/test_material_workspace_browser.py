@@ -89,6 +89,11 @@ def test_material_workspace_preflight_history_and_trash(materials, tmp_path, mon
         assert VersionService(service).context(owner, pid)["commit_id"] == original["commit_id"]
 
         trigger = workspace.get_by_role("button", name="更新资料 收费资料包")
+        # Native dialog.close() restores focus synchronously, but its close
+        # event can arrive after the next keyboard navigation.
+        trigger.focus()
+        page.locator("dialog.fixed-library-export").dispatch_event("close")
+        expect(trigger).to_be_focused()
         trigger.press("Enter")
         dialog = page.get_by_role("dialog", name="更新资料 收费资料包")
         expect(dialog.get_by_role("heading")).to_be_focused()

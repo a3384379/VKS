@@ -49,7 +49,7 @@ from .sidebar import (
     sidebar_actions,
     sidebar_tool,
 )
-from .sync import SYNC_TOOLS, SYNC_WRITE_TOOLS, merge_context
+from .sync import SYNC_TOOLS, SYNC_WRITE_TOOLS, merge_context, validate_idempotency_key
 
 VERSION = "5.2.0"
 HTTP_TOKEN: ContextVar[str | None] = ContextVar("vks_mcp_http_token", default=None)
@@ -107,10 +107,22 @@ MAX_READONLY_RESULT_BYTES = 256 * 1024
 MAX_PREVIEW_API_BYTES = 320 * 1024
 
 
+# GapReview and BusinessGraphInput each allow up to 120 questions.
+# A missing/empty selection means all eligible questions, not zero.
+MAX_GRAPH_GAPS = 120
+# Two sequential model requests (initial + citation correction), plus
+# per-question source revalidation, credential refresh and writeback.
+GAP_REVIEW_SECONDS = 2 * 120 + 60
+
+
 class GatewayError(Exception):
     def __init__(self, error: dict):
         self.error = error
         super().__init__(error.get("message", "VKS request failed"))
+
+
+class TransportError(GatewayError):
+    """No reliable API response was received."""
 
 
 def tool_error(code, message):
@@ -229,7 +241,8 @@ class APIBridge:
                 headers["X-VKS-Sync-Operation"] = operation
             if optional:
                 headers["X-VKS-Sync-Optional"] = "1"
-        if key:
+        if key is not None:
+            validate_idempotency_key(key)
             headers["Idempotency-Key"] = key
         if if_match is not None:
             headers["If-Match"] = str(if_match)
@@ -252,7 +265,7 @@ class APIBridge:
                         async with client.stream(method, target, json=body, params=params, headers=headers) as response:
                             raw = b"" if response.is_redirect else await limited_body(response, response_limit)
             except (httpx.RequestError, TimeoutError):
-                raise GatewayError(
+                raise TransportError(
                     {
                         "code": "VKS_DEPENDENCY_UNAVAILABLE",
                         "message": "无法连接 VKS API；可用原幂等键重试",
@@ -406,6 +419,28 @@ class APIBridge:
         if name in {"inspect_business_graph", "get_business_graph_improvement_plan"}:
             action = "inspection" if name == "inspect_business_graph" else "improvement-plan"
             return await self.request("POST", f"/api/v3/projects/{project}/business-graphs/{action}", body=a)
+        gap_actions = {"get_business_graph_gap": "detail", "submit_business_graph_gap_evidence": "evidence",
+                       "reassess_business_graph_gaps": "reassess"}
+        if name in gap_actions:
+            action = gap_actions[name]
+            path = f"/api/v3/projects/{project}/business-graphs/gaps/{action}"
+            if action == "detail":
+                return await self.request("POST", path, body=a)
+            if action == "reassess":
+                count = min(len(a.get("gap_ids") or ()) or MAX_GRAPH_GAPS, MAX_GRAPH_GAPS)
+            else:
+                count = 1 if a.get("reassess", True) else 0
+            try:
+                return await self.request("POST", path, body=a, read_timeout=30 + count * GAP_REVIEW_SECONDS)
+            except TransportError as exc:
+                # A lost response does not cancel the server-side write.
+                replayable = action == "reassess" and bool(a.get("operation_id"))
+                message = "未收到完整回执，服务端可能仍在执行。请先回读缺口。"
+                if replayable:
+                    message += "重试须沿用原 operation_id 和全部原参数。"
+                else:
+                    message += "请勿自动重复提交。"
+                raise GatewayError({**exc.error, "message": message, "retryable": replayable}) from None
         if name == "list_business_graphs":
             return await self.request("GET", f"/api/v3/projects/{project}/business-graphs/gaps/overview", params=a)
         if name in {"get_business_graph_authoring", "save_business_graph"}:
@@ -715,6 +750,8 @@ def create_server(bridge: APIBridge, profile=FULL, *, default_project_id=None, s
                     raise tool_error("VKS_INVALID_SCOPE", "保存版本 ID 与选择方式只能选择一个")
             metadata = server.request_context.meta
             arguments = merge_context(name, arguments, metadata.model_dump() if metadata else None)
+            if "idempotency_key" in arguments:
+                validate_idempotency_key(arguments["idempotency_key"])
             if not validators[name].is_valid(arguments):
                 raise tool_error("VKS_INVALID_INPUT", "参数不符合工具契约")
             if readonly and name == "get_project_version_context" and not any(

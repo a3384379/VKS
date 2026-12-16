@@ -125,7 +125,7 @@ def mcp_document():
                  Progress, EventView, write=True, required_scopes=["knowledge:edit"]),
             tool("complete_sync_session", "封口同步，待已登记的后台任务结束后核实结果。",
                  Complete, SyncView, write=True, required_scopes=["knowledge:edit"]),
-            tool("get_sync_session", "读取本次同步的阶段和有权访问的实际回执。",
+            tool("get_sync_session", "读取本次同步的阶段和有权访问的实际回执。graph_scan 为独立后台任务，请按 job_state 确认执行状态，同步完成不代表已演进。",
                  SyncReference, SyncView, named_reader=True),
             tool(
                 "get_project_version_context",

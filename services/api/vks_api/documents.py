@@ -531,6 +531,7 @@ class DocumentService:
     def _artifact(
         self, s, analysis, document, old, markdown, generation=None, *, pending_sources=None, input_revisions=(),
     ):
+        from .draft_policy import intersect
         from .reading import artifact_policy, revision_policy
 
         raw = markdown.encode("utf-8")
@@ -540,7 +541,9 @@ class DocumentService:
         inherited_policy = {
             "requires_source_read": bool(source and source_policy.get("requires_source_read")),
             "requires_trace_read": bool(source and source_policy.get("requires_trace_read")),
-            "allow_platform_llm": bool(source and source.metadata_json.get("allow_platform_llm", False)),
+            "allow_platform_llm": source_policy.get("allow_platform_llm") if source else False,
+            "allow_external": source_policy.get("allow_external") if source else False,
+            "model_policy_version": 2,
             "sensitivity": source.sensitivity if source else "internal",
         }
         provenance = list(source.metadata_json.get("input_revision_provenance", [])) if source else []
@@ -561,9 +564,10 @@ class DocumentService:
             policy = artifact_policy(s, evidence) if evidence else {}
             if evidence and evidence.sensitivity == "confidential":
                 inherited_policy["sensitivity"] = "confidential"
-            inherited_policy["allow_platform_llm"] &= bool(
-                policy.get("allow_platform_llm") and policy.get("allow_external") is not False
-            )
+            for flag in ("allow_platform_llm", "allow_external"):
+                inherited_policy[flag] = intersect(inherited_policy[flag], policy.get(flag) if evidence else False)
+            if policy.get("allow_external") is False:
+                inherited_policy["allow_platform_llm"] = False
         if provenance:
             inherited_policy["input_revision_provenance"] = provenance
         if generation:
@@ -643,7 +647,9 @@ class DocumentService:
                     "original_artifact_id": old.metadata_json.get("original_artifact_id", old.artifact_id),
                     "requires_source_read": inherited_policy["requires_source_read"],
                     "requires_trace_read": inherited_policy["requires_trace_read"],
-                    "allow_platform_llm": inherited_policy["allow_platform_llm"],
+                    "model_policy_version": inherited_policy["model_policy_version"],
+                    **{flag: inherited_policy[flag] for flag in ("allow_platform_llm", "allow_external")
+                       if inherited_policy[flag] is not None},
                     **({"input_revision_provenance": provenance} if provenance else {}),
                     **({"interactive_generation": generation} if generation else {}),
                 },

@@ -1,3 +1,4 @@
+import { GraphReviewDetails } from "./GraphReviewDetails";
 import { useMemo, useState } from "react";
 import { graphOverviewPath, useGraphResource, type GraphGapItem, type GraphGapOverview } from "./businessGraph";
 import "./GraphGapComparison.css";
@@ -18,6 +19,7 @@ function index(overview: GraphGapOverview) {
 
 function reason(before: GraphGapItem, now: GraphGapItem) {
   if (now.review_reason === "conflicting_proofs") return "核实依据存在相反规则或不同限额";
+  if (now.review_reason === "undetermined") return "现有资料尚不足以作出判断";
   if (now.review_reason === "missing_answer") return "现有引文未提供明确答案";
   if (before.key !== now.key || now.review_reason === "scope_changed") return "待补范围已变化";
   if (now.review_reason === "proof_changed") return "原依据或关联步骤发生变化";
@@ -29,7 +31,8 @@ function Evidence({ label, gap }: { label: string; gap: GraphGapItem }) {
   return <div>
     <strong>{label} · {gap.status}</strong>
     <p>{gap.missing_evidence}</p>
-    {gap.verification_evidence?.map(e => <blockquote key={e.key}>{e.claim}<footer>{e.document_label} · {e.label}</footer></blockquote>)}
+    <GraphReviewDetails gap={gap} />
+    {gap.verification_evidence?.map(e => <blockquote key={e.citation_id ?? JSON.stringify([e.key, e.claim])}>{e.claim}<footer>{e.document_label} · {e.label}</footer></blockquote>)}
   </div>;
 }
 

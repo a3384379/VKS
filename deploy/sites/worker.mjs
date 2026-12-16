@@ -132,7 +132,7 @@ async function withSiteUploadPath(response, project) {
 }
 
 const replayableCalls = new Set([
-  "list_projects", "list_workspace_documents", "get_workspace_document", "list_business_graphs",
+  "list_projects", "list_workspace_documents", "get_workspace_document", "list_business_graphs", "get_business_graph_gap",
   "inspect_business_graph", "get_business_graph_improvement_plan", "get_business_graph_authoring",
   "save_business_graph", // Studio checks the original request digest and resulting version.
 ]);
@@ -183,7 +183,7 @@ async function forward(request, target, headers, body, backup, rpc) {
       redirect: "manual", signal: request.signal,
     });
     // Catch a broken response stream before committing the HTTP headers to the caller.
-    if (rpc && backup && response.status === 200) {
+    if ((rpc === "site" || (rpc && backup)) && response.status === 200) {
       const bytes = await response.arrayBuffer();
       JSON.parse(new TextDecoder().decode(bytes));
       const clean = new Headers(response.headers);
@@ -202,6 +202,22 @@ async function forward(request, target, headers, body, backup, rpc) {
   }
   if (request.signal?.aborted) throw request.signal.reason || new Error("Request aborted");
   return send(backup);
+}
+
+function tunnelFailure(rpc) {
+  if (rpc?.method === "tools/call" && ["number", "string"].includes(typeof rpc.id)) {
+    const read = replayableCalls.has(rpc.params?.name) && rpc.params.name !== "save_business_graph";
+    const error = {
+      code: "VKS_DEPENDENCY_UNAVAILABLE", request_id: crypto.randomUUID(), retryable: read,
+      message: read ? "读取时隧道中断，请稍后重读。" : "隧道中断，写入结果未知。先回读工作区，核实操作可用原 operation_id 查询状态。",
+      details: { failure_class: "tunnel_interrupted" },
+    };
+    console.warn("MCP tunnel interrupted", error.request_id);
+    return Response.json({jsonrpc: "2.0", id: rpc.id, result: {
+      isError: true, content: [{type: "text", text: JSON.stringify({error})}], structuredContent: {error},
+    }}, {headers: {"cache-control": "no-store"}});
+  }
+  return problem(503, "VKS_MAC_OFFLINE", "Mac 上的 Studio 暂时不可用，请确认 Mac 和隧道正在运行");
 }
 
 async function upstream(request, env, url, api, mcp) {
@@ -244,8 +260,17 @@ async function upstream(request, env, url, api, mcp) {
     headers.set("CF-Access-Client-Id", env.CF_ACCESS_CLIENT_ID);
     headers.set("CF-Access-Client-Secret", env.CF_ACCESS_CLIENT_SECRET);
   }
+  let rpc;
   try {
     let body = request.body;
+    if (mcp && body) {
+      body = await readRpc(body);
+      if (!body) return problem(413, "VKS_LIMIT_EXCEEDED", "MCP 请求超过 8 MiB，请分批提交图谱增量");
+      try {
+        const parsed = JSON.parse(new TextDecoder().decode(body));
+        if (mcp === "site" && parsed.jsonrpc === "2.0") rpc = parsed;
+      } catch { /* Studio validates malformed RPCs. */ }
+    }
     let backup;
     if (env.VKS_MAC_GATEWAY_FALLBACK) {
       const secondary = new URL(env.VKS_MAC_GATEWAY_FALLBACK);
@@ -254,8 +279,6 @@ async function upstream(request, env, url, api, mcp) {
       }
       let replay = request.method === "GET" || request.method === "HEAD";
       if (mcp && body) {
-        body = await readRpc(body);
-        if (!body) return problem(413, "VKS_LIMIT_EXCEEDED", "MCP 请求超过 8 MiB，请分批提交图谱增量");
         replay = canReplay(body);
       }
       if (replay && secondary.origin !== target.origin) {
@@ -267,7 +290,7 @@ async function upstream(request, env, url, api, mcp) {
     const response = await forward(request, target, headers, body, backup, mcp);
     if (outage(response)) {
       await response.body?.cancel();
-      return problem(503, "VKS_MAC_OFFLINE", "Mac 上的 Studio 暂时不可用，请确认 Mac 和隧道正在运行");
+      return tunnelFailure(rpc);
     }
     if (response.status >= 300 && response.status < 400 && response.status !== 304) {
       await response.body?.cancel();
@@ -279,7 +302,7 @@ async function upstream(request, env, url, api, mcp) {
     const siteResponse = project ? await withSiteUploadPath(response, project) : response;
     return withSiteHeaders(siteResponse, url.pathname, api);
   } catch {
-    return problem(503, "VKS_MAC_OFFLINE", "Mac 上的 Studio 暂时不可用，请确认 Mac 和隧道正在运行");
+    return tunnelFailure(rpc);
   }
 }
 

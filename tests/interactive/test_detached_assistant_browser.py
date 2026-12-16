@@ -3,7 +3,6 @@
 import json
 
 import pytest
-
 from playwright.sync_api import expect, sync_playwright
 from vks_api import ai_gateway
 
@@ -132,10 +131,17 @@ def test_studio_prototype_window_uses_same_chat_and_citation(assistant, tmp_path
                 .get_by_role("button", name="Add", exact=True)
             )
             add.click(button="right")
+            # Check the rendered start edge across Chromium versions. Computed
+            # justify-content may serialize the same layout as flow-start.
             positions = page.get_by_role("menuitem").evaluate_all(
-                "nodes=>nodes.map(n=>({icon:n.querySelector('svg').getBoundingClientRect().x,align:getComputedStyle(n).justifyContent}))"
+                """nodes => nodes.map(button => {
+                    const style = getComputedStyle(button)
+                    const start = button.getBoundingClientRect().left
+                        + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft)
+                    return {icon: button.querySelector("svg").getBoundingClientRect().left, start}
+                })"""
             )
-            assert all(p["align"] == "flex-start" for p in positions)
+            assert positions and all(abs(p["icon"] - p["start"]) < 1 for p in positions)
             assert max(p["icon"] for p in positions) - min(p["icon"] for p in positions) < 1
             page.get_by_role("menuitem", name="向 AI 提问", exact=True).click()
             question = page.get_by_label("向知识助手提问", exact=True)

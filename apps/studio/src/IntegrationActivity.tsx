@@ -39,6 +39,7 @@ type Observation = {
   children_next_cursor?: string | null; changes_next_cursor?: string | null;
 };
 type Change = {
+  job_state?: string | null;
   title?: string | null; created_at?: string; kind: string; target_id: string; role: string; stable_id?: string; scope_id?: string; request_id?: string; call_id?: string; original_sync_id?: string | null;
 };
 type Sync = {
@@ -58,7 +59,7 @@ type Overview = {
 };
 const states: Record<string, string> = {
   succeeded: "成功", failed: "失败", accepted: "已受理", active: "进行中", interrupted: "失联待续",
-  recognized: "已识别", disabled: "已停用",
+  recognized: "已识别", disabled: "已停用", queued: "排队中", running: "运行中", paused: "已暂停",
   closing: "结束中", completed: "已完成", cancelled: "已取消", no_changes: "无变化", partial: "部分失败", closed: "已结束",
 };
 const sources: Record<string, string> = {
@@ -90,9 +91,11 @@ const writeActions: Record<string, string> = {
   graph_preview: "生成图谱预览", graph_confirm: "采用图谱预览",
 };
 const roles: Record<string, string> = {
+  scheduled: "已安排", coalesced: "已并入排队任务", reused: "复用已有任务",
   created: "新增", observed: "引用已有", replayed: "幂等重放", named: "命名版本", legacy_graph_saved: "旧版图谱保存",
 };
 const kinds: Record<string, string> = {
+  graph_scan: "独立图谱扫描",
   commit: "自动提交", document: "文档修订", release: "保存版本", graph: "图谱修订", job: "后台任务",
 };
 const errorText = (error: unknown) => error instanceof Error ? error.message : "接入信息暂时无法读取";
@@ -472,7 +475,8 @@ function ChangeLinks({ changes, route, navigate, follow, relatedSync }: Props & 
       }, false, { vksIntegrationOpened: true, vksFromRequest: route.integration_tab === "requests", vksFromSync: route.integration_tab === "sync" })}>
         查看首次同步回执
       </button>}
-      {change.kind === "job" && <button type="button" onClick={() => setTask(change.target_id)}>查看任务</button>}
+      {change.kind === "graph_scan" && change.job_state && <State value={change.job_state} />}
+      {(change.kind === "job" || change.kind === "graph_scan") && <button type="button" onClick={() => setTask(change.target_id)}>查看任务</button>}
       <details><summary>编号</summary><code>{change.target_id}</code></details>
     </div>;
   }

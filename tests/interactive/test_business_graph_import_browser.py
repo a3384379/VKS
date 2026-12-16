@@ -18,14 +18,20 @@ use_test_data_directory = test_business_graphs.use_test_data_directory
 
 
 def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeypatch):
-    source, original = pilot["raw"], pilot["path"].read_bytes()
+    source = pilot["raw"]
+    # The end-to-end assessment uses the real question-to-quote coverage gate.
+    question = "收费成功后如何回写账单实收金额？"
+    target = next(row for row in source["gaps"] if row["question"] == "Visible question")
+    target.update(question=question, missing_evidence="回写的触发时点和目标字段")
+    test_business_graphs.private_json(pilot["path"], source)
+    original = pilot["path"].read_bytes()
     pid, release = source["project_id"], source["release_id"]
     test_business_graphs.private_json(pilot["path"].parent / "projects" / f"{pid}.json", {
         "schema_version": 1,
         "project_id": pid,
         "menus": [{"graph_key": "example", "source_release_id": release, "menu": source["menu"]}],
     })
-    graph, pending = test_business_graph_supplements.current_gap(pilot, "Visible question")
+    graph, pending = test_business_graph_supplements.current_gap(pilot, question)
     answer = "收费成功后按原缴费记录回写对应账单的实收金额。"
     missing = "仍缺收费结果回写的触发时点和目标字段。"
     assessment_started = Event()
@@ -107,7 +113,7 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
             expect(dialog.get_by_text("覆盖总表.md", exact=True)).to_be_visible()
             [link] = test_business_graphs.project_get(pilot, "example/supplements").json()["data"]["links"]
             assert link["gap_key"] == pending["key"]
-            _, still_open = test_business_graph_supplements.current_gap(pilot, "Visible question")
+            _, still_open = test_business_graph_supplements.current_gap(pilot, question)
             assert still_open["key"] == pending["key"]
             dialog.get_by_role("button", name="完成", exact=True).click()
             page.goto(url + "/?graph_diagnostic=1#" + urlencode({
@@ -119,7 +125,7 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
             expect(gap_action).to_be_visible()
             expect(gaps).not_to_be_visible()
             gap_action.hover()
-            expect(gaps.get_by_text("Visible question", exact=True)).to_be_visible()
+            expect(gaps.get_by_text(question, exact=True)).to_be_visible()
             expect(gaps.get_by_text(missing, exact=True)).to_be_visible(timeout=15000)
             expect(gaps.get_by_text("待验证", exact=True)).to_have_count(0)
             expect(gaps.get_by_role("button", name="查看补充资料")).to_have_count(0)
@@ -146,7 +152,7 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
             expect(gap_action).to_be_visible()
             expect(gaps).not_to_be_visible()
             gap_action.click()
-            expect(gaps.get_by_text("Visible question", exact=True)).to_be_visible()
+            expect(gaps.get_by_text(question, exact=True)).to_be_visible()
             expect(gaps.get_by_role("button", name="查看补充资料")).to_have_count(0)
             assert parse_qs(urlsplit(page.url).fragment)["release"] == [release]
             gap_action.press("Escape")
@@ -210,7 +216,7 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
                 for request in scene_refreshes:
                     request.continue_()
                 page.unroute(scene_pattern)
-            expect(overview_dialog.get_by_text("Visible question", exact=True)).to_have_count(0)
+            expect(overview_dialog.get_by_text(question, exact=True)).to_have_count(0)
             overview_dialog.get_by_text("导出", exact=True).click()
             assert pending["key"] not in overview_dialog.get_by_role("textbox", name="全部补齐提示词").input_value()
             expect(overview_dialog.get_by_role("option", name="已核实缺口", exact=True)).to_have_count(0)
@@ -219,7 +225,7 @@ def test_import_graph_json_and_attach_codex_supplements(pilot, tmp_path, monkeyp
             expect(gap_action).to_have_accessible_name("资料缺口 · 2")
             gap_action.click()
             expect(gaps.get_by_text("After-hidden question", exact=True)).to_be_visible()
-            expect(gaps.get_by_text("Visible question", exact=True)).to_have_count(0)
+            expect(gaps.get_by_text(question, exact=True)).to_have_count(0)
             expect(gaps.get_by_text("待验证", exact=True)).to_have_count(0)
         finally:
             finish_assessment.set()

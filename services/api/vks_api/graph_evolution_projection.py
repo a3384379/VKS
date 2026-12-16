@@ -8,10 +8,16 @@ from itertools import combinations
 from pydantic import ValidationError
 
 from .business_graph_contracts import (
-    MAX_GRAPH_DATA_OBJECTS, MAX_GRAPH_EFFECTS, BusinessGraphInput, GraphDataObjectInput, GraphEffect,
-    GraphEvidenceInput, GraphPrototypeRef,
+    MAX_GRAPH_DATA_OBJECTS,
+    MAX_GRAPH_EFFECTS,
+    BusinessGraphInput,
+    GraphDataObjectInput,
+    GraphEffect,
+    GraphEvidenceInput,
+    GraphPrototypeRef,
 )
 from .graph_evolution_contracts import FactElement, GraphChangeGroup
+from .graph_gap_rules import change_block
 from .service import DomainError, canonical, sha
 
 OPERATION_NAMES = {"read": "读取", "create": "创建", "update": "更新", "derive": "派生", "delete": "删除"}
@@ -284,7 +290,7 @@ def describe_change(graph, change, step, section, document, *, existing_effects=
         after = f"{OPERATION_NAMES[change.operation]}「{change.label}」"
         if change.condition:
             after += f" · {change.condition}"
-        if any(effect_disagrees(lambda field: getattr(effect, field), change) for effect in existing):
+        if any(effect_disagrees(lambda field, effect=effect: getattr(effect, field), change) for effect in existing):
             blocked = EFFECT_CONFLICT
     elif change.kind == "branch":
         scenario = next(row for row in graph.scenarios if row.key == change.scenario_key)
@@ -301,7 +307,7 @@ def describe_change(graph, change, step, section, document, *, existing_effects=
         id=group_id(change), change=change, step_label=step.label,
         document_label=document.name, section_label=section.name,
         content_sha256=section.content_sha256, before=before, before_fingerprint=sha(canonical(previous)),
-        after=after, blocked_reason=blocked,
+        after=after, blocked_reason=blocked or change_block(change, step.model_dump()),
     )
 
 
@@ -473,6 +479,11 @@ def put_impact(data, group, source):
         data["impacts"].append(record)
 
 
+def branch_keys(change):
+    digest = sha(canonical([change.scenario_key, change.step_key, normalized(change.condition), normalized(change.label)]))
+    return "step-" + digest, "branch-" + digest
+
+
 def project(graph, groups, *, seed=None):
     data = graph.model_dump(mode="json") if graph is not None else seed
     object_index = EffectIndex(graph) if graph is not None and any(group.change.kind == "effect" for group in groups) else None
@@ -509,6 +520,8 @@ def project(graph, groups, *, seed=None):
         if change.kind == "impact":
             put_impact(data, group, source)
             continue
+        if reason := change_block(change, step):
+            raise DomainError("VKS_STATE_CONFLICT", reason, 409)
         add_once(step["evidence_keys"], source)
         if change.kind == "rule":
             rule = rule_text(change)
@@ -518,10 +531,17 @@ def project(graph, groups, *, seed=None):
             if published_rule_conflicts("\n".join([step["action"], *relevant]), rule):
                 raise DomainError("VKS_STATE_CONFLICT", PUBLISHED_RULE_CONFLICT, 409)
             if change.knowledge_kind:
-                add_once(step.setdefault("knowledge", []), {
-                    "kind": change.knowledge_kind, "text": change.source.quote,
-                    "condition": change.condition, "evidence_key": source,
-                })
+                # Retain each independent source on the step, but publish a fact only once.
+                if not any(
+                    item["kind"] == change.knowledge_kind
+                    and normalized(item.get("condition") or "") == normalized(change.condition or "")
+                    and normalized(item["text"]) == normalized(change.source.quote)
+                    for item in knowledge
+                ):
+                    step.setdefault("knowledge", []).append({
+                        "kind": change.knowledge_kind, "text": change.source.quote,
+                        "condition": change.condition, "evidence_key": source,
+                    })
             elif not contains_statement(step["action"], rule):
                 step["action"] += "\n" + rule
         elif change.kind == "effect":
@@ -558,9 +578,7 @@ def project(graph, groups, *, seed=None):
                 if change.terminates:
                     add_once(scene["terminal_steps"], existing["to_step"])
                 continue
-            digest = sha(canonical([change.scenario_key, change.step_key, normalized(change.condition), normalized(change.label)]))
-            node = "step-" + digest
-            edge = "branch-" + digest
+            node, edge = branch_keys(change)
             if node in steps or edge in edges:
                 raise DomainError("VKS_INVALID_INPUT", "条件分支与既有图谱标识冲突", 422)
             steps[node] = {"key": node, "module_key": step["module_key"], "label": change.label,

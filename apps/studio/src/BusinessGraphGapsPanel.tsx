@@ -1,3 +1,5 @@
+import { GraphReviewDetails } from "./GraphReviewDetails";
+import { api, mutation } from "../../web/src/api";
 import { GraphGapComparison } from "./GraphGapComparison";
 import { countChecks, InspectionDetails, InspectionSummary, useInspection, type InspectionRow } from "./GraphInspection";
 import { graphRunActive, type GraphAutoRun } from "./graphAutomatic";
@@ -92,6 +94,9 @@ function GapPromptExport({ overview, project, projectName, onStatus }: {
     onToggle={(event) => setOpen(event.currentTarget.open)} onKeyDown={closeMenuOnEscape} onBlur={closeMenuOnBlur}>
     <summary><Download size={15} aria-hidden="true" /> 导出 <ChevronDown size={14} aria-hidden="true" /></summary>
     {open && <div className="graph-gap-menu-content">
+      {overview.versioned && overview.analysis_set_id && overview.modules.some(m =>
+        !m.checklist_release_id && m.gaps.some(g => g.status !== "已核实")) &&
+        <p>部分问题尚无对应保存版，已从本次清单排除。请先保存当前版本再生成完整清单。</p>}
       <button type="button" onClick={() => void copyPrompt()}>
         <Clipboard size={15} aria-hidden="true" /> 复制全部补齐提示词
       </button>
@@ -139,7 +144,7 @@ function searchModules(modules: GraphGapModule[], mode: Mode, query: string, sco
     const moduleWords = [module.module_label, module.menu_group?.label || ""];
     if (!terms.length || matches(moduleWords)) return [{ module, gaps: scopedGaps }];
     const gaps = scopedGaps.filter((gap) => matches([
-      ...moduleWords, targetKinds[gap.target_kind], gap.target_label, gap.question, gap.missing_evidence,
+      ...moduleWords, targetKinds[gap.target_kind], gap.target_label, gap.question, gap.review_detail || gap.missing_evidence, gap.progress_note || "",
       ...gap.locations.map((location) => location.scenario_label),
       ...gap.evidence.flatMap((source) => [source.label, source.document_label, source.claim]),
     ]));
@@ -193,7 +198,7 @@ function ModuleGaps({
   selected,
   disabled,
   onToggle,
-  onOpenGaps,
+  onOpenGaps, onReview,
   audit, onInspect, failed,
   onNavigate,
 }: {
@@ -204,6 +209,7 @@ function ModuleGaps({
   disabled?: boolean;
   onToggle?: () => void;
   onOpenGaps: () => void;
+  onReview?: (id: string) => void;
   audit?: InspectionRow; onInspect: () => void; failed?: boolean;
   onNavigate: (destination: Partial<Route>, menu?: GraphMenu) => void;
 }) {
@@ -249,20 +255,29 @@ function ModuleGaps({
       {gaps.length > 0 && (
         <ul id={detailsId} className="graph-gap-overview-items" hidden={!expanded} role="list">
           {expanded && gaps.map((gap) => (
-            <li key={gap.key}>
+            <li key={gap.gap_id || gap.key}>
               <small>{targetKinds[gap.target_kind]} · {gap.target_label}</small>
               <h4>{gap.question}</h4>
+              {gap.gap_id && onReview && <button type="button" disabled={disabled}
+                title="重新调用当前模型，使用项目 AI 预算" onClick={() => onReview(gap.gap_id!)}>
+                强制复核本题（使用 AI 预算）
+              </button>}
               {gap.auto_updated ? <p>已由资料补齐</p> : gap.assessment_state && <p>{assessmentText(gap.assessment_state)}</p>}
-              {gap.status !== "已核实" && gap.review_reason && (
+              {gap.progress_note && <p>补充进度 · {gap.progress_note}</p>}
+              <GraphReviewDetails gap={gap} />
+              {gap.review_detail && <p>核实结论 · {gap.review_detail}</p>}
+              {gap.status !== "已核实" && !gap.review_detail && gap.review_reason && (
                 <p>{gap.review_reason === "conflicting_proofs"
                   ? "核实依据存在相反规则或不同限额，请对照下方原文核对适用条件。"
                   : gap.review_reason === "missing_answer"
                   ? "原依据只列出了问题或待办事项，请补充能回答问题的规则或实际结果。"
+                  : gap.review_reason === "undetermined"
+                  ? "现有资料尚不足以作出判断。"
                   : gap.review_reason === "scope_changed"
                   ? "待补范围已更新，可继续补充剩余资料。"
                   : "原核实依据或关联步骤已变化，需要重新核对。"}</p>
               )}
-              <p>{gap.missing_evidence}</p>
+              {!gap.review_detail && gap.status !== "已核实" && <p>{gap.missing_evidence}</p>}
               {gap.locations.length > 0 && (
                 <div className="graph-gap-overview-locations">
                   {gap.locations.map((location) => (
@@ -278,14 +293,15 @@ function ModuleGaps({
                   ))}
                 </div>
               )}
-              {release && !!gap.verification_evidence?.length && (
+              {!!gap.verification_evidence?.length && (
                 <details className="graph-gap-overview-evidence">
                   <summary>核实依据 <span>{gap.verification_evidence.length}</span></summary>
                   <ul>
                     {gap.verification_evidence.map((source) => (
-                      <li key={source.key}>
+                      <li key={source.citation_id ?? JSON.stringify([source.key, source.claim])}>
                         <button type="button" onClick={() => onNavigate({
-                          view: "documents", analysis: "", release, doc: source.document_revision_id,
+                          view: "documents", analysis: overview.analysis_set_id || "",
+                          release: overview.release_id || (overview.analysis_set_id ? "" : release), doc: source.document_revision_id,
                           section: source.section_revision_id, reader: "standard",
                         })}>{source.document_label} · {source.label}</button>
                         <p>{source.claim}</p>
@@ -391,6 +407,8 @@ export default function BusinessGraphGapsPanel({
   const [moduleFilter, setModuleFilter] = useState("");
   const [selection, setSelection] = useState<Set<string>>(() => new Set());
   const [mode, setMode] = useState<Mode>("todo");
+  const [reviewing, setReviewing] = useState(false);
+  const [reviewNotice, setReviewNotice] = useState("");
   const [retry, setRetry] = useState(0);
   const [status, setStatus] = useState("");
   const [graphPreview, setGraphPreview] = useState<{ target: Partial<Route>; menu?: GraphMenu; title: string }>();
@@ -411,7 +429,7 @@ export default function BusinessGraphGapsPanel({
     Boolean(overview) && !graphRunActive(automatic));
   const labels = useMemo(() => new Map(overview?.modules.map((module) => [module.graph_key, module.module_label])), [overview]);
   const batchOpen = !!onSavePreviews && !!automatic?.previews?.length && batchRunId === automatic.id;
-  const busy = workspaceBusy || assessing || savingPreviews || graphRunActive(automatic);
+  const busy = reviewing || workspaceBusy || assessing || savingPreviews || graphRunActive(automatic);
   const findingsRun = automatic?.analyze_only && ["analysis_ready", "preview_ready", "applied", "partial"].includes(automatic.state)
     ? automatic : undefined;
   const currentDisclosure = findingsDisclosure?.runId === findingsRun?.id ? findingsDisclosure : undefined;
@@ -423,6 +441,51 @@ export default function BusinessGraphGapsPanel({
   const aiModule = choices.find((module) => module.graph_key === aiTarget);
   const selected = choices.filter((module) => selection.has(module.graph_key)).map((module) => module.graph_key);
   const selectedGraphs = choices.filter((module) => module.has_graph && selection.has(module.graph_key));
+  const [retryGaps, setRetryGaps] = useState<Map<string, string[]>>(new Map());
+  useEffect(() => {
+    setRetryGaps(new Map());
+    setReviewNotice("");
+  }, [project, overview?.analysis_set_id, overview?.release_id]);
+  async function reviewSelected(retry = false, single?: { module: GraphGapModule; id: string }) {
+    if (!overview?.analysis_set_id || reviewing) return;
+    const targets = single ? [single.module] : retry
+      ? choices.filter(m => retryGaps.has(m.graph_key))
+      : selectedGraphs.filter(m => m.gaps.some(g => g.status !== "已核实"));
+    const unfinished = new Map<string, string[]>();
+    if (!targets.length) {
+      setReviewNotice("所选图谱没有待核实的缺口。");
+      return;
+    }
+    setReviewing(true);
+    let done = 0;
+    const skipped: string[] = [];
+    try {
+      for (const module of targets) {
+        setReviewNotice(`正在核实 ${done + 1}/${targets.length} · ${module.module_label}`);
+        const result = await api<GraphGapOverview>(`/api/v3/projects/${encodeURIComponent(project)}/business-graphs/gaps/reassess`,
+          mutation("POST", { analysis_set_id: overview.analysis_set_id, graph_key: module.graph_key,
+            operation_id: crypto.randomUUID?.(), gap_ids: single ? [single.id] : retry ? retryGaps.get(module.graph_key) : [] }));
+        for (const row of result.modules) {
+          for (const gap of row.gaps) {
+            if (gap.review_notice) {
+              skipped.push(`${row.module_label} · ${gap.question} · ${gap.review_notice}`);
+              if (gap.gap_id) unfinished.set(row.graph_key, [...(unfinished.get(row.graph_key) ?? []), gap.gap_id]);
+            }
+          }
+        }
+        done++;
+      }
+      setReviewNotice(skipped.length
+        ? `已检查 ${done} 张图谱。未完成 ${skipped.length} 个问题（${skipped.slice(0, 3).join("、")}${skipped.length > 3 ? "等" : ""}）。`
+        : `已检查 ${done} 张图谱的引用资料，请查看剩余缺口及核实结论。`);
+    } catch (error) {
+      setReviewNotice(`已处理 ${done} 张图谱。核实中断，${error instanceof Error ? error.message : "请重试"}`);
+    } finally {
+      setRetryGaps(unfinished);
+      setReviewing(false);
+      setRetry(value => value + 1);
+    }
+  }
   const allSelected = choices.length > 1 && selected.length === choices.length;
   const tooMany = selected.length > maxSelectedModules && !allSelected;
   const tree = useMemo(() => moduleTree(overview?.modules ?? []), [overview?.modules]);
@@ -582,6 +645,11 @@ export default function BusinessGraphGapsPanel({
                   onClick={() => onAssess?.(allSelected ? [] : selected)}>
                   分析缺口
                 </button>
+                {overview.versioned && <button type="button" disabled={busy || !selectedGraphs.length || tooMany}
+                  title="使用项目配置的模型逐项核对图谱已引用的原文，更新工作区缺口"
+                  onClick={() => void reviewSelected()}>AI 重新核实</button>}
+                {canUpdate && retryGaps.size > 0 && <button type="button" disabled={reviewing}
+                  onClick={() => void reviewSelected(true)}>重试未完成项</button>}
                 {onGeneratePreviews && selected.length === 1 && <button type="button" disabled={busy}
                   onClick={() => setAiTarget(selected[0])}>{selectedGraphs.length ? "AI 补充场景" : "AI 生成图谱"}</button>}
                 {onGeneratePreviews && <button type="button" className="primary"
@@ -595,6 +663,7 @@ export default function BusinessGraphGapsPanel({
               {tooMany && <p role="alert">请选择全部模块，或将本次选择减至 {maxSelectedModules} 个模块以内。</p>}
             </div>}
             {status && <p role="status">{status}</p>}
+            {reviewNotice && <p className="graph-gap-overview-note" role="status">{reviewNotice}</p>}
             {assessmentNotice && <p className="graph-gap-overview-note" role="alert">{assessmentNotice}</p>}
             {workspaceBusy && <p role="status">当前工作区有任务正在运行，返回图谱管理可查看进度。</p>}
             {(automatic || assessing) && <GraphGapAnalysisReceipt taskRecord={taskRecord} overview={overview} run={automatic} submitting={assessing}
@@ -652,6 +721,7 @@ export default function BusinessGraphGapsPanel({
                   overview={overview} onNavigate={previewGraph} selected={selection.has(module.graph_key)} disabled={busy}
                   audit={inspection.rows?.get(module.graph_key)} failed={inspection.failed}
                   onInspect={() => setInspectKeys([module.graph_key])}
+                  onReview={canUpdate && overview.versioned ? id => void reviewSelected(false, { module, id }) : undefined}
                   onOpenGaps={() => setGapPreview(module.graph_key)}
                   onToggle={canSelect ? () => toggleSelection([module.graph_key]) : undefined} />}
               />

@@ -92,6 +92,7 @@ def test_sync_receipt_navigation_keeps_exact_revision_and_request_filter(materia
                       "graph_key": "invoice", "error_code": "VKS_VERSION_CONFLICT", "updated_at": stamp}],
         "events": [{"id": f"progress-{i}", "phase": f"对照开票 {i}", "created_at": stamp, "source": "client"} for i in range(1, 32)],
         "changes": [
+            {"kind": "graph_scan", "target_id": str(uuid4()), "role": "coalesced", "job_state": "queued"},
             {"kind": "document", "stable_id": document_id, "target_id": revision_id,
              "role": "created", "title": "开票说明", "created_at": stamp},
             {"kind": "graph", "stable_id": "invoice", "target_id": graph_id,
@@ -161,6 +162,10 @@ def test_sync_receipt_navigation_keeps_exact_revision_and_request_filter(materia
 
             heading = page.get_by_role("heading", name=sync["title"], exact=True)
             expect(heading).to_be_visible()
+            scan = page.locator(".integration-changes li").filter(has_text="独立图谱扫描")
+            expect(scan).to_contain_text("已并入排队任务")
+            expect(scan).to_contain_text("排队中")
+            expect(scan.get_by_role("button", name="查看任务")).to_be_visible()
             expect(page.get_by_text("客户端上报", exact=True).first).to_be_visible()
             assert page.get_by_text("VKS 记录", exact=True).count() > 0
             stage = page.locator("section.integration-panel").filter(has=page.get_by_role("heading", name="阶段记录", exact=True))

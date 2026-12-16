@@ -4,15 +4,15 @@ import json
 
 import httpx
 from fastapi import Request
-from starlette.requests import ClientDisconnect
 from fastapi.responses import JSONResponse, Response
 from jsonschema import Draft202012Validator, FormatChecker
 from mcp.types import CallToolResult, TextContent
+from starlette.requests import ClientDisconnect
 
 from .connector_source import ROOT  # noqa: F401 - make the connector available
 
 # isort: split
-from vks_connect.sync import SYNC_TOOLS, merge_context
+from vks_connect.sync import SYNC_TOOLS, merge_context, validate_idempotency_key
 
 # isort: split
 from .integration_requests import code_or_none, observe_site
@@ -30,7 +30,7 @@ AUTHORING_TOOLS = (
     "get_business_graph_improvement_plan",
     "get_business_graph_authoring",
     "save_business_graph",
-    "import_business_graph_supplements",
+    "get_business_graph_gap", "submit_business_graph_gap_evidence", "reassess_business_graph_gaps", "import_business_graph_supplements",
     *SYNC_TOOLS,
 )
 SITE_PROTOCOL = "2026-07-28"
@@ -114,6 +114,12 @@ def install_site_mcp(app):
                 arguments = merge_context(name, arguments, params.get("_meta"))
             except GatewayError:
                 return rpc_error(request_id, -32602, "Invalid sync context")
+            if "idempotency_key" in arguments:
+                try:
+                    validate_idempotency_key(arguments["idempotency_key"])
+                except GatewayError as error:
+                    result = tool_reply({"error": error.error}, error=True)
+                    return JSONResponse({"jsonrpc": "2.0", "id": request_id, "result": result})
             spec = TOOLS[name]
             checker = FormatChecker()
             if not Draft202012Validator(spec["inputSchema"], format_checker=checker).is_valid(arguments):
@@ -133,7 +139,14 @@ def install_site_mcp(app):
                     if error.error.get("code") == "VKS_UNAUTHENTICATED":
                         observation.status = 401
                         raise DomainError("VKS_UNAUTHENTICATED", "VKS 凭据无效或已过期", 401) from error
-                    result = tool_reply({"error": error.error}, error=True)
+                    result = tool_reply({"error": {**error.error, "request_id": observation.id}}, error=True)
+                except Exception:  # noqa: BLE001 - keep internal exceptions out of the MCP transport
+                    observation.error_code = "VKS_INTERNAL_ERROR"
+                    observation.status = 500
+                    result = tool_reply({"error": {
+                        "code": observation.error_code, "request_id": observation.id, "retryable": False,
+                        "message": "工具未取得完整结果，请先核对工作区和原操作回执。",
+                    }}, error=True)
         else:
             return rpc_error(request_id, -32601, "Method not found")
         return JSONResponse({"jsonrpc": "2.0", "id": request_id, "result": result})

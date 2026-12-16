@@ -147,7 +147,6 @@ def test_conflict_preserves_current_selection_and_immutable_revision(ctx):
         assert db.get(Selection, (aid, document["entity_id"])).entity_revision_id == saved["entity_revision_id"]
 
 
-pass
 
 
 def test_draft_retargets_only_its_relations_and_removed_sections_remain_broken(ctx):
@@ -223,3 +222,52 @@ def test_content_rollback_cannot_reuse_older_weaker_artifact_policy(ctx):
         assert artifact.metadata_json["requires_source_read"] is True
         assert artifact.metadata_json["requires_trace_read"] is True
         assert artifact.metadata_json["allow_platform_llm"] is False
+
+
+@pytest.mark.parametrize("flag", ["allow_platform_llm", "allow_external"])
+@pytest.mark.parametrize("value", [None, False, True])
+def test_model_policy_is_preserved_across_draft_chain(ctx, flag, value):
+    from vks_api.business_graph_supplements import GraphSupplements
+
+    service, _, project, _, _ = ctx
+    _, document, old = current(ctx)
+    with service.db() as db:
+        source = db.get(Artifact, document["artifact_id"])
+        meta = {k: v for k, v in source.metadata_json.items() if k not in ("allow_platform_llm", "allow_external")}
+        if value is not None:
+            meta[flag] = value
+        source.metadata_json = meta
+    for number in range(2):
+        draft = save(ctx, old["markdown"] + f"\nRevision {number}\n")
+        with service.db() as db:
+            revision = db.get(Revision, draft["entity_revision_id"])
+            artifact = db.get(Artifact, revision.artifact_id)
+            assert artifact.metadata_json.get(flag) == value
+            assert GraphSupplements._may_send(db, project["id"], revision, True) == (value is not False)
+
+
+def test_only_authenticated_legacy_defaults_can_inherit(ctx):
+    from vks_api.documents import canonical, digest
+    from vks_api.knowledge import SourceSnapshot
+    from vks_api.reading import artifact_policy
+
+    service, _, _, _, _ = ctx
+    _, document, old = current(ctx)
+    with service.db() as db:
+        source = db.get(Artifact, document["artifact_id"])
+        source.metadata_json = {k: v for k, v in source.metadata_json.items() if k != "allow_platform_llm"}
+    draft = save(ctx, old["markdown"] + "\nNew section\n")
+    with service.db() as db:
+        art = db.get(Artifact, db.get(Revision, draft["entity_revision_id"]).artifact_id)
+        snapshot = db.get(SourceSnapshot, art.snapshot_id)
+        art.metadata_json = {k: v for k, v in art.metadata_json.items() if k != "model_policy_version"} | {
+            "allow_platform_llm": False,
+        }
+        assert artifact_policy(db, art)["allow_platform_llm"] is False
+        policy = {k: art.metadata_json[k] for k in ("allow_platform_llm", "requires_source_read", "requires_trace_read")}
+        snapshot.provider_revision = art.sha256 + "-" + digest(canonical(dict(policy, sensitivity=art.sensitivity)))[:16]
+        assert "allow_platform_llm" not in artifact_policy(db, art)
+        assert art.metadata_json["allow_platform_llm"] is False
+        parent = db.get(Artifact, document["artifact_id"])
+        parent.metadata_json = dict(parent.metadata_json, allow_platform_llm=False)
+        assert artifact_policy(db, art)["allow_platform_llm"] is False

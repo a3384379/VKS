@@ -55,11 +55,11 @@ def test_mcp_contracts_are_self_contained_and_do_not_approve():
     assert len(original["tools"]) == 18
     assert {t["name"] for t in original["tools"]} <= {t["name"] for t in catalog["tools"]}
     tools = {t["name"]: t for t in catalog["tools"]}
-    assert len(catalog["tools"]) == len(tools) == 66
+    assert len(catalog["tools"]) == len(tools) == 69
     assert {
         "open_workspace", "list_workspace_documents", "save_workspace_snapshot",
         "list_business_graphs", "inspect_business_graph", "get_business_graph_improvement_plan", "get_business_graph_authoring", "save_business_graph",
-        "import_business_graph_supplements", "get_document_references", "check_document_references",
+        "get_business_graph_gap", "submit_business_graph_gap_evidence", "reassess_business_graph_gaps", "import_business_graph_supplements", "get_document_references", "check_document_references",
     } <= tools.keys()
     for tool in catalog["tools"]:
         Draft202012Validator.check_schema(tool["inputSchema"])

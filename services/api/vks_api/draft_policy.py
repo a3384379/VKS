@@ -1,0 +1,52 @@
+"""Model disclosure inheritance for immutable document drafts."""
+
+from sqlalchemy import select
+
+from .models import Revision
+
+
+def intersect(*values):
+    """An explicit veto wins. Absence never creates explicit consent."""
+    if any(value is not None and value is not True for value in values):
+        return False
+    return True if values and all(value is True for value in values) else None
+
+
+def _legacy_default(snapshot, artifact, meta, original):
+    """Recognize only the old single-source writer's reproducible default."""
+    from .documents import canonical, digest
+
+    if (set(meta) != {"source_kind", "encoding", "original_artifact_id", "requires_source_read",
+                      "requires_trace_read", "allow_platform_llm"}
+            or meta["allow_platform_llm"] is not False or meta["encoding"] != "utf-8"
+            or "allow_platform_llm" in original.metadata_json
+            or original.metadata_json.get("source_kind") == "platform_draft"
+            or original.kind != "markdown" or original.sensitivity != artifact.sensitivity):
+        return False
+    inherited = {key: meta[key] for key in ("requires_source_read", "requires_trace_read", "allow_platform_llm")}
+    inherited["sensitivity"] = artifact.sensitivity
+    manifest = [{"path": artifact.relative_path, "sha256": artifact.sha256, "size_bytes": artifact.size_bytes}]
+    return (snapshot.provider_revision == artifact.sha256 + "-" + digest(canonical(inherited))[:16]
+            and snapshot.content_sha256 == digest(canonical(manifest)))
+
+
+def inherit_draft(s, artifact, meta, active, original, parent):
+    from .knowledge import SourceSnapshot
+
+    snapshot = s.get(SourceSnapshot, artifact.snapshot_id)
+    prefix = "document-draft-"
+    if (not original or original.id in active or len(active) >= 64 or original.project_id != artifact.project_id
+            or not snapshot or snapshot.project_id != artifact.project_id or snapshot.provider != "local"
+            or snapshot.service_key != "drafts" or not snapshot.source_key.startswith(prefix)):
+        return dict(meta, allow_platform_llm=False)
+    if (_legacy_default(snapshot, artifact, meta, original)
+            and s.scalar(select(Revision.id).where(
+                Revision.project_id == artifact.project_id, Revision.artifact_id == original.id,
+                Revision.entity_id == snapshot.source_key[len(prefix):],
+            ).limit(1))):
+        meta.pop("allow_platform_llm")
+    if parent.get("allow_external") is False:
+        meta["allow_external"] = False
+    if original.sensitivity == "confidential" or parent.get("allow_platform_llm") is False:
+        meta["allow_platform_llm"] = False
+    return meta

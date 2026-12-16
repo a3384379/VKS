@@ -1,3 +1,4 @@
+import { moduleKnowledge } from "./bindingModuleTree";
 import { useAssociationManagement } from "./useAssociationManagement";
 import { graphRunActive, useGraphAutomatic } from "./graphAutomatic";
 import {
@@ -937,6 +938,14 @@ export default function Workspace({
   const [runtimeRestart, setRuntimeRestart] = useState(0);
   const markers = useKnowledgeMarkers(prototype, prefix + scope + ":" + p?.id, p?.id,
     bindings, inPrototype && !picking && !editing && bindingsReady);
+  const markerPage = markers.enabled && bindingsReady && locatedPage?.packageId === p?.id
+    ? locatedPage?.position : undefined;
+  const moduleMatch = moduleKnowledge(bindings, p?.id, markerPage).current;
+  const componentIndex = useAssociationManagement(route.project,
+    moduleMatch && !route.release && route.analysis && catalog?.editable !== false ? indexCatalog ?? undefined : undefined);
+  const components = useMemo(() => moduleKnowledge(componentIndex?.index?.bindings || [], p?.id, markerPage).components,
+    [componentIndex?.index, p?.id, markerPage]);
+  const markerCount = markers.points.length + (moduleMatch ? 1 : 0);
   useEffect(() => {
     if (!inPrototype) setFocusPrototype(false);
   }, [inPrototype]);
@@ -2635,7 +2644,7 @@ export default function Workspace({
     };
     sendPendingReveal();
   }
-  function reveal(b: Binding, fromDocument?: { pageOnly: boolean; position: ReadingPosition }) {
+  function reveal(b: Pick<Binding, "package_id" | "excluded" | "id">, fromDocument?: { pageOnly: boolean; position: ReadingPosition }) {
     const destination = prototypePackages.find(
       (pack) => pack.id === b.package_id,
     );
@@ -4205,7 +4214,7 @@ export default function Workspace({
                 title="点击紫色编号查看控件知识，未标记的控件可右键查看"
                 onClick={() => markers.setEnabled(true)}>
                 <ScanSearch size={15} />查看知识
-                {markers.enabled && markers.measured && <b>{markers.points.length}</b>}
+                {markers.enabled && markers.measured && <b>{markerCount}</b>}
               </button>
             </div>
           )}
@@ -4600,8 +4609,21 @@ export default function Workspace({
                     void assist(controlForTarget(binding.target), "documents");
                   }}>{index + 1}</button>
               ))}
-              {!markers.points.length && <span role="status" className="vks-marker-help">
-                {markers.measured ? "当前画面没有已关联的控件，可右键控件查看知识" : "正在读取控件关联…"}
+              {moduleMatch && <div className="vks-marker-help vks-module-links">
+                <button type="button" title={moduleMatch.title}
+                  onClick={() => void assist(controlForTarget(moduleMatch.target), "documents")}>
+                  <BookOpen size={15} />{moduleMatch.target.label} · 模块知识
+                </button>
+                {!!components.length && <select aria-label="打开关联组件" value="" onChange={event => {
+                  const match = components.find(row => row.id === event.target.value);
+                  if (match) reveal(match);
+                }}>
+                  <option value="" disabled>关联组件（{components.length}）</option>
+                  {components.map(row => <option key={row.id} value={row.id}>{row.title || row.target.label}</option>)}
+                </select>}
+              </div>}
+              {!markerCount && <span role="status" className="vks-marker-help">
+                {markers.measured ? "当前画面暂无可见的模块或控件关联，可右键查看知识" : "正在读取控件关联…"}
               </span>}
             </div>
           )}

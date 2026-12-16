@@ -8,6 +8,7 @@ from functools import cache, partial
 from sqlalchemy import select
 
 from .business_graph_contracts import (
+    GraphAssessmentState,
     GraphGapLocation,
     GraphGapOverview,
     GraphGapOverviewItem,
@@ -15,6 +16,7 @@ from .business_graph_contracts import (
     GraphMenu,
     GraphMenuInput,
     GraphScenarioSummary,
+    GraphVerificationEvidence,
     GraphWorkspaceCheck,
 )
 from .business_graph_generation import load_active_graph_revisions, load_generated_graph
@@ -22,11 +24,13 @@ from .business_graphs import (
     can_read_impact_target,
     gap_identity,
     gap_tracking_id,
-    selected_gap_status,
     graph_source_sha256,
     load_impact_sidecar,
     load_saved_graph,
     missing,
+    review_evidence,
+    selected_gap_status,
+    stale_gap_inputs,
 )
 from .graph_progress_evidence import live_revisions, project_evidence
 from .graph_proofs import contradictory, proof_keys, proof_map, visible_proof
@@ -46,6 +50,19 @@ class OverviewMenu:
     page: PreviewTarget
     releases: list[str]
     implicit: bool = False
+
+
+def verification_citation(source, quote):
+    """Derive per-excerpt identity on authorized reads, including older snapshots."""
+    from .service import canonical, sha
+
+    # The exact quote is unique within a chapter or its selected passage.
+    # Include the enclosing selection for a partial quote to preserve its scope.
+    scope = source.claim if quote in source.claim else None
+    identity = [str(source.document_revision_id), str(source.section_revision_id), scope, quote]
+    return GraphVerificationEvidence(
+        **source.model_dump(exclude={"claim"}), claim=quote, citation_id=sha(canonical(identity)),
+    )
 
 
 def evidence_identity(ref):
@@ -123,7 +140,7 @@ def project_gaps(projection, resolve_impact=None, *, summary=False):
             locations[identity].add(scene.key)
     from collections import Counter
 
-    counts = Counter((g.target_key, g.question) for g in gaps.values())
+    counts = Counter((g.target_key, g.question) for g in graph.gaps)
     for gap in gaps.values():
         gap.gap_id = gap_tracking_id(graph.graph_key, gap) if counts[gap.target_key, gap.question] == 1 else gap.key
     return list(gaps.values())
@@ -161,7 +178,7 @@ def workspace_checks(graphs, s, actor, pid, rid, keys):
 
 
 def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_status=True, construction=False,
-                 summary=False, session=None, graph_keys=None, issue_limit=None, scene_sink=None, scene_keys=None):
+                 summary=False, session=None, graph_keys=None, issue_limit=None, scene_sink=None, scene_keys=None, invalidation_sink=None):
     with nullcontext(session) if session is not None else graphs.reading.db() as s:
         analysis, release = graphs.reading.baseline(s, actor, pid, analysis_set_id=aid, release_id=release_id, graph=True)
         if aid:
@@ -169,6 +186,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             if release or not workspace or workspace.analysis_set_id != aid or analysis.state == "frozen":
                 raise missing()
         choices, _ = graphs.reading.selections(s, analysis, release)
+        current_ids = set(choices.values()) if aid else None
         from .versioning.graphs import graph_read_root, graph_revision, graph_workspace
         from .versioning.state_tree import StateTree
 
@@ -319,6 +337,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
 
         references = defaultdict(dict)
         resolved = []
+        reviewed = []
         for plan in plans:
             for rid in plan.releases:
                 automatic, manual = files(rid, plan.key)
@@ -504,6 +523,16 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         menu_position = menu_position_lookup(graphs.previews.service, s)
         targets = []
         named = s.get(Release, release_id) if managed and release_id else None
+        checklist = named
+        if aid and managed and not summary:
+            from .materials import MaterialTrash
+
+            checklist = s.scalar(select(Release).where(
+                Release.project_id == pid, Release.root_hash == root, Release.release_no.like("v5-%"),
+                ~Release.id.in_(select(MaterialTrash.target_id).where(
+                    MaterialTrash.project_id == pid, MaterialTrash.kind.in_(("version", "purged_version")),
+                )),
+            ).order_by(Release.created_at.desc(), Release.id).limit(1))
         named_label = (named.change_note or named.release_no) if named else None
         visible_count = 0
         for plan in plans:
@@ -530,17 +559,74 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 ]
             module_gaps[plan.key] = gaps
             if managed and projection:
-                proofs = proof_map(pinned[plan.key])
+                evidence = review_evidence(graphs, s, actor, pid, choices, pinned[plan.key], projection.evidence)
+
+                record = pinned[plan.key]
+                if current_ids is not None:
+                    from .graph_review_sources import proof_evidence
+
+                    evidence = proof_evidence(graphs, s, actor, pid, choices, record, evidence)
+                pending = GraphSupplements(graphs).pending_reviews(
+                    s, actor, pid, projection.graph, record, choices,
+                ) if aid and include_supplement_status else set()
+                proofs = proof_map(record)
                 for gap in gaps:
-                    gap.status = selected_gap_status(pinned[plan.key], gap, projection.evidence, frozen=bool(release_id))
+                    if not summary:
+                        gap.gap_id = record.get("gap_ids", {}).get(gap.key, gap.gap_id)
+                    gap.status = selected_gap_status(pinned[plan.key], gap, evidence, frozen=bool(release_id))
+                    judgment = pinned[plan.key].get("gap_judgments", {}).get(gap.key)
+                    readable = judgment and visible_proof(judgment["inputs"], evidence)
+                    if not summary and readable:
+                        gap.assessment_state = GraphAssessmentState(
+                            origin="service_model", answerability=judgment["answerability"], validity="current",
+                        )
+                    if not summary:
+                        from .graph_review_history import project_history
+
+                        project_history(gap, record, evidence, judgment)
+                    frozen_reason = record.get("gap_invalidations", {}).get(gap.key) if release_id else None
+                    if gap.key in pending or frozen_reason == "supplement":
+                        if invalidation_sink is not None:
+                            invalidation_sink[gap.key] = "supplement"
+                        reviewed.append((gap, "待验证", "关联补充资料已更新，请重新核实。"))
+                        if not summary:
+                            gap.review_reason = "proof_changed"
+                            if readable:
+                                gap.assessment_state.validity = "stale"
+                        continue
+                    if frozen_reason == "stale" or (current_ids is not None and stale_gap_inputs(record, gap, evidence, current_ids)) or (
+                        release_id and judgment and judgment["answerability"] in ("answerable", "insufficient")
+                        and record.get("gap_statuses", {}).get(gap.key) == "待验证"
+                    ):
+                        if invalidation_sink is not None:
+                            invalidation_sink[gap.key] = "stale"
+                        reviewed.append((gap, "待验证", "核实依据已变化，请核对引用后重新核实。"))
+                        if not summary:
+                            gap.review_reason = "proof_changed"
+                            if readable:
+                                gap.assessment_state.validity = "stale"
+                        continue
+                    if judgment:
+                        reviewed.append((gap, gap.status, judgment["reason"] if readable else None))
+                        if not summary and readable:
+                            gap.verification_evidence = [
+                                verification_citation(evidence[k], quote)
+                                for k, quote in zip(judgment["members"], judgment["quotes"], strict=True)
+                            ]
+                    elif not release_id and pinned[plan.key].get("gap_reviews", {}).get(gap.key) == "proof_changed":
+                        reviewed.append((gap, "待验证", None))
                     has_proof = visible_proof(proofs.get(gap.key), projection.evidence)
                     if has_proof and gap.status == "已核实":
                         resolved.append(gap)
                     if not summary:
-                        gap.review_reason = pinned[plan.key].get("gap_reviews", {}).get(gap.key)
-                        if has_proof:
-                            members = [projection.evidence[k] for k in proof_keys(proofs[gap.key])]
-                            gap.verification_evidence = members
+                        from .graph_review_history import decision_reason
+
+                        gap.review_reason = decision_reason(judgment) if readable else (
+                            None if judgment else record.get("gap_reviews", {}).get(gap.key)
+                        )
+                        if has_proof and not judgment:
+                            members = [evidence[k] for k in proof_keys(proofs[gap.key])]
+                            gap.verification_evidence = [verification_citation(e, e.claim) for e in members]
                             if not release_id and gap.status == "待验证":
                                 gap.review_reason = ("conflicting_proofs" if contradictory(e.claim for e in members)
                                                      else "missing_answer")
@@ -548,13 +634,44 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                 targets.append(GraphSupplementTarget(
                     saved, plan.key, projection.graph.menu.page_ref, gaps,
                     projection.gap_evidence() if summary else {gap.key: gap.evidence for gap in gaps},
+                    workspace_graph=(projection.graph, record, choices) if managed else None,
                 ))
+            baseline = checklist
+            if managed and aid and saved and gaps and not summary and not baseline:
+                # Source versions can predate the editable graph. Only reuse an exact readable scope.
+                from .versioning.models import GraphSelection
+
+                stored = s.get(GraphSelection, (pid, saved.id, plan.key))
+                origin_selection = graphs._selected_graphs(s, actor, pid, saved.id, None)
+                if stored and stored.payload_hash == record["payload_hash"] and not origin_selection:
+                    # Reuse the validated archive, but project with the source version's permissions.
+                    selected = saved_choices(saved.id)
+                    loaded = graphs._project_graph(
+                        generated, partial(load_saved_graph, graphs.directory, pid, saved, plan.key),
+                        partial(graphs._evidence, s, actor, pid, selected),
+                        partial(graphs._menu_page, s, actor, pid, selected),
+                    )
+                    source = loaded[1] if loaded else None
+                else:
+                    loaded = graphs._load(s, actor, pid, saved.id, plan.key)
+                    source = loaded[4] if loaded else None
+                if source and source.graph.menu == projection.graph.menu:
+                    origin_record = {}
+                    if origin_selection:
+                        origin_tree, origin_root = origin_selection
+                        origin_record = origin_tree.record(origin_tree.find(pid, origin_root, "graphs", plan.key))
+                    original = GraphSupplements._scopes(source.graph, origin_record)
+                    current = GraphSupplements._scopes(projection.graph, record)
+                    if all(g.key in original and original[g.key] == current.get(g.key) for g in gaps):
+                        baseline = saved
             modules.append(GraphGapOverviewModule(
                 graph_key=plan.key, module_label=plan.menu.label,
                 menu=GraphMenu.model_validate(plan.menu.model_dump(exclude={"kind"})),
                 has_graph=projection is not None,
                 release_id=(release_id if managed else saved.id) if saved else None,
                 release_no=(named_label if managed else saved.release_no) if saved else None,
+                checklist_release_id=baseline.id if baseline and saved else None,
+                checklist_release_no=baseline.release_no if baseline and saved else None,
                 source_release_id=saved.id if managed and saved else None,
                 source_release_no=saved.release_no if managed and saved else None,
                 scenarios=[
@@ -577,10 +694,20 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             GraphSupplements(graphs).apply_statuses(s, actor, pid, targets)
             if not summary:
                 project_assessment_states(graphs.previews.service, s, actor, pid, targets)
+        for gap, status, detail in reviewed:
+            gap.status = status
+            if not summary:
+                gap.review_detail = detail
         for gap in resolved:
             gap.status = "已核实"
             if not summary:
                 gap.auto_updated = True
+        if not summary:
+            from .knowledge_assessments import project_legacy_states
+
+            # Apply once, after supplement, review and proof precedence has
+            # been settled, including for frozen snapshots without live lookup.
+            project_legacy_states(gap for gaps in module_gaps.values() for gap in gaps)
         open_count = closed = 0
         for module in modules:
             gaps = module_gaps[module.graph_key]

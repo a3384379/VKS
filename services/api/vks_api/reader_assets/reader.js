@@ -3937,7 +3937,7 @@
         markers?.stop();
         markers = message.enabled ? observeKnowledgeMarkers(
           () => windows.values(), selector, label, stateOf,
-          (points) => send("positions", points),
+          (points) => send("positions", { points, page: nextModule?.target }),
         ) : undefined;
         return;
       }
@@ -4107,6 +4107,7 @@
     showingMarkers = enabled;
     ui.operate.setAttribute("aria-pressed", String(!enabled));
     ui.inspect.setAttribute("aria-pressed", String(enabled));
+    ui.inspect.setAttribute("aria-label", "查看知识");
     syncMarkers();
   }
   let matchMarkers;
@@ -4114,13 +4115,14 @@
     matchMarkers = showingMarkers && state.view === "prototype"
       ? window.VKSAssistant.createMarkerMatcher(data.bindings || [], state.prototype)
       : null;
+    ui.inspect.textContent = "查看知识";
     ui.markers.replaceChildren();
     if (!frameReady || !ui.inspect) return;
     ui.frame.contentWindow?.postMessage({
       vks_reader: frameNonce, type: "markers", enabled: showingMarkers && state.view === "prototype",
     }, "*");
   }
-  function renderMarkers(points) {
+  function renderMarkers(points, page) {
     if (!showingMarkers || state.view !== "prototype" || !Array.isArray(points)) return;
     const buttons = [];
     for (const { x, y, binding: match } of matchMarkers?.(points) || []) {
@@ -4133,14 +4135,34 @@
       marker.style.top = "clamp(15px, " + y * 100 + "%, 100% - 15px)";
       buttons.push(marker);
     }
+    const { current, components } = window.VKSAssistant.moduleKnowledge(data.bindings || [], state.prototype, page);
+    if (current) {
+      const links = el("div", { class: "vks-marker-help vks-module-links" },
+        button(current.target.label + " · 模块知识", () => {
+          updateReaderContext({ target: current.target, scope: "module" });
+          openAssistant("related");
+        }, "", { title: current.title }));
+      if (components.length) links.append(el("select", {
+        "aria-label": "打开关联组件",
+        onchange(event) {
+          const match = components.find(row => row.id === event.target.value);
+          event.target.value = "";
+          if (match) { reveal(match); openAssistant("related"); }
+        },
+      }, el("option", { value: "", disabled: true, selected: true }, "关联组件（" + components.length + "）"),
+        components.map(row => el("option", { value: row.id }, row.title || row.target.label))));
+      buttons.push(links);
+    }
+    ui.inspect.textContent = "查看知识 " + buttons.length;
     ui.markers.replaceChildren(...buttons);
     if (!buttons.length) ui.markers.append(el("span", { class: "vks-marker-help", role: "status" },
-      "当前画面没有已关联的控件，可右键控件查看知识"));
+      "当前画面暂无可见的模块或控件关联，可右键查看知识"));
   }
   function loadPrototype(id) {
     const prototype = data.prototypes.find((item) => item.id === id);
     if (!prototype) return;
     state.prototype = id;
+    ui.inspect.textContent = "查看知识";
     ui.markers.replaceChildren();
     updateReaderContext(null);
     frameNonce = crypto.randomUUID();
@@ -4175,7 +4197,7 @@
       return;
     }
     if (message.type === "positions") {
-      renderMarkers(message.payload);
+      renderMarkers(message.payload?.points, message.payload?.page);
       return;
     }
     if (message.type === "ready") {

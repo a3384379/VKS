@@ -19,7 +19,7 @@ use_test_data_directory = test_business_graphs.use_test_data_directory
 SITE_TOOLS = {
     "list_projects", "open_workspace", "list_workspace_documents", "get_workspace_document",
     "save_workspace_document", "save_workspace_snapshot", "list_business_graphs", "inspect_business_graph", "get_business_graph_improvement_plan",
-    "get_business_graph_authoring", "save_business_graph", "import_business_graph_supplements",
+    "get_business_graph_authoring", "save_business_graph", "get_business_graph_gap", "submit_business_graph_gap_evidence", "reassess_business_graph_gaps", "import_business_graph_supplements",
     "begin_sync_session", "report_sync_progress", "complete_sync_session", "get_sync_session",
 }
 
@@ -212,3 +212,68 @@ async def test_live_site_mcp_authoring_and_access_fence(pilot, catalogue):
                 denied_inline_result = inline_denied.json()["result"]
                 assert denied_inline_result["isError"] and denied_inline_result["structuredContent"]["error"]["code"] == "VKS_FORBIDDEN"
             assert (await bare.post(endpoint, json=probe, headers=authorization)).status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_snapshot_large_workspace_and_transport_validation(materials):
+    from uuid import uuid4
+
+    from tests.interactive import test_materials
+    from tests.interactive.test_document_navigation import zip_docs
+
+    web, service, owner, manager, projects = materials
+    pid, aid = projects[0]
+    service.catalogue_writes = True
+    files = [(f"rule-{i}.md", f"# 业务规则 {i}\n\n章节正文 {i}") for i in range(255)]
+    package = test_materials.stage(service, owner, manager, pid, aid, "documents", zip_docs(files), filename="rules.zip")
+    test_materials.activate(service, owner, manager, pid, aid, [package])
+    current = test_materials.selected(service, owner, pid, aid)
+    pins = [{"document_id": d["id"], "revision_id": d["revision_id"]} for d in current["documents"]]
+    assert len(pins) == len(files)
+    grant = service.create_token(owner, pid, {
+        "name": "Snapshot", "scopes": ["knowledge:read", "knowledge:edit", "source:read", "trace:read"],
+    })
+    args = {"project_id": pid, "analysis_set_id": aid, "name": "账单中心快照", "expected_documents": pins,
+            "expected_selection_version": current["selection_version"], "idempotency_key": str(uuid4())}
+    with live_api(web.app) as base:
+        async with (
+            httpx.AsyncClient(headers={"Authorization": "Bearer " + grant["token"]}, trust_env=False) as client,
+            streamable_http_client(base + "/api/v3/site-mcp", http_client=client) as (read, write, _),
+            ClientSession(read, write) as sdk,
+        ):
+            await sdk.initialize()
+            before = inventory(service, Release)
+            for invalid in ("中文编号", "bad\nkey", " leading", "trailing "):
+                result = await sdk.call_tool("save_workspace_snapshot", {**args, "idempotency_key": invalid})
+                assert result.isError and result.structuredContent["error"]["code"] == "VKS_INVALID_INPUT"
+                assert "ASCII" in result.structuredContent["error"]["message"]
+            stale = pins[:-1] + [dict(pins[-1], revision_id=str(uuid4()))]
+            result = await sdk.call_tool("save_workspace_snapshot", {
+                **args, "idempotency_key": str(uuid4()), "expected_documents": stale,
+            })
+            assert result.isError and result.structuredContent["error"]["code"] == "VKS_VERSION_CONFLICT"
+            assert inventory(service, Release) == before
+            result = await sdk.call_tool("save_workspace_snapshot", args)
+            assert not result.isError, result.structuredContent
+            repeated = await sdk.call_tool("save_workspace_snapshot", args)
+            assert repeated.structuredContent["data"] == result.structuredContent["data"]
+            assert inventory(service, Release) == (before[0] + 1,)
+
+
+@pytest.mark.asyncio
+async def test_bridge_rejects_invalid_header_before_network():
+    from vks_api.mcp_gateway import APIBridge, GatewayError
+
+    keys = []
+
+    def receive(request):
+        keys.append(request.headers["Idempotency-Key"])
+        return httpx.Response(200, json={"data": {}})
+
+    bridge = APIBridge("http://127.0.0.1", "test", transport=httpx.MockTransport(receive))
+    for key in ("业务资料", "id\r\nvalue", "prefix\x7f", " key", "key ", "", "key\tvalue"):
+        with pytest.raises(GatewayError) as err:
+            await bridge.request("POST", "/save", key=key)
+        assert err.value.error["code"] == "VKS_INVALID_INPUT"
+    await bridge.request("POST", "/save", key="existing key")
+    assert keys == ["existing key"]

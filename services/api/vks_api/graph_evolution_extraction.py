@@ -11,13 +11,14 @@ from .association_inference import usage
 from .business_graph_contracts import GraphRecord
 from .business_graph_gap_ai import structured_model_data
 from .graph_evolution_scan_contracts import GraphAssertion
+from .graph_source_text import metadata
 from .models import Artifact
 from .reading import artifact_policy
 from .service import DomainError, canonical, sha
 from .token_budget import request_input_tokens
 
 RULES_VERSION = "rules-v1"
-AUTOMATIC_RULES_VERSION = "graph-actions-v2"
+AUTOMATIC_RULES_VERSION = "graph-actions-v3"
 MODEL_VERSION = "structured-v1"
 MAX_CHAPTER_CHARS = 24000
 MAX_CLAIMS = 60
@@ -75,6 +76,8 @@ def _automatic_claims(text, heading):
         if line.startswith(("```", "~~~")):
             fence = line[:3]
             continue
+        if metadata(line):
+            continue
         if line.startswith("#"):
             level = rule_level(line.lstrip("# "))
             continue
@@ -88,11 +91,12 @@ def _automatic_claims(text, heading):
                    and current.group().lstrip().startswith("|")):
                 rows.append(current)
                 end, current = current.end(), next(lines, None)
-            if rows and end - match.start() <= MAX_QUOTE_CHARS:
+            if rows and end - match.start() <= MAX_QUOTE_CHARS and not any(metadata(row.group()) for row in rows):
                 add(text[match.start():end], match.start())
             else:
                 for row in rows:
-                    add(row.group(), row.start())
+                    if not metadata(row.group()):
+                        add(row.group(), row.start())
         else:
             for part in SENTENCES.finditer(match.group()):
                 add(part.group(), match.start() + part.start())

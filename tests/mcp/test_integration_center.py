@@ -147,6 +147,8 @@ async def test_site_catalog_and_sync_receipt_isolation(pilot):
             again = await call("complete_sync_session", sync_session_id=sid, completion_key="billing-complete")
             assert again == finished
             sync = (await audit.get(prefix + f"/sync-sessions/{sid}")).json()["data"]
+            [scan] = [row for row in sync["changes"] if row["kind"] == "graph_scan"]
+            assert (scan["role"], scan["job_state"], scan["target_id"]) == ("scheduled", "queued", background.id)
             [receipt] = [row for row in sync["changes"] if row["kind"] == "document" and row["role"] == "created"]
             assert receipt["target_id"] == updated["entity_revision_id"]
             assert any(row["role"] == "replayed" and row["target_id"] == receipt["target_id"] for row in sync["changes"])
@@ -255,6 +257,11 @@ async def test_site_catalog_and_sync_receipt_isolation(pilot):
             resumed = await audit.post(resume_path, headers=new_headers,
                                        json={"row_version": expired["row_version"], "takeover": True})
             assert resumed.status_code == 200 and resumed.json()["data"]["state"] == "active"
+            service.process_job(background.id)
+            observed = await call("get_sync_session", sync_session_id=sid)
+            assert observed["state"] == "completed"
+            [updated_scan] = [row for row in observed["changes"] if row["kind"] == "graph_scan"]
+            assert updated_scan["target_id"] == background.id and updated_scan["job_state"] == "succeeded"
 
 
 @pytest.mark.asyncio

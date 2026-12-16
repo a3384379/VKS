@@ -181,10 +181,33 @@ export type GraphGapLocation = {
 
 export type GraphGapStatus = "未补资料" | "待验证" | "待补资料" | "已核实";
 
+type ConflictSource = {
+  text: string;
+  condition: string;
+  actor: string;
+  operation: string;
+  evidence_key?: string | null;
+  target_path?: string | null;
+  document_revision_id?: string | null;
+  section_revision_id?: string | null;
+};
+
 export type GraphGapItem = {
-  verification_evidence?: GraphEvidence[];
+  review_conflict?: { cited: ConflictSource; opposing: ConflictSource };
+  review_history?: {
+    change: "scope_changed" | "proof_changed" | "reassessed";
+    recorded_at: string;
+    answerability: "answerable" | "insufficient" | "conflicting" | "unknown";
+    first_issue?: string | null;
+  }[];
+  review_receipt?: { first_issue?: string };
+  first_issue?: string;
+  progress_note?: string;
+  review_detail?: string;
+  review_notice?: string;
+  verification_evidence?: (GraphEvidence & { citation_id?: string })[];
   gap_id?: string;
-  review_reason?: "scope_changed" | "proof_changed" | "missing_answer" | "conflicting_proofs";
+  review_reason?: "scope_changed" | "proof_changed" | "missing_answer" | "conflicting_proofs" | "undetermined";
   auto_updated?: boolean;
   key: string;
   target_key: string;
@@ -217,6 +240,8 @@ export type GraphGapModule = {
   release_no?: string;
   source_release_id?: string;
   source_release_no?: string;
+  checklist_release_id?: string;
+  checklist_release_no?: string;
   scenarios: { key: string; label: string }[];
   gaps: GraphGapItem[];
   open_gap_count?: number;
