@@ -92,11 +92,15 @@ async def test_live_site_mcp_authoring_and_access_fence(pilot, catalogue):
                 document_id=document_id, revision_id=revision_id,
             )
             source = "Site MCP exact evidence from the updated Markdown."
-            updated = await call(
-                "save_workspace_document", analysis_set_id=analysis_id, document_id=document_id,
-                base_revision_id=revision_id, row_version=document["row_version"], idempotency_key="site-document",
-                markdown=original["markdown"] + "\n\n## Site MCP rule\n\n" + source + "\n",
-            )
+            write_args = {
+                "analysis_set_id": analysis_id, "document_id": document_id,
+                "base_revision_id": revision_id, "row_version": document["row_version"], "idempotency_key": "site-document",
+                "markdown": original["markdown"] + "\n\n## Site MCP rule\n\n" + source + "\n",
+            }
+            updated = await call("save_workspace_document", **write_args)
+            # Simulate a lost response after commit. The retried request still
+            # has its original (now stale) row version and must reuse the receipt.
+            assert await call("save_workspace_document", **write_args) == updated
             saved_revision = updated["entity_revision_id"]
             latest = await call("list_workspace_documents", analysis_set_id=analysis_id, query="public.md")
             tables = (Analysis, Selection, Relation, Evidence, ObjectCatalog)

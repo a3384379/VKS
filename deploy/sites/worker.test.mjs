@@ -510,3 +510,77 @@ test("tunnel failure preserves RPC id and never blindly retries a review or snap
     assert.equal(count, read ? 2 : 1);
   }
 });
+
+const routes = {
+  VKS_MAC_GATEWAY: "https://primary.example",
+  VKS_MAC_GATEWAY_FALLBACK: "https://backup.example",
+  VKS_SITES_GATEWAY_TOKEN: "fixture-token",
+};
+const requestTool = (name, args, signal) => worker.fetch(new Request(site + "/mcp", {
+  method: "POST", signal,
+  headers: {...user, "oai-authenticated-user-email": "owner@example.test", "Content-Type": "application/json"},
+  body: JSON.stringify({jsonrpc: "2.0", id: 9, method: "tools/call", params: {
+    name, arguments: {project_id: "project", analysis_set_id: "scope", ...args},
+  }}),
+}), routes);
+const operation = "70863082-ea83-4f94-87e8-0a015848b708";
+
+for (const name of ["save_workspace_document", "save_workspace_snapshot", "reassess_business_graph_gaps"]) {
+  for (const loss of ["before", "after", "truncated", "offline"]) {
+    test(name + " preserves identity on disconnect " + loss, async context => {
+      const attempts = [];
+      const ledger = new Map();
+      let effects = 0;
+      context.mock.method(globalThis, "fetch", async (url, init) => {
+        const raw = new TextDecoder().decode(init.body);
+        attempts.push([url.hostname, raw]);
+        if (loss === "offline" || (loss === "before" && attempts.length === 1)) throw new Error("offline");
+        const args = JSON.parse(raw).params.arguments;
+        const key = args.operation_id ?? args.idempotency_key;
+        if (!ledger.has(key)) ledger.set(key, ++effects);
+        if (attempts.length === 1 && loss === "after") throw new Error("reply lost");
+        if (attempts.length === 1 && loss === "truncated") return new Response('{"jsonrpc":');
+        return Response.json({jsonrpc: "2.0", id: 9, result: {receipt: ledger.get(key)}});
+      });
+      const args = name === "reassess_business_graph_gaps" ? {operation_id: operation} : {idempotency_key: operation};
+      const response = await (await requestTool(name, args)).json();
+      assert.deepEqual(attempts.map(x => x[0]), ["primary.example", "backup.example"]);
+      assert.equal(attempts[0][1], attempts[1][1]);
+      assert.equal(effects, loss === "offline" ? 0 : 1);
+      if (loss === "offline") assert.equal(response.result.structuredContent.error.retryable, false);
+      else assert.equal(response.result.receipt, 1);
+    });
+  }
+}
+
+test("no fallback for ambiguous identifiers, cancelled writes, or Studio business errors", async context => {
+  let requests = 0;
+  let cancel;
+  let business = false;
+  context.mock.method(globalThis, "fetch", async () => {
+    requests++;
+    cancel?.abort();
+    if (business) return Response.json({error: "busy"}, {status: 503,
+      headers: {"x-request-id": operation}});
+    throw new Error("lost");
+  });
+  for (const [name, args] of [
+    ["save_workspace_document", {idempotency_key: " "}],
+    ["save_workspace_snapshot", {idempotency_key: 123}],
+    ["reassess_business_graph_gaps", {operation_id: "not-a-uuid"}],
+    ["submit_business_graph_gap_evidence", {operation_id: operation}],
+  ]) {
+    requests = 0;
+    await requestTool(name, args);
+    assert.equal(requests, 1);
+  }
+  requests = 0;
+  cancel = new AbortController();
+  await requestTool("save_workspace_document", {idempotency_key: operation}, cancel.signal);
+  assert.equal(requests, 1);
+  cancel = undefined;
+  business = true;
+  requests = 0;
+  assert.equal((await requestTool("save_workspace_snapshot", {idempotency_key: operation})).status, 503);
+  assert.equal(requests, 1);
+});

@@ -163,8 +163,23 @@ async function readRpc(stream) {
 function canReplay(body) {
   try {
     const rpc = JSON.parse(new TextDecoder().decode(body));
-    return ["initialize", "ping", "server/discover", "tools/list"].includes(rpc.method) ||
-      (rpc.method === "tools/call" && replayableCalls.has(rpc.params?.name));
+    if (rpc.method !== "tools/call") {
+      return ["initialize", "ping", "server/discover", "tools/list"].includes(rpc.method);
+    }
+    const {name, arguments: args} = rpc.params || {};
+    if (replayableCalls.has(name)) return true;
+    // Retry only operations with a durable server-side receipt, preserving the
+    // original bytes (including sync metadata). Never manufacture a key here.
+    if (!["string", "number"].includes(typeof rpc.id) || !args?.project_id || !args.analysis_set_id) return false;
+    if (name === "save_workspace_document" || name === "save_workspace_snapshot") {
+      const key = args.idempotency_key;
+      return typeof key === "string" && /^[!-~](?:[ -~]*[!-~])?$/.test(key);
+    }
+    if (name === "reassess_business_graph_gaps") {
+      return typeof args.operation_id === "string" &&
+        /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(args.operation_id);
+    }
+    return false;
   } catch {
     return false;
   }
@@ -212,7 +227,9 @@ function tunnelFailure(rpc) {
       message: read ? "读取时隧道中断，请稍后重读。" : "隧道中断，写入结果未知。先回读工作区，核实操作可用原 operation_id 查询状态。",
       details: { failure_class: "tunnel_interrupted" },
     };
-    console.warn("MCP tunnel interrupted", error.request_id);
+    console.warn("MCP tunnel interrupted", error.request_id,
+      [...replayableCalls, "save_workspace_document", "save_workspace_snapshot", "reassess_business_graph_gaps"].includes(rpc.params?.name)
+        ? rpc.params.name : "other");
     return Response.json({jsonrpc: "2.0", id: rpc.id, result: {
       isError: true, content: [{type: "text", text: JSON.stringify({error})}], structuredContent: {error},
     }}, {headers: {"cache-control": "no-store"}});
