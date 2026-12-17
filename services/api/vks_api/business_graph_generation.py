@@ -980,7 +980,8 @@ class GraphGenerator:
         base = loaded[4].graph
         if not scoped and len(base.scenarios) >= MAX_GRAPH_SCENARIOS:
             raise DomainError("VKS_LIMIT_EXCEEDED", "此图谱的业务场景数量已达上限", 413)
-        GraphAuthoring(self.graphs)._validate_links(s, actor, pid, target, base, existing=True)
+        GraphAuthoring(self.graphs)._validate_links(s, actor, pid, target, base, existing=True,
+                                                     selection=selection if selected else None)
         active = selected or load_generated_graph(
             self.graphs.directory, pid, target.release, key, session=s, objects=self.service.objects,
         )
@@ -1267,6 +1268,8 @@ class GraphGenerator:
                         from .versioning.graphs import graph_revision
 
                         original = graph_revision(self.service, session, pid, record_before)
+                        if proposal.adjusted:
+                            self._guard_adjustment(session, original.graph, proposal, record_before)
                         if not manual:
                             protect(original.graph, proposal.graph)
                         removed = {r.key for r in original.graph.scenarios} - {r.key for r in proposal.graph.scenarios}
@@ -1304,6 +1307,10 @@ class GraphGenerator:
                                     retained.pop(gap_key, None)
                             if keep:
                                 selection["gap_judgments"] = keep
+                        if proposal.adjusted:
+                            kept = selection.get("gap_judgments", {})
+                            require(all(k in kept for k, v in judgments.items() if v["answerability"] == "answerable"),
+                                    "核实依据已变化，不能采用本次定向调整")
                         reviews = gap_reviews(original.graph, proposal.graph, record_before, retained | (resolved_gaps or {}))
                         for gap_key, decision in selection.get("gap_judgments", {}).items():
                             if decision["answerability"] == "answerable":
@@ -1382,6 +1389,34 @@ class GraphGenerator:
         self._save_file(index_path, next_index)
         return None
 
+    @staticmethod
+    def _guard_adjustment(session, before, proposal, record):
+        from .business_graphs import graph_gap_key
+
+        after = proposal.graph
+        protect(before, after)
+        keys = proposal.added_scenario_keys
+        require(keys and len(keys) == 1, "调整范围不明确，请重新生成")
+        scene = next((sc for sc in after.scenarios if sc.key == keys[0]), None)
+        require(scene and any(sc.key == scene.key for sc in before.scenarios), "调整场景不存在")
+        siblings = [sc for sc in before.scenarios if sc.key != scene.key]
+        shared = {k for sc in siblings for k in (sc.key, *sc.step_keys, *sc.transition_keys)}
+        local = {scene.key, *scene.step_keys, *scene.transition_keys} - shared - {before.graph_key}
+        require(after.gaps[:len(before.gaps)] == before.gaps and
+                all(g.target_key in local for g in after.gaps[len(before.gaps):]),
+                "调整会影响其他场景的缺口，请重新生成")
+        old, new = review_contexts(before), review_contexts(after)
+        require(all(old.get(k) == new.get(k) for k in
+                    (graph_gap_key(before.graph_key, g) for g in before.gaps if g.target_key not in local)),
+                "调整会改变其他场景的核实范围，请缩小调整范围")
+        proofs = proof_map(record)
+        retained = retained_gap_proofs(before, after, proofs, session=session)
+        lost = set(proofs) - retained.keys()
+        for key, decision in record.get("gap_judgments", {}).items():
+            if decision["answerability"] == "answerable" and (key not in old or old[key] != new.get(key)):
+                lost.add(key)
+        require(not lost, f"调整将影响 {len(lost)} 条已核实结论，已拦截。仅修改显示请使用微调")
+
     def _project(self, s, actor, pid, target, proposal):
         from .business_graphs import BusinessGraphProjection
 
@@ -1396,8 +1431,14 @@ class GraphGenerator:
             raise DomainError("VKS_INVALID_EVIDENCE", "原文章节发生变化，请重新生成预览", 422)
         projection = BusinessGraphProjection(graph, evidence)
         if proposal.added_scenario_keys:
+            selection, selected = self._workspace_proposal(s, pid, target.release.id, graph.graph_key)
+            if proposal.adjusted and selected:
+                tree, root = selection
+                record = tree.record(tree.find(pid, root, "graphs", graph.graph_key))
+                self._guard_adjustment(s, selected.graph, proposal, record)
             resolve, resolve_impact = self.graphs.reference_resolvers(
                 s, actor, pid, target.analysis, target.release, target.choices,
+                selection=selection if selected else None,
             )
         else:
             allowed_refs = {(row.package_key, row.page_ref) for row in target.prototype_refs}

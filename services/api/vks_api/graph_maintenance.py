@@ -101,6 +101,16 @@ def validate(graph):
 def protect(before, after):
     require(before.lettering == after.lettering and before.dismissed == after.dismissed,
             "请先处理手动文字或已移除场景，不能直接覆盖")
+    # An unchanged key alone does not establish that an override still describes the same action.
+    for scene_key, changes in before.lettering.items():
+        for key in changes:
+            if key == "@":
+                a, b = (find(g.scenarios, scene_key) for g in (before, after))
+                same = (a.label, a.applicability, a.start_step) == (b.label, b.applicability, b.start_step)
+            else:
+                a, b = (find(g.steps, key) for g in (before, after))
+                same = (a.module_key, a.label, a.action) == (b.module_key, b.label, b.action)
+            require(same, "调整会改变已微调文字对应的业务内容，请保留原含义或先恢复自动生成内容")
     old = {s.key for s in before.scenarios}
     for scene in after.scenarios:
         if scene.key not in old:
@@ -129,11 +139,17 @@ def focus(base, form):
     return scene
 
 
+def display_title(value):
+    """Ignore only layout whitespace and terminal full stops, never question marks or rule text."""
+    return " ".join(value.split()).rstrip("。．.").rstrip()
+
+
 def adjust(base, draft, form, namespace):
     from .business_graph_append import append_scenarios
 
     scene = focus(base, form)
     require(len(draft.scenarios) == 1, "定向调整只能生成一个场景")
+    require(draft.scenarios[0].key == scene.key, "模型未保留指定场景编号，请重新生成")
     graph = base.model_copy(deep=True)
     if form.node_key:
         require(len(draft.steps) == 1 and not any((draft.effects, draft.transitions, draft.data_objects, draft.gaps)),
@@ -156,14 +172,19 @@ def adjust(base, draft, form, namespace):
             graph.evidence.append(row.model_copy(update={"key": key}))
             current.evidence_keys.append(key)
         current.action = source.action
-        current.label = source.label
+        # Do not rewrite an assertion for a cosmetic sentence terminator.
+        if display_title(source.label) != display_title(current.label):
+            current.label = source.label
         for entry in source.knowledge:
             item = entry.model_copy(update={"evidence_key": refs[entry.evidence_key]})
             if item not in current.knowledge:
                 current.knowledge.append(item)
         return validate(graph), [scene.key]
 
-    require(draft.scenarios[0].key == scene.key, "模型未保留指定场景编号，请重新生成")
+    local = draft.scenarios[0]
+    targets = {local.key, *local.step_keys, *local.transition_keys}
+    require(all(g.target_key in targets and g.target_key != base.graph_key for g in draft.gaps),
+            "场景调整只能补充当前场景、节点和连线的缺口")
     position = graph.scenarios.index(scene)
     old_gaps = list(graph.gaps)
     removed = detach(graph, scene, replacing=True)

@@ -468,7 +468,7 @@ function Details({
   onOpen,
   onPreview,
 }: {
-  edit?: () => void;
+  edit?: (ai: boolean) => void;
   nodePath: string;
   gaps: GraphScenario["gaps"];
   onRelated: () => void;
@@ -585,7 +585,8 @@ function Details({
         {impact ? impactType : effect ? "数据变化" : edge ? transitionNames[edge.kind] : module?.label}
       </p>
       <div className="graph-node-heading"><h3>{impact?.label || (effect ? objects.get(effect.object_key)?.label : edge ? `${from || ""} → ${to || ""}` : step?.label)}</h3>
-        {hasStepSelection && edit && <button type="button" aria-label="调整节点" title="调整节点" onClick={edit}>···</button>}
+        {hasStepSelection && edit && <button type="button" onClick={() => edit(true)}>AI 调整</button>}
+        {hasStepSelection && edit && <button type="button" onClick={() => edit(false)}>微调</button>}
         {hasStepSelection && <button type="button" aria-haspopup="dialog" onClick={() => setTab("业务说明")}>
           <Eye size={15} aria-hidden="true" />详情
         </button>}
@@ -917,6 +918,11 @@ export default function BusinessGraphView({
   const graphPath = `${base}?${query}`;
   const diagnostic = graphDiagnostics(route);
   const [editing, setEditing] = useState<Focus>();
+  function adjustWithAI(target: Focus) {
+    setEditing(undefined);
+    setFocus(target);
+    setGenerationGraph(graphPath);
+  }
   const [focus, setFocus] = useState<Focus>();
   useEffect(() => { setEditing(undefined); setFocus(undefined); }, [graphPath]);
   const canEvolve = diagnostic && canEditGraph && !!route.analysis && !route.release && !route.graph_revision;
@@ -1195,7 +1201,7 @@ export default function BusinessGraphView({
       </p>
     ) : (
       <Details
-        edit={maintain && selectedStep ? () => setEditing({ scene_key: scene.key,
+        edit={maintain && selectedStep ? (ai) => (ai ? adjustWithAI : setEditing)({ scene_key: scene.key,
           node_key: selectedStep.key, title: selectedStep.label }) : undefined}
         node={node} nodePath={nodePath} gaps={openGaps}
         onRelated={() => setRelatedPath(resource)} relatedPhase={related.phase}
@@ -1385,8 +1391,13 @@ export default function BusinessGraphView({
                 {panel === "flow" ? listMode ? "主路径" : "流程画布" : panelNames[panel]}
               </h2>
               <div className="business-graph-canvas-actions">
+                {canEditGraph && generationAnalysis && (route.release || route.graph_revision) &&
+                  <button type="button" onClick={() => onNavigate({ analysis: generationAnalysis, release: "",
+                    graph_revision: "", scenario: "", step: "", edge: "", impact: "" }, readingPosition())}>前往工作区编辑</button>}
+                {maintain && scene && <button type="button" onClick={() =>
+                  adjustWithAI({ scene_key: scene.key, title: scene.label })}>AI 调整场景</button>}
                 {maintain && scene && <button type="button" onClick={() => setEditing({ scene_key: scene.key, title: scene.label })}
-                  aria-label="调整场景" title="调整场景">场景 ···</button>}
+                  aria-haspopup="dialog">场景设置</button>}
                 {scene && <button type="button" aria-expanded={!hideDetails}
                   aria-label={hideDetails ? "展开节点详情" : "收起节点详情"}
                   title={hideDetails ? "展开节点详情" : "收起节点详情"}
@@ -1470,7 +1481,7 @@ export default function BusinessGraphView({
           )}
           {editing && maintain && appendRelease && <GraphMaintenance endpoint={base} release={appendRelease}
             focus={editing} close={() => setEditing(undefined)}
-            ai={() => { setFocus(editing); setEditing(undefined); setGenerationGraph(graphPath); }}
+            ai={() => adjustWithAI(editing)}
             saved={scenario => {
               setEditing(undefined);
               setRetry(n => n + 1);

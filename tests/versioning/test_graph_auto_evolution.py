@@ -2483,17 +2483,17 @@ def test_graph_maintenance_actions_in_browser(auto, tmp_path, monkeypatch):
             page.goto(url + f"/#project={pid}&analysis={aid}&view=business-graph&graph=example&scenario=normal&step=secret_step")
             page.get_by_label("密码", exact=True).fill("owner")
             page.get_by_role("button", name="打开交互工作台").click()
-            edit = page.get_by_role("button", name="调整节点", exact=True)
+            edit = page.get_by_role("button", name="微调", exact=True)
             edit.click()
             dialog = page.get_by_role("dialog", name="节点调整")
             dialog.get_by_label("节点名称").fill("核对退款")
             dialog.get_by_role("button", name="保存文字").click()
             expect(page.locator(".graph-node-heading h3")).to_have_text("核对退款")
-            edit.click()
-            dialog.get_by_role("button", name="AI 调整节点").click()
+            page.get_by_role("button", name="AI 调整", exact=True).click()
             expect(page.get_by_role("button", name="精简描述")).to_be_visible()
             page.get_by_role("button", name="关闭图谱生成").click()
-            page.get_by_role("button", name="调整场景").click()
+            expect(page.get_by_role("button", name="AI 调整场景")).to_be_visible()
+            page.get_by_role("button", name="场景设置").click()
             expect(page.get_by_role("button", name="删除场景")).to_be_visible()
 
 
@@ -2513,3 +2513,112 @@ def test_restore_then_reapply_same_caption_is_a_new_edit(auto):
         data(web.put(path, headers={"X-CSRF-Token": csrf, "Idempotency-Key": operation}, json=payload))
     result = data(web.get(path, params={"release_id": rid}))
     assert result["graph"]["lettering"]["normal"]["@"]["label"] == "退款"
+
+
+@pytest.mark.parametrize("case", ["wrong_scene", "global_gap", "node_reuse", "scene_reuse"])
+def test_adjustment_rejects_out_of_scope_proposals(auto, monkeypatch, case):
+    from uuid import uuid4
+
+    from vks_api import ai_gateway
+
+    from tests.interactive.test_business_graphs import configure_graph_model, graph_model_response
+
+    pilot = auto[0]
+    headers = configure_graph_model(pilot)
+    web, scope = pilot["web"], pilot["scope"]
+    endpoint = f"{pilot['prefix']}/example/generation"
+    node = case in ("wrong_scene", "node_reuse")
+    author = endpoint.removesuffix("/generation") + "/authoring"
+    if case.endswith("reuse"):
+        raw = web.get(author, params=scope).json()["data"]
+        patch = {"maintenance": {"kind": "text", "scene": "private_scenario", "step": "wait",
+                                 "label": "人工标题", "action": "人工说明", "operation_id": str(uuid4())}}
+        assert web.put(author, headers={**headers, "Idempotency-Key": str(uuid4())},
+                       json={**scope, "base_graph_version": raw["graph_version"], "patch": patch}).is_success
+    before = web.get(author, params=scope).json()["data"]
+    calls = []
+
+    def model(_config, body):
+        response = graph_model_response(body)
+        output = response["output"][0]["content"][0]
+        draft = json.loads(output["text"])
+        draft["scenarios"][0]["key"] = "private_scenario"
+        draft["steps"][0]["key"] = draft["scenarios"][0]["start_step"] = "wait"
+        if case == "wrong_scene":
+            draft["scenarios"][0]["key"] = "normal"
+        if case == "global_gap":
+            draft["gaps"] = [{"target_key": "example", "question": "是否适用全部业务流程？",
+                              "missing_evidence": "需要补充适用范围", "evidence_keys": draft["steps"][0]["evidence_keys"]}]
+        output["text"] = json.dumps(draft)
+        calls.append(body)
+        return response
+
+    monkeypatch.setattr(ai_gateway, "request_model", model)
+    form = {**scope, "operation": "append", "scene_key": "private_scenario", "instruction": "精简流程"}
+    assert web.post(endpoint, json={**form, "node_key": "start"}, headers=headers).status_code == 409
+    assert not calls
+    if node:
+        form["node_key"] = "wait"
+    original = web.get(endpoint.removesuffix("/generation") + "/scenarios/normal", params=scope).json()["data"]
+    result = web.post(endpoint, json=form, headers=headers)
+    assert result.status_code == 409, result.text
+    assert web.get(author, params=scope).json()["data"] == before
+    assert web.get(endpoint.removesuffix("/generation") + "/scenarios/normal", params=scope).json()["data"] == original
+
+
+@pytest.mark.parametrize("auto", ["gap"], indirect=True)
+def test_targeted_adjustment_protects_shared_proofs(auto):
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from vks_api.business_graph_contracts import BusinessGraphInput
+    from vks_api.business_graph_generation import GraphGenerator
+    from vks_api.business_graphs import graph_gap_key
+    from vks_api.graph_maintenance import adjust
+
+    pilot = auto[0]
+    base = BusinessGraphInput.model_validate(pilot["raw"])
+    key = graph_gap_key(base.graph_key, base.gaps[0])
+    scene = next(s for s in base.scenarios if s.key == "private_scenario")
+    step = next(s for s in base.steps if s.key == "wait")
+    if "public" not in step.evidence_keys:
+        step.evidence_keys.append("public")
+    ref = next(e for e in base.evidence if e.key == "public")
+    form = SimpleNamespace(scene_key=scene.key, node_key=step.key)
+
+    def check(label, action):
+        draft = SimpleNamespace(scenarios=[scene], steps=[step.model_copy(update={
+            "label": label, "action": action, "knowledge": [], "evidence_keys": ["public"],
+        })], evidence=[ref], effects=[], transitions=[], data_objects=[], gaps=[])
+        graph, keys = adjust(base, draft, form, uuid4())
+        proposal = SimpleNamespace(graph=graph, added_scenario_keys=keys)
+        GraphGenerator._guard_adjustment(None, base, proposal, {"gap_proof_sets": {key: "public"}})
+        return graph
+
+    assert check(step.label + "。", step.action) == base
+    with pytest.raises(DomainError, match="已核实"):
+        check(step.label, "改为发起退款")
+
+
+def test_adjustment_resolves_links_against_selected_workspace(auto, monkeypatch):
+    from vks_api.business_graph_authoring import GraphAuthoring
+    from vks_api.business_graph_generation import GraphGenerationRequest, GraphGenerator
+    from vks_api.business_graphs import BusinessGraphService
+
+    pilot, pid, *_ = auto
+    generator = GraphGenerator(BusinessGraphService(pilot["service"]))
+    form = GraphGenerationRequest(release_id=pilot["raw"]["release_id"], operation="append",
+                                  scene_key="private_scenario", node_key="wait", instruction="精简描述")
+    original = GraphAuthoring._validate_links
+    selections = []
+
+    def validate(self, *args, **kwargs):
+        selections.append(kwargs.get("selection"))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(GraphAuthoring, "_validate_links", validate)
+    with generator.graphs.reading.db() as session:
+        generator._generation_target(session, pilot["owner"], pid, "example", form)
+        assert selections and selections[-1]
+        tree, root = selections[-1]
+        assert tree.find(pid, root, "graphs", "example")

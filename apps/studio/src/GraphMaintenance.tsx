@@ -67,7 +67,7 @@ export function GraphMaintenance({ endpoint, release, focus, close, ai, saved }:
   const subject = node ? "节点" : "场景";
   return <dialog className="graph-maintenance" ref={dialog} aria-label={subject + "调整"}
     onCancel={e => { e.preventDefault(); if (!busy) close(); }}>
-    <h2>{remove ? "删除场景" : "调整" + subject} · {focus.title}</h2>
+    <h2>{remove ? "删除场景" : node ? "微调节点" : "场景设置"} · {focus.title}</h2>
     {!graph || !original || !scene ? <p role="status">{read.phase === "loading"
       ? "正在读取当前版本…" : "无法维护此版本，请重新打开工作区图谱或检查权限。"}</p> :
       remove ? <>
@@ -89,6 +89,7 @@ export function GraphMaintenance({ endpoint, release, focus, close, ai, saved }:
           {override && <button type="button" disabled={busy} onClick={() => void save("restore")}>恢复自动生成内容</button>}
         </form>
         {!node && !isDefault && <button disabled={busy} onClick={() => void save("default")}>设为默认场景</button>}
+        {!node && !others.length && <p>仅剩一个场景，无法删除。</p>}
         {!node && !!others.length && <button className="remove" disabled={busy} onClick={() => setRemove(true)}>删除场景</button>}
       </>}
     <button disabled={busy} onClick={close}>取消</button>
