@@ -15,6 +15,7 @@ from .business_graph_contracts import GraphRecord
 from .business_graphs import unique_object
 from .chatgpt_plan import current_selection
 from .graph_review_citations import MAX_SUPPORTS, CitationError, ReplyRejected, Support, resolve
+from .graph_review_focus import overlooked, prioritized
 from .graph_source_text import informative
 from .reading import ReadingService
 from .service import DomainError
@@ -46,7 +47,9 @@ STRUCTURED_INSTRUCTIONS = (
     "supports 中每项用 fact 说明该引文直接支持的事实，保留原文中的数值、单位和限制。优先填 focus 的 evidence_id（如 E1），引用整条时 quote 留空。"
     "章节编号 Cn 不能留空引文。引用章节或部分重点引文时 quote 必须是对应原文中唯一连续的 8 至 400 字符。"
     "不得引用问题、缺失说明、进度或核实状态。可回答时给出覆盖全部必要事实的依据，可来自同一章节不同位置。"
-    "冲突时给出至少两处相反原文。引文不能重叠。资料不足或无法判断时 supports 为空。"
+    "冲突时给出至少两处相反原文。引文不能重叠。无法判断时 supports 为空。"
+    "先按同一主体、业务编号和请求条件核对重点证据，再检查完整章节。排序只用于阅读，不表示可信度。"
+    "资料不足时用 reason 区分已证事实、仍缺事实及原因，若存在部分依据用 supports 引用，不能把已提供的事实说成缺失。"
 )
 
 
@@ -140,6 +143,8 @@ def _batches(config, materials, *, structured=False):
     # its model call passages from another question, even for the same author.
     batches = []
     for item in materials:
+        if structured:
+            item = prioritized(item)
         body = _model_body(config, [item], structured=structured)
         if request_input_tokens(body) > config["max_input_tokens"]:
             raise DomainError("VKS_LIMIT_EXCEEDED", "缺口补充资料超出模型输入预算，请调整 AI 设置", 422)
@@ -230,7 +235,9 @@ def _structured_judgments(protocol, response, items):
         expected = {"conflicting": 2, "answerable": 1}.get(output.answerability, 0)
         if not output.reason.strip():
             raise ValueError("Empty assessment reason")
-        if len(resolved) < expected or not expected and resolved:
+        if len(resolved) < expected or (not expected and resolved and (
+            output.answerability != "insufficient" or isinstance(output, LegacyAssessment)
+        )):
             raise CitationError("coverage", "核实判断与所需引文数量不符。")
         decisions[output.key] = {
             "answerability": output.answerability, "reason": output.reason.strip(),
@@ -299,6 +306,19 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
         ai.settle(usage_id, config, *tokens, "succeeded")
         return result
 
+    def follow_up(items, body, first):
+        try:
+            return send(items, body, correction=first)
+        except ai_gateway.ModelNotSent:
+            # The first response was rejected, and the second never left.
+            first.details["correction_not_sent"] = True
+            raise first from None
+        except ReplyRejected as second:
+            second.details["first_issue"] = first.details["citation_issue"]
+            second.details.setdefault("correction_attempted", True)
+            second.details.setdefault("correction_failure_reason", second.details["citation_issue"])
+            raise
+
     decisions = {}
     for items, body in batches:
         try:
@@ -322,16 +342,29 @@ def evaluate_gap_materials(service, actor, pid, materials, *, preflight=None, ex
                     messages[0]["content"] += " 本题没有重点引文。只能引用章节并逐字填写 quote，找不到原文则返回 unknown 和空 supports。"
             if request_input_tokens(body) > config["max_input_tokens"]:
                 raise
-            try:
-                result = send(items, body, correction=first)
-            except ai_gateway.ModelNotSent:
-                # The first response was rejected, and the second never left.
-                first.details["correction_not_sent"] = True
-                raise first from None
-            except ReplyRejected as second:
-                second.details["first_issue"] = first.details["citation_issue"]
-                second.details.setdefault("correction_attempted", True)
-                second.details.setdefault("correction_failure_reason", second.details["citation_issue"])
-                raise
+            result = follow_up(items, body, first)
+        else:
+            # Only a clean first response can trigger a second look. Never
+            # combine it with a third call for citation formatting.
+            item, = items
+            refs = overlooked(item, result[item["key"]]) if structured else []
+            if refs:
+                messages = body.get("input") or body["messages"]
+                messages[0]["content"] += (
+                    " 请反向核对 " + "、".join(refs) +
+                    "。逐项辨别是否同一现场，说明已证、未证及适用差异，支持部分事实也须逐字引用。"
+                )
+                if request_input_tokens(body) <= config["max_input_tokens"]:
+                    if on_correction:
+                        on_correction("missing_fact_check")
+                    result = follow_up(items, body, CitationError("missing_fact_check", "缺项需复核。"))
+        if structured:
+            item, = items
+            decision = result[item["key"]]
+            if overlooked(item, decision):
+                decision.update(
+                    answerability="unknown", quotes=[], _resolved=[], _unresolved_denial=True,
+                    reason="重点引文与缺失说明存在重合，尚未确认是否属于同一对象和适用条件，请核对原文。",
+                )
         decisions.update(result)
     return decisions

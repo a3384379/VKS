@@ -696,6 +696,11 @@ def _evaluate_one(authoring, actor, pid, form, config, original, slot_id, identi
         for key, decision in decisions.items():
             from .graph_review_history import archive
 
+            if ((decision.pop("_unresolved_denial", False) or (decision["answerability"] == "unknown"
+                    and receipt.first_issue == "missing_fact_check"))
+                    and (key in proof_map(record)
+                         or record.get("gap_judgments", {}).get(key, {}).get("answerability") == "answerable")):
+                raise ReplyRejected("missing_fact_check", "反向核对仍不能确认缺项，原核实依据已保留。")
             if previous := record.get("gap_judgments", {}).get(key):
                 archive(record, key, previous, "reassessed")
             for field in ("auto_resolved_gaps", "gap_proof_sets", "gap_reviews", "gap_statuses", "gap_invalidations"):

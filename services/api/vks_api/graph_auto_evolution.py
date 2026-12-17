@@ -799,10 +799,12 @@ def independent_changes(graphs, s, actor, pid, aid, base, groups):
     protected = {k for k, d in judgments.items() if d["answerability"] == "answerable"}
     if not protected:
         return groups
+    from .graph_gap_context import inheritance_view
+
     prior = review_contexts(base)
 
     def compatible(batch):
-        contexts = review_contexts(project(base, batch))
+        contexts = review_contexts(inheritance_view(base, project(base, batch)))
         return all(key in prior and contexts.get(key) == prior[key] for key in protected)
 
     # Most batches are unrelated. Split only when a batch intersects the
