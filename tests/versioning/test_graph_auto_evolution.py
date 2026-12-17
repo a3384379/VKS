@@ -2086,6 +2086,32 @@ def test_shared_terms_do_not_route_foreign_rules_to_large_steps():
 
 
 @pytest.mark.parametrize("auto", ["outcome"], indirect=True)
+def test_scoped_inspection_preserves_results_without_checklist_lookup(auto, monkeypatch):
+    from vks_api import graph_inspection
+
+    pilot, _, aid, _, csrf, _, _ = auto
+    original = graph_inspection.gap_overview
+    calls = []
+
+    def observe(*args, **kwargs):
+        calls.append(kwargs.get("include_checklist", True))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(graph_inspection, "gap_overview", observe)
+    for action in ("inspection", "improvement-plan"):
+        def request(**scope):
+            return data(pilot["web"].post(
+                pilot["prefix"] + "/" + action, json={"analysis_set_id": aid, **scope},
+                headers={"X-CSRF-Token": csrf},
+            ))["modules"]
+
+        expected = next(row for row in request() if row["graph_key"] == "example")
+        assert request(graph_key="example") == [expected]
+        assert request(graph_keys=["example"], summary=True) == [{**expected, "findings": []}]
+    assert calls == [False] * 6
+
+
+@pytest.mark.parametrize("auto", ["outcome"], indirect=True)
 def test_inspection_rechecks_documents_and_previews_conditional_outcomes(auto):
     pilot, pid, aid, base, csrf, versions, frozen = auto
     web, service = pilot["web"], pilot["service"]

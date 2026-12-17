@@ -116,6 +116,14 @@ function App() {
       if (activeSession.current.accountId) void checkSession(true);
     });
     void checkSession();
+    // Give the session request the first connection before scheduling graph
+    // chunks. No project data is requested until authorization succeeds.
+    const target = parseStudioRoute(location.hash);
+    if (!target.invalid && target.route.project &&
+        (target.route.view === "business-graph" || target.route.view === "business-graphs")) {
+      void loadWorkspace().catch(() => {});
+      void import("./BusinessGraphView").catch(() => {});
+    }
     return () => {
       unsubscribe();
       authRequest.current?.abort();

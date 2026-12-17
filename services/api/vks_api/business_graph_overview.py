@@ -179,7 +179,8 @@ def workspace_checks(graphs, s, actor, pid, rid, keys):
 
 
 def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_status=True, construction=False,
-                 summary=False, directory=False, session=None, graph_keys=None, issue_limit=None, scene_sink=None, scene_keys=None, invalidation_sink=None):
+                 summary=False, directory=False, session=None, graph_keys=None, issue_limit=None, scene_sink=None, scene_keys=None,
+                 invalidation_sink=None, include_checklist=True):
     if directory and (not summary or construction):
         from .service import DomainError
 
@@ -530,7 +531,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
         targets = []
         named = s.get(Release, release_id) if managed and release_id else None
         checklist = named
-        if aid and managed and not summary:
+        if include_checklist and aid and managed and not summary:
             from .materials import MaterialTrash
 
             checklist = s.scalar(select(Release).where(
@@ -557,9 +558,12 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             if not linked and plan.implicit:
                 continue
             projection = linked[1] if linked else None
+            # Scoped inspection still needs every authorized destination, but
+            # only the source modules contribute gaps and assessment targets.
+            in_scope = not scene_keys or plan.key in scene_keys
             gaps = (project_gaps(projection, partial(visible_impact, saved.id), summary=summary)
-                    if projection and not directory else [])
-            if scene_sink is not None and projection and (not scene_keys or plan.key in scene_keys):
+                    if projection and not directory and in_scope else [])
+            if scene_sink is not None and projection and in_scope:
                 scene_sink[plan.key] = [
                     projection.scenario(scene, lambda ref: None, partial(visible_impact, saved.id))
                     for scene in projection.scenarios()
@@ -646,7 +650,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                     workspace_graph=(projection.graph, record, choices) if managed else None,
                 ))
             baseline = checklist
-            if managed and aid and saved and gaps and not summary and not baseline:
+            if include_checklist and managed and aid and saved and gaps and not summary and not baseline:
                 # Source versions can predate the editable graph. Only reuse an exact readable scope.
                 from .versioning.models import GraphSelection
 
@@ -662,7 +666,8 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                     )
                     source = loaded[1] if loaded else None
                 else:
-                    loaded = graphs._load(s, actor, pid, saved.id, plan.key)
+                    loaded = (graphs._load_selection(s, actor, pid, origin_selection, plan.key, narrow=True)
+                              if origin_selection else graphs._load(s, actor, pid, saved.id, plan.key, pinned=False))
                     source = loaded[4] if loaded else None
                 if source and source.graph.menu == projection.graph.menu:
                     origin_record = {}
