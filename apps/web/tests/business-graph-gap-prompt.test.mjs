@@ -35,6 +35,10 @@ test("bulk follow-up includes open gaps with pinned evidence and menus awaiting 
             key: "source", label: "结果核对", document_label: "收费说明",
             document_revision_id: "revision-doc", section_revision_id: "revision-sec",
             claim: "这里存有图谱结论，批量提示词使用文档定位",
+          }, {
+            key: "source-2", label: "结果核对", document_label: "收费说明",
+            document_revision_id: "revision-doc", section_revision_id: "revision-sec",
+            claim: "同章另一条证据",
           }],
         }, {
           key: "closed-charge-gap", question: "已核实的收费问题", status: "已核实",
@@ -65,6 +69,7 @@ test("bulk follow-up includes open gaps with pinned evidence and menus awaiting 
   const gap = checklist.modules[0].gaps[0];
   assert.equal(gap.locations[0].step_key, "pay-check");
   assert.equal(gap.status, undefined);
+  assert.deepEqual(gap.evidence.map((entry) => entry.evidence_key), ["source", "source-2"]);
   assert.equal(gap.evidence[0].section_revision_id, "revision-sec");
   assert.equal(gap.missing_evidence, overview.modules[0].gaps[0].missing_evidence);
   assert.match(prompt, /图谱管理 → 资料缺口 → 导入补充资料/);
@@ -74,4 +79,25 @@ test("bulk follow-up includes open gaps with pinned evidence and menus awaiting 
   assert.doesNotMatch(prompt, /import_business_graph_supplements/);
   assert.doesNotMatch(prompt, /这里存有图谱结论/);
   assert.doesNotMatch(prompt, /已核实|待验证|项目闭环状态/);
+});
+
+test("gap details group navigation by revision and list each evidence key and claim", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const file = new URL("../../studio/src/GapEvidenceList.tsx", import.meta.url);
+  const { code } = await transform(await readFile(file, "utf8"), {
+    loader: "tsx", format: "esm", jsxFactory: "createElement",
+  });
+  const { GapEvidenceList } = await import("data:text/javascript;base64," +
+    Buffer.from("import { createElement } from " + JSON.stringify(import.meta.resolve("react")) + ";\n" + code).toString("base64"));
+  const chapter = { document_label: "说明", label: "核对", document_revision_id: "d", section_revision_id: "s" };
+  const evidence = [
+    { ...chapter, key: "first", claim: "第一条" },
+    { ...chapter, key: "second", claim: "另一条" },
+    { ...chapter, key: "third", claim: "其他修订", document_revision_id: "d2" },
+  ];
+  const html = renderToStaticMarkup(createElement(GapEvidenceList, { evidence, analysis: "current" }));
+  assert.match(html, /2 个章节 · 3 条证据/);
+  assert.equal(html.match(/<button/g).length, 2);
+  for (const { key, claim } of evidence) assert.ok(html.includes(`<code>${key}</code> · ${claim}`));
 });

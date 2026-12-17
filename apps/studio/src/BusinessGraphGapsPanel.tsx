@@ -1,3 +1,4 @@
+import { GapEvidenceList } from "./GapEvidenceList";
 import { GraphReviewDetails } from "./GraphReviewDetails";
 import { api, mutation } from "../../web/src/api";
 import { GraphGapComparison } from "./GraphGapComparison";
@@ -310,23 +311,9 @@ function ModuleGaps({
                   </ul>
                 </details>
               )}
-              {release && gap.evidence.length > 0 && (
-                <details className="graph-gap-overview-evidence">
-                  <summary>依据章节 <span>{gap.evidence.length}</span></summary>
-                  <ul>
-                    {gap.evidence.map((source) => (
-                      <li key={source.key}>
-                        <button type="button" onClick={() => onNavigate({
-                          view: "documents", analysis: "", release, doc: source.document_revision_id,
-                          section: source.section_revision_id, reader: "standard",
-                        })}>
-                          {source.document_label} · {source.label}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </details>
-              )}
+              <GapEvidenceList evidence={gap.evidence} onSource={onNavigate}
+                analysis={overview.analysis_set_id}
+                release={overview.release_id || (overview.analysis_set_id ? "" : release)} />
             </li>
           ))}
         </ul>

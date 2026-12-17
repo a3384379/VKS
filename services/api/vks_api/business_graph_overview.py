@@ -520,6 +520,7 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
 
         modules = []
         module_gaps = {}
+        display_evidence = {}
         menu_position = menu_position_lookup(graphs.previews.service, s)
         targets = []
         named = s.get(Release, release_id) if managed and release_id else None
@@ -558,6 +559,8 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
                     for scene in projection.scenarios()
                 ]
             module_gaps[plan.key] = gaps
+            if gaps and not summary:
+                display_evidence[plan.key] = projection.gap_evidence(by_chapter=False)
             if managed and projection:
                 evidence = review_evidence(graphs, s, actor, pid, choices, pinned[plan.key], projection.evidence)
 
@@ -714,6 +717,10 @@ def gap_overview(graphs, actor, pid, release_id, aid, *, include_supplement_stat
             active = sum(gap.status != "已核实" for gap in gaps)
             if summary:
                 module.open_gap_count = active
+            else:
+                # Keep chapter-based assessment fingerprints unchanged. Expand only the response.
+                for gap in module.gaps:
+                    gap.evidence = display_evidence[module.graph_key][gap.key]
             open_count += active
             closed += len(gaps) - active
         can_analyze = bool(aid and graphs.links.service._can(s, actor, pid, "knowledge:edit"))
