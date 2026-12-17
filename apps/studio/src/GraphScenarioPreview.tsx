@@ -176,7 +176,7 @@ function ScenarioContent({ scene, route, stepKey, edgeKey, effectKey, impactKey,
           edge ? `${idToLabel(edge.from_step)} → ${idToLabel(edge.to_step)}` : step?.label)}</h5>
         {module && <small>{module.label}</small>}
         {edge?.condition ? <p>{graphTransitionCondition(edge.condition)}</p>
-          : step && <GraphExcerpt text={step.action} />}
+          : step && <div><GraphExcerpt text={step.action} /></div>}
         {edge?.outcome && <p>{edge.outcome}</p>}
         {writes.length > 0 && <><h6>本步写入</h6><ul>{writes.map((row) => <li key={row.key}>
           {operationNames[row.operation]} {objects.get(row.object_key)}
