@@ -37,6 +37,12 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
     from vks_api.business_graph_contracts import BusinessGraphInput
     from vks_api.business_graphs import graph_source_sha256
 
+    start = next(step for step in source["steps"] if step["key"] == "start")
+    start["action"] += "。**完整说明**"
+    start["knowledge"] = [{
+        "kind": "rule", "evidence_key": start["evidence_keys"][0],
+        "text": '| 栏目 | 用途 |\n|---|---|\n| <a id="field-test"></a>金额 | **核对** |',
+    }, {"kind": "input", "evidence_key": start["evidence_keys"][0], "text": "| 单行 | `单号` |"}]
     source["effects"].extend([
         {**source["effects"][0], "key": "read-effect", "operation": "read", "field": "读状态"},
         {**source["effects"][0], "key": "pending-effect", "field": "待测字段",
@@ -113,6 +119,13 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
             graph.get_by_role("button", name="详情", exact=True).click()
             node_preview = page.get_by_role("dialog", name="节点详情 · step start")
             expect(node_preview).to_contain_text("action start")
+            expect(node_preview.locator("strong").first).to_have_text("完整说明")
+            expect(node_preview.locator("th")).to_have_text(["栏目", "用途"])
+            expect(node_preview.locator("td")).to_have_text(["金额", "核对", "单行", "单号"])
+            expect(node_preview.locator("td strong")).to_have_text("核对")
+            expect(node_preview.locator("td code")).to_have_text("单号")
+            expect(node_preview).not_to_contain_text("field-test")
+            ink = node_preview.locator(".rich-markdown").first.evaluate("el => getComputedStyle(el).color")
             node_preview.get_by_role("button", name="关联资料", exact=True).click()
             expect(node_preview.get_by_role("region", name="关联文档")).to_be_visible()
             node_preview.get_by_role("button", name="分支与影响").click()
@@ -213,6 +226,7 @@ def test_exported_graph_opens_flow_impact_data_and_exact_evidence(
             evidence.click()
             document_preview = page.get_by_role("dialog", name="关联文档预览", exact=True)
             expect(document_preview.get_by_text("The example.", exact=True)).to_be_visible()
+            expect(document_preview.locator(".rich-markdown")).to_have_css("color", ink)
             assert page.url == graph_location
             page.keyboard.press("Escape")
             expect(document_preview).to_have_count(0)

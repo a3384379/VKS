@@ -22,7 +22,26 @@ mermaid.initialize({
 window.VksReaderDiagram = async (source) => {
   const problem = validateDiagramSource("mermaid", source);
   if (problem) throw new Error(problem);
-  const result = await mermaid.render("vks-reader-diagram", source);
+  // A non-layout frame can produce a syntactically valid SVG with zero
+  // label metrics. Wait inside the sandbox, bounded by the host timeout.
+  const ns = "http://www.w3.org/2000/svg";
+  const probe = document.createElementNS(ns, "svg");
+  const label = document.createElementNS(ns, "text");
+  label.textContent = "Mg中文";
+  probe.append(label);
+  document.body.append(probe);
+  const measurable = () => {
+    const box = label.getBBox();
+    return box.width > 0 && box.height > 0;
+  };
+  let result;
+  try {
+    while (!measurable()) await new Promise((resolve) => setTimeout(resolve, 100));
+    result = await mermaid.render("vks-reader-diagram", source);
+    if (!measurable()) throw new Error("图表文字尺寸不可用");
+  } finally {
+    probe.remove();
+  }
   if (typeof result.svg !== "string" || result.svg.length > MAX_SVG_LENGTH)
     throw new Error("图表输出过大");
   return result.svg;

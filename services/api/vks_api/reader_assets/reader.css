@@ -1672,3 +1672,28 @@ a {
   .prototype-toolbar .toolbar-hint { display: none; }
   .prototype-toolbar .vks-modes { margin: 0; }
 }
+
+/* Graph excerpts and source previews use the same reading palette. */
+:is(.reader-graph-preview-body .rich-markdown, .offline-graph-excerpt.rich-markdown) {
+  color: var(--vks-ink);
+  white-space: normal;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.offline-graph-excerpt.rich-markdown { font-size: inherit; line-height: 1.65; }
+.offline-graph-excerpt > :first-child { margin-top: 0; }
+.offline-graph-excerpt > :last-child { margin-bottom: 0; }
+:is(.reader-graph-preview-body, .offline-graph-excerpt) :is(strong, b, pre code) { color: var(--vks-ink); }
+:is(.reader-graph-preview-body, .offline-graph-excerpt) :is(a, :not(pre) > code) { color: var(--vks-primary); }
+:is(.reader-graph-preview-body, .offline-graph-excerpt) :is(h2, .md-table-scroll, th, td, pre, :not(pre) > code, .md-image-note) {
+  border-color: var(--vks-line);
+}
+:is(.reader-graph-preview-body, .offline-graph-excerpt) :is(th, :not(pre) > code) { background: var(--vks-active); }
+:is(.reader-graph-preview-body, .offline-graph-excerpt) :is(tr:nth-child(even) td, pre, blockquote) {
+  background: var(--vks-hover);
+}
+:is(.reader-graph-preview-body, .offline-graph-excerpt) :is(blockquote, .md-image-note, .md-image-caption, .md-code-language) {
+  color: var(--vks-muted);
+}
+:is(.reader-graph-preview-body, .offline-graph-excerpt) blockquote { border-color: var(--vks-primary); }
+:is(.reader-graph-preview-body, .offline-graph-excerpt) .task-list-item input { accent-color: var(--vks-primary); }

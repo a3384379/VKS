@@ -5,6 +5,7 @@ import type { Viewport } from "@xyflow/react";
 import { GraphQuickLook } from "../apps/studio/src/GraphQuickLook";
 import BusinessGraphCanvas from "../apps/studio/src/BusinessGraphCanvas";
 import { DataOverview, documentedWrite, effectText, operationNames } from "../apps/studio/src/GraphDataChanges";
+import { isTableRow } from "../apps/studio/src/graphExcerptSyntax";
 import "./reader_business_graph.css";
 import type {
   GraphEffect,
@@ -50,6 +51,7 @@ type Position = {
 };
 type Reader = {
   graphs: Graph[];
+  renderExcerpt: (text: string) => HTMLElement;
   onLocation: (params: URLSearchParams, replace?: boolean) => void;
   hasSection: (source: GraphEvidence) => boolean;
   previewSection: (source: GraphEvidence, opener: HTMLButtonElement) => void;
@@ -86,25 +88,6 @@ function action(label: string, onClick: () => void, className = "") {
   button.type = "button";
   button.addEventListener("click", onClick);
   return button;
-}
-
-function detailsField(label: string, value?: string) {
-  if (!value) return null;
-  const field = node("div", "offline-graph-field");
-  field.append(node("dt", "", label), node("dd", "", value));
-  return field;
-}
-
-function appendDetails(
-  parent: HTMLElement,
-  entries: readonly (readonly [label: string, value?: string])[],
-) {
-  const list = node("dl", "offline-graph-fields");
-  for (const [label, value] of entries) {
-    const field = detailsField(label, value);
-    if (field) list.append(field);
-  }
-  if (list.childElementCount) parent.append(list);
 }
 
 function graphQuery(position: Position) {
@@ -488,6 +471,32 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
     inspector.append(section);
   }
 
+  function excerpt(text: string) {
+    // A single evidence row may be extracted without the table header.
+    const columns = isTableRow(text) ? text.trim().split(/(?<!\\)\|/).length - 2 : 0;
+    const source = columns > 0 ? `|${" |".repeat(columns)}\n|${" --- |".repeat(columns)}\n${text.trim()}` : text;
+    const body = reader.renderExcerpt(source);
+    if (columns > 0) body.querySelector("thead")?.remove();
+    body.classList.add("offline-graph-excerpt");
+    return body;
+  }
+
+  function appendDetails(
+    parent: HTMLElement,
+    entries: readonly (readonly [label: string, value?: string])[],
+  ) {
+    const list = node("dl", "offline-graph-fields");
+    for (const [label, value] of entries) {
+      if (!value) continue;
+      const field = node("div", "offline-graph-field");
+      const detail = node("dd");
+      detail.append(excerpt(value));
+      field.append(node("dt", "", label), detail);
+      list.append(field);
+    }
+    if (list.childElementCount) parent.append(list);
+  }
+
   function inspectStep(step: GraphStep) {
     const module = activeScene.modules.find((item) => item.key === step.module_key);
     const heading = node("div", "offline-graph-panel-title");
@@ -500,7 +509,7 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
         views.set("业务说明", () => {
           const labels = { purpose: "业务说明", precondition: "前置条件", rule: "业务规则", input: "输入", output: "输出",
             exception: "异常处理", permission: "权限约束", idempotency: "防重复约束" };
-          content.append(node("p", "offline-graph-description", step.action));
+          content.append(excerpt(step.action));
           for (const item of step.knowledge ?? []) appendDetails(content, [[labels[item.kind], item.text]]);
         });
         if (changes.length) views.set("数据变化", () => {
@@ -516,7 +525,7 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
           for (const edge of links) {
             const target = activeScene.steps.find(row => row.key === edge.to_step);
             content.append(action(target?.label ?? "下一步", () => select({ kind: "step", key: edge.to_step })),
-              node("p", "offline-graph-description", edge.condition));
+              excerpt(edge.condition));
           }
           for (const impact of activeScene.impacts ?? []) {
             if (impact.source_step_key === step.key)
@@ -537,9 +546,7 @@ function mount(reader: Reader, quick?: { host: ReturnType<typeof createRoot>; cl
     }
     heading.append(node("h2", "", step.label), details("详情"));
     inspector.append(node("p", "offline-graph-eyebrow", module?.label ?? "业务步骤"), heading);
-    const intro = step.action.split(/(?<=[。！？])|[\r\n]/u, 1)[0];
-    if (intro) inspector.append(node("p", "offline-graph-description",
-      intro.length > 120 ? intro.slice(0, 119) + "…" : intro));
+    inspector.append(excerpt(step.action));
     const changes = activeScene.effects.filter((effect) => effect.step_key === step.key);
     const writes = changes.filter(documentedWrite);
     const reads = changes.filter((effect) => effect.operation === "read");

@@ -1872,6 +1872,7 @@
     }
     graphView = window.VksReadonlyGraph.mount({
       graphs,
+      renderExcerpt: text => window.VksReaderMarkdown.render(text, { link: () => null }),
       onLocation(params, replace) {
         const hash = "#" + params.toString();
         if (location.hash !== hash)
