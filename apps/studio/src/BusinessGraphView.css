@@ -95,11 +95,11 @@
   text-align: right;
 }
 
-.business-graph-more {
+.business-graph-menu {
   position: relative;
 }
 
-.business-graph-more summary {
+.business-graph-menu summary {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -112,16 +112,16 @@
   cursor: pointer;
 }
 
-.business-graph-more summary::-webkit-details-marker {
+.business-graph-menu summary::-webkit-details-marker {
   display: none;
 }
 
-.business-graph-more[open] summary,
-.business-graph-more summary:hover {
+.business-graph-menu[open] summary,
+.business-graph-menu summary:hover {
   background: var(--graph-selected);
 }
 
-.business-graph-more > div {
+.business-graph-menu > div {
   position: absolute;
   z-index: 20;
   inset: calc(100% + 6px) 0 auto auto;
@@ -135,14 +135,14 @@
   box-shadow: 0 8px 22px rgb(31 55 44 / 12%);
 }
 
-.business-graph-more > div button {
+.business-graph-menu > div button {
   justify-content: start;
   width: 100%;
   border: 0;
   background: transparent;
 }
 
-.business-graph-more > div button:hover:not(:disabled) {
+.business-graph-menu > div button:hover:not(:disabled) {
   background: var(--graph-selected);
 }
 
@@ -393,11 +393,19 @@
   margin-bottom: 7px;
 }
 
+.business-graph-canvas-actions .graph-view-options summary,
 .business-graph-canvas-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 5px 8px;
   min-height: 32px;
   font-size: 12px;
 }
+
+.graph-view-options[open] summary svg { transform: rotate(180deg); }
+.graph-view-options > div button { padding-inline: 10px; }
+.graph-view-options > div button:focus-visible { background: var(--graph-selected); }
 
 .business-graph-gap-trigger {
   position: relative;

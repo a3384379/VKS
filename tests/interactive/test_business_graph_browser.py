@@ -211,8 +211,10 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(module_search).not_to_be_visible()
             module_list.get_by_role("button", name="展开图谱模块").click()
             expect(module_search).to_be_visible()
+            page.locator(".graph-view-options summary").click()
             page.get_by_role("button", name="收起节点详情", exact=True).click()
             expect(page.locator(".business-graph-details-slot")).not_to_be_visible()
+            page.locator(".graph-view-options summary").click()
             page.get_by_role("button", name="展开节点详情", exact=True).click()
             expect(page.locator(".business-graph-details-slot")).to_be_visible()
             opened = parse_qs(urlsplit(page.url).fragment)
@@ -796,6 +798,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(effect_node).to_have_attribute("aria-pressed", "true")
             assert parse_qs(urlsplit(page.url).fragment)["panel"] == ["impact"]
             flow_tab.click()
+            page.locator(".graph-view-options summary").click()
             page.get_by_role("button", name="切换为列表", exact=True).click()
             node = page.get_by_role("button", name=f"试点菜单 {long_step}", exact=True)
             expect(node).to_be_visible()
@@ -823,10 +826,12 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
                             Math.abs((rect[before] + rect[after]) / 2 - midpoint) <= 1
                         );
                 }""", width == 390)
+            page.locator(".graph-view-options summary").click()
             page.get_by_role("button", name="切换为画布", exact=True).click()
             canvas.get_by_role("button", name="全屏查看", exact=True).click()
             expect(fullscreen.get_by_role("button", name="退出全屏", exact=True)).to_be_visible()
             fullscreen.get_by_role("button", name="退出全屏", exact=True).click()
+            page.locator(".graph-view-options summary").click()
             page.get_by_role("button", name="切换为列表", exact=True).click()
             expect(edge).to_be_visible()
             page.set_viewport_size({"width": 1330, "height": 840})
@@ -842,6 +847,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             branch_summary.click()
             page.get_by_role("button", name="查看目标步骤 收款待确认", exact=True).click()
             expect(details.get_by_role("heading", name="收款待确认", exact=True)).to_be_visible()
+            page.locator(".graph-view-options summary").click()
             page.get_by_role("button", name="查看全部数据变化", exact=True).click()
             expect(page.get_by_role("region", name="数据变化表")).to_contain_text("收款待确认 · 分支")
             page.get_by_role("button", name="业务流程", exact=True).click()
@@ -865,6 +871,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             assert graph_hash["release"] == [new_release_id] and graph_hash["step"] == ["check"]
             original_url = page.url
             document_source = documents.get_by_role("button", name="原单核对", exact=False)
+            page.locator(".graph-view-options summary").click()
             page.get_by_role("button", name="切换为画布", exact=True).click()
             canvas.get_by_role("button", name="全屏查看", exact=True).click()
             fullscreen.get_by_role("button", name="打开节点详情", exact=True).click()
@@ -878,6 +885,7 @@ def test_only_registered_menu_opens_graph_and_source_round_trip(materials, tmp_p
             expect(document_source).to_be_focused()
             page.keyboard.press("Escape")
             expect(fullscreen).to_have_count(0)
+            page.locator(".graph-view-options summary").click()
             page.get_by_role("button", name="切换为列表", exact=True).click()
             document_source.scroll_into_view_if_needed()
             graph_scroll = page.locator(".business-graph").evaluate("node => node.scrollTop")

@@ -20,6 +20,10 @@ import {
   ListChecks,
   Network,
   PanelRight,
+  ChevronDown,
+  List,
+  Table2,
+  Settings2,
   PanelsTopLeft,
   Server,
   Sparkles,
@@ -30,7 +34,6 @@ import { DataOverview, documentedWrite, effectText, operationNames } from "./Gra
 import { GraphExcerpt, hasGraphMarkdown, isGraphTable } from "./GraphExcerpt";
 import {
   graphEndpoint,
-  graphNodeIntroduction,
   graphTransitionCondition,
   primaryGraphDocuments,
   useGraphResource,
@@ -509,6 +512,8 @@ function Details({
     .map((key) => sources.get(key))
     .filter((source) => source !== undefined);
   const hasStepSelection = !!step && !(edge || effect || impact);
+  // The canvas carries only a short prefix. Render Markdown from the selected node's complete action.
+  const action = detail?.step.action ?? (step && step.action.length < 121 ? step.action : undefined);
   const knowledge = description?.step.knowledge ?? [];
   const effects = hasStepSelection ? detail?.effects ?? [] : [];
   const writes = effects.filter(documentedWrite);
@@ -521,7 +526,6 @@ function Details({
   })) : [];
   const mainDocuments = hasStepSelection ? primaryGraphDocuments(documents) : documents;
   const documentCount = detail?.evidence_count ?? documents.length;
-  const introduction = hasStepSelection ? graphNodeIntroduction(step.action) : "";
 
   const mainIndex = step ? scene.main_path.indexOf(step.key) : -1;
   const nextMainStep = mainIndex < 0 ? undefined : scene.main_path[mainIndex + 1];
@@ -591,7 +595,7 @@ function Details({
           <Eye size={15} aria-hidden="true" />详情
         </button>}
       </div>
-      {hasStepSelection ? <p className="business-graph-node-text">{introduction}</p>
+      {hasStepSelection ? action && <div className="business-graph-node-text"><GraphExcerpt text={action} /></div>
         : edge?.outcome && <div className="business-graph-node-text"><GraphExcerpt text={edge.outcome} /></div>}
       {writes.length > 0 && <section className="business-graph-detail-group" aria-label="本步写入">
         <h4>本步写入</h4>
@@ -739,6 +743,41 @@ function InfluenceList({ scene, onSelectEffect, onSelectImpact }: {
         ))}</ul>
       </section>}
     </div>
+  );
+}
+
+function GraphViewOptions({ children }: { children: ReactNode }) {
+  const menu = useRef<HTMLDetailsElement>(null);
+  function close() {
+    if (!menu.current) return;
+    menu.current.open = false;
+    menu.current.querySelector("summary")?.focus();
+  }
+  useEffect(() => {
+    function dismiss(event: PointerEvent) {
+      const el = menu.current;
+      if (el?.open && event.target instanceof Node && !el.contains(event.target)) el.open = false;
+    }
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
+  }, []);
+  return (
+    <details ref={menu} className="business-graph-menu graph-view-options"
+      onBlur={event => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+      }}
+      onKeyDown={event => {
+        if (event.key === "Escape" && event.currentTarget.open) {
+          event.preventDefault();
+          event.stopPropagation();
+          close();
+        }
+      }}>
+      <summary>视图<ChevronDown size={14} aria-hidden="true" /></summary>
+      <div onClick={event => {
+        if (event.target instanceof Element && event.target.closest("button")) close();
+      }}>{children}</div>
+    </details>
   );
 }
 
@@ -1280,7 +1319,7 @@ export default function BusinessGraphView({
                 </button>
               )}
               <details
-                className="business-graph-more"
+                className="business-graph-menu business-graph-more"
                 ref={more}
                 onBlur={(event) => {
                   if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) {
@@ -1394,33 +1433,34 @@ export default function BusinessGraphView({
                 {canEditGraph && generationAnalysis && (route.release || route.graph_revision) &&
                   <button type="button" onClick={() => onNavigate({ analysis: generationAnalysis, release: "",
                     graph_revision: "", scenario: "", step: "", edge: "", impact: "" }, readingPosition())}>前往工作区编辑</button>}
-                {maintain && scene && <button type="button" onClick={() =>
-                  adjustWithAI({ scene_key: scene.key, title: scene.label })}>AI 调整场景</button>}
-                {maintain && scene && <button type="button" onClick={() => setEditing({ scene_key: scene.key, title: scene.label })}
-                  aria-haspopup="dialog">场景设置</button>}
-                {scene && <button type="button" aria-expanded={!hideDetails}
-                  aria-label={hideDetails ? "展开节点详情" : "收起节点详情"}
-                  title={hideDetails ? "展开节点详情" : "收起节点详情"}
-                  onClick={() => setHideDetails(!hideDetails)}>
-                  <PanelRight size={16} />
-                </button>}
-                {scene && (
-                  <button type="button" onClick={() => switchPanel(panel === "data" ? "flow" : "data")}>
-                    {panel === "data" ? "返回业务流程" : "查看全部数据变化"}
-                  </button>
+                {maintain && scene && (
+                  <button type="button" onClick={() => setEditing({ scene_key: scene.key, title: scene.label })}
+                    aria-haspopup="dialog"><Settings2 size={15} aria-hidden="true" />场景设置</button>
                 )}
-                {panel !== "data" && (
-                  <button type="button" onClick={() => {
-                    if (compact) {
-                      setCompactCanvas(listMode);
-                      return;
-                    }
-                    const next = listMode ? "canvas" : "list";
-                    setReadingMode(next);
-                    onRememberPosition({ ...readingPosition(), readingMode: next });
-                  }}>
-                    {listMode ? "切换为画布" : "切换为列表"}
-                  </button>
+                {scene && (
+                  <GraphViewOptions key={scene.key}>
+                    {panel !== "data" && (
+                      <button type="button" onClick={() => {
+                        if (compact) {
+                          setCompactCanvas(listMode);
+                          return;
+                        }
+                        const next = listMode ? "canvas" : "list";
+                        setReadingMode(next);
+                        onRememberPosition({ ...readingPosition(), readingMode: next });
+                      }}>
+                        {listMode ? <Workflow size={15} /> : <List size={15} />}
+                        {listMode ? "切换为画布" : "切换为列表"}
+                      </button>
+                    )}
+                    <button type="button" aria-expanded={!hideDetails} onClick={() => setHideDetails(!hideDetails)}>
+                      <PanelRight size={15} />{hideDetails ? "展开节点详情" : "收起节点详情"}
+                    </button>
+                    <button type="button" onClick={() => switchPanel(panel === "data" ? "flow" : "data")}>
+                      {panel === "data" ? <ArrowLeft size={15} /> : <Table2 size={15} />}
+                      {panel === "data" ? "返回业务流程" : "查看全部数据变化"}
+                    </button>
+                  </GraphViewOptions>
                 )}
                 {scene && gapRead.phase === "failed" && <span role="alert">缺口读取失败</span>}
                 {scene && openGaps.length > 0 && <ScenarioGaps key={viewportKey} scene={scene} gaps={openGaps} />}

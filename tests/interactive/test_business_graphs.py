@@ -1198,6 +1198,10 @@ def test_canvas_and_node_respect_visible_paths(pilot):
     assert len(canvas["steps"][0]["action"]) <= 121
     node = project_get(pilot, path + "/nodes/start").json()["data"]
     assert node["has_details"] and "knowledge" not in node["step"]
+    assert node["step"]["action"] == start["action"]
+    compact = project_get(pilot, path + "/nodes/start", params={**pilot["scope"], "compact": True}).json()["data"]
+    assert compact["step"]["action"] == start["action"]
+    assert "knowledge" not in compact["step"]
     detail = project_get(pilot, path + "/nodes/start", params={**pilot["scope"], "details": True}).json()["data"]
     assert detail["step"] == start
     assert not detail["module"]["prototype_refs"]

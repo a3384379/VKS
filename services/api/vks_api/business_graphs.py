@@ -285,7 +285,8 @@ class BusinessGraphProjection:
                 effects=writes,
                 data_objects=[self._object(key) for key in dict.fromkeys(row.object_key for row in writes)],
                 has_details=bool(step.knowledge) or len(step.action) > 121,
-                step=step if details else self._brief(step),
+                # Only the canvas uses a truncated action. Keep knowledge lazy on the selected node.
+                step=step if details else step.model_copy(update={"knowledge": []}),
                 module=(self.modules[step.module_key].model_copy(update={"prototype_refs": []}) if details
                         else self._module(step.module_key, resolve_prototype)),
                 evidence=[self.evidence[key] for key in dict.fromkeys(step.evidence_keys)],
