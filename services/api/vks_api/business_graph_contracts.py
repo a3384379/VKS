@@ -208,7 +208,19 @@ class GraphEntryResult(GraphRecord):
     menu: GraphMenu | None = None
 
 
+class GraphPagePosition(GraphRecord):
+    release_id: UUID
+    package_id: UUID
+    sha256: GraphDigest
+    format: str
+    route: str
+    frame_path: list[str]
+
+
 class GraphNodeResult(GraphRecord):
+    evidence_count: int | None = None
+    document_ids: dict[UUID, UUID] | None = None
+    pages: dict[GraphDigest, GraphPagePosition] | None = None
     effects: list[GraphEffect]
     data_objects: list[GraphDataObject]
     has_details: bool

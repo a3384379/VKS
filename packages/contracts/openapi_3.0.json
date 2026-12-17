@@ -5157,6 +5157,16 @@
               "default": false,
               "title": "Details"
             }
+          },
+          {
+            "name": "compact",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Compact"
+            }
           }
         ],
         "responses": {
@@ -14071,6 +14081,51 @@
       },
       "GraphNodeResult": {
         "properties": {
+          "evidence_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Count"
+          },
+          "document_ids": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "propertyNames": {
+                  "format": "uuid"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Ids"
+          },
+          "pages": {
+            "anyOf": [
+              {
+                "patternProperties": {
+                  "^[0-9a-f]{64}$": {
+                    "$ref": "#/components/schemas/GraphPagePosition"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pages"
+          },
           "effects": {
             "items": {
               "$ref": "#/components/schemas/GraphEffect"
@@ -14114,6 +14169,51 @@
           "evidence"
         ],
         "title": "GraphNodeResult"
+      },
+      "GraphPagePosition": {
+        "properties": {
+          "release_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Release Id"
+          },
+          "package_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Package Id"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Sha256"
+          },
+          "format": {
+            "type": "string",
+            "title": "Format"
+          },
+          "route": {
+            "type": "string",
+            "title": "Route"
+          },
+          "frame_path": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Frame Path"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "release_id",
+          "package_id",
+          "sha256",
+          "format",
+          "route",
+          "frame_path"
+        ],
+        "title": "GraphPagePosition"
       },
       "GraphPatch": {
         "properties": {

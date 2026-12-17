@@ -184,6 +184,15 @@ export function GraphPrototypePreview({
     const request = new AbortController();
     async function read() {
       if (!pack) return;
+      const position = source.position;
+      if (position && release && source.page_ref && !source.binding_id && position.release_id === release &&
+          position.package_id === pack.id && position.sha256 === pack.sha256 && material) {
+        setVisual({ kind: "runtime", page: {
+          route: position.route, frame_path: position.frame_path,
+          page_ref: source.page_ref, package_artifact_id: pack.id,
+        } });
+        return;
+      }
       // The screenshot store only supports legacy manifests. Resolve the page
       // against the same saved version for state-root releases.
       if (release && !stateRoot) {

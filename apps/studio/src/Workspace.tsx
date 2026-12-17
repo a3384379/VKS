@@ -56,6 +56,7 @@ import {
 } from "lucide-react";
 import {
   RichMarkdown as Markdown,
+  preloadMarkdown,
   MarkdownReadingContext,
   findMarkdownAnchor,
   type MarkdownAttachmentLink,
@@ -382,10 +383,10 @@ const ReferenceManagement = lazy(() => import("./ReferenceManagement").then(({ R
 const DraftDocumentEditor = lazy(() => import("./ReferenceEdit").then(({ DraftDocumentEditor }) => ({ default: DraftDocumentEditor })));
 const RepairReference = lazy(() => import("./ReferenceEdit").then(({ RepairReference }) => ({ default: RepairReference })));
 const UndoReference = lazy(() => import("./ReferenceEdit").then(({ UndoReference }) => ({ default: UndoReference })));
-const GraphDocumentPreview = lazy(() =>
+const GraphDocumentPreview = preloadable<React.ComponentProps<typeof import("./BusinessGraphSourcePreview").GraphDocumentPreview>>(() =>
   import("./BusinessGraphSourcePreview").then(({ GraphDocumentPreview }) => ({ default: GraphDocumentPreview })),
 );
-const GraphPrototypePreview = lazy(() =>
+const GraphPrototypePreview = preloadable<React.ComponentProps<typeof import("./BusinessGraphSourcePreview").GraphPrototypePreview>>(() =>
   import("./BusinessGraphSourcePreview").then(({ GraphPrototypePreview }) => ({ default: GraphPrototypePreview })),
 );
 const PrototypeDirectory = lazy(() => import("./PrototypeDirectory"));
@@ -435,6 +436,16 @@ export default function Workspace({
     if (!route.graph_revision) BusinessGraphSwitcher.preload();
     if (!window.matchMedia("(max-width: 759px)").matches) GraphCanvas.preload();
   }, [inGraphLanding, inBusinessGraph, route.graph_revision]);
+  useEffect(() => {
+    if (!inBusinessGraph) return;
+    const timer = window.setTimeout(() => {
+      if (document.hidden) return;
+      GraphDocumentPreview.preload();
+      GraphPrototypePreview.preload();
+      preloadMarkdown();
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [inBusinessGraph]);
   const [projectTasksOpen, setProjectTasksOpen] = useState(0);
   const inMaterials = route.view === "materials";
   const inStorage = route.view === "storage";
@@ -510,7 +521,8 @@ export default function Workspace({
         selection_version: editableWorkspace.selection, documents: [], packages: [] } satisfies Catalog
     : undefined, [editableWorkspace, route.project, route.analysis, route.release, workspaceReady, invalid]);
   const deferredScope = useRef("");
-  const deferDocuments = compactView && !route.release && referenceSearch !== generation && !activeGraphPreview;
+  const deferDocuments = compactView && !route.release && referenceSearch !== generation &&
+    (!activeGraphPreview || !!activeGraphPreview.destination.release);
   const dashboardCatalog = catalog && !catalog.prototype_only ? catalog : draftShell;
   const [associationPreference] = useState(() => localStorage.getItem("vks.studio.association-tab"));
   const associationTab = route.reference_tab || associationPreference || "prototype";
@@ -6345,12 +6357,15 @@ export default function Workspace({
                   const source = activeGraphPreview.source as GraphEvidence;
                   const base = `/api/v5/projects/${encodeURIComponent(route.project)}/documents`;
                   const query = new URLSearchParams({ release_id: sourceRelease });
-                  const entries = await api<{ stable_id: string; revision_id: string; title: string }[]>(`${base}?${query}`, { signal });
-                  const entry = entries.find((item) => item.revision_id === revision);
+                  const entry = source.document_id
+                    ? { stable_id: source.document_id, title: source.document_label }
+                    : (await api<{ stable_id: string; revision_id: string; title: string }[]>(
+                      `${base}?${query}`, { signal },
+                    )).find(item => item.revision_id === revision);
                   if (!entry) throw new Error("所引用的文档修订在该保存版中不可读。");
                   query.set("section_revision_id", source.section_revision_id);
                   query.set("max_chars", "30000");
-                  const excerpt = await api<{
+                  const excerpt = source.excerpt ? await source.excerpt(sourceRelease) : await api<{
                     document_id: string; document_revision_id: string; section_revision_id: string;
                     markdown: string; next_offset: number | null;
                   }>(`${base}/${encodeURIComponent(entry.stable_id)}/excerpt?${query}`, { signal });
@@ -6467,7 +6482,8 @@ function SavedPrototypePreview({ project, release, account, source, onClose, onO
   onClose: () => void; onOpen: () => void;
 }) {
   const [result, setResult] = useState<{
-    pack?: Catalog["packages"][number]; binding?: Binding; material?: PrototypeMaterial; url?: string; stateRoot?: boolean;
+    pack?: Pick<Catalog["packages"][number], "id" | "package_key" | "sha256">;
+    binding?: Binding; material?: PrototypeMaterial; url?: string; stateRoot?: boolean;
   }>();
   const { package_key, binding_id } = source;
   useEffect(() => {
@@ -6476,6 +6492,15 @@ function SavedPrototypePreview({ project, release, account, source, onClose, onO
     const prefix = `/api/v3/projects/${encodeURIComponent(project)}/interactive`;
     const scope = new URLSearchParams({ release_id: release });
     let material: PrototypeMaterial | undefined;
+    const position = source.position;
+    if (!binding_id && source.page_ref && position?.release_id === release) {
+      const url = `${prefix}/packages/${position.package_id}/content?${scope}`;
+      const pack = { id: position.package_id, package_key, sha256: position.sha256 };
+      material = new PrototypeMaterial(url, pack.sha256, hostedStudio ? account : undefined,
+        position.format === "charge-prototype", true);
+      setResult({ pack, material, url, stateRoot: true });
+      return () => material?.dispose();
+    }
     void Promise.all([
       api<Catalog>(`${prefix}/catalog?${scope}&separate_graph_material=true`, options),
       binding_id ? api<Binding[]>(`${prefix}/bindings?${scope}&binding_id=${encodeURIComponent(binding_id)}`, options) : [],
@@ -6491,7 +6516,7 @@ function SavedPrototypePreview({ project, release, account, source, onClose, onO
       setResult({ pack, binding, material, url, stateRoot: catalog.storage_format === "state_root" });
     }).catch(() => { if (!controller.signal.aborted) setResult({}); });
     return () => { controller.abort(); material?.dispose(); };
-  }, [project, release, package_key, binding_id, account]);
+  }, [project, release, package_key, binding_id, account, source]);
   return <GraphPrototypePreview source={source} project={project} account={account} scope={{ release_id: release }}
     waiting={!result} stateRoot={result?.stateRoot} pack={result?.pack} binding={result?.binding} material={result?.material}
     contentUrl={result?.url || ""} onClose={onClose} onOpen={onOpen} />;

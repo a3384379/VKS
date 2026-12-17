@@ -88,10 +88,18 @@ class PrototypeReader:
         self.service = service
         self.reading = ReadingService(service)
 
-    def scope(self, s, actor, pid, analysis_set_id, release_id, *, keys=None, versioned=False, snapshot=False):
+    def scope(self, s, actor, pid, analysis_set_id, release_id, *, keys=None, versioned=False, snapshot=False, prototype_only=False):
         if bool(analysis_set_id) == bool(release_id):
             raise DomainError("VKS_INVALID_INPUT", "请选择准确的草稿或快照", 422)
         analysis, release = self.reading.baseline(s, actor, pid, analysis_set_id, release_id, versioned=versioned, graph=snapshot)
+        if prototype_only and getattr(release, "graph_read", False):
+            # A prototype has no document chapter dependencies. Keep full
+            # selection for older snapshots without installed package roots.
+            from .interactive_targets import package_root_ids, selected_roots
+
+            scoped = release.selections_for(release.state_tree, package_root_ids(self.service, s, pid))
+            if selected_roots(self.service, s, pid, scoped):
+                return analysis, release, scoped, None
         if keys and not release:
             choices = dict(
                 s.execute(

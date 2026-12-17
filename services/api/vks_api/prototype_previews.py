@@ -361,7 +361,7 @@ class PrototypePreviews:
 
     def studio_pages(self, actor, pid, aid, rid, package, page_ref, route, frame_path, offset, limit, *, directory=False, query=""):
         with self.reader.reading.db() as s:
-            _, release, choices, _ = self.reader.scope(s, actor, pid, aid, rid, versioned=True)
+            _, release, choices, _ = self.reader.scope(s, actor, pid, aid, rid, snapshot=True, prototype_only=True)
             found = [
                 row
                 for row in self._html_pages(s, actor, pid, choices, package_key=package)

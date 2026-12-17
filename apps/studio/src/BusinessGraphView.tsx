@@ -1,3 +1,4 @@
+import { graphExcerpts, type GraphPagePosition } from "./businessGraph";
 import { ReferenceDialog } from "./ReferencePreview";
 import BusinessGraphEvolution, { evolutionPath, type EvolutionFacts } from "./BusinessGraphEvolution";
 import { type ReactNode, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -428,7 +429,11 @@ function NodeHistory({ path, selectedStep }: { path: string; selectedStep: Graph
 }
 
 type NodeTab = "业务说明" | "数据变化" | "关联资料" | "分支与影响" | "变更记录";
-type NodeResult = { effects: GraphEffect[]; data_objects: GraphScenario["data_objects"]; has_details: boolean; step: GraphStep; module: GraphScenario["modules"][number]; evidence: GraphEvidence[] };
+type NodeResult = {
+  evidence_count?: number;
+  document_ids?: Record<string, string>;
+  pages?: Record<string, GraphPagePosition>;
+  effects: GraphEffect[]; data_objects: GraphScenario["data_objects"]; has_details: boolean; step: GraphStep; module: GraphScenario["modules"][number]; evidence: GraphEvidence[] };
 
 function NodeDialog({ title, tabs, active, onChange, onClose, children }: {
   title: string; tabs: NodeTab[]; active: NodeTab; onChange: (tab: NodeTab) => void;
@@ -481,19 +486,23 @@ function Details({
 }) {
   const [tab, setTab] = useState<NodeTab>();
   const detail = node.phase === "ready" && node.data.step.key === step?.key ? node.data : undefined;
+  const needsSources = (detail?.evidence_count ?? 0) > (detail?.evidence.length ?? 0);
   const full = useGraphResource<NodeResult>(
-    tab === "业务说明" && detail?.has_details ? nodePath + "&details=true" : "", 0, 0, undefined, nodePath,
+    (tab === "业务说明" && detail?.has_details) || (tab === "关联资料" && needsSources) ? nodePath + "&details=true" : "", 0, 0, undefined, nodePath,
   );
   if (!step && !edge && !effect && !impact) return <p>选择步骤或连线查看详情。</p>;
   const description = detail?.has_details ? full.phase === "ready" ? full.data : undefined : detail;
   const module = detail?.module ?? scene.modules.find((row) => row.key === step?.module_key);
+  const expanded = full.phase === "ready" ? full.data : detail;
   const sources = new Map(
-    (detail?.evidence ?? scene.evidence).map((evidence) => [evidence.key, evidence]),
+    (expanded?.evidence ?? scene.evidence).map((item) => [item.key, {
+      ...item, document_id: expanded?.document_ids?.[item.document_revision_id],
+    }]),
   );
   const objects = new Map(
     (detail?.data_objects ?? scene.data_objects).map((object) => [object.key, object]),
   );
-  const documents = (impact?.evidence_keys || effect?.evidence_keys || edge?.evidence_keys || detail?.step.evidence_keys || [])
+  const documents = (impact?.evidence_keys || effect?.evidence_keys || edge?.evidence_keys || expanded?.step.evidence_keys || [])
     .map((key) => sources.get(key))
     .filter((source) => source !== undefined);
   const hasStepSelection = !!step && !(edge || effect || impact);
@@ -504,10 +513,11 @@ function Details({
   const impacts = (scene.impacts ?? []).filter((row) => effect
     ? row.source_effect_keys.includes(effect.key)
     : hasStepSelection && row.source_step_key === step?.key);
-  const prototypes = hasStepSelection ? module?.prototype_refs || [] : [];
+  const prototypes = hasStepSelection ? (module?.prototype_refs ?? []).map(ref => ({
+    ...ref, position: ref.page_ref ? detail?.pages?.[ref.page_ref] : undefined,
+  })) : [];
   const mainDocuments = hasStepSelection ? primaryGraphDocuments(documents) : documents;
-  const mainDocumentKeys = new Set(mainDocuments.map(({ key }) => key));
-  const moreDocuments = documents.filter(({ key }) => !mainDocumentKeys.has(key));
+  const documentCount = detail?.evidence_count ?? documents.length;
   const introduction = hasStepSelection ? graphNodeIntroduction(step.action) : "";
 
   const mainIndex = step ? scene.main_path.indexOf(step.key) : -1;
@@ -607,8 +617,8 @@ function Details({
           {mainDocuments.map((source) => (
             <SourceButton key={source.key} source={source} compact={hasStepSelection} onPreview={onPreview} />
           ))}
-          {moreDocuments.length > 0 && <button type="button" className="graph-section-button" aria-haspopup="dialog"
-            onClick={() => setTab("关联资料")}>全部文档依据（{documents.length}）</button>}
+          {documentCount > mainDocuments.length && <button type="button" className="graph-section-button" aria-haspopup="dialog"
+            onClick={() => setTab("关联资料")}>全部文档依据（{documentCount}）</button>}
         </section>
       )}
       {edge?.condition && (
@@ -683,6 +693,8 @@ function Details({
           {effectText(row.after) && <p>变化后 · {row.after}</p>}
         </section>)}
         {tab === "关联资料" && <>{status}{sourcesList}
+          {needsSources && full.phase !== "ready" && (full.phase === "loading"
+            ? <p role="status">正在读取全部文档依据…</p> : <p role="alert">无法读取全部文档依据。</p>)}
           {!status && !documents.length && !prototypes.length && <p>暂无关联资料。</p>}
         </>}
         {tab === "分支与影响" && <>{related}
@@ -906,8 +918,9 @@ export default function BusinessGraphView({
   // Keep this decision stable as node selection adds a scenario to the URL.
   const [entry, setEntry] = useState({ graphPath, combine: !route.scenario });
   if (entry.graphPath !== graphPath) setEntry({ graphPath, combine: !route.scenario });
+  const readScope = `${route.project}?${query}`;
   const summaryRequest = useGraphResource<GraphSummary>(
-    entry.combine ? graphPath + "&canvas=true" : graphPath, requestKey, 0, onRead,
+    entry.combine ? graphPath + "&canvas=true" : graphPath, requestKey, 0, onRead, readScope,
   );
   const summary =
     summaryRequest.phase === "ready" &&
@@ -959,7 +972,7 @@ export default function BusinessGraphView({
       ? `${scenarioPath}?${query}&canvas=true`
       : "",
     requestKey,
-    0, onRead, graphPath,
+    0, onRead, readScope,
   );
   const topology = combined ? initial :
     scenarioKnown && scenarioRequest.phase === "ready" &&
@@ -971,7 +984,7 @@ export default function BusinessGraphView({
   const needsRelated = panel !== "flow" || !!route.edge || !!route.effect || !!route.impact;
   const related = useGraphResource<GraphScenario>(
     topology && (needsRelated || relatedPath === resource) ? resource + "&part=related" : "",
-    requestKey, 0, onRead, graphPath,
+    requestKey, 0, onRead, readScope,
   );
   const extra = related.phase === "ready" ? related.data : undefined;
   const scene = useMemo(() => !topology || !extra ? topology : ({
@@ -980,7 +993,7 @@ export default function BusinessGraphView({
   }), [topology, extra]);
   // Gap reassessment changes neither the canvas object nor the selected node.
   const gapRead = useGraphResource<GraphScenario>(
-    topology && !quickLook ? resource + "&part=gaps" : "", requestKey, assessmentRevision, onRead, graphPath,
+    topology && !quickLook ? resource + "&part=gaps" : "", requestKey, assessmentRevision, onRead, readScope,
   );
   const openGaps = gapRead.phase === "ready" ? gapRead.data.gaps.filter(({ status }) => status !== "已核实") : [];
   const viewportKey = `${graphPath}:${encodeURIComponent(scenarioKey)}:${showImpacts}`;
@@ -1051,7 +1064,10 @@ export default function BusinessGraphView({
   }
 
   const open = (target: GraphLocation) => onOpen(target, readingPosition());
-  const preview = (source: GraphSource) => onPreview(source, {
+  const excerpts = useMemo(() => graphExcerpts(route.project), [readScope, requestKey]);
+  const preview = (source: GraphSource) => onPreview(
+    "document_id" in source && source.document_id
+      ? { ...source, excerpt: (release: string) => excerpts(source, release) } : source, {
     ...sourceLocation(source),
     ...(summary?.source_release_id && { release: summary.source_release_id, analysis: "" }),
   }, readingPosition());
@@ -1060,14 +1076,27 @@ export default function BusinessGraphView({
     (row) => row.key === (route.step || defaultStep),
   );
   const nodePath = selectedStep && !route.edge && !route.impact && !route.effect
-      ? `${scenarioPath}/nodes/${encodeURIComponent(selectedStep.key)}?${query}` : "";
+      ? `${scenarioPath}/nodes/${encodeURIComponent(selectedStep.key)}?${query}&compact=true` : "";
   const nextStep = selectedStep && scene?.main_path[scene.main_path.indexOf(selectedStep.key) + 1];
   const adjacent = nodePath && nextStep && scene?.transitions.some(edge =>
     edge.from_step === selectedStep?.key && edge.to_step === nextStep && forwardTransitions.has(edge.kind))
-    ? `${scenarioPath}/nodes/${encodeURIComponent(nextStep)}?${query}` : "";
+    ? `${scenarioPath}/nodes/${encodeURIComponent(nextStep)}?${query}&compact=true` : "";
   const node = useGraphResource<NodeResult>(
-    nodePath, requestKey, 0, onRead, graphPath, adjacent,
+    nodePath, requestKey, 0, onRead, readScope, adjacent,
   );
+  const firstDocument = node.phase === "ready" ? node.data.evidence[0] : undefined;
+  const documentId = node.phase === "ready" && firstDocument
+    ? node.data.document_ids?.[firstDocument.document_revision_id] : undefined;
+  const savedRelease = summary?.source_release_id;
+  useEffect(() => {
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    if (!savedRelease || !firstDocument || !documentId || connection?.saveData ||
+        connection?.effectiveType?.includes("2g") || quickLook) return;
+    const timer = window.setTimeout(() => {
+      if (!document.hidden) void excerpts({ ...firstDocument, document_id: documentId }, savedRelease).catch(() => {});
+    }, 1250);
+    return () => window.clearTimeout(timer);
+  }, [firstDocument, documentId, savedRelease, excerpts, quickLook]);
   const selectedEdge = scene?.transitions.find((row) => row.key === route.edge);
   const selectedEffect = scene?.effects.find((row) => row.key === route.effect);
   const selectedImpact = scene?.impacts?.find((row) => row.key === route.impact);

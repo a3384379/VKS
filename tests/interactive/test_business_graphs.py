@@ -1235,3 +1235,23 @@ def test_read_layers_match_full_scene_and_directory_skips_gaps(pilot, monkeypatc
     directory = project_get(pilot, "gaps/overview", actor="limited", params={**params, "directory": True}).json()["data"]
     assert "gap_count" not in directory
     assert directory["modules"] == [{k: v for k, v in row.items() if k != "open_gap_count"} for row in full["modules"]]
+
+
+def test_compact_node_preserves_document_order_and_authorization(pilot):
+    raw = deepcopy(pilot["raw"])
+    start = next(step for step in raw["steps"] if step["key"] == "start")
+    first = next(ref for ref in raw["evidence"] if ref["key"] == "public")
+    raw["evidence"].append({**first, "key": "second-claim", "claim": "另一项依据"})
+    start["evidence_keys"].append("second-claim")
+    private_json(pilot["path"], raw)
+    path = "example/scenarios/normal/nodes/"
+    params = {**pilot["scope"], "compact": True}
+    for actor in ("full", "limited"):
+        data = project_get(pilot, path + "start", actor=actor, params=params).json()["data"]
+        assert data["evidence_count"] == 2
+        assert data["step"]["evidence_keys"] == ["public"]
+        assert [ref["key"] for ref in data["evidence"]] == ["public"]
+        assert list(data["document_ids"]) == [first["document_revision_id"]]
+        all_refs = project_get(pilot, path + "start", actor=actor, params={**params, "details": True}).json()["data"]
+        assert [ref["key"] for ref in all_refs["evidence"]] == ["public", "second-claim"]
+    assert project_get(pilot, path + "secret_step", actor="limited", params=params).status_code == 404

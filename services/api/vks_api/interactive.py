@@ -645,10 +645,16 @@ class InteractiveKnowledgeService:
 
     def verified_content(self, actor, pid, package_id, aid=None, release_id=None):
         with self.service.db() as s:
-            _, _, choices, _ = self.reader.scope(s, actor, pid, aid, release_id, snapshot=True)
-            if not any(
-                row["id"] == package_id for row in self._packages(s, actor, pid, choices, package_id=package_id)
-            ):
+            _, release, choices, _ = self.reader.scope(
+                s, actor, pid, aid, release_id, snapshot=True, prototype_only=True,
+            )
+            packages = self._packages(s, actor, pid, choices, package_id=package_id, kind="prototype")
+            if not packages:
+                # Handbook authorization needs its complete chapter selection.
+                if getattr(release, "graph_read", False):
+                    choices = release.selections
+                packages = self._packages(s, actor, pid, choices, package_id=package_id)
+            if not any(row["id"] == package_id for row in packages):
                 raise missing()
             artifact = s.get(Artifact, package_id)
             try:

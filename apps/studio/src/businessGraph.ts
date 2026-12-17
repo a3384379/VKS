@@ -1,10 +1,12 @@
 import { useMemo, useEffect, useRef, useState } from "react";
-import { ApiError, apiPage } from "../../web/src/api";
+import { ApiError, api, apiPage } from "../../web/src/api";
 import type { Route } from "./studioNavigation";
 
 type EvidenceKeys = { evidence_keys: string[] };
 
 export type GraphEvidence = {
+  document_id?: string;
+  excerpt?: (release: string) => Promise<GraphExcerptData>;
   key: string;
   label: string;
   document_label: string;
@@ -13,12 +15,46 @@ export type GraphEvidence = {
   section_revision_id: string;
 };
 
+export type GraphPagePosition = {
+  release_id: string; package_id: string; sha256: string; format: string; route: string; frame_path: string[];
+};
+
 export type GraphPrototype = {
+  position?: GraphPagePosition;
   label: string;
   package_key: string;
   page_ref?: string;
   binding_id?: string;
 };
+
+type GraphExcerptData = {
+  document_id: string; document_revision_id: string; section_revision_id: string;
+  markdown: string; next_offset: number | null;
+};
+
+// Short-lived and local to the mounted graph, never shared between accounts.
+export function graphExcerpts(project: string) {
+  const reads = new Map<string, { at: number; promise: Promise<GraphExcerptData> }>();
+  return (source: GraphEvidence, release: string) => {
+    const key = [release, source.document_id, source.document_revision_id, source.section_revision_id].join(":");
+    const prior = reads.get(key);
+    if (prior && performance.now() - prior.at < 30000) return prior.promise;
+    const query = new URLSearchParams({
+      release_id: release, section_revision_id: source.section_revision_id, max_chars: "30000",
+    });
+    const path = `/api/v5/projects/${encodeURIComponent(project)}/documents/${encodeURIComponent(source.document_id!)}/excerpt?${query}`;
+    const promise = api<GraphExcerptData>(path).then(row => {
+      if (row.document_id !== source.document_id || row.document_revision_id !== source.document_revision_id ||
+          row.section_revision_id !== source.section_revision_id) throw new Error("保存版章节与引用不一致。");
+      return row;
+    });
+    reads.delete(key);
+    if (reads.size >= 12) reads.delete(reads.keys().next().value!);
+    reads.set(key, { at: performance.now(), promise });
+    void promise.catch(() => { if (reads.get(key)?.promise === promise) reads.delete(key); });
+    return promise;
+  };
+}
 
 export type GraphMenu = {
   label: string;
@@ -407,8 +443,7 @@ export function useGraphResource<T>(
   cacheScope?: string,
   adjacent = "",
 ): GraphResult<T> {
-  // Component-local only. A graph change, assessment or explicit refresh
-  // discards all saved responses, including those for inactive scenarios.
+  // Paths include graph and revision. Scope and refresh changes evict the whole reader.
   const cache = useMemo(() => cacheScope ? graphReads<T>() : undefined,
     [cacheScope, retry, backgroundRevision]);
   const read = useRef(onRead);
