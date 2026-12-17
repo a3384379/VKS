@@ -2381,7 +2381,7 @@ export default function VersionCenter({
     if (selectedKind !== "all") historyFilters.set("kind", selectedKind);
     if (historyQuery) historyFilters.set("query", historyQuery);
   }
-  const projectHistoryKey = URLfor("/history", historyFilters);
+  const projectHistoryKey = URLfor("/history/page", historyFilters);
   const objectHistoryKey =
     route.history_object && !reading && (tab === "history" || packageId && tab === "compare")
       ? URLfor(
@@ -2396,17 +2396,20 @@ export default function VersionCenter({
   const refreshed = (url: string) =>
     url + (url.includes("?") ? "&" : "?") + "refresh=" + revision;
   const showProjectHistory = !reading && !objectHistoryKey && (tab === "history" || tab === "compare");
-  const firstPage = useRequest<History>(
-    showProjectHistory ? refreshed(URLfor("/history/page", historyFilters)) : "",
+  const history = useRequest<History>(showProjectHistory ? refreshed(projectHistoryKey) : "");
+  const statisticsFilters = new URLSearchParams(historyFilters);
+  statisticsFilters.delete("domain");
+  const [statisticsRetry, retryStatistics] = useState(0);
+  const statistics = useRequest<Pick<History, "domain_counts" | "workspace_counts" | "total">>(
+    showProjectHistory && tab === "history"
+      ? refreshed(URLfor("/history/statistics", statisticsFilters)) + "&retry=" + statisticsRetry : "",
   );
-  const historyWithStatistics = useRequest<History>(
-    showProjectHistory && tab === "history" && firstPage?.value ? refreshed(projectHistoryKey) : "",
-  );
-  const history = historyWithStatistics?.value ? historyWithStatistics : firstPage;
   const objectHistory = useRequest<History>(
     objectHistoryKey ? refreshed(objectHistoryKey) : "",
   );
   const historyKey = objectHistoryKey || projectHistoryKey;
+  const olderRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => olderRequest.current?.abort(), [historyKey, revision]);
   const visibleHistory = objectHistoryKey ? objectHistory : history;
   const rows = [
     ...(history?.value?.items || []),
@@ -2579,8 +2582,14 @@ export default function VersionCenter({
       const cursor = new URLSearchParams({
         [beforePage ? "before" : "after"]: String(nextPage),
       });
-      const page = await api<History>(historyKey + (historyKey.includes("?") ? "&" : "?") + cursor);
-      if (!mounted.current) return;
+      const controller = new AbortController();
+      olderRequest.current = controller;
+      const page = await api<History>(historyKey + (historyKey.includes("?") ? "&" : "?") + cursor, {
+        signal: controller.signal,
+      }).catch(error => {
+        if (!controller.signal.aborted) throw error;
+      });
+      if (!page || !mounted.current || controller.signal.aborted) return;
       setExtra((old) => ({
         key: historyKey,
         page: {
@@ -2821,8 +2830,10 @@ export default function VersionCenter({
   };
   const workbenchChanged = !!(liveCommit && current && liveCommit !== current);
   const packageName = historyObjectLabel || objectHistory?.value?.package_name;
-  const historyStats = history?.value?.domain_counts;
-  const workspaceStats = history?.value?.workspace_counts;
+  const historyStats = statistics?.value?.domain_counts;
+  const historyTotal = objectHistoryKey ? objectHistory?.value?.total
+    : domain ? historyStats?.[domain] : statistics?.value?.total;
+  const workspaceStats = statistics?.value?.workspace_counts;
   const primaryDomains = [
     ["documents", FileText],
     ["prototypes", LayoutTemplate],
@@ -2970,7 +2981,7 @@ export default function VersionCenter({
           <section className="version-pane version-history-column" aria-label="版本记录列表">
             <header className="version-pane-heading version-history-title">
               <h2>{objectHistoryKey ? packageId ? packageName || "资料包历史" : historyObjectLabel || "对象历史" : domain ? VERSION_DOMAIN_LABELS[domain] + "历史" : "项目历史"}</h2>
-              {visibleHistory?.value?.total !== undefined && <span>{visibleHistory.value.total} 条版本记录</span>}
+              {historyTotal !== undefined && <span>{historyTotal} 条版本记录</span>}
             </header>
             {!objectHistoryKey && <section className="version-domain-panel" aria-label="按资料类型查看历史">
               <div className="version-domain-cards" role="group" aria-label="资料类型">
@@ -3054,7 +3065,14 @@ export default function VersionCenter({
                 </label>
               </form>
             )}
-            {!visibleHistory && <p role="status">正在读取版本历史…</p>}
+            {statistics?.error && <p role="alert">统计暂不可用。
+              <button type="button" onClick={() => retryStatistics(value => value + 1)}>重试统计</button>
+            </p>}
+            {visibleHistory?.error && <button type="button" onClick={reload}>重新读取历史</button>}
+            {!visibleHistory && <div role="status" className="version-history-loading">
+              正在读取版本历史…
+              {[0, 1, 2].map(row => <div key={row} aria-hidden="true" />)}
+            </div>}
             {visibleHistory?.value && !displayRows.length && (
               <div className="version-callout">
                 <p>{historyQuery || domain || selectedKind !== "all" ? "没有符合条件的记录。" : "这里还没有版本记录。成功保存资料后会自动生成记录。"}</p>

@@ -49,11 +49,17 @@ def test_history_domains_count_whole_feed_and_keep_prototype_and_graph_keys_dist
     assert first["total"] == first["domain_counts"]["documents"] == first["domain_counts"]["prototypes"] == 2
     assert first["domain_counts"]["graphs"] == 1
     assert first["workspace_counts"] == {"documents": 1, "prototypes": 1, "graphs": 1}
+    page = _data(web.get(base + "/history/page", headers=headers, params={"domain": "documents", "limit": 1}))
+    assert page == {k: first[k] for k in ("items", "next_cursor", "has_more")}
     [first_item] = first["items"]
     assert first_item["domain_counts"]["documents"] == first_item["domain_counts"]["prototypes"] == 1
     second = _data(web.get(base + "/history", headers=headers, params={
         "domain": "documents", "limit": 1, "after": first["next_cursor"],
     }))
+    page2 = _data(web.get(base + "/history/page", headers=headers, params={
+        "domain": "documents", "limit": 1, "after": page["next_cursor"],
+    }))
+    assert page2["items"] == second["items"] and not page2["has_more"]
     [second_item] = second["items"]
     assert second_item["item_kind"] != first_item["item_kind"]
     assert second["domain_counts"] == first["domain_counts"] and second["next_cursor"] is None
@@ -64,12 +70,17 @@ def test_history_domains_count_whole_feed_and_keep_prototype_and_graph_keys_dist
     assert [item["release_id"] for item in search["items"]] == [named["release_id"]]
     assert search["domain_counts"]["documents"] == 1
     unfiltered = _data(web.get(base + "/history", headers=headers))
+    for params, expected in [({}, unfiltered), ({"kind": "release", "query": "100%"}, search)]:
+        stats = _data(web.get(base + "/history/statistics", headers=headers, params=params))
+        assert stats == {k: expected[k] for k in ("total", "domain_counts", "workspace_counts")}
     old = next(item for item in unfiltered["items"] if item.get("release_id") == legacy["id"])
     assert "domain_counts" not in old
     assert _data(web.get(base + f"/objects/{prototype['package_id']}/history", headers=headers))["items"]
     graph = _data(web.get(base + "/objects/orders/history", headers=headers, params={"domain": "graphs"}))
     assert [item["commit_id"] for item in graph["items"]] == [changed["commit_id"]]
     restricted = _headers(service, owner, pid, ("knowledge:read", "source:read"))
+    for path in ("/history/page", "/history/statistics"):
+        assert web.get(base + path, headers=restricted).status_code == 403
     assert web.get(base + "/history", headers=restricted, params={"domain": "graphs"}).status_code == 403
 
 
@@ -176,3 +187,51 @@ def test_compare_describes_prototype_point_resource_evidence_and_relation(materi
     result = _data(web.post(base, headers=headers, json={**pair, "domain": "evidence"}))
     [item] = result["items"]
     assert item["details"]["after"]["description"] == "核对说明。"
+
+
+def test_commit_lookup_index_installed_on_upgrade_and_preserves_object_index(materials):
+    from sqlalchemy import inspect
+    from vks_api.query_indexes import ensure_sqlite_query_indexes
+
+    _, service, *_ = materials
+    with service.engine.begin() as conn:
+        conn.exec_driver_sql("DROP INDEX ix_v5_change_project_commit")
+        ensure_sqlite_query_indexes(conn)
+        ensure_sqlite_query_indexes(conn)
+        indexes = {row["name"]: row["column_names"] for row in inspect(conn).get_indexes("v5_commit_change")}
+        assert indexes["ix_v5_change_project_commit"] == ["project_id", "commit_id", "collection", "stable_id"]
+        assert indexes["ix_v5_change_history"] == ["project_id", "stable_id", "sequence"]
+
+
+def test_bulk_compare_batches_verified_catalogue_reads_and_preserves_page(materials):
+    from sqlalchemy import event
+
+    _, service, owner, _, projects = materials
+    pid, aid = projects[0]
+    with service.db() as session:
+        tree = StateTree(service.objects, session)
+        draft = session.get(Analysis, aid)
+        before = publish(session, service.objects, owner.id, draft, {
+            "entities": {str(i): tree.put_record({"entity_type": "document", "title": str(i)}) for i in range(600)}
+        }, expected=0, kind="initial")
+        after = publish(session, service.objects, owner.id, draft, {
+            "entities": {str(i): tree.put_record({"entity_type": "document", "title": f"new-{i}"}) for i in range(600)}
+        }, expected=1, kind="update")
+    queries = []
+
+    def trace(conn, cursor, statement, params, context, many):
+        if "FROM v5_object_catalog" in statement:
+            queries.append(statement)
+
+    versions = VersionService(service)
+    event.listen(service.engine, "before_cursor_execute", trace)
+    try:
+        page = versions.compare(owner, pid, None, after["commit_id"], parent=True, statistics=True,
+                                domain="documents", offset=17, limit=10)
+    finally:
+        event.remove(service.engine, "before_cursor_execute", trace)
+    assert 0 < len(queries) < 60
+    full = versions.compare(owner, pid, before["commit_id"], after["commit_id"], limit=600, statistics=True)
+    assert page["total"] == full["total"] == 600
+    assert page["items"] == full["items"][17:27]
+    assert all(row["title"] == "new-" + row["stable_id"] for row in page["items"])

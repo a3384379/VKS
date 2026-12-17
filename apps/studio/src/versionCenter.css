@@ -796,3 +796,15 @@
 .version-trash-list p {
   margin: .25rem 0 0;
 }
+
+.version-history-loading {
+  color: var(--version-muted);
+  padding-block: 12px;
+}
+
+.version-history-loading > div {
+  margin-top: 16px;
+  height: 42px;
+  border-radius: 6px;
+  background: var(--version-wash);
+}
