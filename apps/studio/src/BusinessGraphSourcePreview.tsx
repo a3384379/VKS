@@ -160,11 +160,12 @@ function ReadOnlyPrototype({ contentUrl, digest, material, account, project, pac
 }
 
 export function GraphPrototypePreview({
-  source, project, scope, pack, binding, waiting, material, account, contentUrl, onClose, onOpen,
+  source, project, scope, pack, binding, waiting, material, account, contentUrl, stateRoot, onClose, onOpen,
 }: PreviewProps & {
   source: GraphPrototype;
   project: string;
   scope: GraphScope;
+  stateRoot?: boolean;
   pack?: SourcePackage;
   binding?: SourceBinding;
   waiting: boolean;
@@ -183,7 +184,9 @@ export function GraphPrototypePreview({
     const request = new AbortController();
     async function read() {
       if (!pack) return;
-      if (release) {
+      // The screenshot store only supports legacy manifests. Resolve the page
+      // against the same saved version for state-root releases.
+      if (release && !stateRoot) {
         const response = await apiResponse(base + "/read", {
           ...mutation("POST", { release_id: release, max_width: 960, locator: prototypeLocator(project, release, pack, source, binding) }),
           signal: request.signal,
@@ -217,7 +220,7 @@ export function GraphPrototypePreview({
         setVisual({ kind: "unavailable", message: error instanceof Error ? error.message : "无法读取原型预览。", canOpen: false });
     });
     return () => request.abort();
-  }, [waiting, pack, source, binding, release, analysis, project, base, material]);
+  }, [waiting, pack, source, binding, release, analysis, project, base, material, stateRoot]);
 
   const missing = !waiting && (!pack || !!source.binding_id && !binding);
   const canOpen = visual?.kind === "image" || visual?.kind === "runtime" && located ||

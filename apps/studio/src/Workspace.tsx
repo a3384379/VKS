@@ -6325,6 +6325,7 @@ export default function Workspace({
               source={previewPrototype}
               project={route.project}
               scope={route.release ? { release_id: route.release } : { analysis_set_id: route.analysis }}
+              stateRoot={catalog?.storage_format === "state_root"}
               pack={previewPackage}
               binding={previewBinding}
               waiting={!scopeFailed && (!catalog || !!previewPrototype.binding_id && !bindingsReady)}
@@ -6466,7 +6467,7 @@ function SavedPrototypePreview({ project, release, account, source, onClose, onO
   onClose: () => void; onOpen: () => void;
 }) {
   const [result, setResult] = useState<{
-    pack?: Catalog["packages"][number]; binding?: Binding; material?: PrototypeMaterial; url?: string;
+    pack?: Catalog["packages"][number]; binding?: Binding; material?: PrototypeMaterial; url?: string; stateRoot?: boolean;
   }>();
   const { package_key, binding_id } = source;
   useEffect(() => {
@@ -6487,11 +6488,11 @@ function SavedPrototypePreview({ project, release, account, source, onClose, onO
       const url = `${prefix}/packages/${pack.id}/content?${scope}`;
       if (pack.sha256) material = new PrototypeMaterial(url, pack.sha256, hostedStudio ? account : undefined,
         pack.format === "charge-prototype");
-      setResult({ pack, binding, material, url });
+      setResult({ pack, binding, material, url, stateRoot: catalog.storage_format === "state_root" });
     }).catch(() => { if (!controller.signal.aborted) setResult({}); });
     return () => { controller.abort(); material?.dispose(); };
   }, [project, release, package_key, binding_id, account]);
   return <GraphPrototypePreview source={source} project={project} account={account} scope={{ release_id: release }}
-    waiting={!result} pack={result?.pack} binding={result?.binding} material={result?.material}
+    waiting={!result} stateRoot={result?.stateRoot} pack={result?.pack} binding={result?.binding} material={result?.material}
     contentUrl={result?.url || ""} onClose={onClose} onOpen={onOpen} />;
 }
