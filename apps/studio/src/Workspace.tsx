@@ -524,7 +524,9 @@ export default function Workspace({
   const useIndex = managedDraft && !management?.legacy;
   const bindingNeedsAll = (onManagement && !useIndex) || (inDocuments && route.doc_directory === "all");
   const bindingTarget = bindingNeedsAll ? "" : inDocuments ? route.doc : "";
-  const graphPreviewBinding = activeGraphPreview && "binding_id" in activeGraphPreview.source
+  const sourceRelease = activeGraphPreview?.destination.release;
+  const separatePreview = !!sourceRelease && sourceRelease !== route.release;
+  const graphPreviewBinding = !separatePreview && activeGraphPreview && "binding_id" in activeGraphPreview.source
     ? activeGraphPreview.source.binding_id : "";
   const exactBindingId = bindingId || graphPreviewBinding || "";
   const locatedPage = inPrototype && previewPosition?.scope === prefix + scope &&
@@ -743,8 +745,8 @@ export default function Workspace({
   const prototypeUrl = runtimePackage ? prototypeContentUrl(runtimePackage) : "";
   const previewPrototype = activeGraphPreview && "package_key" in activeGraphPreview.source
     ? activeGraphPreview.source : undefined;
-  const previewPackage = previewPrototype && prototypePackages.find((item) =>
-    (item.package_key || item.id) === previewPrototype.package_key);
+  const previewPackage = !separatePreview && previewPrototype ? prototypePackages.find((item) =>
+    (item.package_key || item.id) === previewPrototype.package_key) : undefined;
   const previewBinding = previewPrototype?.binding_id && previewPackage
     ? bindings.find((binding) => !binding.excluded && binding.id === previewPrototype.binding_id &&
         binding.package_id === previewPackage.id)
@@ -3515,13 +3517,22 @@ export default function Workspace({
   const graphDiagnostic = graphDiagnostics(route) && !route.graph_update;
   const diagnosticGraphImport = graphDiagnostic && (!inGraphGaps || graphImport?.mode === "graphs");
   const readsGraphSummary = currentView === "dashboard" || browsesGraphs || inGraphManagement && (graphManagementTab === "progress" || graphDiagnostic || !!route.graph_run);
-  const graphSummaryPath = navigationPath && inGraphManagement && graphManagementTab === "progress"
+  // A direct link can paint its canvas before the project-wide directory query.
+  // Landing through the directory keeps the same request across navigation.
+  const [directoryReady, setDirectoryReady] = useState("");
+  const directoryOnly = browsesGraphs && !graphDiagnostic || inGraphGaps && lastNavigationScope.current === navigationScope && !graphDiagnostic;
+  const waitForGraph = inBusinessGraph && directoryOnly && directoryReady !== navigationScope;
+  const allowDirectory = useCallback(() => setDirectoryReady(navigationScope), [navigationScope]);
+  useEffect(() => {
+    if (inGraphLanding) setDirectoryReady(navigationScope);
+  }, [inGraphLanding, navigationScope]);
+  const graphSummaryPath = directoryOnly ? navigationPath + "&directory=true" : navigationPath && inGraphManagement && graphManagementTab === "progress"
     ? `${navigationPath}&construction=true` : navigationPath;
   // Reuse the authorized module summary when returning from management to the canvas.
   const graphNavigation = useGraphResource<GraphGapOverview>(
-    !checkingSession && (readsGraphSummary || inGraphGaps && lastNavigationScope.current === navigationScope) ? graphSummaryPath : "",
+    !checkingSession && !waitForGraph && (readsGraphSummary || inGraphGaps && lastNavigationScope.current === navigationScope) ? graphSummaryPath : "",
     `${accountId}:${graphCatalogRevision}:${graphNavigationRetry}`,
-    graphAssessmentRevision,
+    directoryOnly ? 0 : graphAssessmentRevision,
     (sequence) => graphAuto.observeRead(sequence),
   );
   const retryGraphNavigation = () => setGraphNavigationRetry((attempt) => attempt + 1);
@@ -3779,10 +3790,6 @@ export default function Workspace({
   }, []);
   function previewGraphLocation(source: GraphEvidence | GraphPrototype, destination: GraphLocation, position: GraphReadPosition) {
     if (!isCurrent(generation)) return;
-    if ("package_key" in source && destination.release && destination.release !== route.release) {
-      openGraphLocation(destination, position);
-      return;
-    }
     if (!history.state?.vksGraphSourcePreview) {
       rememberGraphPosition(position);
       history.pushState({ ...history.state, vksGraphSourcePreview: true }, "");
@@ -4839,6 +4846,7 @@ export default function Workspace({
                 }}
                 refreshKey={graphCatalogRevision}
                 assessmentRevision={graphAssessmentRevision}
+                onSummary={allowDirectory}
                 onRead={route.analysis === graphGapsAnalysis ? graphAuto.observeRead : undefined}
                 onNavigate={(patch, position) => {
                   if (!isCurrent(generation)) return;
@@ -6298,16 +6306,20 @@ export default function Workspace({
           onPreview={(source, destination, position) => {
             const release = destination.release || graphPreview.release;
             const scoped = { ...destination, release, analysis: release ? "" : graphPreview.analysis };
-            if ("package_key" in source && release !== route.release) {
-              // Never preview a different revision using the current prototype runtime.
-              openGraphLocation(scoped, position);
-            } else setGraphSourcePreview({ generation, source, destination: scoped, position });
+            setGraphSourcePreview({ generation, source, destination: scoped, position });
           }}
         />
       </Panel>}
       {activeGraphPreview && (
         <Panel>
-          {previewPrototype ? (
+          {previewPrototype && separatePreview ? (
+            <SavedPrototypePreview
+              key={JSON.stringify([accountId, route.project, sourceRelease, previewPrototype])}
+              project={route.project} release={sourceRelease} account={accountId} source={previewPrototype}
+              onClose={closeGraphSourcePreview}
+              onOpen={() => openGraphLocation(activeGraphPreview.destination, activeGraphPreview.position)}
+            />
+          ) : previewPrototype ? (
             <GraphPrototypePreview
               key={`${generation}:${catalog?.selection_version}:${previewPrototype.package_key}:${previewPrototype.binding_id || previewPrototype.page_ref}`}
               source={previewPrototype}
@@ -6445,4 +6457,41 @@ export default function Workspace({
       )}
     </MarkdownReadingContext.Provider>
   );
+}
+
+// A graph can refer to a saved release different from the surrounding workspace.
+// Keep its catalog, bindings and material isolated from the active prototype.
+function SavedPrototypePreview({ project, release, account, source, onClose, onOpen }: {
+  project: string; release: string; account: string; source: GraphPrototype;
+  onClose: () => void; onOpen: () => void;
+}) {
+  const [result, setResult] = useState<{
+    pack?: Catalog["packages"][number]; binding?: Binding; material?: PrototypeMaterial; url?: string;
+  }>();
+  const { package_key, binding_id } = source;
+  useEffect(() => {
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    const prefix = `/api/v3/projects/${encodeURIComponent(project)}/interactive`;
+    const scope = new URLSearchParams({ release_id: release });
+    let material: PrototypeMaterial | undefined;
+    void Promise.all([
+      api<Catalog>(`${prefix}/catalog?${scope}&separate_graph_material=true`, options),
+      binding_id ? api<Binding[]>(`${prefix}/bindings?${scope}&binding_id=${encodeURIComponent(binding_id)}`, options) : [],
+    ]).then(([catalog, bindings]) => {
+      if (controller.signal.aborted) return;
+      const pack = catalog.release_id === release && catalog.packages.find(item =>
+        item.kind === "prototype" && (item.package_key || item.id) === package_key);
+      if (!pack) return setResult({});
+      const binding = bindings.find(item => !item.excluded && item.package_id === pack.id && item.id === binding_id);
+      const url = `${prefix}/packages/${pack.id}/content?${scope}`;
+      if (pack.sha256) material = new PrototypeMaterial(url, pack.sha256, hostedStudio ? account : undefined,
+        pack.format === "charge-prototype");
+      setResult({ pack, binding, material, url });
+    }).catch(() => { if (!controller.signal.aborted) setResult({}); });
+    return () => { controller.abort(); material?.dispose(); };
+  }, [project, release, package_key, binding_id, account]);
+  return <GraphPrototypePreview source={source} project={project} account={account} scope={{ release_id: release }}
+    waiting={!result} pack={result?.pack} binding={result?.binding} material={result?.material}
+    contentUrl={result?.url || ""} onClose={onClose} onOpen={onOpen} />;
 }

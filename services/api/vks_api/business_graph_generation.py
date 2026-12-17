@@ -299,16 +299,26 @@ def parse_progress_archive(raw):
     return GRAPH_ARCHIVE.validate_json(raw)
 
 
+# Large knowledge tables dominate repeated node reads. Keep only a bounded
+# number of validated immutable inputs. Every read still checks storage,
+# exact revision identity, permissions and selected evidence.
+@lru_cache(maxsize=8)
+def _parse_large_archive(raw):
+    return GRAPH_ARCHIVE.validate_json(raw)
+
+
 def read_graph_object(objects, session, release, graph_key, revision_id, payload_hash, *, catalog_row=None):
     from .business_graphs import MAX_GRAPH_ARCHIVE_BYTES
 
     raw = objects.read(payload_hash, session=session, row=catalog_row, limit=MAX_GRAPH_ARCHIVE_BYTES)
     try:
-        record = (
-            parse_progress_archive(raw)
-            if session.info.get("vks_graph_read_facts") and len(raw) <= 128 * 1024
-            else GRAPH_ARCHIVE.validate_json(raw)
-        )
+        parse = GRAPH_ARCHIVE.validate_json
+        if session.info.get("vks_graph_read_facts"):
+            if len(raw) <= 128 * 1024:
+                parse = parse_progress_archive
+            elif len(raw) <= 2 * 1024 * 1024:
+                parse = _parse_large_archive
+        record = parse(raw)
     except ValidationError as exc:
         raise DomainError("VKS_OBJECT_CORRUPT", "业务图谱对象内容无效", 409) from exc
     expected = (release.project_id, release.id, getattr(release, "root_hash", None) or release.manifest_sha256, graph_key)

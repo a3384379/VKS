@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useMemo, useEffect, useRef, useState } from "react";
 import { ApiError, apiPage } from "../../web/src/api";
 import type { Route } from "./studioNavigation";
 
@@ -27,6 +27,7 @@ export type GraphMenu = {
 };
 
 export type GraphSummary = {
+  initial_scene?: GraphScenario;
   graph_key: string;
   title: string;
   release_id?: string;
@@ -343,12 +344,73 @@ export function graphDestination(
   };
 }
 
+// Shared only by a mounted graph reader. A foreground click can take
+// ownership of a pending idle read without issuing a second request.
+function graphReads<T>() {
+  const ready = new Map<string, GraphResult<T>>();
+  const pending = new Map<string, {
+    controller: AbortController;
+    promise: ReturnType<typeof apiPage<T>>;
+    readers: number;
+  }>();
+  function subscribe(path: string, receive: (result: GraphResult<T>, sequence?: number) => void) {
+    const cached = ready.get(path);
+    if (cached) {
+      receive(cached);
+      return;
+    }
+    let entry = pending.get(path);
+    if (!entry) {
+      const controller = new AbortController();
+      const promise = apiPage<T>(path, { cache: "no-store", signal: controller.signal });
+      entry = { controller, promise, readers: 0 };
+      pending.set(path, entry);
+    }
+    const active = entry;
+    active.readers++;
+    let released = false;
+    const finish = () => {
+      if (pending.get(path) === active) pending.delete(path);
+    };
+    void active.promise.then(({ data, meta }) => {
+      finish();
+      if (released) return;
+      const result: GraphResult<T> = { phase: "ready", data,
+        snapshot: typeof meta.graph_snapshot === "string" ? meta.graph_snapshot : undefined };
+      if (ready.size >= 32 && !ready.has(path)) ready.delete(ready.keys().next().value!);
+      ready.set(path, result);
+      receive(result, typeof meta.graph_read_sequence === "number" ? meta.graph_read_sequence : undefined);
+    }, (error: unknown) => {
+      finish();
+      if (!released) receive({ phase: error instanceof ApiError && [403, 404].includes(error.status)
+        ? "unavailable" : "failed" });
+    });
+    return () => {
+      released = true;
+      active.readers--;
+      queueMicrotask(() => {
+        if (!active.readers && pending.get(path) === active) {
+          finish();
+          active.controller.abort();
+        }
+      });
+    };
+  }
+  return { subscribe, ready };
+}
+
 export function useGraphResource<T>(
   path: string,
   retry: string | number = 0,
   backgroundRevision: number | string = 0,
-    onRead?: (sequence: number) => void,
+  onRead?: (sequence: number) => void,
+  cacheScope?: string,
+  adjacent = "",
 ): GraphResult<T> {
+  // Component-local only. A graph change, assessment or explicit refresh
+  // discards all saved responses, including those for inactive scenarios.
+  const cache = useMemo(() => cacheScope ? graphReads<T>() : undefined,
+    [cacheScope, retry, backgroundRevision]);
   const read = useRef(onRead);
   useEffect(() => { read.current = onRead; }, [onRead]);
   const [request, setRequest] = useState<{
@@ -361,6 +423,10 @@ export function useGraphResource<T>(
   if (!current) setRequest({ path, retry, result: { phase: "loading" } });
   useEffect(() => {
     if (!path) return;
+    if (cache) return cache.subscribe(path, (result, sequence) => {
+      setRequest({ path, retry, result });
+      if (sequence !== undefined) read.current?.(sequence);
+    });
     const controller = new AbortController();
     const resolve = (result: GraphResult<T>) => {
       if (controller.signal.aborted) return;
@@ -383,7 +449,27 @@ export function useGraphResource<T>(
         resolve({ phase: unavailable ? "unavailable" : "failed" });
       });
     return () => controller.abort();
-  }, [path, retry, backgroundRevision]);
+  }, [path, retry, backgroundRevision, cache]);
+  const settled = current && request.result.phase === "ready";
+  useEffect(() => {
+    if (!settled || !cache || !adjacent || cache.ready.has(adjacent) || document.hidden) return;
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    if (connection?.saveData || connection?.effectiveType?.includes("2g")) return;
+    let release: (() => void) | undefined;
+    let idle: number | undefined;
+    const load = () => {
+      if (!document.hidden) release = cache.subscribe(adjacent, () => {});
+    };
+    const timer = window.setTimeout(() => {
+      if (window.requestIdleCallback) idle = window.requestIdleCallback(load);
+      else load();
+    }, 750);
+    return () => {
+      clearTimeout(timer);
+      if (idle !== undefined) window.cancelIdleCallback(idle);
+      release?.();
+    };
+  }, [cache, adjacent, settled]);
   return current ? request.result : { phase: "loading" };
 }
 

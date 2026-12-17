@@ -208,7 +208,17 @@ class GraphEntryResult(GraphRecord):
     menu: GraphMenu | None = None
 
 
+class GraphNodeResult(GraphRecord):
+    effects: list[GraphEffect]
+    data_objects: list[GraphDataObject]
+    has_details: bool
+    step: GraphStep
+    module: GraphModule
+    evidence: list[GraphEvidence]
+
+
 class GraphSummary(GraphRecord):
+    initial_scene: GraphScenarioResult | None = None
     graph_key: GraphKey
     title: GraphLabel
     menu: GraphMenu
@@ -329,6 +339,17 @@ class GraphGapOverviewModule(GraphRecord):
     menu_group: GraphMenuGroup | None = None
     menu_order: int | None = Field(default=None, ge=0)
     dependency_status: Literal["current", "changed", "unknown"] | None = None
+
+
+class GraphDirectory(GraphRecord):
+    versioned: bool | None = None
+    can_analyze: bool | None = None
+    analysis_set_id: UUID | None = None
+    release_id: UUID | None = None
+    release_no: GraphLabel | None = None
+    module_count: int
+    available_count: int
+    modules: list[GraphGapOverviewModule]
 
 
 class GraphGapOverview(GraphRecord):

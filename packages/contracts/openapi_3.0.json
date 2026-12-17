@@ -4565,6 +4565,16 @@
               "default": false,
               "title": "Summary"
             }
+          },
+          {
+            "name": "directory",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Directory"
+            }
           }
         ],
         "responses": {
@@ -4573,7 +4583,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PrototypeEnvelope_GraphGapOverview_"
+                  "$ref": "#/components/schemas/PrototypeEnvelope_Union_GraphGapOverview__GraphDirectory__"
                 }
               }
             }
@@ -4831,6 +4841,16 @@
               ],
               "title": "Update Job Id"
             }
+          },
+          {
+            "name": "canvas",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Canvas"
+            }
           }
         ],
         "responses": {
@@ -4959,6 +4979,36 @@
               ],
               "title": "Update Job Id"
             }
+          },
+          {
+            "name": "canvas",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Canvas"
+            }
+          },
+          {
+            "name": "part",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "gaps",
+                    "related"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Part"
+            }
           }
         ],
         "responses": {
@@ -4968,6 +5018,154 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PrototypeEnvelope_GraphScenarioResult_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v3/projects/{pid}/business-graphs/{graph_key}/scenarios/{scenario_key}/nodes/{node_key}": {
+      "get": {
+        "summary": "Business Graph Node",
+        "operationId": "business_graph_node_api_v3_projects__pid__business_graphs__graph_key__scenarios__scenario_key__nodes__node_key__get",
+        "parameters": [
+          {
+            "name": "pid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Pid"
+            }
+          },
+          {
+            "name": "graph_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+              "title": "Graph Key"
+            }
+          },
+          {
+            "name": "scenario_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+              "title": "Scenario Key"
+            }
+          },
+          {
+            "name": "node_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,95}$",
+              "title": "Node Key"
+            }
+          },
+          {
+            "name": "release_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Release Id"
+            }
+          },
+          {
+            "name": "analysis_set_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Analysis Set Id"
+            }
+          },
+          {
+            "name": "revision_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Revision Id"
+            }
+          },
+          {
+            "name": "update_job_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Update Job Id"
+            }
+          },
+          {
+            "name": "details",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Details"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrototypeEnvelope_GraphNodeResult_"
                 }
               }
             }
@@ -12021,6 +12219,92 @@
         ],
         "title": "GraphDataObjectInput"
       },
+      "GraphDirectory": {
+        "properties": {
+          "versioned": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Versioned"
+          },
+          "can_analyze": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Can Analyze"
+          },
+          "analysis_set_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Analysis Set Id"
+          },
+          "release_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release Id"
+          },
+          "release_no": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Release No"
+          },
+          "module_count": {
+            "type": "integer",
+            "title": "Module Count"
+          },
+          "available_count": {
+            "type": "integer",
+            "title": "Available Count"
+          },
+          "modules": {
+            "items": {
+              "$ref": "#/components/schemas/GraphGapOverviewModule"
+            },
+            "type": "array",
+            "title": "Modules"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "module_count",
+          "available_count",
+          "modules"
+        ],
+        "title": "GraphDirectory"
+      },
       "GraphEffect": {
         "properties": {
           "key": {
@@ -13785,6 +14069,52 @@
         ],
         "title": "GraphModule"
       },
+      "GraphNodeResult": {
+        "properties": {
+          "effects": {
+            "items": {
+              "$ref": "#/components/schemas/GraphEffect"
+            },
+            "type": "array",
+            "title": "Effects"
+          },
+          "data_objects": {
+            "items": {
+              "$ref": "#/components/schemas/GraphDataObject"
+            },
+            "type": "array",
+            "title": "Data Objects"
+          },
+          "has_details": {
+            "type": "boolean",
+            "title": "Has Details"
+          },
+          "step": {
+            "$ref": "#/components/schemas/GraphStep"
+          },
+          "module": {
+            "$ref": "#/components/schemas/GraphModule"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/GraphEvidence"
+            },
+            "type": "array",
+            "title": "Evidence"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "effects",
+          "data_objects",
+          "has_details",
+          "step",
+          "module",
+          "evidence"
+        ],
+        "title": "GraphNodeResult"
+      },
       "GraphPatch": {
         "properties": {
           "gap_edits": {
@@ -14411,6 +14741,16 @@
       },
       "GraphSummary": {
         "properties": {
+          "initial_scene": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphScenarioResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "graph_key": {
             "type": "string",
             "pattern": "^[a-z][a-z0-9_-]{0,95}$",
@@ -18761,6 +19101,24 @@
         ],
         "title": "PrototypeEnvelope[GraphJobView]"
       },
+      "PrototypeEnvelope_GraphNodeResult_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/GraphNodeResult"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[GraphNodeResult]"
+      },
       "PrototypeEnvelope_GraphPreviewArchive_": {
         "properties": {
           "data": {
@@ -19395,6 +19753,32 @@
           "meta"
         ],
         "title": "PrototypeEnvelope[Union[GraphAuthoringContext, GraphPatchReceipt]]"
+      },
+      "PrototypeEnvelope_Union_GraphGapOverview__GraphDirectory__": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GraphGapOverview"
+              },
+              {
+                "$ref": "#/components/schemas/GraphDirectory"
+              }
+            ],
+            "title": "Data"
+          },
+          "meta": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Meta"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "PrototypeEnvelope[Union[GraphGapOverview, GraphDirectory]]"
       },
       "PrototypeEnvelope_WorkspaceDocumentList_": {
         "properties": {

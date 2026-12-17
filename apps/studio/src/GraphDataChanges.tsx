@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { GraphEffect, GraphEvidence, GraphScenario } from "./businessGraph";
 import "./GraphDataChanges.css";
 
@@ -122,17 +122,28 @@ function DataTable({
   );
 }
 
-function CollapsibleDataTable({ title, label, effects, scene, ...actions }: {
+function DataTableDialog({ title, label, effects, scene, ...actions }: {
   title: string;
   label: string;
   effects: GraphEffect[];
   scene: DataScene;
 } & DataActions) {
   const [open, setOpen] = useState(false);
-  return <details className="business-graph-data-group" onToggle={(event) => setOpen(event.currentTarget.open)}>
-    <summary>{title}（{effects.length}）</summary>
-    {open && <DataTable scene={scene} effects={effects} {...actions} label={label} />}
-  </details>;
+  const dialog = useRef<HTMLDialogElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  return <>
+    <button type="button" className="business-graph-link" ref={trigger} aria-haspopup="dialog"
+      onClick={() => { setOpen(true); dialog.current?.showModal(); }}>{title}（{effects.length}）</button>
+    <dialog ref={dialog} className="graph-data-dialog" aria-label={title} onClose={() => setOpen(false)}>
+      <header><strong>{title}</strong><button type="button" onClick={() => dialog.current?.close()}>关闭</button></header>
+      {open && <DataTable scene={scene} effects={effects} {...actions} label={label}
+        onSelect={(key) => { dialog.current?.close(); actions.onSelect(key); }}
+        onSource={actions.onSource && ((source) => {
+          dialog.current?.close();
+          if (trigger.current) actions.onSource?.(source, trigger.current);
+        })} />}
+    </dialog>
+  </>;
 }
 
 export function DataOverview({ scene, ...actions }: { scene: DataScene } & DataActions) {
@@ -142,9 +153,9 @@ export function DataOverview({ scene, ...actions }: { scene: DataScene } & DataA
   return <>
     {(writes.length > 0 || reads.length > 0) && <DataTable
       scene={scene} effects={writes.length ? writes : reads} {...actions} />}
-    {writes.length > 0 && reads.length > 0 && <CollapsibleDataTable
+    {writes.length > 0 && reads.length > 0 && <DataTableDialog
       scene={scene} effects={reads} {...actions} title="读取资料" label="读取资料表" />}
-    {pending.length > 0 && <CollapsibleDataTable
+    {pending.length > 0 && <DataTableDialog
       scene={scene} effects={pending} {...actions} title="待核对的数据变化" label="待核对的数据变化表" />}
     {!scene.effects.length && <p className="business-graph-muted">当前范围暂无可读取的数据变化。</p>}
   </>;

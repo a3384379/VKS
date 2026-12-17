@@ -1180,3 +1180,58 @@ def test_graph_diagnosis_filters_before_counting_and_exporting(pilot):
         assert hidden not in response.text
     hidden = pilot["web"].post(url, json={**body, "scenario_key": "private_scenario"}, headers=pilot["limited"])
     assert hidden.status_code == 404
+
+
+def test_canvas_and_node_respect_visible_paths(pilot):
+    raw = deepcopy(pilot["raw"])
+    start = next(step for step in raw["steps"] if step["key"] == "start")
+    start.update(action="简介。" + "完整说明" * 60, knowledge=[
+        {"kind": "rule", "text": "详细业务规则", "evidence_key": "public"},
+    ])
+    private_json(pilot["path"], raw)
+    params = {**pilot["scope"], "canvas": True}
+    path = "example/scenarios/normal"
+    canvas = project_get(pilot, "example", params=params).json()["data"]["initial_scene"]
+    assert canvas == project_get(pilot, path, params=params).json()["data"]
+    assert all(not module["prototype_refs"] for module in canvas["modules"])
+    assert "knowledge" not in canvas["steps"][0]
+    assert len(canvas["steps"][0]["action"]) <= 121
+    node = project_get(pilot, path + "/nodes/start").json()["data"]
+    assert node["has_details"] and "knowledge" not in node["step"]
+    detail = project_get(pilot, path + "/nodes/start", params={**pilot["scope"], "details": True}).json()["data"]
+    assert detail["step"] == start
+    assert not detail["module"]["prototype_refs"]
+    assert len(node["module"]["prototype_refs"]) == 2
+    assert [row["key"] for row in node["evidence"]] == ["public"]
+    limited = project_get(pilot, path + "/nodes/start", actor="limited").json()["data"]
+    assert limited["module"]["prototype_refs"] == [pilot["menu"]]
+    for key in ("secret_step", "after", "missing"):
+        assert project_get(pilot, path + "/nodes/" + key, actor="limited").status_code == 404
+
+
+def test_read_layers_match_full_scene_and_directory_skips_gaps(pilot, monkeypatch):
+    path = "example/scenarios/normal"
+    for actor in ("limited", "full"):
+        def part(**params):
+            return project_get(pilot, path, actor=actor, params={**pilot["scope"], **params}).json()["data"]
+        full = part()
+        canvas = part(canvas=True)
+        assert all(not canvas[key] for key in ("effects", "data_objects", "impacts", "gaps", "evidence"))
+        assert canvas["main_path"] == full["main_path"]
+        related = part(part="related")
+        assert all(not related[key] for key in ("steps", "modules", "transitions", "gaps"))
+        for key in ("effects", "data_objects", "impacts"):
+            assert related[key] == full[key]
+        gaps = part(part="gaps")
+        assert gaps["gaps"] == full["gaps"]
+        assert not any(gaps[key] for key in ("steps", "modules", "effects", "impacts", "evidence"))
+        node = project_get(pilot, path + "/nodes/start", actor=actor).json()["data"]
+        assert node["effects"] == [row for row in full["effects"] if row["step_key"] == "start"]
+        assert node["data_objects"] == full["data_objects"]
+    assert project_get(pilot, path, params={**pilot["scope"], "canvas": True, "part": "gaps"}).status_code == 422
+    params = {**pilot["scope"], "summary": True}
+    full = project_get(pilot, "gaps/overview", actor="limited", params=params).json()["data"]
+    monkeypatch.setattr(business_graph_overview, "project_gaps", lambda *a, **kw: pytest.fail("unexpected gap read"))
+    directory = project_get(pilot, "gaps/overview", actor="limited", params={**params, "directory": True}).json()["data"]
+    assert "gap_count" not in directory
+    assert directory["modules"] == [{k: v for k, v in row.items() if k != "open_gap_count"} for row in full["modules"]]
