@@ -176,7 +176,7 @@ function renderDiagram(source, figure) {
           tabindex: "-1",
         });
       frame.style.cssText =
-        "position:fixed;left:-20000px;top:0;width:1400px;height:1200px;border:0;visibility:hidden;pointer-events:none";
+        "display:block!important;position:fixed;left:0;top:0;width:1400px;height:1200px;border:0;opacity:0;pointer-events:none";
       let finished = false,
         timer,
         check;

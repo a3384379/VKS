@@ -57,10 +57,13 @@ def test_offline_classic_diagram_zoom_and_saved_svg_reopen(tmp_path):
             with page.expect_download() as downloaded:
                 # Save the exact displayed SVG, as a browser's Save image action
                 # does; this reader uses an image, not a separate SVG toolbar.
-                page.evaluate("""uri => {
+                page.evaluate(
+                    """uri => {
                     const link=document.createElement('a');link.href=uri;link.download='diagram.svg';
                     document.body.append(link);link.click();link.remove();
-                }""", uri)
+                }""",
+                    uri,
+                )
             saved = tmp_path / "saved.svg"
             downloaded.value.save_as(saved)
             assert saved.read_text() == svg
@@ -83,6 +86,7 @@ def test_offline_classic_diagram_zoom_and_saved_svg_reopen(tmp_path):
 def test_offline_complete_thumbnail_fit_width_and_source_lifecycle(tmp_path, dimensions):
     from base64 import b64encode
     from io import BytesIO
+
     from PIL import Image
 
     image_bytes = BytesIO()
@@ -104,7 +108,7 @@ def test_offline_complete_thumbnail_fit_width_and_source_lifecycle(tmp_path, dim
             box = preview.bounding_box()
             assert box["height"] <= min(dimensions[1], 480) + 1
             assert box["width"] <= min(dimensions[0], preview.evaluate("n=>n.parentElement.clientWidth")) + 1
-            assert box["width"] / box["height"] == pytest.approx(dimensions[0]/dimensions[1], rel=0.01)
+            assert box["width"] / box["height"] == pytest.approx(dimensions[0] / dimensions[1], rel=0.01)
             preview.focus()
             preview.press("Enter")
             viewer = page.get_by_role("dialog", name="完整图片", exact=True)
@@ -118,9 +122,9 @@ def test_offline_complete_thumbnail_fit_width_and_source_lifecycle(tmp_path, dim
             assert fit["height"] <= bounds["height"] - 30
             viewer.get_by_role("button", name="按宽度", exact=True).click()
             wide = large.bounding_box()
-            assert wide["width"] == pytest.approx(min(bounds["width"]-32, dimensions[0]*8), abs=2)
+            assert wide["width"] == pytest.approx(min(bounds["width"] - 32, dimensions[0] * 8), abs=2)
             if dimensions[1] > dimensions[0]:
-                assert wide["y"] == pytest.approx(bounds["y"]+16, abs=2)
+                assert wide["y"] == pytest.approx(bounds["y"] + 16, abs=2)
             viewer.get_by_role("button", name="图片缩放比例", exact=True).click()
             expect(viewer.get_by_role("button", name="图片缩放比例", exact=True)).to_have_text("100%")
             natural = large.bounding_box()
@@ -133,3 +137,41 @@ def test_offline_complete_thumbnail_fit_width_and_source_lifecycle(tmp_path, dim
             assert path.read_bytes() == original_bytes
         finally:
             browser.close()
+
+
+def test_offline_branch_layout_when_hidden_frames_are_suppressed(tmp_path):
+    source = """```mermaid
+flowchart TD
+ A[读取记录] --> B[检查业务对象和当前版本是否匹配]
+ B --> C[记录正常业务结果]
+ B -.缺少依据.-> D[记录需要人工核对的事项]
+ C --> E[生成报告]
+ D --> E
+```
+"""
+    path = tmp_path / "reader.html"
+    path.write_bytes(html_library(payload("流程分支", source)))
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chromium_path(p))
+        page = browser.new_page()
+        page.goto(path.as_uri())
+        page.add_style_tag(content="iframe[aria-hidden]{display:none!important}")
+        page.get_by_role("button", name="开始阅读", exact=True).click()
+        image = page.locator(".document img[alt='Mermaid 图表']")
+        uri = image.get_attribute("src", timeout=20000)
+        svg = tmp_path / "branch.svg"
+        svg.write_bytes(b64decode(uri.split(",", 1)[1]))
+        page.goto(svg.as_uri())
+        nodes = page.locator("svg .node")
+        expect(nodes).to_have_count(5)
+        assert nodes.evaluate_all("""nodes => {
+            const boxes = nodes.map(n => n.querySelector("rect").getBoundingClientRect());
+            return nodes.every((node,i) => {
+                const a = boxes[i], text = node.querySelector("text").getBoundingClientRect();
+                return text.width > 0 && text.left >= a.left && text.right <= a.right &&
+                    text.top >= a.top && text.bottom <= a.bottom &&
+                    boxes.every((b,j) => i === j || a.right <= b.left || a.left >= b.right ||
+                        a.bottom <= b.top || a.top >= b.bottom);
+            });
+        }""")
+        browser.close()
